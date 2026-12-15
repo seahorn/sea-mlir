@@ -939,6 +939,18 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   `promote.kept-<reason>` (docs/design/PromoteAllocas.md lists the
   reasons). A cell through which the loop itself writes with a memset
   (the tile's buffer) stays: `range-op`.
+- `sea-isolate-allocas` (after `sea-promote-allocas`, before
+  `sea-lower-seaimp`) moves a private stack array that the loop writes
+  beside the memory your claims are about into a memory of its own. The
+  loop then writes two memories; name the claimed one, `<h>@<k>`
+  ([A loop that writes two memories](#a-loop-that-writes-two-memories)).
+  An array written at offsets that are not constants (`a[i]` in the
+  loop) needs `--sea-isolate-allocas=symbolic-offsets=true`; answers then
+  rest on the program's `--check-inb` for those writes too, so run it. The
+  pass prints `isolate: program=<p> objects=<n> isolated=<i> kept=<k>
+  memories=<m> symbolic=<s>`, and an object it keeps gets a warning
+  `isolate.kept-<reason>` (docs/design/PromoteAllocas.md, section 6).
+  `test/VC/isolate-allocas-loop-rules.test` is a complete example.
 - Run `canonicalize` before `sea-lift-loops`: it removes the pointer
   arithmetic the promotion leaves without uses, and without it a memory
   that the loop does not write, but that the CFG still passes around the
@@ -1001,7 +1013,7 @@ the loop marked `refused`.
 | `summarize.write-memories` | the loop writes two memory state components | name the one the rules are about, `<h>@<k>`: [A loop that writes two memories](#a-loop-that-writes-two-memories) |
 | `summarize.rule-memory` | `<h>@<k>` with `k` not the index of a memory state component, or two indices for one loop | read the head's arguments (state first, then inputs) in the lifted program |
 | `summarize.write-from-state-memory` (a warning) | a write offset or length read from a memory the loop carries as state; the rules apply, but the offset is arbitrary in the obligation programs | a counter in a stack cell: [Loops of a CFG program](#loops-of-a-cfg-program) |
-| `summarize.write-base` | the loop writes through two `ins` pointers (for a CFG loop: often a counter kept in a stack cell) | [Loops of a CFG program](#loops-of-a-cfg-program): `sea-promote-allocas` first |
+| `summarize.write-base` | the loop writes through two `ins` pointers (for a CFG loop: often a counter kept in a stack cell, or a scratch array) | [Loops of a CFG program](#loops-of-a-cfg-program): `sea-promote-allocas` first, `sea-isolate-allocas` for an array |
 | `summarize.write-memory-kind` | the written memory is not a byte memory (data or shadow) indexed by `!sea.ptr<64>` | |
 | `summarize.mem-pointer-pieces`, `summarize.mem-tracked` | the program stores pointers into memory, or uses modification tracking | summaries do not cover these yet |
 

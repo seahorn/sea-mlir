@@ -54,6 +54,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
 #include "sea/Interp/Interpreter.h"
+#include "sea/Transforms/IsolateAllocas.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -102,10 +103,15 @@ struct Obj {
   std::string expected;    // the verdict: "" promoted, else the reason
 };
 
-/// The text of one random seaimp program, and its objects.
+/// The text of one random seaimp program, and its objects. With
+/// `isolate`, the objects and verdicts of sea-isolate-allocas (its option
+/// symbolic-offsets: `symbolic`); the draws of the promotion mode are the
+/// same as without it.
 class Gen {
 public:
-  explicit Gen(unsigned seed) : rng(seed) {}
+  explicit Gen(unsigned seed, bool isolate = false, bool symbolic = false)
+      : isolate(isolate), symbolic(symbolic), rng(seed) {}
+  const bool isolate, symbolic;
 
   std::vector<Obj> objs;
   bool constRoot = false, intToPtr = false;
@@ -129,6 +135,8 @@ public:
     s += "  %c4 = sea.const 4 : i64\n";
     s += "  %c8 = sea.const 8 : i64\n";
     s += "  %c16 = sea.const 16 : i64\n";
+    if (isolate)
+      s += "  %c32 = sea.const 32 : i64\n";
     s += "  %e0 = sea.nondet \"e\" [3] : i32\n";
     makeObjects(s);
     for (unsigned k = 0; k < n; ++k)
@@ -195,9 +203,25 @@ private:
       oobBlock = 1 + rng() % (n - 1);
       (void)o;
     }
+    // isolation only: arrays of 32 bytes accessed at several widths, at
+    // symbolic offsets (array) or constant ones (carray)
+    if (isolate) {
+      unsigned nArrays = 1 + rng() % 2;
+      for (unsigned i = 0; i < nArrays; ++i)
+        add(coin(3) ? "carray" : "array", {}, 32, "");
+    }
     for (Obj &o : objs)
       if (o.kind != "scalar" && o.kind != "struct" && o.kind != "inloop")
         o.expected = o.kind;
+    // isolation keeps every access: overlapping slots are no reason, and
+    // symbolic offsets only without the option
+    if (isolate)
+      for (Obj &o : objs) {
+        if (o.kind == "width" || o.kind == "carray")
+          o.expected = "";
+        if (o.kind == "symbolic-offset" || o.kind == "array")
+          o.expected = symbolic ? "" : "symbolic-offset";
+      }
 
     // the entry: allocations, then each decoy's escape
     std::vector<Obj> extra;
@@ -213,6 +237,13 @@ private:
         s += alloca(sink);
         s += "  seaimp.store %mem[" + sink.ptr + "], " + objs[i].ptr +
              " : !seaimp.var<!m>, !sea.ptr<64>\n";
+        if (isolate) {
+          // the escape used: a write through the pointer loaded back
+          std::string r = fresh();
+          s += "  " + r + " = seaimp.load %mem[" + sink.ptr +
+               "] : !seaimp.var<!m> -> !sea.ptr<64>\n";
+          s += "  seaimp.store %mem[" + r + "], %e0 : !seaimp.var<!m>, i32\n";
+        }
       } else if (o.kind == "passed") {
         // a select between it and a second object (passed as well)
         Obj &other = add("passed", {{0, 32}}, 8, "passed");
@@ -272,6 +303,11 @@ private:
              " : !seaimp.var<!m>, i8\n";
       }
     }
+    // every array is accessed once in the entry (in bounds): its verdict
+    // does not depend on the random accesses
+    for (size_t i = 0; i < objs.size(); ++i)
+      if (objs[i].kind == "array" || objs[i].kind == "carray")
+        arrayAccess(s, objs[i], "%e0", /*mayLeave=*/false);
     // a second memory, not linear (a load of its consumed root), with an
     // object of its own
     if (coin(6)) {
@@ -393,7 +429,58 @@ private:
     return q;
   }
 
+  /// An access of an array (isolation): a width of 8..64 bits at a
+  /// symbolic offset zext(nv) * stride, in bounds for nv < 8 unless the
+  /// stride is the out-of-bounds one (5), or at a constant offset (carray).
+  void arrayAccess(std::string &s, const Obj &o, const std::string &nv,
+                   bool mayLeave = true) {
+    static const unsigned kWidths[] = {8, 16, 32, 64};
+    unsigned w = kWidths[rng() % 4];
+    std::string ty = "i" + std::to_string(w);
+    std::string q = fresh(), k = fresh();
+    if (o.kind == "carray") {
+      s += "  " + k + " = sea.const " +
+           std::to_string(rng() % (o.size - w / 8 + 1)) + " : i64\n";
+      s += "  " + q + " = sea.ptr.add " + o.ptr + ", " + k +
+           " : !sea.ptr<64>, i64\n";
+    } else {
+      unsigned stride = mayLeave && coin(12)
+                            ? 5
+                            : (w == 64 ? 1 + rng() % 2 : 1u << (rng() % 3));
+      std::string x = fresh();
+      s += "  " + x + " = sea.zext " + nv + " : i32 to i64\n";
+      s += "  " + k + " = sea.const " + std::to_string(stride) + " : i64\n";
+      if (coin(2)) {
+        std::string o2 = fresh();
+        s += "  " + o2 + " = sea.mul " + x + ", " + k + " : i64\n";
+        s += "  " + q + " = sea.ptr.add " + o.ptr + ", " + o2 +
+             " : !sea.ptr<64>, i64\n";
+      } else {
+        s += "  " + q + " = sea.ptr.index " + o.ptr + " [" + x + "] strides [" +
+             std::to_string(stride) + "] offset 0 : !sea.ptr<64>, i64\n";
+      }
+    }
+    if (coin(2)) {
+      std::string v = nv;
+      if (w != 32) {
+        v = fresh();
+        s += "  " + v + " = sea." + (w < 32 ? "trunc " : "sext ") + nv +
+             " : i32 to " + ty + "\n";
+      }
+      s += "  seaimp.store %mem[" + q + "], " + v + " : !seaimp.var<!m>, " +
+           ty + "\n";
+    } else {
+      std::string l = fresh();
+      s += "  " + l + " = seaimp.load %mem[" + q + "] : !seaimp.var<!m> -> " +
+           ty + "\n";
+      s += "  sea.print \"a" + std::to_string(o.site) + "\" " + l + " : " + ty +
+           "\n";
+    }
+  }
+
   void access(std::string &s, const Obj &o, const std::string &nv) {
+    if (o.kind == "array" || o.kind == "carray")
+      return arrayAccess(s, o, nv);
     Slot sl = o.slots[rng() % o.slots.size()];
     std::string a = addrOf(s, o, sl);
     std::string ty = "i" + std::to_string(sl.width);
@@ -488,10 +575,14 @@ uint64_t mix(uint64_t h) {
 
 /// Inputs: one value per (site, context); a memory cell a hash of (object,
 /// offset); the initial nondet of a promoted slot the cells it stands for.
+/// With `rootOf` (isolation), a cell is a hash of (root site, object,
+/// offset), and the root of an isolated object's memory (a key of rootOf)
+/// reads the cells of the root its object came from.
 class HashSource : public sea::NondetSource {
 public:
-  HashSource(uint64_t seed, const std::map<uint64_t, sea::PromotedSlot> &initOf)
-      : seed(seed), initOf(initOf) {}
+  HashSource(uint64_t seed, const std::map<uint64_t, sea::PromotedSlot> &initOf,
+             const std::map<uint64_t, uint64_t> *rootOf = nullptr)
+      : seed(seed), initOf(initOf), rootOf(rootOf) {}
   FailureOr<llvm::APInt> get(sea::NondetOp op, sea::SiteCtx ctx,
                              std::string &origin, std::string &) override {
     origin = "hash";
@@ -514,18 +605,30 @@ public:
     h = mix(h);
     return llvm::APInt(w, w == 1 ? h & 1 : h % 8);
   }
-  FailureOr<llvm::APInt> getCell(Operation *, sea::SiteCtx,
+  FailureOr<llvm::APInt> getCell(Operation *siteOp, sea::SiteCtx,
                                  const llvm::APInt &addr, StringRef object,
                                  unsigned cellWidth, std::string &origin,
                                  std::string &) override {
     origin = "hash";
-    return llvm::APInt(cellWidth, cell(object, addr.getZExtValue()));
+    if (!rootOf)
+      return llvm::APInt(cellWidth, cell(object, addr.getZExtValue()));
+    uint64_t site = 0;
+    if (auto ns = dyn_cast<sea::NondetSiteOpInterface>(siteOp))
+      site = ns.getSite().value_or(0);
+    if (auto it = rootOf->find(site); it != rootOf->end()) {
+      site = it->second;
+      ++initReads;
+    }
+    return llvm::APInt(cellWidth,
+                       cell(object, addr.getZExtValue()) ^
+                           (mix(site * 0xBF58476D1CE4E5B9ull) % 256));
   }
   unsigned initReads = 0, initInLoop = 0;
 
 private:
   uint64_t seed;
   const std::map<uint64_t, sea::PromotedSlot> &initOf;
+  const std::map<uint64_t, uint64_t> *rootOf;
   uint64_t cell(StringRef object, uint64_t off) const {
     return mix(seed * 0x9E3779B97F4A7C15ull ^ llvm::xxh3_64bits(object) ^
                (off + 1) * 0x94D049BB133111EBull) %
@@ -536,16 +639,19 @@ private:
 struct Run {
   std::string status;
   std::vector<std::string> prints;
+  std::string message; // isolation: the error (out of bounds) too
   bool operator==(const Run &o) const {
-    return status == o.status && prints == o.prints;
+    return status == o.status && prints == o.prints && message == o.message;
   }
 };
 
-Run run(sea::ProgramOp p, HashSource &src) {
+Run run(sea::ProgramOp p, HashSource &src, bool withMessage = false) {
   sea::RunOptions o;
   o.maxSteps = 100000;
   sea::RunResult r = sea::interpret(p, src, o);
   Run out;
+  if (withMessage)
+    out.message = r.message;
   out.status = sea::stringifyRunStatus(r.status).str();
   for (const sea::PrintRecord &pr : r.prints)
     out.prints.push_back(pr.text);
@@ -554,6 +660,8 @@ Run run(sea::ProgramOp p, HashSource &src) {
 
 std::string show(const Run &r) {
   std::string s = "status=" + r.status + "\n";
+  if (!r.message.empty())
+    s += "  message " + r.message + "\n";
   for (const std::string &p : r.prints)
     s += "  print " + p + "\n";
   return s;
@@ -576,13 +684,122 @@ LogicalResult lower(MLIRContext &ctx, ModuleOp m) {
   return pm.run(m);
 }
 
+/// `--isolate`: sea-isolate-allocas against the interpreter (half the
+/// programs with symbolic-offsets).
+int isolateMain(MLIRContext &ctx) {
+  const unsigned kPrograms = 300, kInputs = 4;
+  unsigned runs = 0, assertFailed = 0, halted = 0, oobRuns = 0, rootReads = 0,
+           constRoot = 0, irreducibleIsolated = 0, symbolicIsolated = 0,
+           constIsolated = 0, inloops = 0;
+  std::map<std::string, uint64_t> kept;
+  uint64_t isolated = 0, memories = 0;
+  for (unsigned seed = 0; seed < kPrograms; ++seed) {
+    bool symbolic = seed % 2;
+    Gen g(seed, /*isolate=*/true, symbolic);
+    std::string text = g.program();
+    OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
+    CHECK(orig && succeeded(lower(ctx, *orig)) && succeeded(verify(*orig)),
+          "seed " << seed << ": the generated program does not lower\n"
+                  << text);
+    if (!orig)
+      continue;
+    std::string ptext = str(*orig);
+    bool irreducible = sea::Wto(programOf(*orig).getBody()).isIrreducible();
+    OwningOpRef<ModuleOp> iso = parseSourceString<ModuleOp>(text, &ctx);
+    (void)lower(ctx, *iso);
+    sea::IsolateOptions io;
+    io.symbolicOffsets = symbolic;
+    FailureOr<sea::IsolateCounts> ic = sea::isolateAllocas(programOf(*iso), io);
+    CHECK(succeeded(ic), "seed " << seed << ": isolateAllocas failed\n"
+                                 << ptext);
+    if (failed(ic))
+      continue;
+    CHECK(succeeded(lower(ctx, *iso)) && succeeded(verify(*iso)),
+          "seed " << seed << ": the isolated program does not lower\n"
+                  << ptext);
+    isolated += ic->isolated;
+    memories += ic->memories;
+    for (const auto &[r, c] : ic->keptBy)
+      kept[r] += c;
+    for (const Obj &o : g.objs) {
+      auto it = ic->verdict.find(o.site);
+      CHECK(it != ic->verdict.end() && it->second == o.expected,
+            "seed " << seed << ": object " << o.site << " (" << o.kind
+                    << ") verdict '"
+                    << (it == ic->verdict.end() ? "?" : it->second)
+                    << "', expected '" << o.expected << "'\n"
+                    << ptext);
+      if (it != ic->verdict.end() && it->second.empty()) {
+        symbolicIsolated += o.kind == "array";
+        constIsolated += o.kind == "carray";
+        inloops += o.kind == "inloop";
+        irreducibleIsolated += irreducible && o.kind == "inloop";
+      }
+    }
+    // the root of an isolated object's memory reads the cells of the root
+    // its object came from
+    std::map<uint64_t, uint64_t> rootOf;
+    for (const sea::IsolatedObject &o : ic->isolatedObjects)
+      if (o.varSite && o.rootSite)
+        rootOf[*o.varSite] = *o.rootSite;
+    std::map<uint64_t, sea::PromotedSlot> none;
+    for (unsigned in = 0; in < kInputs; ++in) {
+      uint64_t s = seed * 1000 + in;
+      HashSource sa(s, none, &rootOf), sb(s, none, &rootOf);
+      Run a = run(programOf(*orig), sa, true),
+          b = run(programOf(*iso), sb, true);
+      ++runs;
+      CHECK(a == b, "seed " << seed << " input " << in
+                            << ": P vs isolate(P) differ\n--- P\n"
+                            << show(a) << "--- isolate(P)\n"
+                            << show(b) << ptext << str(*iso));
+      CHECK(a.status != "step-limit",
+            "seed " << seed << " input " << in << ": " << show(a) << ptext);
+      assertFailed += a.status == "assert-failed";
+      halted += a.status == "halted";
+      oobRuns += StringRef(a.message).contains("out of bounds");
+      rootReads += sb.initReads > 0;
+      constRoot += g.constRoot && ic->memories > 0;
+    }
+  }
+  llvm::outs() << "programs: " << kPrograms
+               << "\nobjects-isolated: " << isolated
+               << "\nmemories: " << memories
+               << "\narrays-symbolic-isolated: " << symbolicIsolated
+               << "\narrays-constant-isolated: " << constIsolated
+               << "\nin-loop-isolated: " << inloops
+               << "\nin-loop-irreducible-isolated: " << irreducibleIsolated
+               << "\n";
+  for (const auto &[k, m] : kept)
+    llvm::outs() << "kept." << k << ": " << m << "\n";
+  llvm::outs() << "runs: " << runs << "\nhalted: " << halted
+               << "\nassert-failed: " << assertFailed
+               << "\nruns-out-of-bounds: " << oobRuns
+               << "\nruns-root-read: " << rootReads
+               << "\nruns-const-root: " << constRoot << "\n";
+  CHECK(isolated > 0 && symbolicIsolated > 0 && constIsolated > 0 &&
+            inloops > 0 && irreducibleIsolated > 0,
+        "coverage of isolation");
+  for (const char *r : {"stored", "pointer", "passed", "compared", "converted",
+                        "range-op", "tracked", "symbolic-offset",
+                        "out-of-bounds", "non-linear", "int-to-ptr"})
+    CHECK(kept[r] > 0, "coverage of reason " << r);
+  CHECK(oobRuns > 0 && rootReads > 0 && constRoot > 0,
+        "coverage of out-of-bounds runs and initial cells");
+  CHECK(assertFailed > 0 && halted > 0, "coverage of the outcomes");
+  llvm::outs() << "failures: " << failures << "\n";
+  return failures ? 1 : 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
   MLIRContext ctx;
   ctx.loadDialect<sea::SeaDialect, sea::imp::SeaImpDialect>();
   ctx.printOpOnDiagnostic(true);
   ctx.disableMultithreading();
+  if (argc > 1 && StringRef(argv[1]) == "--isolate")
+    return isolateMain(ctx);
 
   const unsigned kPrograms = 300, kInputs = 4;
   unsigned runs = 0, assertFailed = 0, halted = 0, initRead = 0,

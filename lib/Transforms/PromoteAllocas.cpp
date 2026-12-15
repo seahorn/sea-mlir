@@ -7,7 +7,8 @@
 // the scalar split of SROA, on a program in CFG form, through seaimp. No
 // alias analysis: one syntactic escape check per object.
 //
-// The check (PrivateObjects::check). An object O, the result of a
+// The check (PrivateObjects::check; sea-isolate-allocas uses it without
+// the slot conditions, PrivateCheckOptions). An object O, the result of a
 // `sea.alloca` in the program's region whose size is a constant, is
 // private if every use of its pointer, through `sea.ptr.add` /
 // `sea.ptr.index` with constant offsets only (every intermediate pointer
@@ -293,7 +294,8 @@ PrivateObject privateObject(AllocaOp alloca) {
   return PrivateObjects(alloca->getParentOfType<ProgramOp>()).check(alloca);
 }
 
-PrivateObject PrivateObjects::check(AllocaOp alloca) {
+PrivateObject PrivateObjects::check(AllocaOp alloca,
+                                    const PrivateCheckOptions &opts) {
   PrivateObject out;
   auto keep = [&](StringRef reason, const Twine &detail, Operation *at) {
     if (!out.reason.empty() && rankOf(out.reason) <= rankOf(reason))
@@ -310,7 +312,7 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
          alloca);
     return out;
   }
-  if (impl->irreducible && alloca->getBlock() != &body.front())
+  if (opts.slots && impl->irreducible && alloca->getBlock() != &body.front())
     keep("irreducible",
          "the object is allocated outside the entry block of an irreducible "
          "program (no loop contexts: a nondet would repeat its value where a "
@@ -325,8 +327,10 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
   unsigned ptrWidth = cast<PtrType>(alloca.getType()).getWidth();
   const __int128 half = __int128(1) << (ptrWidth - 1);
 
-  // the pointers derived from O by constant offsets, with their offsets
-  SmallVector<std::pair<Value, __int128>> work{{alloca.getResult(), 0}};
+  // the pointers derived from O, with their offsets (none: not a constant,
+  // opts.symbolicOffsets only)
+  SmallVector<std::pair<Value, std::optional<__int128>>> work{
+      {alloca.getResult(), 0}};
   std::set<PromoteSlotKey> slots;
   llvm::SmallSetVector<Value, 2> mems;
   auto constOf = [&](Value v) -> std::optional<__int128> {
@@ -337,15 +341,18 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
   };
   while (!work.empty()) {
     auto [ptr, offB] = work.pop_back_val();
-    const __int128 off = offB;
+    const std::optional<__int128> off = offB;
     for (OpOperand &use : ptr.getUses()) {
       Operation *user = use.getOwner();
       bool top = user->getParentRegion() == &body;
       auto derived = [&](Value result, std::optional<__int128> o) {
         if (!o) {
-          keep("symbolic-offset",
-               opName(user) + " of the object with a non-constant offset",
-               user);
+          if (opts.symbolicOffsets)
+            work.push_back({result, std::nullopt});
+          else
+            keep("symbolic-offset",
+                 opName(user) + " of the object with a non-constant offset",
+                 user);
           return;
         }
         if (*o < 0 || *o > size) {
@@ -367,22 +374,25 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
           return;
         }
         unsigned bytes = it.getWidth() / 8;
-        if (it.getWidth() % 8 || off + bytes > size) {
+        if (it.getWidth() % 8 || (off && *off + bytes > size)) {
           keep("out-of-bounds",
                opName(op) + " of bytes outside the object (offset " +
-                   Twine(int64_t(off)) + ", " + Twine(bytes) + " bytes, size " +
-                   Twine(int64_t(size)) + ")",
+                   (off ? Twine(int64_t(*off)) : Twine("?")) + ", " +
+                   Twine(bytes) + " bytes, size " + Twine(int64_t(size)) + ")",
                op);
           return;
         }
-        slots.insert({int64_t(off), it.getWidth()});
+        if (off)
+          slots.insert({int64_t(*off), it.getWidth()});
+        else
+          out.symbolic = true;
         mems.insert(mem);
         out.accesses.push_back(op);
       };
       if (auto add = dyn_cast<PtrAddOp>(user)) {
         std::optional<__int128> c = constOf(add.getOffset());
         derived(add.getResult(),
-                c ? std::optional<__int128>(off + *c) : std::nullopt);
+                c && off ? std::optional<__int128>(*off + *c) : std::nullopt);
       } else if (auto pi = dyn_cast<PtrIndexOp>(user)) {
         std::optional<__int128> sum = pi.getOffset();
         bool flagged = pi.getInbounds() || pi.getNusw() || pi.getNuw();
@@ -409,8 +419,9 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
             continue;
           }
         }
-        derived(pi.getResult(),
-                sum ? std::optional<__int128>(off + *sum) : std::nullopt);
+        derived(pi.getResult(), sum && off
+                                    ? std::optional<__int128>(*off + *sum)
+                                    : std::nullopt);
       } else if (auto ld = dyn_cast<LoadOp>(user)) {
         access(ld, ld.getMem(), ld.getType());
       } else if (auto st = dyn_cast<StoreOp>(user)) {
@@ -449,7 +460,7 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
     }
   }
   // slots: pairwise equal or disjoint
-  {
+  if (opts.slots) {
     std::optional<PromoteSlotKey> prev;
     for (const PromoteSlotKey &s : slots) {
       if (prev && prev->offset + prev->width / 8 > s.offset)
@@ -477,7 +488,10 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
       bool bytes = mt.isByteCells();
       bool words = mt.getLayout() == MemLayout::aligned &&
                    mt.getUnitType().getWidth() == 8;
-      if (!bytes && !words)
+      if (!opts.slots) {
+        // isolation keeps every access (on another memory of the same
+        // type): the layout's checks are the same in both programs
+      } else if (!bytes && !words)
         keep("layout",
              "the object's memory has no byte cells (exact i8, or aligned "
              "words)",
@@ -511,9 +525,11 @@ PrivateObject PrivateObjects::check(AllocaOp alloca) {
     out.slots.clear();
     out.accesses.clear();
     out.root = nullptr;
+    out.symbolic = false;
     return out;
   }
-  out.slots.assign(slots.begin(), slots.end());
+  if (opts.slots)
+    out.slots.assign(slots.begin(), slots.end());
   return out;
 }
 

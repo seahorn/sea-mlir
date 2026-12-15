@@ -231,6 +231,20 @@ Each item is described in full in its entry below.
   `promote.kept: program=<p> reason=<r> count=<n>`, and warns
   `promote.kept-<reason>` per kept object (docs/design/PromoteAllocas.md;
   docs/guide/loop-rules.md, "Loops of a CFG program").
+- New pass `sea-opt --sea-isolate-allocas` (opt-in, not in `sea-vc`): a
+  stack object that passes the escape check of `sea-promote-allocas`,
+  without its slot conditions (any integer loads and stores, overlapping
+  widths), moves into a memory of its own, a `seaimp` region variable
+  that `sea-lower-seaimp` makes a memory chain. A loop that writes such a
+  scratch array beside the memory its claims are about then writes two
+  memories, and the loop write rules take the claimed one by
+  `<rule>=<head>@<k>`. Objects accessed at offsets that are not constants
+  only with `symbolic-offsets=true` (off by default: answers then rest on
+  the program's own `--check-inb` for those accesses too). Per program it
+  prints `isolate: program=<p> objects=<n> isolated=<n> kept=<n>
+  memories=<n> symbolic=<n>` and `isolate.kept: program=<p> reason=<r>
+  count=<n>`, and warns `isolate.kept-<reason>` per kept object
+  (docs/design/PromoteAllocas.md, section 6).
 - The loop write rules `distinct`, `effect` and `pair` take writes whose
   offset or length is not a function of the loop state: an offset loaded
   from a table (an `ins` memory), a nondet of the body, a load of memory.

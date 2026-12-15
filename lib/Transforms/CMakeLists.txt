@@ -45,6 +45,7 @@ add_mlir_library(SeaTransforms
   LowerSeaImp.cpp
   EraseMemSsa.cpp
   MemChain.cpp
+  IsolateAllocas.cpp
   PromoteAllocas.cpp
   TestInsertPrints.cpp
   DumpLoopsWto.cpp

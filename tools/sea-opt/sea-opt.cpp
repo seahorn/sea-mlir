@@ -128,6 +128,16 @@ TYPICAL:
                                           #   sea-lift-loops for the loop
                                           #   rules (docs/design/
                                           #   PromoteAllocas.md)
+  sea-opt p.mlir --sea-isolate-allocas --sea-lower-seaimp
+                                          # private stack objects (any
+                                          #   integer loads / stores, no
+                                          #   escape) -> a memory of their
+                                          #   own each; symbolic offsets
+                                          #   with symbolic-offsets=true;
+                                          #   kept: isolate.kept-<reason>;
+                                          #   lines isolate: /
+                                          #   isolate.kept: on stderr
+                                          #   (PromoteAllocas.md, 6)
   sea-opt p.mlir --sea-dump-loops=format=wto -o /dev/null
                                           # each program's weak topological
                                           #   order (wto.* key: value lines
@@ -155,7 +165,8 @@ TYPICAL:
 
 OUTPUT: the module on stdout; diagnostics on stderr as
 `<file>:<line>:<col>: error: <message>`. sea-dump-loops{format=wto} writes
-its wto.* lines to stderr, sea-promote-allocas its promote: lines.
+its wto.* lines to stderr, sea-promote-allocas its promote: lines,
+sea-isolate-allocas its isolate: lines.
 
 STATUS CODES: 0 ok; 1 parse, verify or pass failure.
 )";

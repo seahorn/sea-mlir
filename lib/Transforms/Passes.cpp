@@ -161,6 +161,7 @@
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/InstantiateAssumes.h"
+#include "sea/Transforms/IsolateAllocas.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Lemmas.h"
 #include "sea/Transforms/LiftLoops.h"
@@ -513,6 +514,7 @@ void registerPasses() {
   registerPass([] { return createLowerSeaImpPass(); });
   registerPass([] { return createEraseMemSsaPass(); });
   registerPass([] { return createPromoteAllocasPass(); });
+  registerPass([] { return createIsolateAllocasPass(); });
   registerPass([] { return createLowerPtrIndexPass(); });
   registerPass([] { return createCheckAlignPass(); });
   registerPass([] { return createCheckPtrIndexPass(); });

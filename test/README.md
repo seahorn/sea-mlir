@@ -197,6 +197,15 @@ An oracle checks meaning against an independent reference. Today:
   prints, and every object gets the verdict its kind expects
   (docs/design/PromoteAllocas.md).
 
+- `Transforms/isolate-allocas-random.test` + `unittests/PromoteAllocas`
+  (`--isolate`): sea-isolate-allocas on the same kind of programs plus
+  arrays accessed at symbolic offsets (some past their end) and at
+  constant offsets of overlapping widths: on the same inputs (a cell of an
+  isolated object's new root is the cell of the root it came from) the
+  program and its isolated form reach the same status with the same prints
+  and the same error, and every object gets the verdict its kind expects
+  (docs/design/PromoteAllocas.md, section 6).
+
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.
 

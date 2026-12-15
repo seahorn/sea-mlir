@@ -1,4 +1,4 @@
-# Promoting private stack cells: sea-promote-allocas
+# Private stack objects: sea-promote-allocas and sea-isolate-allocas
 
 `sea-promote-allocas` (`lib/Transforms/PromoteAllocas.cpp`,
 `include/sea/Transforms/PromoteAllocas.h`) is LLVM's mem2reg and the scalar
@@ -228,8 +228,183 @@ store wrote is never O's. Checked against the semantics:
 - Pointer slots (reason `pointer`): a promoted pointer variable would start
   as null (`seaimp.var` of a pointer type), not as the root's bytes.
 - Slots that overlap (`width`): LLVM splits or widens; no use yet.
-- Objects with symbolic offsets, range ops, or arrays accessed at several
-  overlapping widths: an object of its own memory (a region variable) is
-  the next form, when a use needs it.
+- Objects with symbolic offsets, or arrays accessed at several
+  overlapping widths: `sea-isolate-allocas` (section 6) moves them into a
+  memory of their own. Objects with range ops: neither pass yet.
 - Objects allocated in a `sea.loop` body (sea.loop bodies allocate nothing
   today) or used by one: run `sea-inline-loops` first.
+
+## 6. A private object in a memory of its own: sea-isolate-allocas
+
+`sea-isolate-allocas` (`lib/Transforms/IsolateAllocas.cpp`,
+`include/sea/Transforms/IsolateAllocas.h`) is SROA at the level of
+memories: a private object O moves out of the memory M it lives in into a
+memory M_O of its own, of M's type. It is standalone and opt-in, like
+`sea-promote-allocas`. Its use: a loop that writes a private scratch
+array beside the memory its claims are about. In one memory the two
+writes have two `ins` bases and the loop write rules refuse the loop
+(`summarize.write-base`); after the isolation the loop writes two
+memories, and a rule that names the claimed one, `<rule>=<head>@<k>`,
+treats the other as loop state (docs/design/LoopWriteRules.md, section
+3, "The claimed memory"). O's pointer is an `ins` operand of the lifted
+loop when O is allocated before the loop, as a write base must be.
+
+### 6.1 The check
+
+The check of section 1 (`sea::PrivateObjects::check` with
+`PrivateCheckOptions::slots` off) without the conditions that protect the
+accesses promotion drops: the accesses are any integer loads and stores
+of O, at any constant offsets in bounds, overlapping at any widths, on a
+memory of any layout, and O may be allocated in any block of an
+irreducible program. So `width`, `layout` and `irreducible` are no
+reasons here; isolation keeps every access. Every other reason of
+section 1 applies, warned as `isolate.kept-<reason>`. Range ops through
+O, pointer cells in O, tracked updates, prints through O and loads in a
+`sea.box.all` body keep O as in promotion: no use needs them yet.
+
+An offset that is not a constant keeps O (`symbolic-offset`) unless the
+pass runs with `symbolic-offsets=true` (section 6.3 says why the option
+exists). With it, every pointer derived from O by `ptr.add` /
+`ptr.index` with any offset is followed; an access through it has no
+static bounds check, and a constant access outside O still keeps O
+(`out-of-bounds`).
+
+### 6.2 The rewrite
+
+All objects are judged on the input; then for each private object with
+accesses:
+
+- a region variable `seaimp.var "<object>.mem" [site] :
+  !seaimp.var<M>` at the start of the entry block, the site fresh (M's
+  root a `sea.mem.nondet`), or `seaimp.var "<object>.mem" init %c` with
+  `%c` the root's cell constant (a `sea.mem.const`);
+- each load becomes `seaimp.load` of the variable, each store
+  `seaimp.store` with its memory result replaced by its memory operand:
+  the update leaves M's chain; `align` is kept;
+- the alloca stays, so placement does not change.
+
+`sea-lower-seaimp` then builds M_O's chain: its root (`sea.mem.nondet
+"<object>.mem"` or `sea.mem.const`) at the entry, block arguments at the
+joins, the accesses on it.
+
+Output on stderr, per program, one write each:
+
+```
+isolate: program=<p> objects=<n> isolated=<i> kept=<k> memories=<m> symbolic=<s>
+isolate.kept: program=<p> reason=<r> count=<c>
+```
+
+`memories`: the new memories (isolated objects with accesses);
+`symbolic`: isolated objects accessed at a symbolic offset. A weak
+`sea.print.mem` in a program with an isolated object warns
+`isolate.weak-print-mem` (it shows M, which no longer holds O's stores).
+Postcondition (`sea-isolate-allocas.postcondition`): no `sea.load` or
+`sea.store` through an isolated object is left, and the program
+verifies.
+
+### 6.3 Why it is exact
+
+The claim: in the interpreter's semantics of abstract programs (the
+golden semantics), the isolated program, after sea-lower-seaimp, has the
+same executions as the original, with the same statuses (a memory-safety
+error included, with the same message), prints, asserts and assumes, up
+to the names of the inputs that give O's cells their initial contents
+(M_O's root site in place of M's).
+
+The invariant at every point of a run: every object other than O's has
+the same cells in M in both programs, and every object made by O's
+alloca has the same cells in M_O (isolated) as in M (original).
+
+1. Every access through a pointer of O's is one of the checked loads and
+   stores; any other use keeps O (section 1). An abstract pointer
+   carries its object, and `ptr.add` / `ptr.index` keep it
+   (docs/design/Memory-Step2.md), so such an access reads or writes
+   cells of an object of O's, or stops the run: the interpreter's bounds
+   check (`Interpreter::key`) compares the pointer's offset with its
+   object's size and does not read the memory, so it fails at the same
+   access, with the same message, in both programs. No in-bounds premise
+   is needed for this, and none for symbolic offsets.
+2. No access through another pointer reaches O's cells: section 3,
+   point 2 (no int-to-ptr in the program; O's pointer is never stored;
+   a pointer loaded from a cell no store wrote is never O's). A range op
+   or havoc through another object's pointer covers that object only; a
+   version made by anything but a root or an update is refused
+   (`non-linear`).
+3. M's chain is linear, so each moved access read the last version on
+   its path, and its value at O's cells is that of the last store to
+   them on the path (point 2), or the root's. Mem2Reg gives M_O's
+   accesses the same reaching versions. Dropping a store from M's chain
+   changes no other object's cell: it wrote O's cells only, or stopped
+   the run in both programs.
+4. Initial contents. A new object's cells are the root's at that object:
+   for a `sea.mem.nondet`, inputs named by (root site, context, object,
+   offset), for a `sea.mem.const`, the constant. M_O's root gives the
+   same, with its own site for the nondet case. Cells are keyed by
+   object in both memories, so every execution of the alloca (in a loop,
+   in an irreducible program) starts a new object on root contents in
+   both programs; unlike promotion, no set at the alloca is needed.
+   O's cells in M's root and the other objects' cells in M_O's root are
+   never read: the renaming of the inputs is one to one on what is read.
+
+Under the placed encoding of the VC, objects are address ranges and M_O
+is indexed by the same addresses. On an execution in which every access
+stays in its object (A-INB), the argument above holds as is. An
+execution that breaks A-INB may differ: an access through O's pointer
+past O's end writes a neighbour's cells of M in the original and cells of
+M_O in the isolated program; an access through another object's
+pointer into O's range reads O's stores in the original and M's
+untouched cells in the isolated program. Such an execution is an error
+in the golden semantics, and every VC answer about an abstract program
+speaks about that semantics only together with the program's own A-INB
+check, `--check-inb` (docs/design/CheckInb.md), which instruments every
+access of the program it runs on. The isolated program keeps every
+access with its pointer, so its job checks O's accesses too; and since
+the two programs agree on the error status, the job on either one
+answers for both. `test/VC/isolate-allocas-loop-rules.test` has a
+scratch store past the array's end: the claim is proved, and the bounds
+check of that store fails.
+
+With constant offsets (the default), O's own accesses are in bounds by
+the check, and the executions that differ are the ones that promotion
+has too (section 3, point 6: another object's access into O's range).
+`symbolic-offsets=true` adds O's own accesses that may leave it: answers
+about the isolated program then rest on A-INB for them as well, which is
+why it is an option of its own, off by default. A trusted front-end
+promise does not settle it: `ptr.index ... inbounds` keeps the pointer
+in [0, size], one past the end included, so the access [p, p + w) may
+still leave O; and the integer ranges of sea-range-fold bound no loop
+counter (they take the bounds of dominating assumes, not of branch
+conditions). The option counts the isolated objects
+that need it (`symbolic=`).
+
+### 6.4 Checks
+
+- Oracle `sea-promote-allocas-test --isolate`
+  (`test/Transforms/isolate-allocas-random.test`): the random programs
+  of section 4 plus arrays of 32 bytes accessed at symbolic offsets
+  (some past the end) and at constant offsets of overlapping widths,
+  half of them with `symbolic-offsets`; the interpreter on the program
+  and on its isolated form, with the same inputs (a cell of M_O's root =
+  the cell of M's root at the same object and offset; the cell source
+  depends on the root's site, so a wrong mapping shows), reaches the same
+  status with the same prints and the same error message, and every
+  object gets the verdict its kind expects. The decoy whose pointer is
+  stored writes through the pointer loaded back.
+- `test/Transforms/isolate-allocas.mlir` (an array in a CFG loop at
+  symbolic offsets, overlapping widths, a constant root, an object
+  allocated in a loop), `test/Transforms/isolate-allocas-keep.test`
+  (every reason, on the programs of `promote-allocas-keep.mlir`).
+- `test/VC/isolate-allocas-loop-rules.test`: the loop above, refused in
+  one memory, proved by effect with the claimed memory named after the
+  isolation, a short tile caught.
+
+### 6.5 Not covered
+
+- Range ops through O (a memset that clears a scratch array, a memmove
+  between O and another object: `seaimp.memmove` of two regions exists),
+  pointer cells, tracked updates, prints and `sea.box.all` loads of O:
+  each on a use.
+- O in a shadow memory, or accessed in two memories.
+- `sea-promote-allocas` first, then `sea-isolate-allocas`, promotes the
+  scalar cells and isolates the rest; the isolation is not in the
+  sea-vc lowering.

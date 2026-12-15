@@ -41,6 +41,18 @@ struct PromoteSlotKey {
   }
 };
 
+/// What the escape check asks beyond "the pointer does not escape".
+struct PrivateCheckOptions {
+  /// sea-promote-allocas: the accesses are slots (pairwise equal or
+  /// disjoint), on a memory of byte cells or aligned words over bytes, and
+  /// an object outside the entry block of an irreducible program stays.
+  /// Off (sea-isolate-allocas): any integer accesses of the object.
+  bool slots = true;
+  /// Admit `ptr.add` / `ptr.index` of O with non-constant offsets (their
+  /// accesses are not checked in bounds); off: reason `symbolic-offset`.
+  bool symbolicOffsets = false;
+};
+
 /// The verdict of the escape check on one object.
 struct PrivateObject {
   /// Empty: private (promotable); else the reason it stays in memory, the
@@ -56,17 +68,19 @@ struct PrivateObject {
   std::vector<PromoteSlotKey> slots;
   std::vector<mlir::Operation *> accesses;
   mlir::Operation *root = nullptr;
+  /// some access is at an offset that is not a constant (symbolicOffsets)
+  bool symbolic = false;
   explicit operator bool() const { return reason.empty(); }
 };
 
 /// The escape check, for every sea.alloca of one program; program-wide
 /// facts (int-to-ptr, the memory classes and their chains) are computed
-/// once. Reads only.
+/// once. Reads only. Shared with sea-isolate-allocas (options).
 class PrivateObjects {
 public:
   explicit PrivateObjects(ProgramOp program);
   ~PrivateObjects();
-  PrivateObject check(AllocaOp alloca);
+  PrivateObject check(AllocaOp alloca, const PrivateCheckOptions &opts = {});
 
 private:
   struct Impl;
