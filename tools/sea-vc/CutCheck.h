@@ -42,6 +42,7 @@
 #include "sea/Transforms/Unroll.h"
 #include "sea/Transforms/UnrollLoops.h"
 
+#include "JobDirCleanup.h"
 #include "OptionTokens.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -75,6 +76,9 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
       "x-diag-kind-prefix",
+      // the cut query assumes the program's asserts: no witness merging
+      // (docs/design/WitnessMerge.md, "Assumed asserts")
+      "merge-witnesses",
       // the query has its macros inlined already
       "link",
       // --solver=arena: the cut query would write the same log files
@@ -82,11 +86,12 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       // --check-inb: the cut query is made of its instrumented program
       // and runs as a safety job (Unroll.md, "Composition with a job")
       "check-inb", "check-inb-dir", "check-inb-static", "check-inb-keep",
-      "check-inb-max-time", "program", "format", "replay-original", "smt2",
-      "print-lowered", "seam-trail", "ack-dump-pairs", "ack-relax-smt2",
-      "split-smt2", "model-trail-out", "place-out", "log-file",
-      "info-output-file", "brunch-stats", "mlir-pass-pipeline-crash-reproducer",
-      "mlir-print-ir-tree-dir", "crash-diagnostics-dir"};
+      "check-inb-max-time", "check-inb-range-fold", "program", "format",
+      "replay-original", "smt2", "print-lowered", "seam-trail",
+      "ack-dump-pairs", "ack-relax-smt2", "split-smt2", "model-trail-out",
+      "place-out", "log-file", "info-output-file", "brunch-stats",
+      "mlir-pass-pipeline-crash-reproducer", "mlir-print-ir-tree-dir",
+      "crash-diagnostics-dir"};
   forEachOption(args,
                 [&](llvm::StringRef name, bool hasValue, const std::string &v) {
                   if (!dropped.contains(name))
@@ -174,14 +179,22 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
     return !llvm::sys::fs::createTemporaryFile("sea-vc-cuts", suffix, path);
   };
   auto cleanup = llvm::scope_exit([&] {
+    for (jobdir::Slot k :
+         {jobdir::CutQuery, jobdir::CutOutput, jobdir::CutErrors})
+      jobdir::untrack(k);
     for (llvm::StringRef p : {mlir.str(), jsonl.str(), err.str()})
       if (!p.empty())
         llvm::sys::fs::remove(p);
   });
+  // a signal or a fatal exit removes them too (JobDirCleanup.h)
+  jobdir::installHandlers();
   if (!tmp("mlir", mlir) || !tmp("jsonl", jsonl) || !tmp("err", err)) {
     round.error = "cannot create the cut query's files";
     return round;
   }
+  jobdir::track(jobdir::CutQuery, mlir.str().str());
+  jobdir::track(jobdir::CutOutput, jsonl.str().str());
+  jobdir::track(jobdir::CutErrors, err.str().str());
   std::string error;
   if (failed(writeFileAtomic(
           mlir,
@@ -205,8 +218,8 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
   std::optional<llvm::StringRef> redirects[] = {std::nullopt, jsonl.str(),
                                                 err.str()};
   out.flush();
-  int rc = llvm::sys::ExecuteAndWait(job.self, refs, std::nullopt, redirects, 0,
-                                     0, &error);
+  // the running round is killed by a signal's cleanup
+  int rc = jobdir::executeTracked(job.self, refs, redirects, &error);
   // the job's diagnostics (its warnings belong to the answer): its diag
   // records, relayed as they are (text: their text on stderr), then the
   // rest of its stderr (logs, a crash)

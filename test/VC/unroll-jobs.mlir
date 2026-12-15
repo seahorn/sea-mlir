@@ -6,8 +6,8 @@
 // RUN: sea-vc --lower --unroll=3 --vcgen-only %s 2>&1 | FileCheck %s --check-prefix=BOUND
 // RUN: sea-vc --lower --unroll=3 --smt2 %s 2>/dev/null | FileCheck %s --check-prefix=SMT2
 // RUN: sea-vc --lower --unroll=4 --check-align %s 2>&1 | FileCheck %s --check-prefix=NOCUT
-// RUN: sea-vc --lower --seam --ackermannize=off --unroll=4 --check-inb %s 2>&1 | FileCheck %s --check-prefix=PART
-// RUN: sea-vc --lower --seam --ackermannize=off --unroll=3 --unroll-at=1=4 --check-inb %s 2>&1 | FileCheck %s --check-prefix=PARTAT
+// RUN: sea-vc --lower --seam --ackermannize=off --unroll=4 --check-inb --check-inb-range-fold=off %s 2>&1 | FileCheck %s --check-prefix=PART
+// RUN: sea-vc --lower --seam --ackermannize=off --unroll=3 --unroll-at=1=4 --check-inb --check-inb-range-fold=off %s 2>&1 | FileCheck %s --check-prefix=PARTAT
 
 // A job with --unroll (no cut check) runs on the unrolled program, and
 // its answer rests on the bound (docs/design/Unroll.md, "The cut"): the

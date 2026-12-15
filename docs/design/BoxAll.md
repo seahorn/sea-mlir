@@ -228,6 +228,14 @@ Placement in the lowering: first after `sea-apply-tracking`, before
 `sccp`. sccp cannot see into the region, and no later pass is written for
 region ops; the polarity test reads the program as the front end wrote it.
 
+### Witness form
+
+`witness=true` (`sea-vc --merge-witnesses`): no assume and no guard
+block; the claim is `or(t outside the box, body(t))`, its index marked
+`sea.witness`, so that `sea-merge-witnesses` can give the indices of all
+claims one nondet ([WitnessMerge.md](WitnessMerge.md)). Exact by the
+argument above with `B'(t) = (t outside) or B(t)`.
+
 ### Expansion of small boxes
 
 `sea-vc --box-all-expand=K` (pass option `expand-max`; K <= 1024, a guard
@@ -247,8 +255,11 @@ sccp, so a block argument (even one every predecessor passes the same
 constant) and flagged arithmetic whose promise the constants break are not
 constant here: such a box gets the one-index lowering.
 
-Default K = 16, untuned. Measured on the program of
-`test/VC/box-all-equal-regions.mlir` (`@box`, generated at n cells: a
+Default K = 16, untuned. `--merge-witnesses` sets K = 0 unless
+`--box-all-expand` is given: an expanded claim has no index to merge
+([WitnessMerge.md, "Default"](WitnessMerge.md#default)).
+
+Measured on the program of `test/VC/box-all-equal-regions.mlir` (`@box`, generated at n cells: a
 forward and a backward copy of n bytes, claim equal; `--lower --seam`, z3,
 solve time in seconds of a first run; n = 32, 48, 64 were run again, in
 parentheses: that run's solve time / wall time of the whole sea-vc run;

@@ -41,6 +41,16 @@
 //     asserts. Block ids (kBlockIdsAttr), as sea-guard-null-memhavoc.
 // A box.all without uses is erased (dead; the body is pure).
 //
+// Witness form (option witness, sea-vc --merge-witnesses): the bound goes
+// into the claim instead of an assume, `or(out, body(k))` with
+// out = OR_d (t_d >=u N_d) (a dimension whose bound is not constant also
+// `ub_d <=u lo_d`), straight-line, no guard block; each t_d is marked
+// kWitnessAttr. Exact by the same argument with B'(t) = out(t) or B(t):
+// A <= B'(t) for every t (outside the box B' is 1), and A = B'(t0) for
+// some t0 (a false index; A = 1: any t; an empty box makes out 1). The
+// body is evaluated at indices outside the box too: a value only, which
+// the claim ignores there (docs/design/WitnessMerge.md, "Witness form").
+//
 // Expansion (option expand-max = K <= kMaxBoxAllExpand, sea-vc
 // --box-all-expand; untuned default kBoxAllExpandDefault). A box whose
 // upper bounds all fold to constants (foldConstant: the op folders reduce
@@ -61,7 +71,8 @@
 //     lowered then (no partial lowering, no unrolling fallback), expandable
 //     boxes included.
 //   Reports: the counters (kBoxAllStatsAttr on the program: lowered (one
-//     index), guarded, expanded, expand-max, empty, dead, nondets; the
+//     index), guarded, expanded, expand-max, empty, dead, nondets, and
+//     witness with witness=true; the
 //     lower.box-all log, refusals by reason included).
 //
 //===----------------------------------------------------------------------===//
@@ -98,6 +109,10 @@ public:
   LowerBoxAllPass() = default;
   LowerBoxAllPass(const LowerBoxAllPass &other) : PassWrapper(other) {}
   explicit LowerBoxAllPass(unsigned k) { expandMax = k; }
+  LowerBoxAllPass(unsigned k, bool w) {
+    expandMax = k;
+    witness = w;
+  }
 
   StringRef getArgument() const final { return "sea-lower-box-all"; }
   StringRef getDescription() const final {
@@ -116,6 +131,13 @@ public:
                      "this is expanded: the body at every index, and-reduced "
                      "(untuned default: kBoxAllExpandDefault; 0: never)"),
       llvm::cl::init(kBoxAllExpandDefault)};
+  Option<bool> witness{
+      *this, "witness",
+      llvm::cl::desc("The one-index form with the bound in the claim, "
+                     "or(t outside the box, body(t)), no assume, the index "
+                     "nondets marked sea.witness (for sea-merge-witnesses; "
+                     "docs/design/WitnessMerge.md)"),
+      llvm::cl::init(false)};
 };
 
 /// The first use of `claim` not in assert polarity: the reason (empty: all
@@ -205,7 +227,7 @@ void LowerBoxAllPass::runOnOperation() {
   OpBuilder b(ctx);
   BlockIdNamer ids(program);
   uint64_t lowered = 0, guarded = 0, empty = 0, dead = 0, nondets = 0,
-           expanded = 0;
+           expanded = 0, witnesses = 0;
   // collect, then rewrite: each rewrite erases its own box only (a box
   // body holds no box: the verifier refuses nested regions), so every
   // later entry stays (checked with expensive checks:
@@ -288,6 +310,67 @@ void LowerBoxAllPass::runOnOperation() {
       rewriter.eraseOp(box);
       continue;
     }
+    // the tag of the nondets: the op's name, else its position
+    std::string tag;
+    if (auto nl = dyn_cast<NameLoc>(loc))
+      tag = nl.getName().str();
+    else
+      tag = "b" + std::to_string(ordinal);
+    if (witness) {
+      // witness form: the body at the index, the claim 1 outside the box
+      IRMapping map;
+      Block &body = box.getBodyBlock();
+      Value out;
+      auto orIn = [&](Value c) {
+        out = out ? Value(OrOp::create(b, loc, out, c)) : c;
+      };
+      for (unsigned d = 0; d < n; ++d) {
+        std::string name = "box.all." + tag + "." + std::to_string(d);
+        Location ndLoc = NameLoc::get(StringAttr::get(ctx, name), loc);
+        auto nd = NondetOp::create(b, ndLoc, i64, b.getStringAttr(name),
+                                   b.getI64IntegerAttr(nextSite++),
+                                   /*ctx=*/ArrayAttr());
+        nd->setAttr(kWitnessAttr, b.getUnitAttr());
+        Value t = nd;
+        ++nondets;
+        ++witnesses;
+        Value trip;
+        if (constTrips[d]) {
+          trip = c64(constTrips[d]->getZExtValue());
+        } else {
+          Value ub = box.getUpperBounds()[d];
+          Value loConst = c64(lo[d].getZExtValue());
+          orIn(ICmpOp::create(b, loc, ICmpPredicate::ule, ub, loConst));
+          trip =
+              lo[d].isZero() ? ub : Value(SubOp::create(b, loc, ub, loConst));
+          if (!step[d].isOne()) {
+            Value s1 = SubOp::create(b, loc, trip, c64(1));
+            Value q = UDivOp::create(b, loc, s1, c64(step[d].getZExtValue()));
+            trip = AddOp::create(b, loc, q, c64(1));
+          }
+        }
+        orIn(ICmpOp::create(b, loc, ICmpPredicate::uge, t, trip));
+        Value k = t;
+        if (!step[d].isOne())
+          k = MulOp::create(b, loc, k, c64(step[d].getZExtValue()));
+        if (!lo[d].isZero())
+          k = AddOp::create(b, loc, k, c64(lo[d].getZExtValue()));
+        map.map(body.getArgument(d), k);
+      }
+      for (Operation &op : body.without_terminator())
+        b.clone(op, map);
+      Value v =
+          OrOp::create(b, loc, out, map.lookupOrDefault(box.getYielded()));
+      box.getResult().replaceAllUsesWith(v);
+      SEA_LOG(logBoxAll, log::Object)
+          .msg("lowered")
+          .kv("dims", uint64_t(n))
+          .kv("witness", 1)
+          .at(loc);
+      rewriter.eraseOp(box);
+      ++lowered;
+      continue;
+    }
     // the trip counts (valid where the box is not empty) and the conditions
     // of a non-empty box for the dimensions whose bound is not a constant
     SmallVector<Value, 2> trips;
@@ -329,12 +412,6 @@ void LowerBoxAllPass::runOnOperation() {
       b.setInsertionPointToStart(inBox);
       ++guarded;
     }
-    // the tag of the nondets: the op's name, else its position
-    std::string tag;
-    if (auto nl = dyn_cast<NameLoc>(loc))
-      tag = nl.getName().str();
-    else
-      tag = "b" + std::to_string(ordinal);
     IRMapping map;
     Block &body = box.getBodyBlock();
     for (unsigned d = 0; d < n; ++d) {
@@ -391,6 +468,9 @@ void LowerBoxAllPass::runOnOperation() {
   stat("nondets", nondets);
   stat("expanded", expanded);
   stat("expand-max", expandMax);
+  // only in witness form: the counters of the default form stay as they are
+  if (witness)
+    stat("witness", witnesses);
   program->setAttr(kBoxAllStatsAttr, DictionaryAttr::get(ctx, stats));
   SEA_LOG(logBoxAll, log::Flow)
       .kv("lowered", lowered)
@@ -408,6 +488,10 @@ std::unique_ptr<Pass> createLowerBoxAllPass() {
 
 std::unique_ptr<Pass> createLowerBoxAllPass(unsigned expandMax) {
   return std::make_unique<LowerBoxAllPass>(expandMax);
+}
+
+std::unique_ptr<Pass> createLowerBoxAllPass(unsigned expandMax, bool witness) {
+  return std::make_unique<LowerBoxAllPass>(expandMax, witness);
 }
 
 } // namespace sea

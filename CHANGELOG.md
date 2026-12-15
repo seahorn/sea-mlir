@@ -1,5 +1,505 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- `sea-summarize-loops` with `sea.loop_name` or `side-prefix`: loop
+  entries of the summary manifest get `name`, program entries
+  `side_prefix`; a rule's `heads`, a pair program's `loops[].head` and
+  the `head` of the `sea.summary.generated` tag are the loop's name
+  (match them against a loop entry's `name`, else its `head`).
+  Unchanged without either.
+- The replay of a program `sea-summarize-loops` made (with or without
+  `strip-markers`) has more `print:` lines (jsonl `print` records): per
+  summarized loop, scopes `loop.<head>.init` / `.in` / `.state` / `.next`
+  / `.exit.<j>`, and a tag line `<name> = <unprinted: box.all claim>`
+  for a sea.box.all claim. A harness that reads every `print:` line of
+  such a replay as its own selects by scope
+  (`select(.scope//""|startswith("loop.")|not)`). Counter lines of such
+  programs may change, since a print can keep a value alive that the
+  lowering and the replay then compute (`validate: checked=`,
+  `vc.assume-fold` `int-uses=`, `lambda.writes` /
+  `lambda.simplify.scalar` under `--mem=lambda`); the query does not.
+- `sea-lift-loops` drops trivial head arguments (every incoming value one
+  value or the argument itself), so such an argument becomes an input of
+  the lifted loop: `<h>@<k>` state indices after it shift down, and the
+  parameter order of generated `@<program>.loop.<head>.*` declarations
+  changes (inputs follow the state). Read the head's arguments in the
+  lifted program. The log event `lift.loops` has a new field
+  `trivial-args=<n>`.
+
+- `--check-inb` runs `sea-range-fold` before its split (default on): the
+  checks it settles have no `check-inb.part` line, so a job prints fewer
+  parts and its part numbers change; a new line `check-inb.range-fold:`
+  (jsonl `check-inb.range-fold`) when it folded something; `range-fold`
+  in `check-inb.discharges: ... under=` and in the manifest's
+  `discharge.under`; manifest fields `counters.range_folded` and
+  `range_fold`. `vc.range-fold:` has two more fields, `addr=` and
+  `assert-facts=`. `--check-inb-range-fold=off` gives the job of before.
+- Lemma applications are numbered: `apply.<L>.<k>.requires` /
+  `apply.<L>.<k>.ensures` (was `apply.<L>.requires` / `.ensures`), in
+  every `name=` / `at_name` (`split-asserts.part`, `split-asserts.assumed`,
+  `reach`, `replay: assert-op`, the `--split-asserts-dir` manifest) and
+  in the locations of a lowered program (`sea-opt --sea-lower-lemmas`);
+  inside lemma G's branch, `lemma.<G>.apply.<L>.<k>.requires`.
+- `--split-asserts` on a module with lemmas: the `split-asserts.part`
+  lines of the lemmas' obligations come first (they run first), so the
+  part numbers on the lines are not in increasing order. The numbers,
+  the manifest's `parts` and `--split-asserts-only` are unchanged.
+- `--check-inb`, `--check-align` and `--check-ptr-index` on a module with
+  lemmas print `assume.lemma-obligations: lemmas=<n>` and their verdict
+  (was error `lemma.job`); `--check-inb` lists `lemma-obligations` in
+  `check-inb.discharges: ... under=` and in the manifest's
+  `discharge.under`.
+- Fields added (none changed): a copy `--unroll` made of an assert in a
+  loop has ` ctx=[i,...]` on its `split-asserts.part` line (after
+  `conjunct=`, before `assumed=`; jsonl `ctx`, a string), on
+  `check-inb.part` (after `inlined-at=`; never printed today: the bounds
+  checks have no context), in the manifest's part entries (`ctx`), per
+  assumed assert on `split-asserts.assumed` (` ctx=` before ` part=`;
+  jsonl `at_ctx`, parallel to `at`, only when one has a context) and in
+  the candidates of `vc.split-asserts-only-*`. The replay of a failing
+  copy prints `replay: assert-ctx: [i,...]` (jsonl `assert_ctx` of
+  `replay`), which an unrolled program's replay never printed. Asserts
+  outside every loop, and so every loop-free program, print none.
+- `--split-asserts`: an assert whose condition is constant true before
+  the split (a literal true, `x == x`, a macro call returning true, an
+  `--unroll` copy whose context settles it) now has its
+  `split-asserts.part` line, `folded=split` (or `folded=part` when it
+  stays a part), where it had none. `folded=` of
+  `split-asserts.split` and the manifest's `counters.folded` /
+  `counters.asserts` count these asserts too: `asserts` is every assert
+  of the program as given plus the premise asserts the memory lowering
+  made, `asserts = parts + folded`.
+- `replay.original:` has a fourth `match=` value, `other-assert`: the
+  original fails first, on the model's inputs, another assertion whose
+  condition holds a `sea.box.all` (a counterexample of it too; exit
+  status 0, was `match=no` with exit 6 and
+  `vc.replay-original-mismatch`). `bench.py`'s `replay-original:` summary
+  line has a field `other-assert=`.
+- New line `assume.pair-iteration: program=<p> asserts=<n>` on every
+  sea-vc run of a pair program of `sea-summarize-loops` (`pair=`): with
+  the VC's `assume.*` lines in one query (BRUNCH_STAT
+  `assume.pair-iteration-program` / `-asserts`), a job line under
+  `--split-asserts` / `--check-inb`, whose `under=` (and the check-inb
+  manifest's `discharge.under`) lists `pair-iteration`.
+- `sea-summarize-loops` with loop write rules: each entry of a loop's
+  manifest `writes.updates` has `offset_sources` and `length_sources`
+  (lists of `state`, `invariant`, `nondet`, `unwritten-memory`,
+  `state-memory`, `written-memory`; `[]` for a constant), and a loop
+  named only in a rule over two loops (`pair=<h1>+<h2>`,
+  `effect=<h1>+<h2>`) now has `writes` too.
+- `sea-summarize-loops` with loop write rules: a loop's manifest `writes`
+  has `memory_by` (`option`: the claimed memory `<head>@<k>`; `writes`:
+  the one written memory) and `other_written` (the other memory state
+  components the loop writes, a list of indices). The warning
+  `summarize.write-from-state-memory` says `from another one` (was `from
+  an unwritten one`): the other memory may be written now.
+  The refusal `summarize.effect-other-memory` is no longer reported
+  (removed; a second memory component is loop state).
+- `sea-summarize-loops{effect-mask}`: the manifest's effect rule entry
+  has `masked: true`, its functions the roles `effect.mask` and
+  `effect.gap`, and its asserts the roles `mask` and `gap` (the gap
+  assert, after the loop, with its `exit`).
+- `sea-summarize-loops`: an assert the pass adds (summary obligations and
+  loop write rules) for an op located by a name without a file position
+  (`loc("w0")`) is located `w0:0:0`: the manifest's entry has `at:
+  "w0:0:0"` (had no `at`), and sea-vc prints `at=w0:0:0` for it (was the
+  position of the assert in sea-vc's input). The same for the
+  `sea.instances.domain` / `sea.instances.witness` asserts of
+  `sea-instantiate-assumes` at a box located by a name only (`loc("tbl")`:
+  `at: "tbl:0:0"` in the instances manifest).
+
+### Changes
+
+- The release installs the `utils/` scripts that user workflows name, as
+  `bin/sea-gen-straddle-lemmas` (lemma modules, docs/guide/lemmas.md),
+  `bin/sea-fuzz-par` and `bin/sea-fuzz-driver` (fuzzing with `sea-run`,
+  docs/reference/fuzzing.md) and `bin/sea-seam-trail` (the rule trail of
+  `sea-vc --seam-trail`), next to `bin/sea-reduce-test`; each needs Python 3,
+  standard library only. `sea-fuzz-par` and `sea-fuzz-driver` take the
+  `sea-run` next to their real path, else the one on PATH (`--sea-run`
+  overrides; a missing one is a one-line error). The guides, the reference and the `--agent` texts
+  of sea-vc, sea-run and sea-reduce name the installed commands, and say
+  "in a source checkout" for the scripts that are not installed
+  (benchmarks, the comparisons of builds and lowerings, the fuzzers of
+  sea-mlir itself, the gates). `just release-check` fails when an
+  installed script is missing, and runs each one (docs/Release.md, "What
+  is installed").
+- `sea-summarize-loops`: side files that survive edits and mutants. A
+  loop named by `sea.loop_name = "<name>"` on its head's terminator
+  (`[A-Za-z_][A-Za-z0-9_]*`; kept by `sea-lift-loops` and by the
+  canonicalizer's block merge) is named by it instead of its head id: in
+  the generated declarations (`@<program>.loop.<name>.<role>`), the pair
+  programs and the rule options (`footprint=<name>`, ...), so adding a
+  block before the loop keeps them. `side-prefix=<program>=<prefix>,...`
+  names the declarations of `<program>` `@<prefix>.loop.<name>.<role>`,
+  so a mutant of another name links the original's side file unchanged.
+  Errors `summarize.loop-name`, `summarize.loop-name-clash` (two loops of
+  one name), `summarize.side-prefix`; warning
+  `summarize.loop-name-ignored`; the output keeps a `sea.loop_name` only
+  on a `sea.loop`'s head. Two loops of one name (a head id too) that a
+  rule option names are refused, `summarize.rule-head` (was: the option
+  silently took the last of them). The manifest records a loop's `name`
+  and a program's `side_prefix` when given. Without the attribute and the
+  option, names and output are unchanged (docs/design/PureLoops.md,
+  "Loop names").
+- `sea-summarize-loops` prints the values its obligations read, so the
+  replay of a failing step shows the successor state and that of a
+  failing Post the exit values, without hand-written `sea.print`s:
+  strong prints in scopes `loop.<head>.<what>` (`<head>` the loop's
+  `sea.loop_name`, else its head id, else `#<index>`): `init` (the initial state) and `in` (the inputs) before
+  `sea.summary.init`, `state` (the fresh state), `next` (the values
+  `loop.next` passes) and `exit.<j>` (the values of `loop.exit j`), the
+  last two as soon as the values are defined in the terminator's block,
+  before the loop rules' asserts there. Each value is named by its block
+  argument's NameLoc, else by its position; only integer, address,
+  pointer and struct values are printed (memories are not), and a
+  sea.box.all claim (or an and / or tree over one) gets a tag line
+  instead (`sea::mayPrintStrong`). The query is byte-identical without
+  them. They stay in the plain
+  obligation program of `strip-markers=true`. Closes PureLoops.md O4
+  (docs/design/PureLoops.md, "Replay prints").
+- `sea-promote-allocas` / `sea-isolate-allocas`: an object kept for a
+  reason that only says it is an array (`size`, `range-op`, `box-body`,
+  `symbolic-offset`; such as the tiles a loop rule claims) no longer
+  warns `promote.kept-<reason>` / `isolate.kept-<reason>`; it is counted
+  on the `promote.kept:` / `isolate.kept:` lines as before and logged as
+  `promote.kept-array` / `isolate.kept-array` (level 2). An object that
+  also has another reason warns on the first such one, with `(counted as
+  <reason>)` (was: the counted reason's warning only, so an out-of-bounds
+  read of a memset buffer warned `range-op`); a size that is not a
+  constant no longer stops the check, so its object's other reasons are
+  found (the counted reason may now be `loop-op`, which ranks before
+  `size`). `isolate.kept-symbolic-offset` stays a warning
+  while `symbolic-offsets` is off (docs/design/PromoteAllocas.md, section
+  1).
+- `sea-vc --merge-witnesses` (off by default): `sea.box.all` indices in
+  witness form (the bound in the claim, no assume) and the new pass
+  `sea-merge-witnesses`: nondets whose values reach only assert
+  conditions share one nondet per type (never two in one conjunct), and
+  `ptr.add(ptr.add(p, o), w)` is re-indexed to `ptr.add(p, c)`,
+  w = c - o, p the deepest base the class's chains over one object
+  share. Exact for the safety query; not run with the jobs that assume
+  or drop asserts (warning `vc.merge-witnesses-job`, also with
+  `--ptr-companion=check` and `--seam-check-inb-premise`); new line
+  `vc.merge-witnesses:`, `vc.box-all` `witness=` with the flag. The pair
+  program of a loop with 256 writes per iteration: DAG 144483 -> 11107,
+  unknown at 300 s -> unsat, z3 solve time 2.6 s. `sea-split-asserts`
+  refuses a merged program (`split-asserts.merged-witnesses`).
+  docs/design/WitnessMerge.md.
+- `--merge-witnesses` sets `--box-all-expand=0` unless `--box-all-expand`
+  is given (an expanded claim leaves no index to merge), and is listed in
+  `--help`.
+- `--replay-original` accepts a counterexample whose original run fails
+  first a claim over a box other than the lowered program's failing one:
+  the lowering checks each `sea.box.all` at one index, the original
+  evaluates it whole and can fail it earlier on the same inputs
+  (`match=other-assert`, exit status 0). A mismatch at any other
+  assertion is still exit 6.
+- Shadow ranges that start before their object: pair keys do not wrap,
+  so a memset / memmove / memhavoc / fill / box.set of a pointer-keyed
+  shadow memory from `buf - 1` covers none of buf's first cells (by
+  design; sea-run counts it in `interp.shadow-outside`). The VC lowering
+  now warns `shadow.range-before-object` when the start offset is a
+  negative constant, and `sea-vc --lower --check-shadow-start` (hidden
+  option) is a job of its own that asserts, before each such operation,
+  that its length is 0, its start is at or after its object's base, or
+  its start cell is in its object (so it flags exactly the starts sea-run
+  counts outside; asserts named `sea.shadow.start`, the program's asserts
+  dropped).
+  docs/design/ShadowMemories.md, "Ranges that start before their object".
+- `--check-inb` settles most bounds checks before any part exists:
+  `sea-range-fold` now runs on the program with every check, after the
+  job's lowering, with the earlier checks as facts (exact: an execution
+  past a check passed it), and folds a pointer's null test when its
+  offset's range keeps base + offset from wrapping to 0. On a program of
+  5,608 checks with assumed offsets the job made 2,605 parts (3 GB, about
+  400 s before the first ran); now none, in 1 s. The answer names
+  `range-fold` in `under=`, and a fold that used an `nsw` / `nuw` flag
+  makes it rest on the flag (counted, `wrap-flags=`; the VC encoding
+  wraps). `--check-inb-range-fold=check` is the paranoid job of those
+  folds, under the flags (one part per fold: slow on large programs),
+  `=off` turns the fold off; the `--check-inb-*` options now need
+  `--check-inb`
+  (docs/design/CheckInb.md, "Range fold"). `sea-range-fold` itself takes
+  dominating asserts as facts and folds `sea.addr.cmp` (also under
+  `--lower --range-fold=on`); its `mode=check` keeps an assert whose fact
+  a fold used, as an assume, and `keep-asserts=true` keeps all.
+- `--check-inb`, `--split-asserts` and the other part jobs remove their
+  temporary job directory (and the staging sibling of `--check-inb-dir` /
+  `--split-asserts-dir`) also on SIGINT, SIGTERM and SIGHUP, after
+  killing the running part, and before sea-vc's fatal exits (the
+  `--mem-limit` hit, a z3 memout, a `--max-rss` / `--max-nodes` budget);
+  a run killed by a signal left gigabytes of parts in `$TMPDIR`. The same
+  holds for a round of `--unroll-check-cuts`: its process is killed and
+  its three temporary files removed (it ran on, orphaned). A signal
+  inherited as ignored stays ignored; SIGKILL still leaves the directory
+  (docs/design/CheckInb.md, "The manifest").
+- A pair program of `sea-summarize-loops` (`pair=`) carries
+  `sea.pair_iteration = {program, asserts}`, and sea-vc prints
+  `assume.pair-iteration: program=<p> asserts=<n>` on every run of it:
+  its unsat holds only when the `n` asserts of the iteration program it
+  assumes hold, and which ones depends on the other rules of the run
+  (pair alone: `sea.loop.rank`; with effect also `sea.loop.within` /
+  `.tile` / `.count`). Before, only the manifest's `rests_on` said so
+  (docs/design/LoopWriteRules.md, section 6).
+- `link.signature-mismatch` prints both signatures: `@<f> of side file
+  '<file>' has the signature <found>, expected <sig> as the declaration
+  at <loc>` (was `has another signature than at <loc>`). The text of
+  `vc.box-set-symbolic` names what is accepted: `--mem=lambda` for any
+  set, and under `--seam` a shadow memory rooted at `sea.mem.const ...
+  shadow` or `sea.mem.nondet ... shadow`, or a data memory of the exact
+  layout (not keyed) with an index of at least 64 bits (it advised only
+  a constant shadow root). A memory
+  argument of a `sea.func` already gets the verifier's message
+  (arguments and results must be signless integers); the parse error
+  `expected '->'` comes from a type that does not parse.
+- Documented: z3 can stop seconds past `--timeout` (its timeout is a
+  flag it polls; after the deadline its QF_BV tactic still builds and
+  frees the SAT solver's model converter terms, about 3.5 s on a 1 GB
+  clause database, 130.8 s seen at `--timeout=120`); an external
+  `timeout` around sea-vc needs a margin (docs/reference/limitations.md,
+  "Running").
+- `--split-asserts` marks the program's asserts before the lowering's
+  first fold (sccp), not after the memory lowering, so every assert of
+  the program as given has a `split-asserts.part` line and is
+  selectable by `--split-asserts-only`, also one the lowering folds to
+  true before the split (a literal true, `x == x`, a macro call
+  returning true, an unrolled copy whose context settles it: before,
+  no line, and `--split-asserts-only` on it gave
+  `vc.split-asserts-only-none`). The parts and their queries are
+  unchanged: the marks are removed before the split
+  (docs/design/RecoverAsserts.md, "Checking one assert").
+
+- `--split-asserts` tells apart the copies `--unroll` makes of one assert
+  (an application `apply.<L>.<k>.requires` in a loop, or any assert in
+  a loop), which share `at=`, `inlined-at=` and `name=`: sea-unroll
+  records each copy's context on the assert (`sea.assert_ctx`), the part
+  line prints it (`ctx=[3,0]`, the context text of `nondet:` lines), and
+  `--split-asserts-only` takes it as a field, e.g.
+  `--split-asserts-only="name=apply.f.0.requires ctx=[3]"`; a name alone
+  still matches every copy (error `vc.split-asserts-only-ambiguous`, the
+  candidates listed with their `ctx=`). The context of iteration i is the
+  same for every bound above i; part numbers are not. No query changes:
+  the lowering merges no identical blocks (sea-canonicalize simplifies
+  regions at level normal; MLIR merges blocks only at aggressive), and
+  cse leaves asserts and branches alone (docs/design/Unroll.md, "Names";
+  docs/design/RecoverAsserts.md, "Checking one assert").
+
+- `sea-lower-lemmas` names each application of a lemma L
+  `apply.<L>.<k>`, k its index among L's applications in program order
+  (the program's own, or one lemma body's), from 0. Before, every
+  application of L had the same names, so `--split-asserts-only=name=`
+  could not select one and the part lines did not tell them apart
+  (docs/design/Lemmas.md, "Lowering").
+- `--split-asserts` runs the parts of lemma obligations first, then the
+  others, each group in part order: a false lemma is the first `sat`
+  line instead of the last, and `--split-asserts-max-time` skips the
+  program's parts before any lemma's (docs/design/Lemmas.md, "sea-vc").
+- Lemmas in the jobs that drop the program's asserts: `--check-inb`,
+  `--check-align` and `--check-ptr-index` accept a module with lemmas.
+  Each application is assumed as `requires => ensures`
+  (`sea-lower-lemmas{mode=assume-implication}`, new; the assume is named
+  `apply.<L>.<k>.implication`), no obligation is
+  checked, and the answer rests on the obligations
+  (`assume.lemma-obligations`), which the program's own run checks
+  (docs/design/Lemmas.md, "Jobs that drop the program's asserts").
+  `--recover-asserts` still refuses lemmas, and the three jobs refuse a
+  program whose lemmas were lowered before (`sea.lemmas`), `lemma.job`.
+- The loop write rule `effect` (`sea-summarize-loops`) applies to loops
+  lifted by `sea-lift-loops`, whose exit passes the written memory
+  through a body block argument (`^e(%x): sea.loop.exit j(%x)`); it
+  refused every such loop with `summarize.effect-exit-writes`. The
+  forwarded value must be the head's memory argument on every edge, with
+  no consumer of it or of a forwarding block argument, other than the
+  forwarding edges, reaching the exit's block (refused otherwise, as
+  before). docs/guide/loop-rules.md, "Loops of a CFG program": run
+  `canonicalize` before `sea-lift-loops`, and after it for an effect over
+  two loops.
+- New pass `sea-opt --sea-promote-allocas` (opt-in, not in `sea-vc`):
+  a stack object (`sea.alloca`) whose pointer is only loaded from and
+  stored to whole, at constant offsets, becomes `seaimp.var`s, one per
+  slot; `sea-lower-seaimp` then makes them SSA values. A loop counter
+  kept in such a cell becomes an integer state component of the lifted
+  loop, so the loop write rules apply to it. Per program it prints
+  `promote: program=<p> objects=<n> promoted=<n> kept=<n> slots=<n>` and
+  `promote.kept: program=<p> reason=<r> count=<n>`, and warns
+  `promote.kept-<reason>` per kept object (docs/design/PromoteAllocas.md;
+  docs/guide/loop-rules.md, "Loops of a CFG program").
+- New pass `sea-opt --sea-isolate-allocas` (opt-in, not in `sea-vc`): a
+  stack object that passes the escape check of `sea-promote-allocas`,
+  without its slot conditions (any integer loads and stores, overlapping
+  widths), moves into a memory of its own, a `seaimp` region variable
+  that `sea-lower-seaimp` makes a memory chain. A loop that writes such a
+  scratch array beside the memory its claims are about then writes two
+  memories, and the loop write rules take the claimed one by
+  `<rule>=<head>@<k>`. Objects accessed at offsets that are not constants
+  only with `symbolic-offsets=true` (off by default: answers then rest on
+  the program's own `--check-inb` for those accesses too). Per program it
+  prints `isolate: program=<p> objects=<n> isolated=<n> kept=<n>
+  memories=<n> symbolic=<n>` and `isolate.kept: program=<p> reason=<r>
+  count=<n>`, and warns `isolate.kept-<reason>` per kept object
+  (docs/design/PromoteAllocas.md, section 6).
+- The loop write rules `distinct`, `effect` and `pair` take writes whose
+  offset or length is not a function of the loop state: an offset loaded
+  from a table (an `ins` memory), a nondet of the body, a load of memory.
+  They refused such writes (`summarize.write-not-state`, removed); their
+  theorems quantify over every state, nondet value and memory of an
+  iteration, so the refusal guarded nothing (docs/design/LoopWriteRules.md,
+  section 3, "Offsets of any source"). The manifest records each write's
+  sources; an offset or length read from a memory the loop carries as
+  state, written or not, is arbitrary in the obligation programs (an
+  obligation may fail on a correct loop) and warned about,
+  `summarize.write-from-state-memory`. A table's contract is a
+  `sea.box.all` assume before the loop, instantiated by
+  `sea-instantiate-assumes` after `canonicalize` (docs/guide/loop-rules.md,
+  "Offsets from a table, a nondet or memory").
+- The loop write rules take a loop that writes several memories: a rule
+  names the memory it is about by its state component index,
+  `<rule>=<head>@<k>` (`pair=<h1>@<k1>+<h2>@<k2>` for two loops), and
+  every other memory component is loop state, havocked by the summary
+  like any state. No automatic choice: a loop that writes two memories
+  and names none is still refused (`summarize.write-memories`, whose
+  message now says how to name one); a bad index, or two indices for one
+  loop, is `summarize.rule-memory`. The refusal
+  `summarize.effect-other-memory` is removed: Lemma E and Theorem E-k
+  are about the written memory's projection of any state type. For an
+  effect over two loops, the second loop's other memories must be
+  defined before the first loop (`summarize.pair-operands`, as its
+  integer state). docs/design/LoopWriteRules.md, section 3, "The claimed
+  memory"; docs/guide/loop-rules.md, "A loop that writes two memories".
+- The loop write rule `effect` (one loop and two loops) takes loops that
+  write with `sea.store`s of integers and with `sea.memset`s of any
+  length; it took memsets of a constant length only. A loop that writes
+  fewer bytes than its tile (an `i16` store into a 4-byte tile) now fails
+  `sea.loop.value` instead of being refused; for a stored word the value
+  function gives its bytes, little-endian. Still refused,
+  `summarize.effect-write-op`: memmove, memhavoc, `sea.mem.fill`,
+  `sea.box.set` and pointer stores (the message names what is taken).
+  The rule's `hclean` premise rests on sea-bed's `tile_effect_noPtr`:
+  with no pointer store in the program no memory a run reaches holds a
+  pointer piece (sea-bed's `Prog.reaches_noPtr`; its instantiation with
+  the loop's body is argued)
+  (docs/design/LoopWriteRules.md, section 4.2; docs/guide/loop-rules.md,
+  "effect, one loop").
+- New loop write rule `effect-mask=<h>[@k]` (one loop): the effect of a
+  loop whose tiles have gaps, rows of width `w` at a pitch `P > w`. Two
+  more declarations, `@<program>.loop.<head>.effect.mask` (offset,
+  integer inputs -> i1: the offsets the loop writes) and `.effect.gap`
+  (offset, integer inputs -> i8: what the others hold before the loop); asserts `sea.loop.mask`
+  after each write (every byte written is at a masked offset), the value
+  assert on masked offsets only, and, after the loop at each exit,
+  `sea.loop.gap` (the unmasked offsets of the written range hold `gap` in
+  the loop's initial memory). The memory after the loop is the box.set of
+  `value` on masked offsets and `gap` on the others. `instrument-only`
+  adds the mask and value asserts only. `effect-mask=<h1>+<h2>` is
+  refused, `summarize.effect-mask-loops`. Behind it: sea-bed's
+  `masked_tile_effect` (`_noPtr`, `_shadow`); the step from the gap
+  assert over Post_j's exit values to the exit a run takes is argued, as
+  the effect's refinement (docs/design/LoopWriteRules.md, section 4.2,
+  "Masked tiles"; docs/guide/loop-rules.md, "effect with a mask").
+
+### Docs
+
+- docs/guide/loop-rules.md: `--merge-witnesses` for the iteration and
+  pair programs of loops with many writes per iteration (why: one index
+  per claim makes K x m range tests), and an end-to-end recipe for a CFG
+  program (lift, rules, instances, the four sea-vc runs, `--split-asserts`
+  on sat, `pair=<h>` alone for write-once controls), run by
+  test/Docs/loop-rules.test.
+- docs/design/LoopWriteRules.md, section 4.2: the D8 argument behind the
+  effect rule's `hclean` cites sea-bed's deep-embedding theorems
+  (`Prog.reaches_noPtr`, `Prog.loopBody_step`, `Prog.loop_head_noPtr`),
+  which prove that a program without a pointer store keeps every memory
+  a run reaches free of pointer pieces; D8's refusal and sea-bed's
+  `Prog.noPtrOps` are the same condition. Still argued: the
+  instantiation of `tile_effect_noPtr` with a deep loop body, and that
+  D8 implies `noPtrOps` on the imported program.
+- docs/design/LoopWriteRules.md, docs/trust/formal.md: sea-bed now
+  proves `tile_effect`, `tile_effect_noPtr` and `tile_effect_shadow` in
+  `SeaBed.Shallow.LoopWriteMask`, as the masked forms with a mask that
+  selects every offset (names and statements unchanged); the docs name
+  that module and link its file. `setRun_tile_step` is gone from
+  sea-bed and from the list of proved theorems.
+
+### Fixes
+
+- `sea-lift-loops` drops trivial block arguments before lifting: an
+  argument whose incoming values are all one value or the argument itself
+  (a loop head's argument that the back edge passes back unchanged) is
+  that value. Before, a memory the loop only reads but that the CFG
+  threads through the head stayed a state component of the lifted loop
+  (`canonicalize` keeps such an argument when it has uses), so the loop
+  rules labelled offsets loaded from it `state-memory` (warning
+  `summarize.write-from-state-memory`) and `sea.loop.within` /
+  `sea.pair.disjoint` could fail on a correct loop, which then read an
+  arbitrary memory. Exact; loop-closed form is kept (an exit argument
+  that carries a value out of its loop stays), and so is a memory
+  argument whose drop would break the sea.loop memory rules for an input
+  (an update of it in the loop, or before the loop on a path into it; an
+  update on a path that never reaches the loop, such as an error branch,
+  does not keep it). The log event `lift.loops` has a field
+  `trivial-args=<n>`. Lifted loops of such programs have fewer state
+  components and more inputs (see the parser item above).
+- `sea-summarize-loops`: the rule asserts of writes located by distinct
+  names without a file position (`loc("store.h0.p0")`) had one manifest
+  key, `- name=sea.loop.within`, and warned
+  `summarize.manifest-ambiguous`; each now has the position
+  `<name>:0:0`, which the manifest and sea-vc report alike
+  (docs/design/LoopWriteRules.md, section 6).
+- The `sea.loop` verifier now checks Memory.md's in-place rule on the
+  body: a version that an `inplace` update consumes has no other consumer
+  on its path, block arguments that a branch binds to it included. Before,
+  only the operands of `loop.next` / `loop.exit` were checked (last
+  version), so `sea.memset %m ... inplace` then `cond_br %c, ^e(%m),
+  ^e(%m)` (a written memory under its old name), an in-place update of
+  `%m` in a block a branch had passed `%m` into, a nested loop on `%m`
+  after an in-place update of it, or a nested loop that updates `%m` in
+  place (its head argument) followed by a branch that forwards `%m`,
+  verified. A nested loop's `iter` operand counts as an in-place update
+  when its body updates the head argument in place, and the nested loop's
+  result is an alias of the operand when its body passes the head argument
+  unchanged to `loop.exit`, also through `loop.next` (an in-place update
+  of the result and a stale use of the operand conflict). Such IR is now
+  refused (`... and one of them updates it in place`). Plain consumers may
+  still share a version (a persistent fork); the last-version rule of
+  `loop.next` / `loop.exit` is unchanged. `sea-lift-loops` lifts a clone
+  first and checks every sea.loop it makes with the verifier's memory
+  check; a nest that breaks a rule stays a CFG nest
+  (`lift.memory-linearity`, the warning names the rule and the op);
+  before, it lifted it.
+- `sea-vc --seam`: pair keys of shadow memories at a pointer added to a
+  row pointer, (a + r) + i, are pair keys again: the key's base p + (0 -
+  off(p)) kept r + i + (0 - (r + i)) (p's summands flat, off(p) one sum),
+  so every in-test of such a key was a 2w + 1-bit compare. A summand
+  0 - x with x a sum now cancels against x's summands among the others
+  (new rule labels `add.cancel-neg-sum`, `ptrindex.cancel-neg-sum`; exact,
+  under `--seam-cancel-neg`; pairKey's reading of a key base cancels both
+  forms regardless of the switch, as it did the plain form). The source key of a read through a copy
+  between pair-keyed memories, concat(B_s, S + (X - Y)), is concat(B_s,
+  X) when S = Y and otherwise has X - Y = zext(x) - zext(y) as zext(x - y)
+  with the summands x and y share dropped (`shadow.key-copy-diff`, exact
+  where the key is read, under `--seam-shadow-key-copy`). Queries with
+  these shapes change; on test/VC/Inputs/shadow-sum.py `--nested` the VC
+  equals the flat program's (M = 48, L = 16: 3,065 -> 2,679 DAG nodes,
+  Debug solve time 1.8 -> 0.06 s). Derivations:
+  `utils/derive-shadow-keys.py` (docs/design/ShadowMemories.md, 3.6).
+
+- `sea-vc` under `--mem-limit` (or `--z3-param=memory_max_size`) could
+  abort (`terminate called after throwing an instance of
+  'out_of_memory_error'`, a crash report, status 134) instead of ending
+  as `result: unknown`, `mem-limit: hit`, status 3. z3 runs out of memory
+  in its SAT tactic, and the SAT solver's destructor allocates while it
+  unwinds; z3 throws again from that destructor, past its API, into
+  `std::terminate`. sea-vc now takes the memory-limit outcome there too
+  (job directories removed; under `memory_max_size` alone, `result:
+  unknown` with the memout warning, as a memout in a check); any other
+  exception still aborts.
+
 ## 0.10.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

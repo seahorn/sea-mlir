@@ -474,7 +474,8 @@ def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
     out, err = as_text(open(base + ".out").read()), open(base + ".err").read()
     parse_stats(out, stats)
     parse_stats(err, stats)
-    # --replay-original: yes | no | undetermined | skipped (the first line)
+    # --replay-original: yes | no | undetermined | other-assert | skipped (the
+    # first line)
     m = re.search(
         r"^replay\.original: (?:status=\S+ at=\S+ match=(\S+)|(skipped))", out, re.M
     )
@@ -1522,6 +1523,7 @@ def cmd_gate(a):
         ro = [r.get("replay_original") for r in rows]
         print(
             f"replay-original: match={ro.count('yes')} undetermined={ro.count('undetermined')}"
+            f" other-assert={ro.count('other-assert')}"
             f" mismatch={ro.count('no')} skipped={ro.count('skipped')}"
         )
     ri = [r.get("replay_expected") for r in rows if r.get("replay") == "impossible"]

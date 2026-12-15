@@ -1,7 +1,7 @@
 // sea-vc --reach on a module with lemmas (docs/design/Lemmas.md, "sea-vc"):
 // the targets are those of the lowered program, the obligation branches
 // included, named by their locations (name=lemma.<L>.<label>,
-// apply.<L>.requires / .ensures). Every program gets every lemma's
+// apply.<L>.<k>.requires / .ensures). Every program gets every lemma's
 // obligation; the runs below look at one lemma each.
 // - @plain: the requires of @inc is satisfiable, so its guide and its
 //   ensures are reached, and so is the point after its application.
@@ -39,7 +39,7 @@
 
 // PLAIN: lemmas: count=3
 // PLAIN: assume.lemma-obligations: lemmas=3
-// PLAIN-DAG: reach: {{.*}} reachable {{.*}} name=apply.inc.ensures
+// PLAIN-DAG: reach: {{.*}} reachable {{.*}} name=apply.inc.0.ensures
 // PLAIN-DAG: reach: {{.*}} reachable {{.*}} name=after.inc
 // PLAIN-DAG: reach: {{.*}} reachable {{.*}} name=lemma.inc.nowrap
 // PLAIN-DAG: reach: {{.*}} reachable {{.*}} name=lemma.inc.ensures
@@ -48,7 +48,7 @@
 // PLAIN: reach.summary:
 
 // CONTRA: assume.lemma-obligations: lemmas=3
-// CONTRA-DAG: reach: {{.*}} reachable {{.*}} name=apply.small.ensures
+// CONTRA-DAG: reach: {{.*}} reachable {{.*}} name=apply.small.0.ensures
 // CONTRA-DAG: reach: {{.*}} unreachable {{.*}} name=after.small
 // CONTRA-DAG: reach: {{.*}} reachable {{.*}} name=lemma.small.ensures
 // CONTRA: reach.summary:

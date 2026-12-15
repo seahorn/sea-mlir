@@ -13,7 +13,8 @@ import json
 import sys
 from collections import Counter, defaultdict
 
-AGENT = """seam-trail.py agent guide (plain, terse)
+AGENT = """sea-seam-trail agent guide (plain, terse; utils/seam-trail.py in a
+source checkout)
 
 WHAT: queries the rule trail sea-vc writes with --seam-trail=<file>: one JSON
 record per rule firing (rules, premises, the VC op and its location, the node
@@ -28,12 +29,12 @@ A-NOWRAP).
 
 TYPICAL:
   sea-vc p.mlir --lower --seam --seam-trail=t.jsonl
-  seam-trail.py t.jsonl                     # histogram per rule / premise / op
-  seam-trail.py t.jsonl --premise A-NULL    # the rules used under A-NULL
-  seam-trail.py t.jsonl --rule row.store-skip   # the firings of one rule
-  seam-trail.py t.jsonl --contains 1234     # firings whose output contains
-                                            #   node 1234 (needs t.jsonl.terms)
-  seam-trail.py t.jsonl --produced 1234     # firings whose output is node 1234
+  sea-seam-trail t.jsonl                    # histogram per rule / premise / op
+  sea-seam-trail t.jsonl --premise A-NULL   # the rules used under A-NULL
+  sea-seam-trail t.jsonl --rule row.store-skip  # the firings of one rule
+  sea-seam-trail t.jsonl --contains 1234    # firings whose output contains
+                                           #   node 1234 (needs t.jsonl.terms)
+  sea-seam-trail t.jsonl --produced 1234    # firings whose output is node 1234
   --run R picks the VC run (default: the last; sea-vc runs again without
   the premises after a static out-of-object access with
   --seam-out-of-object=fallback).

@@ -27,7 +27,8 @@
 // loc("sea.assert"(<loc>)) (kMergedAssertLocName): a replay reports it as
 // the failing assert, not as a branch of the source. Both carry the
 // assert's id attribute (kAssertIdAttr) and its premise mark
-// (kPremiseAttr), if it has them; the assume in
+// (kPremiseAttr), if it has them; the branch in B carries its unroll
+// context (kAssertCtxAttr), if it has one; the assume in
 // ^cont carries its reach site (kReachSiteAttr), if it has one; under
 // kReachFailuresAttr the landing block starts with the reach-site marker
 // of its failure (kAssertFailMarker; inert, a print).
@@ -244,6 +245,10 @@ void MergeAssertsPass::runOnOperation() {
         cbr->setAttr(mark, v);
         land->getTerminator()->setAttr(mark, v);
       }
+    // its unroll context (kAssertCtxAttr), on the branch only: the
+    // interpreter names the failing assert by that branch
+    if (Attribute v = a->getAttr(kAssertCtxAttr))
+      cbr->setAttr(kAssertCtxAttr, v);
     a.erase();
   }
   // postcondition: one assert, right before the only halt

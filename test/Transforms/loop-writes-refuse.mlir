@@ -449,7 +449,8 @@ sea.program @next_swapped {
 }
 
 // One exit passes two versions of the written chain (a fork): the rules
-// model an exit's memory as one value.
+// model an exit's memory as one value. The stores are persistent (no
+// `inplace`): two in-place updates of one version do not verify.
 // CHECK-LABEL: loop-writes.program: fork
 // CHECK-NEXT: loop-writes.loop: #0
 // CHECK-NEXT: loop-writes.refused: summarize.write-op
@@ -460,8 +461,8 @@ sea.program @fork {
   sea.loop iter(%m0 : !m) ins(%a : !sea.ptr<64>) exits [^done] {
   ^head(%m: !m, %a_: !sea.ptr<64>):
     %v = sea.const 1 : i8
-    %m1 = sea.store %m[%a_], %v inplace : !m, i8
-    %m2 = sea.store %m[%a_], %v inplace : !m, i8
+    %m1 = sea.store %m[%a_], %v : !m, i8
+    %m2 = sea.store %m[%a_], %v : !m, i8
     sea.loop.exit 0 (%m1, %m2 : !m, !m)
   }
 ^done(%x: !m, %y: !m):

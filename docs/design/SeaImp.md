@@ -358,6 +358,10 @@ holds no memory value:
   turn them into `seaimp.malloc` / `seaimp.global` later, when the stack /
   heap distinction is supported.
 
+The linearity check is shared with `sea-promote-allocas`
+(`include/sea/Transforms/MemChain.h`, docs/design/PromoteAllocas.md),
+which applies it to the memory class of each candidate object.
+
 Unreachable blocks are rewritten but not checked. Postcondition
 (`sea-erase-mem-ssa.postcondition`): no memory value is left.
 

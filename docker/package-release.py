@@ -290,6 +290,19 @@ COMPONENTS = {
     "pyyaml": "MIT",
 }
 
+# The installed utils/ scripts (CMakeLists.txt, component sea-scripts):
+# Python sources of sea-mlir, not linked with LLVM like the bin/sea-* tools.
+SEA_MLIR_SCRIPTS = tuple(
+    ("bin/sea-" + name, "sea-mlir")
+    for name in (
+        "reduce-test",
+        "gen-straddle-lemmas",
+        "fuzz-par",
+        "fuzz-driver",
+        "seam-trail",
+    )
+)
+
 # Shipped path (fnmatch, `*` crosses `/`) -> component; the first match wins.
 # A shipped file that matches none fails the build.
 FILE_RULES = (
@@ -307,7 +320,7 @@ FILE_RULES = (
     ("share/doc/seahorn/*_license.txt", "notices"),
     ("RELEASE-MANIFEST.json", "sea-mlir"),
     ("LLVM_REVISION", "sea-mlir"),
-    ("bin/sea-reduce-test", "sea-mlir"),
+    *SEA_MLIR_SCRIPTS,
     ("bin/sea-*", "sea-mlir-tools"),
     ("share/sea-mlir/*", "sea-mlir"),
     ("share/doc/sea-mlir/*", "sea-mlir"),
@@ -413,7 +426,7 @@ BOTTLE_RULES = {
         ("CHANGELOG.md", "sea-mlir"),
         ("AUTHORS", "notices"),
         ("LLVM_REVISION", "sea-mlir"),
-        ("bin/sea-reduce-test", "sea-mlir"),
+        *SEA_MLIR_SCRIPTS,
         ("bin/sea-*", "sea-mlir-tools"),
         ("share/sea-mlir/*", "sea-mlir"),
         ("share/doc/sea-mlir/*", "sea-mlir"),

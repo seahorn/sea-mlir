@@ -1,0 +1,585 @@
+// The loop write rule effect over integer stores and memsets of a
+// symbolic length (docs/design/LoopWriteRules.md, section 4.2). @words:
+// iteration i stores the i32 0x04030200 + i at byte offset 4 i of a
+// 64-byte object, n <= 16 iterations; the tile is [4 i, 4 i + 4) and the
+// value function gives each byte of the word, little-endian (byte e mod 4
+// of 0x04030200 + e / 4). After the loop, a claim at an arbitrary byte
+// j < 4 n: it holds that byte. @span: iteration i sets l bytes to 7 at
+// offset l i, with l an input, 1 <= l <= 4. Both are proved under --seam,
+// every access in bounds; the same tile written by an i16 and two i8
+// stores is proved with the same value function, and @words over a
+// shadow memory too. Mutants, each a replayed counterexample of its own
+// obligation: a store one byte short of the tile (also over a shadow
+// memory), a memset one byte short, and a loop one iteration short
+// (value, value, count); the value function read big-endian (value); an
+// i64 store into the 4-byte tile and a memset one byte long (within); a
+// memset of l bytes or none (value).
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
+// DEFINE: %{vc} = sea-vc --lower --seam
+// DEFINE: %{words} = --link=%t/defs.mlir --link=%t/value.mlir --link=%t/count.mlir --program=words
+
+// The store loop: effect applies, the effect program and its A-INB job
+// are unsat.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/m.json' %t/words.mlir -o %t/obl.mlir
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// MAN: "effect_value": 1,
+// MAN: "rule": "effect",
+// MAN-NEXT: "status": "applied"
+// MAN: "op": "sea.store"
+// RUN: %{vc} %{words} %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb %{words} %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+
+// The instrumented loop, unrolled past the bound with its cut checked:
+// the claim holds on bounded runs of the source too.
+// RUN: %{rules}='generate=inv effect=1 instrument-only=true manifest=%t/p.json' %t/words.mlir -o %t/p.mlir
+// RUN: %{vc} --unroll=17 --unroll-check-cuts %{words} %t/p.mlir 2>/dev/null | FileCheck %s --check-prefix=BOUNDED
+// BOUNDED: unroll-cuts: unreachable
+// BOUNDED: result: unsat
+
+// The tile written by an i16 store and two i8 stores, the bytes of the
+// same word: proved with the same value function.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/b.json' %t/bytes.mlir -o %t/obl-bytes.mlir
+// RUN: %{vc} %{words} %t/obl-bytes.mlir | FileCheck %s --check-prefix=PROVED
+
+// The value function read big-endian: sea.loop.value fails.
+// RUN: %{vc} --link=%t/defs.mlir --link=%t/value-be.mlir --link=%t/count.mlir --program=words %t/obl.mlir | FileCheck %s --check-prefix=VALUE
+
+// One byte short: the i16 and the first i8 store only; byte 3 of the tile
+// keeps the memory's byte: sea.loop.value fails, in the effect program
+// and on a run of the instrumented loop.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/s.json' %t/short.mlir -o %t/obl-short.mlir
+// RUN: %{vc} %{words} %t/obl-short.mlir | FileCheck %s --check-prefix=VALUE
+// RUN: %{rules}='generate=inv effect=1 instrument-only=true manifest=%t/ps.json' %t/short.mlir -o %t/p-short.mlir
+// RUN: %{vc} --unroll=2 %{words} %t/p-short.mlir | FileCheck %s --check-prefix=VALUE
+// VALUE: replay: assert-op: {{.*}} name=sea.loop.value
+// VALUE: validate: checked={{[0-9]+}} mismatches=0
+// VALUE: result: sat
+
+// One iteration short (the loop stops at i + 1 = n) with the count of n
+// iterations: sea.loop.count fails.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/sl.json' %t/shortloop.mlir -o %t/obl-shortloop.mlir
+// RUN: %{vc} --link=%t/defs.mlir --link=%t/value.mlir --link=%t/count-n.mlir --program=words %t/obl-shortloop.mlir | FileCheck %s --check-prefix=COUNT
+// COUNT: replay: assert-op: {{.*}} name=sea.loop.count
+// COUNT: validate: checked={{[0-9]+}} mismatches=0
+// COUNT: result: sat
+
+// Over-long: an i64 store into the 4-byte tile: sea.loop.within fails.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/l.json' %t/long.mlir -o %t/obl-long.mlir
+// RUN: %{vc} %{words} %t/obl-long.mlir 2>/dev/null | FileCheck %s --check-prefix=WITHIN
+// WITHIN: replay: assert-op: {{.*}} name=sea.loop.within
+// WITHIN: validate: checked={{[0-9]+}} mismatches=0
+// WITHIN: result: sat
+
+// The same loops over a shadow memory (sea.mem.nondet ... shadow, no
+// pointer pieces and no bounds): the store loop proved, one byte short
+// fails sea.loop.value.
+// RUN: sed 's/"m" \[3\] : !m/"m" [3] shadow : !m/' %t/words.mlir > %t/words-sh.mlir
+// RUN: sed 's/"m" \[3\] : !m/"m" [3] shadow : !m/' %t/short.mlir > %t/short-sh.mlir
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/wsh.json' %t/words-sh.mlir -o %t/obl-wsh.mlir
+// RUN: %{vc} %{words} %t/obl-wsh.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/ssh.json' %t/short-sh.mlir -o %t/obl-ssh.mlir
+// RUN: %{vc} %{words} %t/obl-ssh.mlir | FileCheck %s --check-prefix=VALUE
+
+// A memset of a symbolic length: proved; one byte short (l - 1 bytes):
+// sea.loop.value fails.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/sp.json' %t/span.mlir -o %t/obl-span.mlir
+// RUN: FileCheck %s --check-prefix=SPANMAN < %t/sp.json
+// SPANMAN: "rule": "effect",
+// SPANMAN-NEXT: "status": "applied"
+// SPANMAN: "length_sources": [
+// SPANMAN-NEXT: "invariant"
+// RUN: %{vc} --link=%t/defs-span.mlir --program=span %t/obl-span.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb --link=%t/defs-span.mlir --program=span %t/obl-span.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/sps.json' %t/spanshort.mlir -o %t/obl-spanshort.mlir
+// RUN: %{vc} --link=%t/defs-span.mlir --program=span %t/obl-spanshort.mlir | FileCheck %s --check-prefix=VALUE
+// One byte long (l + 1 bytes): sea.loop.within fails. A memset that
+// writes l bytes or none (a nondet of the body): sea.loop.value fails.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/spl.json' %t/spanlong.mlir -o %t/obl-spanlong.mlir
+// RUN: %{vc} --link=%t/defs-span.mlir --program=span %t/obl-spanlong.mlir | FileCheck %s --check-prefix=WITHIN
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/spz.json' %t/spanzero.mlir -o %t/obl-spanzero.mlir
+// RUN: %{vc} --link=%t/defs-span.mlir --program=span %t/obl-spanzero.mlir | FileCheck %s --check-prefix=VALUE
+
+//--- words.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @words {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [4] offset 0 : !sea.ptr<64>, i64
+    %t = sea.trunc %i : i64 to i32
+    %hi = sea.const 67305984 : i32
+    %w = sea.add %hi, %t : i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %c4 = sea.const 4 : i64
+  %lim = sea.mul %n, %c4 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %two = sea.const 2 : i64
+  %q = sea.lshr %j, %two : i64
+  %hi64 = sea.const 67305984 : i64
+  %w64 = sea.add %hi64, %q : i64
+  %three = sea.const 3 : i64
+  %r = sea.and %j, %three : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %x = sea.lshr %w64, %sh : i64
+  %want = sea.trunc %x : i64 to i8
+  %eq = sea.icmp eq, %vj, %want : i8
+  sea.assert %eq
+  sea.halt
+}
+
+//--- bytes.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @words {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [4] offset 0 : !sea.ptr<64>, i64
+    %two8 = sea.const 2 : i64
+    %three8 = sea.const 3 : i64
+    %t = sea.trunc %i : i64 to i32
+    %hi = sea.const 67305984 : i32
+    %w = sea.add %hi, %t : i32
+    %lo16 = sea.trunc %w : i32 to i16
+    %m1a = sea.store %m[%p], %lo16 inplace : !m, i16
+    %p2 = sea.ptr.add %p, %two8 : !sea.ptr<64>, i64
+    %sixteen = sea.const 16 : i32
+    %w2 = sea.lshr %w, %sixteen : i32
+    %b2 = sea.trunc %w2 : i32 to i8
+    %m1b = sea.store %m1a[%p2], %b2 inplace : !m, i8
+    %p3 = sea.ptr.add %p, %three8 : !sea.ptr<64>, i64
+    %twentyfour = sea.const 24 : i32
+    %w3 = sea.lshr %w, %twentyfour : i32
+    %b3 = sea.trunc %w3 : i32 to i8
+    %m1 = sea.store %m1b[%p3], %b3 inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %c4 = sea.const 4 : i64
+  %lim = sea.mul %n, %c4 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %two = sea.const 2 : i64
+  %q = sea.lshr %j, %two : i64
+  %hi64 = sea.const 67305984 : i64
+  %w64 = sea.add %hi64, %q : i64
+  %three = sea.const 3 : i64
+  %r = sea.and %j, %three : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %x = sea.lshr %w64, %sh : i64
+  %want = sea.trunc %x : i64 to i8
+  %eq = sea.icmp eq, %vj, %want : i8
+  sea.assert %eq
+  sea.halt
+}
+
+//--- short.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @words {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [4] offset 0 : !sea.ptr<64>, i64
+    %two8 = sea.const 2 : i64
+    %t = sea.trunc %i : i64 to i32
+    %hi = sea.const 67305984 : i32
+    %w = sea.add %hi, %t : i32
+    %lo16 = sea.trunc %w : i32 to i16
+    %m1a = sea.store %m[%p], %lo16 inplace : !m, i16
+    %p2 = sea.ptr.add %p, %two8 : !sea.ptr<64>, i64
+    %sixteen = sea.const 16 : i32
+    %w2 = sea.lshr %w, %sixteen : i32
+    %b2 = sea.trunc %w2 : i32 to i8
+    %m1 = sea.store %m1a[%p2], %b2 inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- long.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @words {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [4] offset 0 : !sea.ptr<64>, i64
+    %t = sea.trunc %i : i64 to i32
+    %hi = sea.const 67305984 : i32
+    %w = sea.add %hi, %t : i32
+    %w64 = sea.zext %w : i32 to i64
+    %m1 = sea.store %m[%p], %w64 inplace : !m, i64
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- shortloop.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @words {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %one = sea.const 1 : i64
+    %ip = sea.add %i, %one : i64
+    %lt = sea.icmp ult, %ip, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [4] offset 0 : !sea.ptr<64>, i64
+    %t = sea.trunc %i : i64 to i32
+    %hi = sea.const 67305984 : i32
+    %w = sea.add %hi, %t : i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- span.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @span {
+  %n = sea.nondet "n" [1] : i64
+  %l = sea.nondet "l" [2] : i64
+  %k = sea.const 16 : i64
+  %c1 = sea.const 1 : i64
+  %c4 = sea.const 4 : i64
+  %nk = sea.icmp ule, %n, %k : i64
+  %l1 = sea.icmp uge, %l, %c1 : i64
+  %l4 = sea.icmp ule, %l, %c4 : i64
+  %ll = sea.and %l1, %l4 : i1
+  %ok = sea.and %nk, %ll : i1
+  sea.assume %ok
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [3] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %l, %a : i64, i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %l_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %o = sea.mul %i, %l_ : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %v = sea.const 7 : i8
+    %m1 = sea.memset %m[%p], %v, %l_ inplace : !m
+    %one = sea.const 1 : i64
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [5] : i64
+  %lim = sea.mul %n, %l : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %seven = sea.const 7 : i8
+  %eq = sea.icmp eq, %vj, %seven : i8
+  sea.assert %eq
+  sea.halt
+}
+
+//--- spanshort.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @span {
+  %n = sea.nondet "n" [1] : i64
+  %l = sea.nondet "l" [2] : i64
+  %k = sea.const 16 : i64
+  %c1 = sea.const 1 : i64
+  %c4 = sea.const 4 : i64
+  %nk = sea.icmp ule, %n, %k : i64
+  %l1 = sea.icmp uge, %l, %c1 : i64
+  %l4 = sea.icmp ule, %l, %c4 : i64
+  %ll = sea.and %l1, %l4 : i1
+  %ok = sea.and %nk, %ll : i1
+  sea.assume %ok
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [3] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %l, %a : i64, i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %l_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %o = sea.mul %i, %l_ : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %v = sea.const 7 : i8
+    %dec = sea.const 1 : i64
+    %ls = sea.sub %l_, %dec : i64
+    %m1 = sea.memset %m[%p], %v, %ls inplace : !m
+    %one = sea.const 1 : i64
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- spanlong.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @span {
+  %n = sea.nondet "n" [1] : i64
+  %l = sea.nondet "l" [2] : i64
+  %k = sea.const 16 : i64
+  %c1 = sea.const 1 : i64
+  %c4 = sea.const 4 : i64
+  %nk = sea.icmp ule, %n, %k : i64
+  %l1 = sea.icmp uge, %l, %c1 : i64
+  %l4 = sea.icmp ule, %l, %c4 : i64
+  %ll = sea.and %l1, %l4 : i1
+  %ok = sea.and %nk, %ll : i1
+  sea.assume %ok
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [3] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %l, %a : i64, i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %l_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %o = sea.mul %i, %l_ : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %v = sea.const 7 : i8
+    %dec = sea.const 1 : i64
+    %ls = sea.add %l_, %dec : i64
+    %m1 = sea.memset %m[%p], %v, %ls inplace : !m
+    %one = sea.const 1 : i64
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- spanzero.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @span {
+  %n = sea.nondet "n" [1] : i64
+  %l = sea.nondet "l" [2] : i64
+  %k = sea.const 16 : i64
+  %c1 = sea.const 1 : i64
+  %c4 = sea.const 4 : i64
+  %nk = sea.icmp ule, %n, %k : i64
+  %l1 = sea.icmp uge, %l, %c1 : i64
+  %l4 = sea.icmp ule, %l, %c4 : i64
+  %ll = sea.and %l1, %l4 : i1
+  %ok = sea.and %nk, %ll : i1
+  sea.assume %ok
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [3] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %l, %a : i64, i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %l_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %o = sea.mul %i, %l_ : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %v = sea.const 7 : i8
+    %zz = sea.nondet "z" [9] : i1
+    %c0b = sea.const 0 : i64
+    %ls = sea.select %zz, %l_, %c0b : i64
+    %m1 = sea.memset %m[%p], %v, %ls inplace : !m
+    %one = sea.const 1 : i64
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- defs.mlir
+// i <= n <= 16
+sea.func @words.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %k = sea.const 16 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %k : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @words.loop.1.fp.lo(%i: i64, %n: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  %r = sea.mul %i, %c4 : i64
+  sea.return %r : i64
+}
+sea.func @words.loop.1.fp.len(%i: i64, %n: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+
+//--- value.mlir
+// byte e mod 4 of the i32 0x04030200 + e / 4, little-endian
+sea.func @words.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %two = sea.const 2 : i64
+  %q = sea.lshr %e, %two : i64
+  %hi = sea.const 67305984 : i64
+  %w = sea.add %hi, %q : i64
+  %three = sea.const 3 : i64
+  %r = sea.and %e, %three : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %x = sea.lshr %w, %sh : i64
+  %b = sea.trunc %x : i64 to i8
+  sea.return %b : i8
+}
+
+//--- value-be.mlir
+// the same word read big-endian: byte 3 - e mod 4
+sea.func @words.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %two = sea.const 2 : i64
+  %q = sea.lshr %e, %two : i64
+  %hi = sea.const 67305984 : i64
+  %w = sea.add %hi, %q : i64
+  %three = sea.const 3 : i64
+  %r0 = sea.and %e, %three : i64
+  %r = sea.sub %three, %r0 : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %x = sea.lshr %w, %sh : i64
+  %b = sea.trunc %x : i64 to i8
+  sea.return %b : i8
+}
+
+//--- count.mlir
+// 4 i: the tile the exit would write next
+sea.func @words.loop.1.effect.count.0(%n: i64, %i: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  %r = sea.mul %i, %c4 : i64
+  sea.return %r : i64
+}
+
+//--- count-n.mlir
+// 4 n: the count of n iterations
+sea.func @words.loop.1.effect.count.0(%n: i64, %i: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  %r = sea.mul %n, %c4 : i64
+  sea.return %r : i64
+}
+
+//--- defs-span.mlir
+// i <= n <= 16, 1 <= l <= 4
+sea.func @span.loop.1.inv(%i: i64, %n: i64, %l: i64) -> i1 {
+  %k = sea.const 16 : i64
+  %c1 = sea.const 1 : i64
+  %c4 = sea.const 4 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %k : i64
+  %c = sea.icmp uge, %l, %c1 : i64
+  %d = sea.icmp ule, %l, %c4 : i64
+  %ab = sea.and %a, %b : i1
+  %cd = sea.and %c, %d : i1
+  %r = sea.and %ab, %cd : i1
+  sea.return %r : i1
+}
+sea.func @span.loop.1.fp.lo(%i: i64, %n: i64, %l: i64) -> i64 {
+  %r = sea.mul %i, %l : i64
+  sea.return %r : i64
+}
+sea.func @span.loop.1.fp.len(%i: i64, %n: i64, %l: i64) -> i64 {
+  sea.return %l : i64
+}
+sea.func @span.loop.1.effect.value(%e: i64, %n: i64, %l: i64) -> i8 {
+  %v = sea.const 7 : i8
+  sea.return %v : i8
+}
+sea.func @span.loop.1.effect.count.0(%n: i64, %l: i64, %i: i64) -> i64 {
+  %r = sea.mul %i, %l : i64
+  sea.return %r : i64
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

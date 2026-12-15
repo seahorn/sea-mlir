@@ -16,7 +16,7 @@
 // SAT: replay: assert-failed
 // SAT: validate: {{.*}} mismatches=0
 // SAT: result: sat
-// SYMBOLIC: [vc.box-set-symbolic]
+// SYMBOLIC: (use --mem=lambda, or --seam for a shadow memory, rooted at `sea.mem.const ... shadow` or `sea.mem.nondet ... shadow`, or a data memory of the exact layout (not keyed) with an index of at least 64 bits) at {{.*}}[vc.box-set-symbolic]
 
 !m = !sea.mem<!sea.ptr<64>, i8>
 !s = !sea.mem<!sea.ptr<64>, i8, keyed>

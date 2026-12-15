@@ -119,6 +119,15 @@ inline constexpr llvm::StringLiteral kMergedAssertLocName = "sea.assert";
 /// it onto the branches it makes of the assert, and RunResult::assertOp
 /// is the op that carries it for the failing assert.
 inline constexpr llvm::StringLiteral kAssertIdAttr = "sea.assert_id";
+/// On a sea.assert that sea-unroll copied into a block copy with a
+/// non-empty context: that context (an ArrayAttr of i64, outermost first,
+/// as a site op's `ctx`; docs/design/Unroll.md, "Names"). It tells apart
+/// the copies of one assert, which share their location. sea-merge-asserts
+/// copies it onto the branch it makes of the assert (not onto the landing
+/// block's), and the interpreter reports it as the failing assert's
+/// context (RunResult::assertCtx). Asserts that passes make after
+/// sea-unroll (bounds checks, premise asserts) have none.
+inline constexpr llvm::StringLiteral kAssertCtxAttr = "sea.assert_ctx";
 /// sea-lower-seaimp: seaimp variables -> SSA values by MLIR's Mem2Reg; a
 /// read before any write is the variable's nondet initial value
 /// (docs/design/SeaImp.md). First in the VC lowering.
@@ -138,6 +147,15 @@ std::unique_ptr<mlir::Pass> createCheckAlignPass();
 /// (the paranoid job of the trusted GEP flags, docs/design/PtrIndex.md
 /// section 6).
 std::unique_ptr<mlir::Pass> createCheckPtrIndexPass(bool assumeAsserts = false);
+/// sea-check-shadow-start: before every range operation of a pair-form
+/// (pointer-keyed) shadow memory, assert that its start offset is not
+/// negative (signed), named kShadowStartAssertName; drop the program's
+/// asserts (docs/design/ShadowMemories.md, "Ranges that start before their
+/// object").
+std::unique_ptr<mlir::Pass> createCheckShadowStartPass();
+/// The name (NameLoc) of sea-check-shadow-start's asserts.
+inline constexpr llvm::StringLiteral kShadowStartAssertName =
+    "sea.shadow.start";
 /// sea-check-inb: before every access of an abstract program, assert that
 /// its span lies in its pointer's object (sea.ptr.dereferenceable; the
 /// A-INB discharge job's instrumentation, docs/design/CheckInb.md); drop
@@ -170,6 +188,8 @@ createExpandIntrinsicsPass(bool keepMulOverflow = false);
 /// sea.assert (mode=assert) of "no overflow", or drops them (mode=drop);
 /// removes the flags.
 std::unique_ptr<mlir::Pass> createWrapFlagsPass();
+/// The same with its mode set ("assume", "assert" or "drop").
+std::unique_ptr<mlir::Pass> createWrapFlagsPass(llvm::StringRef mode);
 
 /// sea-print-strengthen / sea-print-weaken: convert print ops between the
 /// weak form (names) and the strong form (SSA operands)
@@ -495,10 +515,38 @@ inline constexpr unsigned kBoxAllExpandDefault = 16;
 /// against a mistaken K, well above the measured crossover
 /// (docs/design/BoxAll.md).
 inline constexpr unsigned kMaxBoxAllExpand = 1024;
+/// With witness = \p witness too: the one-index form puts the box's bound
+/// into the claim, `or(t outside the box, body(t))`, with no assume and no
+/// guard block, and marks each index nondet kWitnessAttr: the form
+/// sea-merge-witnesses merges (docs/design/WitnessMerge.md).
+std::unique_ptr<mlir::Pass> createLowerBoxAllPass(unsigned expandMax,
+                                                  bool witness);
 /// On the sea.program after sea-lower-box-all: its counters (i64
 /// attributes: lowered, guarded, expanded, expand-max, empty, dead,
-/// nondets; `vc.box-all`).
+/// nondets, and witness with witness=true; `vc.box-all`).
 inline constexpr llvm::StringLiteral kBoxAllStatsAttr = "sea.box_all";
+
+/// sea-merge-witnesses: witness nondets (every use of their forward cone
+/// through pure ops and loads is an assert condition) of one type share one
+/// nondet at the entry, no two in one conjunct of an assert; an address
+/// `ptr.add(q, w)`, q = `ptr.add(... ptr.add(b, o_1) ..., o_m)`, is
+/// re-indexed to `ptr.add(p, c)`, p the deepest pointer of the chain that
+/// the class's members over b share (q itself when alone), with w = c minus
+/// the offsets above p (MergeWitnesses.cpp, docs/design/WitnessMerge.md).
+/// Exact for
+/// the safety query. Candidates: the nondets marked kWitnessAttr, every
+/// integer nondet with all=true.
+std::unique_ptr<mlir::Pass> createMergeWitnessesPass();
+/// The unit attribute of a nondet made to be a witness (sea-lower-box-all
+/// with witness=true; the shared nondets of sea-merge-witnesses). A hint
+/// of which nondets to try: sea-merge-witnesses checks the cone of each.
+inline constexpr llvm::StringLiteral kWitnessAttr = "sea.witness";
+/// On the sea.program after sea-merge-witnesses: its counters (i64
+/// attributes; `vc.merge-witnesses`). Its presence also marks a program
+/// whose asserts must stay asserts: sea-split-asserts refuses it
+/// (split-asserts.merged-witnesses).
+inline constexpr llvm::StringLiteral kMergeWitnessesStatsAttr =
+    "sea.merge_witnesses";
 
 /// sea-widen-memory: byte memories whose accesses are all k-aligned whole
 /// words get k-byte cells (aligned word layout); per memory, the largest
@@ -578,7 +626,9 @@ enum class RangeFoldMode { Off, Fold, Check };
 /// k; sea-vc --widen-memory-per-class). \p expandByteFills: false keeps
 /// the fills of byte memories (sea-expand-mem-fill{keep-bytes}; sea-vc
 /// --seam encodes them as terms). \p ptrMetaAddr: sea-lower-fat-pointers'
-/// ptr-meta-addr (sea-vc --ptr-meta-addr).
+/// ptr-meta-addr (sea-vc --ptr-meta-addr). \p checkShadowStart: the
+/// shadow-start job (sea-check-shadow-start, abstract programs, before
+/// sea-lower-shadow); not with checkAlign or checkPtrIndex.
 void buildVCLoweringPipeline(
     mlir::OpPassManager &pm, bool abstract, bool nativeMulOverflow = false,
     bool fold = true, unsigned widenMemory = 0, bool expandMemSet = true,
@@ -590,7 +640,8 @@ void buildVCLoweringPipeline(
     unsigned boxAllExpand = kBoxAllExpandDefault, bool widenPerClass = true,
     bool expandByteFills = true, PtrMetaAddr ptrMetaAddr = PtrMetaAddr::Off,
     PtrMetaRoot ptrMetaRoot = PtrMetaRoot::Zero,
-    BoxSetKeep keepBoxSet = BoxSetKeep::None);
+    BoxSetKeep keepBoxSet = BoxSetKeep::None, bool mergeWitnesses = false,
+    bool checkShadowStart = false);
 
 /// The options of the VC lowering (buildVCLoweringPipeline's parameters,
 /// documented there), for its stages one by one.
@@ -604,6 +655,7 @@ struct VCLowerConfig {
   bool keepByteWide = false;
   bool checkAlign = false;
   unsigned checkPtrIndex = 0;
+  bool checkShadowStart = false;
   bool opt = true;
   bool memhavocNullNoop = true;
   unsigned disable = 0;
@@ -612,6 +664,10 @@ struct VCLowerConfig {
   unsigned expandMemMove = 0;
   bool ptrCompanion = false;
   unsigned boxAllExpand = kBoxAllExpandDefault;
+  /// sea-lower-box-all in witness form and sea-merge-witnesses after it
+  /// (sea-vc --merge-witnesses; the safety query only: a job that turns
+  /// asserts into assumes or targets runs without, docs/design/WitnessMerge.md)
+  bool mergeWitnesses = false;
   bool widenPerClass = true;
   bool expandByteFills = true;
   /// the sea.box.set ops kept: every one (--mem=lambda encodes them

@@ -1,0 +1,309 @@
+// A memory the loop only reads, threaded through a CFG loop's head as a
+// block argument that the back edge passes unchanged, is an input of the
+// lifted sea.loop, not loop state (docs/guide/loop-rules.md, "Loops of a
+// CFG program"; sea-lift-loops drops such trivial arguments, which
+// canonicalize keeps when they have uses). The loop marks 16-byte tiles of
+// a shadow memory at offsets read from a table in a data memory %d (tab[t]
+// = 16 t, a sea.box.all assume before the loop); %d reaches the loop as
+// ^head(.., %d, ..) with %d passed back unchanged. As state, %d would be
+// havocked in the iteration and pair programs (warning
+// summarize.write-from-state-memory), and sea.loop.within and
+// sea.pair.disjoint would fail on the correct loop. As an input, the
+// table's contract holds at the loads: the iteration and pair programs are
+// proved, in bounds; a 17-byte tile fails sea.loop.within.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{lift} = sea-opt --mlir-print-debuginfo --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids
+// DEFINE: %{vc} = sea-vc --link=%t/defs.mlir --lower --seam
+
+// The lifted loop: the counter and the shadow memory are its state, the
+// table memory an input.
+// RUN: %{lift} %t/main.mlir 2>&1 | FileCheck %s --check-prefix=LIFT
+// LIFT-LABEL: sea.program @marks
+// LIFT: %[[D:[0-9]+]] = sea.mem.nondet "d"
+// LIFT: sea.loop iter(%{{[0-9]+}}, %{{[0-9]+}} : i64, !sea.mem<!sea.ptr<64>, i8>) ins({{.*}}%[[D]]{{[,)]}}
+
+// RUN: %{lift} --sea-summarize-loops='generate=inv footprint=1,3 distinct=1,3 effect=1,3 pair=1,3 strip-markers=true manifest=%t/m.json' %t/main.mlir -o %t/s.mlir 2> %t/err
+// RUN: FileCheck %s --check-prefix=QUIET --allow-empty --implicit-check-not=write-from-state-memory < %t/err
+// QUIET-NOT: Warning
+// RUN: sea-opt --mlir-print-debuginfo --canonicalize --sea-instantiate-assumes='manifest=%t/i.json' %t/s.mlir -o %t/obl.mlir
+// RUN: %{vc} --program=marks %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=marks.pair.1 %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb --program=marks %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb --program=marks.pair.1 %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+
+// @errpath: the same loop after a branch to an error path that updates
+// the table memory and halts (a consumer of it that never reaches the
+// loop): the memory is still an input, and the loop proves (head 3).
+// RUN: %{vc} --program=errpath %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=errpath.pair.3 %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+
+// The mutant: 17-byte tiles under the 16-byte footprint.
+// RUN: %{vc} --program=wide %t/obl.mlir | FileCheck %s --check-prefix=WIDE
+// WIDE: replay: assert-op: {{.*}} name=sea.loop.within
+// WIDE: validate: {{.*}} mismatches=0
+// WIDE: result: sat
+
+//--- main.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+sea.program @marks {
+  %n = sea.nondet "n" [1] : i64
+  %c4 = sea.const 4 : i64
+  %le = sea.icmp ule, %n, %c4 : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %buf = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %tsz = sea.const 32 : i64
+  %tab = sea.alloca %tsz align 8 [3] : i64 -> !sea.ptr<64>
+  %d0 = sea.mem.nondet "d" [4] : !m
+  %z8 = sea.const 0 : i8
+  %s0 = sea.mem.const %z8 shadow : !m
+  %all = sea.box.all (%t) = (0) to (%c4) {
+    %k8 = sea.const 8 : i64
+    %o = sea.mul %t, %k8 : i64
+    %pt = sea.ptr.add %tab, %o : !sea.ptr<64>, i64
+    %v = sea.load %d0[%pt] : !m -> i64
+    %k16 = sea.const 16 : i64
+    %w = sea.mul %t, %k16 : i64
+    %eq = sea.icmp eq, %v, %w : i64
+    sea.yield %eq
+  }
+  sea.assume %all
+  %c0 = sea.const 0 : i64
+  sea.br ^head(%c0, %d0, %s0 : i64, !m, !m)
+^head(%i: i64, %d: !m, %s: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done
+^body:
+  %k8b = sea.const 8 : i64
+  %e = sea.mul %i, %k8b : i64
+  %te = sea.ptr.add %tab, %e : !sea.ptr<64>, i64
+  %off = sea.load %d[%te] : !m -> i64
+  %p = sea.ptr.add %buf, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %len = sea.const 16 : i64
+  %s1 = sea.memset %s[%p], %one, %len inplace : !m
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %d, %s1 : i64, !m, !m)
+^done:
+  %j = sea.nondet "j" [5] : i64
+  %c16 = sea.const 16 : i64
+  %lim = sea.mul %n, %c16 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %buf, %j : !sea.ptr<64>, i64
+  %vj = sea.load %s[%pj] : !m -> i8
+  %one2 = sea.const 1 : i8
+  %ok = sea.icmp eq, %vj, %one2 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @wide {
+  %n = sea.nondet "n" [1] : i64
+  %c4 = sea.const 4 : i64
+  %le = sea.icmp ule, %n, %c4 : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %buf = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %tsz = sea.const 32 : i64
+  %tab = sea.alloca %tsz align 8 [3] : i64 -> !sea.ptr<64>
+  %d0 = sea.mem.nondet "d" [4] : !m
+  %z8 = sea.const 0 : i8
+  %s0 = sea.mem.const %z8 shadow : !m
+  %all = sea.box.all (%t) = (0) to (%c4) {
+    %k8 = sea.const 8 : i64
+    %o = sea.mul %t, %k8 : i64
+    %pt = sea.ptr.add %tab, %o : !sea.ptr<64>, i64
+    %v = sea.load %d0[%pt] : !m -> i64
+    %k16 = sea.const 16 : i64
+    %w = sea.mul %t, %k16 : i64
+    %eq = sea.icmp eq, %v, %w : i64
+    sea.yield %eq
+  }
+  sea.assume %all
+  %c0 = sea.const 0 : i64
+  sea.br ^head(%c0, %d0, %s0 : i64, !m, !m)
+^head(%i: i64, %d: !m, %s: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done
+^body:
+  %k8b = sea.const 8 : i64
+  %e = sea.mul %i, %k8b : i64
+  %te = sea.ptr.add %tab, %e : !sea.ptr<64>, i64
+  %off = sea.load %d[%te] : !m -> i64
+  %p = sea.ptr.add %buf, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %len = sea.const 17 : i64
+  %s1 = sea.memset %s[%p], %one, %len inplace : !m
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %d, %s1 : i64, !m, !m)
+^done:
+  %j = sea.nondet "j" [5] : i64
+  %c16 = sea.const 16 : i64
+  %lim = sea.mul %n, %c16 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %buf, %j : !sea.ptr<64>, i64
+  %vj = sea.load %s[%pj] : !m -> i8
+  %one2 = sea.const 1 : i8
+  %ok = sea.icmp eq, %vj, %one2 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+sea.program @errpath {
+  %n = sea.nondet "n" [1] : i64
+  %c4 = sea.const 4 : i64
+  %le = sea.icmp ule, %n, %c4 : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %buf = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %tsz = sea.const 32 : i64
+  %tab = sea.alloca %tsz align 8 [3] : i64 -> !sea.ptr<64>
+  %d0 = sea.mem.nondet "d" [4] : !m
+  %z8 = sea.const 0 : i8
+  %s0 = sea.mem.const %z8 shadow : !m
+  %all = sea.box.all (%t) = (0) to (%c4) {
+    %k8 = sea.const 8 : i64
+    %o = sea.mul %t, %k8 : i64
+    %pt = sea.ptr.add %tab, %o : !sea.ptr<64>, i64
+    %v = sea.load %d0[%pt] : !m -> i64
+    %k16 = sea.const 16 : i64
+    %w = sea.mul %t, %k16 : i64
+    %eq = sea.icmp eq, %v, %w : i64
+    sea.yield %eq
+  }
+  sea.assume %all
+  %c0 = sea.const 0 : i64
+  %bad = sea.nondet "bad" [6] : i1
+  sea.cond_br %bad, ^err, ^pre
+^err:
+  %de = sea.store %d0[%tab], %c0 : !m, i64
+  %re = sea.load %de[%tab] : !m -> i64
+  sea.print "e" %re : i64
+  sea.halt
+^pre:
+  sea.br ^head(%c0, %d0, %s0 : i64, !m, !m)
+^head(%i: i64, %d: !m, %s: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done
+^body:
+  %k8b = sea.const 8 : i64
+  %e = sea.mul %i, %k8b : i64
+  %te = sea.ptr.add %tab, %e : !sea.ptr<64>, i64
+  %off = sea.load %d[%te] : !m -> i64
+  %p = sea.ptr.add %buf, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %len = sea.const 16 : i64
+  %s1 = sea.memset %s[%p], %one, %len inplace : !m
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %d, %s1 : i64, !m, !m)
+^done:
+  %j = sea.nondet "j" [5] : i64
+  %c16 = sea.const 16 : i64
+  %lim = sea.mul %n, %c16 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %buf, %j : !sea.ptr<64>, i64
+  %vj = sea.load %s[%pj] : !m -> i8
+  %one2 = sea.const 1 : i8
+  %ok = sea.icmp eq, %vj, %one2 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- defs.mlir
+sea.func @marks.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %c4 = sea.const 4 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c4 : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @marks.loop.1.fp.lo(%i: i64, %n: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %i, %k : i64
+  sea.return %r : i64
+}
+sea.func @marks.loop.1.fp.len(%i: i64, %n: i64) -> i64 {
+  %r = sea.const 16 : i64
+  sea.return %r : i64
+}
+sea.func @marks.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %r = sea.const 1 : i8
+  sea.return %r : i8
+}
+sea.func @marks.loop.1.effect.count.0(%n: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %n, %k : i64
+  sea.return %r : i64
+}
+sea.func @marks.loop.1.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+sea.func @wide.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %c4 = sea.const 4 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c4 : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @wide.loop.1.fp.lo(%i: i64, %n: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %i, %k : i64
+  sea.return %r : i64
+}
+sea.func @wide.loop.1.fp.len(%i: i64, %n: i64) -> i64 {
+  %r = sea.const 16 : i64
+  sea.return %r : i64
+}
+sea.func @wide.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %r = sea.const 1 : i8
+  sea.return %r : i8
+}
+sea.func @wide.loop.1.effect.count.0(%n: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %n, %k : i64
+  sea.return %r : i64
+}
+sea.func @wide.loop.1.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+
+sea.func @errpath.loop.3.inv(%i: i64, %n: i64) -> i1 {
+  %c4 = sea.const 4 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c4 : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @errpath.loop.3.fp.lo(%i: i64, %n: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %i, %k : i64
+  sea.return %r : i64
+}
+sea.func @errpath.loop.3.fp.len(%i: i64, %n: i64) -> i64 {
+  %r = sea.const 16 : i64
+  sea.return %r : i64
+}
+sea.func @errpath.loop.3.effect.value(%e: i64, %n: i64) -> i8 {
+  %r = sea.const 1 : i8
+  sea.return %r : i8
+}
+sea.func @errpath.loop.3.effect.count.0(%n: i64) -> i64 {
+  %k = sea.const 16 : i64
+  %r = sea.mul %n, %k : i64
+  sea.return %r : i64
+}
+sea.func @errpath.loop.3.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

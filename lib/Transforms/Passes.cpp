@@ -16,6 +16,12 @@
 //                                which cannot see into the region, and
 //                                before every pass that is not written for
 //                                region ops; refusals stop the lowering
+//  -1''. sea-merge-witnesses     (sea-vc --merge-witnesses, with the
+//                                box lowering in witness form) witness
+//                                nondets share one nondet, their
+//                                addresses one term
+//                                (docs/design/WitnessMerge.md); safety
+//                                query only
 //   0. sccp                      (upstream) first: values computed from
 //                                constants become sea.const (by the op
 //                                folders = evalPureOp), so allocation sizes
@@ -155,11 +161,13 @@
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
 #include "sea/Transforms/InstantiateAssumes.h"
+#include "sea/Transforms/IsolateAllocas.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Lemmas.h"
 #include "sea/Transforms/LiftLoops.h"
 #include "sea/Transforms/Link.h"
 #include "sea/Transforms/LoopWrites.h"
+#include "sea/Transforms/PromoteAllocas.h"
 #include "sea/Transforms/PruneEdges.h"
 #include "sea/Transforms/RangeFold.h"
 #include "sea/Transforms/StampBlockIds.h"
@@ -502,11 +510,15 @@ void registerPasses() {
   registerPass([] { return createNormalizeBoolPass(); });
   registerPass([] { return createPruneEdgesPass(); });
   registerPass([] { return createLowerBoxAllPass(); });
+  registerPass([] { return createMergeWitnessesPass(); });
   registerPass([] { return createLowerSeaImpPass(); });
   registerPass([] { return createEraseMemSsaPass(); });
+  registerPass([] { return createPromoteAllocasPass(); });
+  registerPass([] { return createIsolateAllocasPass(); });
   registerPass([] { return createLowerPtrIndexPass(); });
   registerPass([] { return createCheckAlignPass(); });
   registerPass([] { return createCheckPtrIndexPass(); });
+  registerPass([] { return createCheckShadowStartPass(); });
   registerPass([] { return createCheckInbPass(); });
   registerPass([] { return createExpandIntrinsicsPass(); });
   registerPass([] { return createWrapFlagsPass(); });
@@ -570,7 +582,13 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
   prog.addPass(createVerifyShadowPass());
   prog.addPass(createApplyTrackingPass());
   // claims over index boxes, before anything else sees a region op
-  prog.addPass(createLowerBoxAllPass(c.boxAllExpand));
+  prog.addPass(createLowerBoxAllPass(c.boxAllExpand, c.mergeWitnesses));
+  // witnesses (the box indices in witness form, values only asserts read)
+  // share one nondet per type, their addresses one term
+  // (docs/design/WitnessMerge.md): before sccp / cse, which then share the
+  // loads too, and before the memory lowerings rewrite the addresses
+  if (c.mergeWitnesses)
+    prog.addPass(createMergeWitnessesPass());
   if (c.fold && !(c.disable & LowerDisableSccp))
     prog.addPass(createSCCPPass());
   // the i1 normal forms (docs/design/FactFolds.md, K8), before the cse
@@ -592,6 +610,10 @@ void addVCLowerPrefix(OpPassManager &prog, const VCLowerConfig &c) {
 
 void addVCLowerMemory(OpPassManager &prog, const VCLowerConfig &c) {
   if (c.abstract) {
+    // the shadow-start job: on the pointers of the program as written,
+    // before their keys
+    if (c.checkShadowStart)
+      prog.addPass(createCheckShadowStartPass());
     // the pair keys of shadow memories (docs/design/ShadowMemories.md),
     // first: their ptr.base / ptr.diff go through the fat-pointer lowering
     prog.addPass(createLowerShadowPass());
@@ -691,6 +713,15 @@ void addVCLowerTail(OpPassManager &prog, const VCLowerConfig &c) {
     if (cse)
       prog.addPass(createCSEPass());
     prog.addPass(createRangeFoldPass(c.rangeFold));
+    // check: the folds are checked under every nsw / nuw flag of the
+    // program (binding semantics, which the VC encoding drops): each flag an
+    // assume before its op, so a sat is a wrong fold, not a broken flag
+    // (as --check-inb-range-fold=check)
+    if (c.rangeFold == RangeFoldMode::Check) {
+      prog.addPass(createWrapFlagsPass("assume"));
+      // the assumes test the overflow flag of an intrinsic
+      prog.addPass(createExpandIntrinsicsPass(c.nativeMulOverflow));
+    }
   }
   if (canonicalize)
     prog.addPass(createCanonicalizePass());
@@ -720,8 +751,11 @@ void buildVCLoweringPipeline(
     bool memhavocNullNoop, unsigned disable, const PlaceFiles &place,
     RangeFoldMode rangeFold, unsigned expandMemMove, bool ptrCompanion,
     unsigned boxAllExpand, bool widenPerClass, bool expandByteFills,
-    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, BoxSetKeep keepBoxSet) {
+    PtrMetaAddr ptrMetaAddr, PtrMetaRoot ptrMetaRoot, BoxSetKeep keepBoxSet,
+    bool mergeWitnesses, bool checkShadowStart) {
   VCLowerConfig c;
+  c.mergeWitnesses = mergeWitnesses;
+  c.checkShadowStart = checkShadowStart;
   c.keepBoxSet = keepBoxSet;
   c.abstract = abstract;
   c.nativeMulOverflow = nativeMulOverflow;

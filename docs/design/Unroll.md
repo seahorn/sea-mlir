@@ -466,7 +466,7 @@ The allowed combinations:
 
 Refused, each with error `unroll.cut-check-job` and its reason:
 
-- `--check-align`, `--check-ptr-index`: meaningful, the same case as
+- `--check-align`, `--check-ptr-index`, `--check-shadow-start`: meaningful, the same case as
   `--check-inb` (asserts only, the program's asserts dropped), but the
   instrumentation runs inside the job's lowering pipeline, where no cut
   query is made. Not composed until there is a use.
@@ -539,6 +539,30 @@ placed objects (`stack.4.2.0`), weak print names, sea-seam-export
 sources (`"ctx"`), the interpreter's objects (`stack.4.2.0`) and its
 lookup of nondet values (step 4).
 - A copied block's name is its source name plus the context.
+- A copied `sea.assert` keeps its location (so its name, `at=` and
+  `inlined-at=`) and gets the context in the discardable attribute
+  `sea.assert_ctx` (`kAssertCtxAttr`, Passes.h; an ArrayAttr as a site's
+  `ctx`, nothing for the empty context). Unlike the block's context on
+  its terminator (below, "Implemented (step 3)"), it stays on the op
+  through the lowering, so the copies of one assert stay apart:
+  sea-vc `--split-asserts` prints it as ` ctx=[3,0]` on each part's line
+  (ctxText, the text of `nondet:` lines and inputs; jsonl `ctx`) and
+  `--split-asserts-only` selects a copy by it (`name=... ctx=[3,0]`;
+  RecoverAsserts.md, "Checking one assert"); sea-merge-asserts copies it
+  onto the branch it makes of the assert, and a replay of the unrolled
+  program reports it as `replay: assert-ctx: [3,0]` (jsonl
+  `assert_ctx`). An assert outside every loop gets none, so loop-free
+  programs do not change, and neither do unrolled ones: the lowering
+  merges no identical blocks (sea-canonicalize simplifies regions at
+  level normal, Canonicalize.cpp; MLIR merges blocks only at aggressive)
+  and cse leaves asserts and branches alone, so the attribute changes no
+  op of the lowered program (the lowered programs and `--smt2` of the
+  unrolled tests are identical with and without it). Asserts that a pass makes
+  after sea-unroll (the bounds checks of `--check-inb`, the promises of
+  `--check-align` / `--check-ptr-index`, premise asserts of the memory
+  lowering) have no context: a `check-inb.part` line has `ctx=` only when
+  its assert has one, which today none has (its `id=` tells the checks
+  apart).
 
 Stability: with cut = assume, the names of sites and blocks in iteration
 i are the same for every bound k > i, and a model of bound k restricted to

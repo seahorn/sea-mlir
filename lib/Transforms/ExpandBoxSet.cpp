@@ -176,8 +176,8 @@ void ExpandBoxSetPass::runOnOperation() {
     if (roles->roleOf(op.getMem()) != MemoryRoles::Role::Data)
       return "a memory of no single role";
     if (mt.isKeyed())
-      return "a keyed memory that is not a shadow memory (start it at "
-             "`sea.mem.const ... shadow`)";
+      return "a keyed memory that is not a shadow memory (root it at "
+             "`sea.mem.const ... shadow` or `sea.mem.nondet ... shadow`)";
     if (mt.getIndexWidth() < 64)
       return "a data memory with an index of fewer than 64 bits";
     return "";
@@ -216,16 +216,25 @@ void ExpandBoxSetPass::runOnOperation() {
   for (BoxSetOp op : expand) {
     APInt n;
     if (!matchPattern(op.getCount(), m_ConstantInt(&n))) {
-      diag::error("vc.box-set-symbolic",
-                  seam ? "sea.box.set of " + notGen(op) +
-                             " with a count that is not a constant: SeaM's "
-                             "mgen does not encode it and the expansion "
-                             "needs a constant count (use --mem=lambda)"
-                       : std::string("sea.box.set with a count that is not "
-                                     "a constant: the array encoding expands "
-                                     "constant counts only (use --seam or "
-                                     "--mem=lambda)"),
-                  op.getLoc());
+      diag::error(
+          "vc.box-set-symbolic",
+          seam ? "sea.box.set of " + notGen(op) +
+                     " with a count that is not a constant: SeaM's "
+                     "mgen does not encode it (it takes a shadow "
+                     "memory, rooted at `sea.mem.const ... shadow` "
+                     "or `sea.mem.nondet ... shadow`, and a data "
+                     "memory of the exact layout (not keyed) with an "
+                     "index of at least 64 bits) and "
+                     "the expansion needs a constant count (use "
+                     "--mem=lambda)"
+               : std::string("sea.box.set with a count that is not a "
+                             "constant: the array encoding expands constant "
+                             "counts only (use --mem=lambda, or --seam for a "
+                             "shadow memory, rooted at `sea.mem.const ... "
+                             "shadow` or `sea.mem.nondet ... shadow`, or a "
+                             "data memory of the exact layout (not keyed) "
+                             "with an index of at least 64 bits)"),
+          op.getLoc());
       ok = false;
       continue;
     }

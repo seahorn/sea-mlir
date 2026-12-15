@@ -1,0 +1,81 @@
+# docs/guide/quantifiers.md runs as written (Inputs/doc-source-check.py):
+# the page shows Inputs/box-*.mlir verbatim (source), every `$ ` command of
+# the page is a RUN line below (commands), box-fill-all.mlir is the
+# change of box-fill.mlir the page describes (`to (%c64)`, the sed below),
+# and the checks pin the output lines the page shows and explains.
+REQUIRES: z3
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/box-fill.mlir %S/Inputs/box-marks.mlir %S/Inputs/box-table.mlir %S/Inputs/box-ramp.mlir %t/
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/quantifiers.md box-fill.mlir %S/Inputs/box-fill.mlir | FileCheck %s --check-prefix=SRC1
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/quantifiers.md box-marks.mlir %S/Inputs/box-marks.mlir | FileCheck %s --check-prefix=SRC2
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/quantifiers.md box-table.mlir %S/Inputs/box-table.mlir | FileCheck %s --check-prefix=SRC3
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/quantifiers.md box-ramp.mlir %S/Inputs/box-ramp.mlir | FileCheck %s --check-prefix=SRC4
+SRC1: doc-source: box-fill.mlir ok
+SRC2: doc-source: box-marks.mlir ok
+SRC3: doc-source: box-table.mlir ok
+SRC4: doc-source: box-ramp.mlir ok
+RUN: %python %S/Inputs/doc-source-check.py commands %sea_src_root/docs/guide/quantifiers.md %s | FileCheck %s --check-prefix=CMDS
+CMDS: doc-commands: 11 ok
+RUN: cd %t
+
+# An asserted claim with a symbolic bound: one index, guarded
+RUN: sea-vc box-fill.mlir --lower --seam | FileCheck %s --check-prefix=FILL
+FILL: {{^}}vc.box-all: dead=0 empty=0 expand-max=16 expanded=0 guarded=1 lowered=1 nondets=1{{$}}
+FILL: {{^}}result: unsat
+
+# The claim over the whole object: the index in the model, the original's
+# first false index
+RUN: sed 's/= (0) to (%%n)/= (0) to (%%c64)/' box-fill.mlir > box-fill-all.mlir
+RUN: sea-vc box-fill-all.mlir --lower --seam --replay-original | FileCheck %s --check-prefix=ALL
+ALL: {{^}}nondet: site=3 callee=box.all.filled.0 width=64 value={{[0-9]+}}
+ALL: {{^}}replay: assert-failed
+ALL: {{^}}validate: {{.*}} mismatches=0
+ALL: {{^}}replay.original: status=assert-failed at=box-fill-all.mlir:19:3 match=yes {{.*}}box-all-false=(
+ALL: {{^}}result: sat
+
+# Two small constant claims: expanded by default
+RUN: sea-vc box-marks.mlir --lower --seam | FileCheck %s --check-prefix=MARKS
+MARKS: {{^}}vc.box-all: dead=0 empty=0 expand-max=16 expanded=2 guarded=0 lowered=0 nondets=0{{$}}
+MARKS-NOT: vc.merge-witnesses
+MARKS: {{^}}result: unsat
+
+# --merge-witnesses: the claims share one index, re-indexed
+RUN: sea-vc box-marks.mlir --lower --seam --merge-witnesses | FileCheck %s --check-prefix=MERGE
+MERGE: {{^}}vc.box-all: dead=0 empty=0 expand-max=0 expanded=0 guarded=0 lowered=2 nondets=2 witness=2{{$}}
+MERGE: {{^}}vc.merge-witnesses: candidates=2 merged=2 refused=0 reindexed=2 shared=1 unused=0 witnesses=2{{$}}
+MERGE: {{^}}result: unsat
+
+# Not run with --split-asserts
+RUN: sea-vc box-marks.mlir --lower --seam --merge-witnesses --split-asserts 2>&1 | FileCheck %s --check-prefix=SPLIT
+SPLIT: Warning: --merge-witnesses is not run with --split-asserts (exact for the safety query only) [vc.merge-witnesses-job]
+SPLIT-NOT: vc.merge-witnesses:
+SPLIT: {{^}}result: unsat
+
+# A job without the merge keeps the expansion default
+RUN: sea-vc box-marks.mlir --lower --seam --merge-witnesses --reach 2>&1 | FileCheck %s --check-prefix=REACH
+REACH: Warning: --merge-witnesses is not run with --reach (exact for the safety query only) [vc.merge-witnesses-job]
+REACH: {{^}}vc.box-all: dead=0 empty=0 expand-max=16 expanded=2 guarded=0 lowered=0 nondets=0{{$}}
+REACH-NOT: vc.merge-witnesses:
+
+# An assumed claim: refused by sea-vc, instantiated by sea-opt
+RUN: not sea-vc box-table.mlir --lower 2>&1 | FileCheck %s --check-prefix=ASSUME
+ASSUME: [box-all.use-assume]
+RUN: sea-opt --mlir-print-debuginfo --sea-instantiate-assumes='manifest=table.json' box-table.mlir -o table-inst.mlir
+RUN: FileCheck %s --check-prefix=MAN < table.json
+MAN: "form": "keyed-cells",
+MAN: "rests_on": [
+MAN-NEXT: "witness"
+MAN-NEXT: ],
+MAN-NEXT: "status": "complete",
+RUN: sea-vc table-inst.mlir --lower | FileCheck %s --check-prefix=INST
+INST: {{^}}result: unsat
+
+# sea.box.set of a symbolic count: --seam (mgen), arrays (refused), lambda
+RUN: sea-vc box-ramp.mlir --lower --seam | FileCheck %s --check-prefix=RAMP
+RAMP: {{^}}result: unsat
+RUN: not sea-vc box-ramp.mlir --lower 2>&1 | FileCheck %s --check-prefix=RAMPARR
+RAMPARR: [vc.box-set-symbolic]
+RUN: sea-vc box-ramp.mlir --lower --mem=lambda | FileCheck %s --check-prefix=RAMP
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

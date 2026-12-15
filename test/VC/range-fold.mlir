@@ -5,6 +5,9 @@
 // RUN: sea-vc %s --program=wrap --lower | FileCheck %s --check-prefix=WRAP-OFF
 // RUN: sea-vc %s --program=wrap --lower --range-fold=on | FileCheck %s --check-prefix=WRAP-ON
 // RUN: sea-vc %s --program=wrap --lower --range-fold=check | FileCheck %s --check-prefix=WRAP-CHECK
+// RUN: sea-vc %s --program=gep --lower --range-fold=check 2>&1 | FileCheck %s --check-prefix=GEP-CHECK
+// RUN: sea-vc %s --program=two --lower --split-asserts --range-fold=on | FileCheck %s --check-prefix=SPLIT
+// RUN: sea-vc %s --program=two --lower --split-asserts | FileCheck %s --check-prefix=SPLIT-OFF
 // RUN: not sea-vc %s --program=rows --range-fold=on 2>&1 | FileCheck %s --check-prefix=NOLOWER
 // RUN: not sea-vc %s --program=rows --lower --range-fold=check --check-align 2>&1 | FileCheck %s --check-prefix=JOBS
 // sea-vc --range-fold (docs/design/RangeFold.md). @rows: a guarded store
@@ -32,15 +35,23 @@
 // @wrap: nsw / nuw are binding semantics. x + 250 nuw with x in [0, 10]
 // cannot wrap by the flag, so y >= 250 and the fold makes it unsat: the
 // intended answer. The VC encoding ignores the flag (wraps for x >= 6, an
-// over-approximation), so without the fold it is sat; the check job asserts
-// the fold against that encoding and is sat too. The fold is counted
+// over-approximation), so without the fold it is sat; the check job runs
+// sea-wrap-flags mode=assume after the fold, so it checks the fold under
+// the flag and is unsat (not a false alarm). The fold is counted
 // (wrap-flags=1), not reported as an assumption.
 // WRAP-OFF: result: sat
 // WRAP-ON: vc.range-fold: mode=on
 // WRAP-ON-SAME: wrap-flags=1
 // WRAP-ON-NOT: assume.wrap-flags
 // WRAP-ON: result: unsat
-// WRAP-CHECK: result: sat
+// WRAP-CHECK: vc.range-fold: mode=check
+// WRAP-CHECK-SAME: wrap-flags=1
+// WRAP-CHECK: result: unsat
+// @gep: a sea.ptr.index nuw keeps its GEP flags (its promise is
+// --check-ptr-index's): sea-wrap-flags leaves it, and the check job is
+// not an internal error.
+// GEP-CHECK-NOT: sea-wrap-flags.postcondition
+// GEP-CHECK: result: unsat
 // NOLOWER: --range-fold needs --lower
 // JOBS: [vc.check-jobs]
 !m = !sea.mem<!sea.ptr<64>, i8>
@@ -108,6 +119,22 @@ sea.program @wrap {
   sea.halt
 }
 
+sea.program @gep {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %n = sea.const 96 : i64
+  %p = sea.malloc %n align 8 [1] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [2] : i64
+  %three = sea.const 3 : i64
+  %iok = sea.icmp ult, %i, %three : i64
+  sea.assume %iok
+  %a = sea.ptr.index %p [%i] strides [24] offset 8 inbounds nuw : !sea.ptr<64>, i64
+  %x = sea.load %m0[%a] : !m -> i8
+  %z = sea.const 0 : i8
+  %ok = sea.icmp eq, %x, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
 sea.program @sibling {
   %c6 = sea.const 6 : i8
   %x = sea.nondet "x" [0] : i8
@@ -122,6 +149,28 @@ sea.program @sibling {
 ^j:
   %ok = sea.icmp ult, %x, %c6 : i8
   sea.assert %ok
+  sea.halt
+}
+
+// --split-asserts --range-fold=on: each part's lowering runs the fold, and
+// the folds that met an nsw / nuw flag are counted over the parts (an upper
+// bound; folded=part parts included) on the split line, and listed in under=.
+// Assert 0 needs the nuw flag.
+// SPLIT: split-asserts.split: {{.*}}wrap-flags=1
+// SPLIT: split-asserts.under: wrap-flags
+// SPLIT: result: unsat
+// SPLIT-OFF-NOT: wrap-flags
+sea.program @two {
+  %c11 = sea.const 11 : i8
+  %c250 = sea.const 250 : i8
+  %x = sea.nondet "x" [0] : i8
+  %a = sea.icmp ult, %x, %c11 : i8
+  sea.assume %a
+  %y = sea.add %x, %c250 nuw : i8
+  %ok = sea.icmp uge, %y, %c250 : i8
+  sea.assert %ok
+  %ok2 = sea.icmp ult, %x, %c11 : i8
+  sea.assert %ok2
   sea.halt
 }
 

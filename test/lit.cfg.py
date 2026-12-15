@@ -8,6 +8,7 @@ import shutil
 
 import lit.formats
 from lit.llvm import llvm_config
+from lit.llvm.subst import ToolSubst
 
 config.name = "SEA"
 config.test_format = lit.formats.ShTest(execute_external=False)
@@ -41,6 +42,25 @@ llvm_config.add_tool_substitutions(
         "sea-terms",
     ],
     [sea_tools_dir],
+)
+# the installed utils/ scripts (bin/sea-<name>, CMakeLists.txt): their
+# installed names run the source copies, so tests show the commands the
+# docs give (Tools/install-scripts.test checks the installed copies)
+llvm_config.add_tool_substitutions(
+    [
+        ToolSubst(
+            "sea-" + name,
+            command="python3",
+            extra_args=[os.path.join(config.sea_src_root, "utils", name + ".py")],
+        )
+        for name in (
+            "reduce-test",
+            "gen-straddle-lemmas",
+            "fuzz-par",
+            "fuzz-driver",
+            "seam-trail",
+        )
+    ]
 )
 llvm_config.add_tool_substitutions(
     [
@@ -79,6 +99,7 @@ llvm_config.add_tool_substitutions(
         "sea-loop-pair2-test",
         "sea-loop-effect2-test",
         "sea-lift-loops-test",
+        "sea-promote-allocas-test",
         "sea-block-order-test",
     ],
     [sea_test_bin_dir],
@@ -129,6 +150,8 @@ if _timeout:
 config.substitutions.append(("%sea_vc", os.path.join(sea_tools_dir, "sea-vc")))
 config.substitutions.append(("%sea_bin", sea_tools_dir))
 config.substitutions.append(("%sea_obj_root", config.sea_obj_root))
+# %cmake: the cmake that configured this build (Tools/install-scripts.test)
+config.substitutions.append(("%cmake", config.cmake))
 
 # Optimized builds without debug info or coverage: their binaries hold no
 # source path (Tools/no-source-paths.test). Debug and RelWithDebInfo keep

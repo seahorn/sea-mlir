@@ -133,18 +133,21 @@ $ sea-vc div-mono.mlir --lower --split-asserts
 tool.version: sea-mlir ...
 lemmas: count=1 applies=2
 split-asserts.split: folded=2 parts=3 trivial=0 to-solve=3
-split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat status=0 time=0.053 solve-time=0.016
 split-asserts.part: 1 at=div-mono.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat status=0 time=0.060 solve-time=0.022
 split-asserts.part: 2 at=div-mono.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=unsat status=0 time=0.078 solve-time=0.039
-split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.requires result=unsat status=0 folded=split
-split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.requires result=unsat status=0 folded=split
+split-asserts.part: 0 at=div-mono.mlir:37:3 name=claim assumed=0 result=unsat status=0 time=0.053 solve-time=0.016
+split-asserts.part: 3 at=div-mono.mlir:31:3 name=apply.div_mono.0.requires result=unsat status=0 folded=split
+split-asserts.part: 4 at=div-mono.mlir:32:3 name=apply.div_mono.1.requires result=unsat status=0 folded=split
 split-asserts.parts: total=3 unsat=3 sat=0 unknown=0 other=0 skipped=0 ...
 split-asserts.part-diags: none
 split-asserts.under: none
 result: unsat
 ```
 
-Each assertion is a part, a separate solver run:
+Each assertion is a part, a separate solver run. The parts of the
+lemmas' obligations run first, so a false lemma shows before the parts
+that rely on it; each line is printed when its part ends, so the part
+numbers (the order of the assertions) are out of order:
 
 - `name=claim`: the program's own assertion.
 - `name=lemma.div_mono.floor`: the guide, named `lemma.<L>.<label>`
@@ -153,7 +156,9 @@ Each assertion is a part, a separate solver run:
   `assumed=1`: the guide before it is assumed in this part. This is what
   makes a guided proof fast: each step is proved once and then used as a
   fact by the steps after it.
-- `name=apply.div_mono.requires`: the precondition at each application.
+- `name=apply.div_mono.0.requires`, `name=apply.div_mono.1.requires`:
+  the precondition at each application, numbered among the applications
+  of the lemma in program order.
   `folded=split` means the split settled it before the solver (here the
   assumes state it directly).
 
@@ -247,16 +252,19 @@ assertion, the parts show where the proof breaks:
 ```console
 $ sea-vc div-mono-bad.mlir --lower --split-asserts
 ...
-split-asserts.part: 0 at=div-mono-bad.mlir:37:3 name=claim assumed=0 result=unsat ...
 split-asserts.part: 1 at=div-mono-bad.mlir:12:3 name=lemma.div_mono.floor assumed=0 result=unsat ...
 split-asserts.part: 2 at=div-mono-bad.mlir:13:3 name=lemma.div_mono.ensures assumed=1 result=sat ... fail-at=div-mono-bad.mlir:13:3
+...
+split-asserts.part: 0 at=div-mono-bad.mlir:37:3 name=claim assumed=0 result=unsat ...
 ...
 split-asserts.under: none
 result: sat
 ```
 
-The claim's part is `unsat`: it rests on the false conclusion that the
-applications assume. The verdict is `sat` because the lemma's part is.
+The lemma's parts ran first, so the failed conclusion is the first
+`sat` line. The claim's part is `unsat`: it rests on the false
+conclusion that the applications assume. The verdict is `sat` because
+the lemma's part is.
 
 ## Checking one part: split-asserts.under
 
@@ -281,7 +289,7 @@ assumes assertions before it, the list includes `earlier-asserts`.
 
 `sea-vc --reach` runs on the lowered program, so its targets include the
 lemma branches (`name=lemma.<L>.<label>`) and the applications
-(`apply.<L>.requires`, `apply.<L>.ensures`). Its `unreachable` answers
+(`apply.<L>.<k>.requires`, `apply.<L>.<k>.ensures`). Its `unreachable` answers
 rest on the obligations, which the line
 `assume.lemma-obligations: lemmas=<n>` reports; the program's own run
 discharges it. A `lemma.<L>.ensures` that is unreachable marks a vacuous
@@ -290,15 +298,21 @@ feasible. A conclusion that folds to true is erased by the lowering and
 listed only with `--reach-keep-sites`, so its absence from the reach
 output is not a sign of vacuity.
 
-Jobs whose property is not the program's assertions would rest on the
-lemmas without checking them, so they refuse a module with lemmas.
+The jobs whose property is not the program's assertions, `--check-inb`,
+`--check-align`, `--check-ptr-index` and `--check-shadow-start`, drop the program's assertions.
+In them each application is assumed as `requires => ensures`, which a
+valid lemma makes true everywhere, and no obligation is checked: their
+answers rest on the obligations, again reported as
+`assume.lemma-obligations: lemmas=<n>` (and as `lemma-obligations` in
+`check-inb.discharges: ... under=`). The program's own run checks them.
+`--recover-asserts` refuses a module with lemmas.
 
 ## Refusals
 
 | kind | cause | what to do |
 |---|---|---|
 | `lemma.lower` | a module with lemmas without `--lower` | add `--lower` |
-| `lemma.job` | `--check-inb`, `--check-align`, `--check-ptr-index` or `--recover-asserts` on a module with lemmas | these jobs do not check obligations; run them on a copy without the lemmas and their applications (dropping an application only drops an assumption) |
+| `lemma.job` | `--recover-asserts` on a module with lemmas; `--check-inb`, `--check-align`, `--check-ptr-index` or `--check-shadow-start` on a program whose lemmas were lowered before (`sea.lemmas`) | run `--recover-asserts` on a copy without the lemmas and their applications (dropping an application only drops an assumption); give the check jobs the module with its lemmas |
 | `lemma.z3-params-unused` (warning) | `z3_params` without `--split-asserts` | add `--split-asserts` for the per-lemma parameters |
 | `lemma.z3-params-ignored` (warning) | `z3_params` with a solver other than z3 | per-lemma parameters are z3 only |
 | `lemma.cycle` | a lemma applies itself, directly or through others | restructure the proof |
@@ -314,7 +328,8 @@ A lemma is a statement about its arguments only. A fact such as
 for some $j'$ in a small set" becomes nonlinear once $w$ is an argument,
 and the guided steps no longer solve fast. Keep such constants in the
 lemma and emit one lemma per constant that the program uses, named after
-the constants. `utils/gen-straddle-lemmas.py` does this for the fact
+the constants. `sea-gen-straddle-lemmas` (installed with the release;
+`utils/gen-straddle-lemmas.py` in a source checkout) does this for the fact
 that `sea-instantiate-assumes` relies on (a load of `L` bytes over
 entries of `w` bytes touches only the entries at a few offsets): for one
 `(w, L)` it writes three lemmas, `@divmod_<w>`, `@shift_<w>_<L>` (with
@@ -322,13 +337,13 @@ int-blasting `z3_params`) and `@straddle_<w>_<L>` (a case split that
 applies the other two), and a program that applies the last one.
 
 ```console
-$ python3 utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 > straddle.mlir
+$ sea-gen-straddle-lemmas --w 3 --load 5 --width 16 > straddle.mlir
 $ sea-vc straddle.mlir --lower --split-asserts
 ...
 lemmas: count=3 applies=1
 split-asserts.part: 0 at=straddle.mlir:12:3 name=lemma.divmod_3.ensures assumed=0 result=unsat ...
 split-asserts.part: 1 at=straddle.mlir:37:3 name=lemma.shift_3_5.ensures assumed=0 result=unsat ...
-split-asserts.part: 2 at=straddle.mlir:73:3 name=lemma.straddle_3_5.apply.shift_3_5.requires assumed=0 result=unsat ...
+split-asserts.part: 2 at=straddle.mlir:73:3 name=lemma.straddle_3_5.apply.shift_3_5.0.requires assumed=0 result=unsat ...
 ...
 split-asserts.part: 4 at=straddle.mlir:80:3 name=lemma.straddle_3_5.ensures assumed=2 result=unsat ...
 ...
@@ -338,10 +353,11 @@ result: unsat
 ```
 
 Inside a lemma body, an application of another lemma is checked like a
-program's (`lemma.straddle_3_5.apply.shift_3_5.requires`), and each
+program's (`lemma.straddle_3_5.apply.shift_3_5.0.requires`), and each
 `sea.lemma.end` of the case split has its own `ensures` part. The
-script's default width is 64; `utils/check-straddle-lemmas.py` checks
-the table of `(w, L)` that the pass uses at that width.
+script's default width is 64. In a source checkout,
+`utils/check-straddle-lemmas.py` checks the table of `(w, L)` that the
+pass uses at that width (a development gate; not installed).
 
 ## Further reading
 

@@ -535,6 +535,12 @@ by terms.
   (0 - x, s) are both dropped (x * s - x * s = 0 mod 2^n; indices are n
   bits, OpSem sign-extends narrower ones first). Off with
   `--seam-cancel-neg=0`.
+- `ptrindex.cancel-neg-sum`: (0 - x, s) with x = x_1 + ... + x_k + cx
+  against the summands of the node's other indices of stride s (each
+  index split one level): those summands and (0 - x, s) are dropped, the
+  stride's index numerals minus cx, times s, go to the node's numeral
+  (exact mod 2^n; docs/design/ShadowMemories.md 3.6). The stride's indices
+  are rebuilt only when a sum cancels. Off with `--seam-cancel-neg=0`.
 
 **Eligibility: when a term carries a promise (S2).** A promise is
 read only from a term whose operator is PTR_INDEX_NUSW or PTR_INDEX_NUW

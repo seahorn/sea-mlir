@@ -1,6 +1,7 @@
 REQUIRES: z3
 The sea.box.set definition vs the store loop, the clamp, the index
-extraction, the expansion's store chain and the set over pair keys, derived
+extraction, the expansion's store chain, the set over pair keys and its
+membership on the keys' offsets (shadow.key-in / shadow.key-aligned), derived
 with z3 at index widths 1..4 (utils/derive-box-set.py; docs/design/BoxSet.md:
 1..7 by hand).
 RUN: %python %sea_src_root/utils/derive-box-set.py --z3 %z3 --widths 1-4 | FileCheck %s

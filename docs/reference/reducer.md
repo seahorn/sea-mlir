@@ -2,7 +2,7 @@
 
 `sea-reduce` shrinks a sea program while an interestingness test keeps
 reporting a symptom. `sea-reduce-test` (`utils/reduce-test.py` in a source
-tree) writes that test for the usual symptoms and runs the reduction loop.
+checkout) writes that test for the usual symptoms and runs the reduction loop.
 The result is a smaller program with the same symptom; it is not
 equivalent to the input. For the workflow, see
 [Minimizing a problem](../agents/minimizing.md).

@@ -1,0 +1,61 @@
+sea-isolate-allocas keeps an object in its memory, with a counted reason,
+for each way its pointer may escape the syntactic check it shares with
+sea-promote-allocas (docs/design/PromoteAllocas.md, section 6), on the
+programs of promote-allocas-keep.mlir (one per reason). The reasons that
+protect the accesses promotion drops (width, layout, irreducible) are none
+here: isolation keeps every access, so those objects are isolated; a
+symbolic offset only with symbolic-offsets=true.
+
+RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefixes=STAT,DEF
+RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas=symbolic-offsets=true %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefixes=STAT,SYM
+The array reasons are no warnings (count lines and the log event
+isolate.kept-array); symbolic-offset is one while the option is off.
+RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefix=QUIET --implicit-check-not=[isolate.kept-range-op] --implicit-check-not=[isolate.kept-size] --implicit-check-not=[isolate.kept-box-body]
+RUN: sea-opt --mlir-disable-threading --sea-isolate-allocas --log=isolate.kept-array:2 %S/promote-allocas-keep.mlir 2>&1 >/dev/null | FileCheck %s --check-prefix=LOG
+The isolated programs lower and verify.
+RUN: sea-opt --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp %S/promote-allocas-keep.mlir -o /dev/null 2>/dev/null
+
+STAT-DAG: isolate: program=stored objects=3 isolated=1 kept=2 memories=1
+STAT-DAG: isolate.kept: program=stored reason=stored count=1
+STAT-DAG: isolate.kept: program=stored reason=pointer count=1
+STAT-DAG: isolate.kept: program=passed reason=passed count=2
+STAT-DAG: isolate.kept: program=compared reason=compared count=1
+STAT-DAG: isolate.kept: program=converted reason=converted count=1
+STAT-DAG: isolate.kept: program=rangeop reason=range-op count=1
+STAT-DAG: isolate.kept: program=tracked reason=tracked count=2
+STAT-DAG: isolate.kept: program=printed reason=printed count=1
+STAT-DAG: isolate.kept: program=boxbody reason=box-body count=1
+STAT-DAG: isolate.kept: program=oob reason=out-of-bounds count=3
+STAT-DAG: isolate.kept: program=memories reason=memories count=1
+STAT-DAG: isolate.kept: program=shadow reason=shadow count=1
+STAT-DAG: isolate.kept: program=other reason=other count=1
+STAT-DAG: isolate.kept: program=size reason=size count=1
+STAT-DAG: isolate.kept: program=loopop reason=loop-op count=1
+STAT-DAG: isolate.kept: program=inttoptr reason=int-to-ptr count=1
+STAT-DAG: isolate.kept: program=nonlinear reason=non-linear count=1
+STAT-DAG: isolate.kept: program=root reason=root count=2
+STAT-DAG: isolate.kept: program=loopmem reason=loop-op count=1
+STAT-DAG: isolate: program=addr objects=1 isolated=1 kept=0
+STAT-DAG: isolate: program=width objects=1 isolated=1 kept=0 memories=1
+STAT-DAG: isolate: program=layout objects=1 isolated=1 kept=0 memories=1
+STAT-DAG: isolate: program=alignword objects=1 isolated=1 kept=0 memories=1
+STAT-DAG: isolate: program=irreducible objects=1 isolated=1 kept=0 memories=1
+DEF-DAG: isolate.kept: program=symoff reason=symbolic-offset count=1
+DEF-DAG: [isolate.kept-symbolic-offset]
+SYM-DAG: isolate: program=symoff objects=1 isolated=1 kept=0 memories=1 symbolic=1
+
+QUIET: isolate: program=stored
+LOG-DAG: log: isolate.kept-array kept object=alloca.1 reason=range-op
+LOG-DAG: log: isolate.kept-array kept object=alloca.1 reason=box-body
+LOG-DAG: log: isolate.kept-array kept object=alloca.2 reason=size
+
+One warning per kind; repeats summarized.
+STAT-DAG: [isolate.kept-stored]
+STAT-DAG: [isolate.kept-passed]
+STAT-DAG: [isolate.kept-loop-op]
+STAT-DAG: [isolate.kept-int-to-ptr]
+STAT-DAG: [isolate.kept-non-linear]
+STAT-DAG: [isolate.kept-root]
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -49,7 +49,9 @@ sea-bed also proves rules of the loop write design
 exit of a loop that writes tiles, the pairwise disjointness of the updates
 of an iteration, and the universal assumptions at instances. The theorems
 are in
-[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean)
+[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean),
+[`SeaBed/Shallow/LoopWriteMask.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMask.lean)
+(the memory at the exit, `tile_effect`)
 and
 [`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean);
 the sea-bed manual describes them in
@@ -59,6 +61,11 @@ memories and, in
 [`SeaBed/Shallow/AMem.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/AMem.lean),
 for address-indexed ones (shallow model only; the deep embedding does not
 read `!sea.addr` yet).
+In the deep embedding,
+[`SeaBed/Deep/NoPtr.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Deep/NoPtr.lean)
+proves that a program without a pointer store has no pointer piece in
+any memory a run reaches, which the effect rule uses with the summary
+refusal D8.
 Program-level forms of some of them are not proved yet; the note says which.
 
 Not covered: the core of the dialect only, not every op. It does not

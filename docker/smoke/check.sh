@@ -115,6 +115,14 @@ check_reduce_test() {
   [ "$rc" = 1 ]
 }
 
+# the other installed utils/ scripts (docs/Release.md, "What is installed")
+# run from the tree, Python 3 standard library only
+check_scripts() {
+  for script in sea-gen-straddle-lemmas sea-fuzz-par sea-fuzz-driver sea-seam-trail; do
+    "$script" --help > "$script.help" 2>&1 || { cat "$script.help"; return 1; }
+  done
+}
+
 # `--agent` names the docs inside this tree, and the web site
 check_agent_docs() {
   agents=$tools
@@ -243,10 +251,11 @@ run() { # name
 
 checks="libs version version-tag agent-docs sat-z3 unsat-profile sat-yices sat-bitwuzla build-paths"
 if command -v python3 > /dev/null; then
-  checks="$checks reduce-test"
+  checks="$checks reduce-test scripts"
 else
   # the standalone runtime of docs/Release.md installs no Python
   printf 'check: reduce-test skipped (no python3)\n'
+  printf 'check: scripts skipped (no python3)\n'
 fi
 [ "$mode" = standalone ] || checks="$checks bundle-tools bundle-export bundle-bmc-yices"
 for name in $xfail; do

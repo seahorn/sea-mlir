@@ -45,6 +45,14 @@ inline constexpr llvm::StringLiteral kSummaryCutQueryAttr =
 inline constexpr llvm::StringLiteral kSummaryGeneratedAttr =
     "sea.summary.generated";
 
+/// On a pair program (pair=): a dictionary {program = the iteration
+/// program's name, asserts = the number of its asserts the pair program
+/// assumes (i64; the manifest's rests_on `assumed`, one per location)}.
+/// Its unsat holds only when those asserts hold: sea-vc reports it as
+/// `assume.pair-iteration: program=<p> asserts=<n>`
+/// (docs/design/LoopWriteRules.md, section 6).
+inline constexpr llvm::StringLiteral kPairIterationAttr = "sea.pair_iteration";
+
 /// What sea-summarize-loops did to a program.
 struct SummarizeCounts {
   /// loops replaced by their summary
@@ -89,6 +97,11 @@ struct SummarizeOptions {
   /// generate summaries for the loops without one (needs a module around
   /// the program: the declarations go there)
   GenerateSummaries generate = GenerateSummaries::None;
+  /// the prefix of the names of the declarations generate and the rules
+  /// add, `@<prefix>.loop.<name>.<role>`; empty: the program's name
+  /// (sea-summarize-loops{side-prefix}, docs/design/PureLoops.md, "Loop
+  /// names")
+  std::string sidePrefix;
   /// when set: the program's manifest entries, one per sea.loop with a
   /// summary (summarized or refused), appended
   llvm::json::Array *manifestLoops = nullptr;
@@ -96,6 +109,12 @@ struct SummarizeOptions {
   /// sections 4 and 6): footprint, distinct. Needs manifestLoops and
   /// stripMarkers, or instrumentOnly (the pass checks it).
   llvm::StringMap<LoopRuleRequest> rules;
+  /// the claimed memory of a loop, by head id (`<rule>=<head>@<k>`): the
+  /// state index of the memory every rule on that loop is about, the other
+  /// memory components being loop state (docs/design/LoopWriteRules.md,
+  /// section 3, "The claimed memory"); for the loops of `rules`, `pairs`
+  /// and `effects`
+  llvm::StringMap<unsigned> claims;
   /// the pair rule over two loops, by head ids (L1, L2): `pair=<h1>+<h2>`
   /// (docs/design/LoopWriteRules.md, section 4.3, Theorem P2)
   std::vector<std::pair<std::string, std::string>> pairs;
@@ -139,6 +158,17 @@ void setBytecodeOutputQuery(std::function<bool()> query);
 /// locations needs the printed module to keep them: bytecode, or text
 /// with --mlir-print-debuginfo.
 bool bytecodeOutputRequested();
+
+/// The location of an assert a loop pass adds for the op at `src`:
+/// `NameLoc(name, src)`, where a `src` whose names end in the unknown
+/// location (loc("w0"), loc("a"("w0"))) gets the position `w0:0:0`, its
+/// innermost name as the file and no line. sea-vc gives such a location
+/// the position of its op in sea-vc's input (parseInputFile), which a
+/// manifest written by the pass cannot know; with a position of its own,
+/// the manifest's `at` and sea-vc's record name the assert alike, and the
+/// asserts of writes with distinct names are distinct
+/// (docs/design/LoopWriteRules.md, section 6). Any other `src` is kept.
+mlir::Location obligationLoc(llvm::StringRef name, mlir::Location src);
 
 /// The location fields of a manifest entry for `loc`, as sea-vc's jsonl
 /// names an assert-op: `at`, `at_inlined`, `at_name`, each only when

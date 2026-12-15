@@ -50,6 +50,12 @@
 //                                the module's lemmas; discharged by the
 //                                program's own run, sea-vc --lower, which
 //                                checks every obligation)
+//            pair-iteration      the asserts of the iteration program a
+//                                pair program of sea-summarize-loops
+//                                (pair=) assumes hold (VC; program= the
+//                                iteration program, asserts= how many,
+//                                kPairIterationAttr; discharged by that
+//                                program's own run)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -111,8 +117,9 @@ enum class Name : unsigned {
   PtrIntCopyInb,
   UnrollBound,
   LemmaObligations,
+  PairIteration,
 };
-constexpr unsigned kNames = 13;
+constexpr unsigned kNames = 14;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);

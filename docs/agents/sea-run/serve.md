@@ -1,6 +1,6 @@
 # sea-run: Runs driven over stdin
 
-The details behind the `sea-run --help` category `serve` and the workflow topic `sea-run --agent=serve`, which points here. The reference, with the request and response fields, is [Driving the fuzzer from Python](../../reference/fuzzing.md#driving-the-fuzzer-from-python); `utils/fuzz-driver.py` is the reference driver. [sea-run reference](index.md) lists the pages.
+The details behind the `sea-run --help` category `serve` and the workflow topic `sea-run --agent=serve`, which points here. The reference, with the request and response fields, is [Driving the fuzzer from Python](../../reference/fuzzing.md#driving-the-fuzzer-from-python); `sea-fuzz-driver` (`utils/fuzz-driver.py` in a source checkout) is the reference driver. [sea-run reference](index.md) lists the pages.
 
 ## Reference
 
@@ -10,7 +10,7 @@ The details behind the `sea-run --help` category `serve` and the workflow topic 
 
 ```text
   sea-run p.mlir --fuzz-serve < reqs.jsonl  # runs on given inputs
-  python3 utils/fuzz-driver.py p.mlir --strategy=strategy.json
+  sea-fuzz-driver p.mlir --strategy=strategy.json
 ```
 
 ## Output lines

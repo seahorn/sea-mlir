@@ -324,9 +324,12 @@ struct Run {
 };
 
 /// A run; with `head`, the head's state per visit and the exit values.
+/// `summarized`: `p` is a program sea-summarize-loops made, whose own
+/// replay prints (scopes `loop.<head>.*`, PureLoops.md "Replay prints")
+/// the original has no counterpart of: they are left out.
 Run run(sea::ProgramOp p, Source &src, Block *head,
         std::vector<std::vector<llvm::APInt>> *visits,
-        std::vector<llvm::APInt> *exitVals) {
+        std::vector<llvm::APInt> *exitVals, bool summarized) {
   sea::RunOptions o;
   o.maxSteps = 100000;
   if (head)
@@ -359,9 +362,11 @@ Run run(sea::ProgramOp p, Source &src, Block *head,
   Run out;
   out.status = sea::stringifyRunStatus(r.status).str();
   out.at = locText(r.at);
-  // the body prints nothing: these are the prints after the loop
+  // the body prints nothing: these are the prints after the loop (and,
+  // in a summarized program, its replay prints, left out)
   for (const sea::PrintRecord &pr : r.prints)
-    out.prints.push_back(pr.text);
+    if (!summarized || !StringRef(pr.path).starts_with("loop."))
+      out.prints.push_back(pr.text);
   return out;
 }
 
@@ -564,7 +569,7 @@ unsigned rulesOracle(MLIRContext &ctx, unsigned &broken, unsigned &clean,
                                                   << text);
 
     Source src(seed);
-    Run a = run(programOf(*orig), src, nullptr, nullptr, nullptr);
+    Run a = run(programOf(*orig), src, nullptr, nullptr, nullptr, false);
     Source src2(seed);
     sea::RunOptions o;
     o.maxSteps = 100000;
@@ -650,7 +655,7 @@ int main() {
       Source src(s);
       std::vector<std::vector<llvm::APInt>> visits;
       std::vector<llvm::APInt> exitVals;
-      Run a = run(p, src, head, &visits, &exitVals);
+      Run a = run(p, src, head, &visits, &exitVals, false);
       ++runs;
       CHECK(a.status != "error" && a.status != "step-limit",
             "seed " << seed << " input " << in << ": " << a.show() << text);
@@ -686,7 +691,7 @@ int main() {
         want[1] = withValue(want[1], v);
         ++exitCells;
       }
-      Run b = run(q, src2, nullptr, nullptr, nullptr);
+      Run b = run(q, src2, nullptr, nullptr, nullptr, true);
       // R's prints after the loop are S's (the body prints nothing)
       CHECK(a.status == b.status && a.at == b.at && want == b.prints,
             "seed " << seed << " input " << in

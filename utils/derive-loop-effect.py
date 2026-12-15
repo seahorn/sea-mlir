@@ -34,6 +34,23 @@ range (default 1..8), z3 decides over symbolic lo0, lo, len, e:
   set-value    at t = e - lo0 its body yields value(e):
                lo0 + (e - lo0) = e                                 (unsat)
 
+A masked effect (effect-mask=, section 4.2, "Masked tiles") writes only
+the offsets of its tiles that `mask` selects: an update's cells pass
+sea.loop.mask, the value assert reads the masked cells only, and after the
+loop sea.loop.gap checks that every unmasked cell of [lo0, count) holds
+gap(e) in the initial memory m0. With mask, value, gap and m0 uninterpreted:
+
+  masked-union the masked prefix Pm(lo, e) = P(lo, e) and mask(e) grows by
+               the masked tile: Pm(lo', e) = Pm(lo, e) or
+               ((e - lo) <u len and mask(e))                       (unsat)
+  gap-set      at the exit, a cell of the range holds value(e) when
+               Pm(count, e) and m0(e) otherwise; with the gap assert it
+               is the masked box.set body
+               ite(mask(e), value(e), gap(e))                      (unsat)
+  gap-needed   without the gap assert it is not                    (sat)
+  mask-all     with mask = true the body is value(e), the unmasked
+               effect's                                            (unsat)
+
 The expected answers are in parentheses; any other answer is printed as a
 FAIL and the exit status is 1. Together (by induction over the iterations,
 as in sea-bed's tile_effect): at the head of every iteration the cells
@@ -111,6 +128,38 @@ def check_set_value(w):
     return "(not (= (bvadd lo0 (bvsub e lo0)) e))"
 
 
+def masked_prefix(x):
+    return f"(and {prefix(x)} (mask e))"
+
+
+def check_masked_union(w):
+    rhs = f"(or {masked_prefix('lo')} (and {in_tile()} (mask e)))"
+    return f"(and {tile()} (bvuge lo lo0) (not (= {masked_prefix('lo2')} {rhs})))"
+
+
+def masked_cell():
+    # the memory after the loop at cell e of the range [lo0, count)
+    return f"(ite {masked_prefix('count')} (value e) (m0 e))"
+
+
+def masked_body():
+    return "(ite (mask e) (value e) (gap e))"
+
+
+def check_gap_set(w, gap_assert=True):
+    pre = [prefix("count")]
+    if gap_assert:
+        pre.append("(or (mask e) (= (m0 e) (gap e)))")
+    return f"(and {' '.join(pre)} (not (= {masked_cell()} {masked_body()})))"
+
+
+def check_mask_all(w):
+    return "(and (forall ((x (_ BitVec %d))) (mask x)) (not (= %s (value e))))" % (
+        w,
+        masked_body(),
+    )
+
+
 CHECKS = [
     ("no-wrap", check_no_wrap, "unsat"),
     ("tile-cells", check_tile_cells, "unsat"),
@@ -121,6 +170,10 @@ CHECKS = [
     ("empty", check_empty, "unsat"),
     ("set-cells", check_set_cells, "unsat"),
     ("set-value", check_set_value, "unsat"),
+    ("masked-union", check_masked_union, "unsat"),
+    ("gap-set", check_gap_set, "unsat"),
+    ("gap-needed", lambda w: check_gap_set(w, gap_assert=False), "sat"),
+    ("mask-all", check_mask_all, "unsat"),
 ]
 
 
@@ -128,6 +181,11 @@ def query(w, formula):
     decls = "".join(
         f"(declare-const {x} (_ BitVec {w}))\n"
         for x in ("lo0", "lo", "lo2", "len", "e", "b", "count")
+    )
+    bv = f"(_ BitVec {w})"
+    decls += f"(declare-fun mask ({bv}) Bool)\n"
+    decls += "".join(
+        f"(declare-fun {f} ({bv}) (_ BitVec 8))\n" for f in ("value", "gap", "m0")
     )
     return f"{decls}(assert {formula})\n(check-sat)\n"
 

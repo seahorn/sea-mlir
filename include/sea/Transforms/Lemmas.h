@@ -26,9 +26,11 @@ inline constexpr llvm::StringLiteral kLemmaAttr = "sea.lemma";
 /// --split-asserts gives the assert's part.
 inline constexpr llvm::StringLiteral kLemmaZ3ParamsAttr = "sea.lemma_z3_params";
 
-/// On every program of a module with lemmas: the names of the lemmas whose
-/// obligations the lowering added (an array of strings), so that a job that
-/// checks only some asserts can say which obligations it left unchecked.
+/// On every program of a module with lemmas: the names of the module's
+/// lemmas (an array of strings), so that a job that checks only some
+/// asserts can say which obligations it left unchecked. The obligations
+/// are branches of the program (LemmaLowering::Obligations) or nowhere
+/// (AssumeImplication: none checked).
 inline constexpr llvm::StringLiteral kLemmasAttr = "sea.lemmas";
 
 /// What lowerLemmas did: the lemmas of the module, the applications in its
@@ -39,12 +41,28 @@ struct LemmaCounts {
   bool z3Params = false;
 };
 
+/// How sea-lower-lemmas lowers (docs/design/Lemmas.md, "Lowering").
+enum class LemmaLowering {
+  /// each application `assert requires; assume ensures`, each lemma's
+  /// obligation a branch of every program: one run checks them all
+  Obligations,
+  /// each application `assume (requires => ensures)`, no obligation
+  /// branch: for the jobs that drop the program's asserts (--check-inb,
+  /// --check-align, --check-ptr-index), whose answers then rest on the
+  /// obligations (assume.lemma-obligations), checked by the program's own
+  /// run
+  AssumeImplication,
+};
+
 /// Lowers the lemmas of `module` into every sea.program (and erases them).
 /// A module without lemmas is left as it is. Failure (with an error) on a
 /// postcondition violation (sea-lower-lemmas.postcondition).
-mlir::FailureOr<LemmaCounts> lowerLemmas(mlir::ModuleOp module);
+mlir::FailureOr<LemmaCounts>
+lowerLemmas(mlir::ModuleOp module,
+            LemmaLowering mode = LemmaLowering::Obligations);
 
-/// The pass (on a module: the lemmas are siblings of the programs).
+/// The pass (on a module: the lemmas are siblings of the programs); option
+/// `mode=obligations|assume-implication` (default obligations).
 std::unique_ptr<mlir::Pass> createLowerLemmasPass();
 
 } // namespace sea

@@ -174,6 +174,9 @@ struct SeaMOptions {
   /// shadow.key-in: the in-test of a same-object read of a pair-keyed
   /// shadow memory at w + 2 bits. sea-vc --seam-shadow-key-in.
   bool shadowKeyIn = true;
+  /// shadow.key-aligned: the alignment test of a read of an mgen run over
+  /// pair keys on the keys' offsets. sea-vc --seam-shadow-key-aligned.
+  bool shadowKeyAligned = true;
   /// shadow.key-copy: the source key of a read through a copy between
   /// pair-keyed shadow memories is a pair key of the source object, its
   /// offset at w + 1 bits. sea-vc --seam-shadow-key-copy.
@@ -583,6 +586,74 @@ public:
   static bool numVal0(const Expr &e) {
     unsigned w;
     return op::bv::isBvNum(e, w) && numVal(e) == 0;
+  }
+
+  /// add.cancel-neg over the summands \p terms of a sum whose numerals are
+  /// \p c: a summand 0 - x and x are dropped; when x is a sum x_1 + ... +
+  /// x_k + cx (one level, cx its numerals), 0 - x and x_1, ..., x_k found
+  /// among the other summands (as a multiset) are dropped and cx is taken
+  /// from \p c (add.cancel-neg-sum: the fat-pointer base p + (0 - off(p))
+  /// of p = (a + r) + i, where p's summands are flat and off(p) is one sum).
+  /// x + (0 - x) = 0 mod 2^w: exact. Counts the plain cancellations in
+  /// \p plain and the sum ones in \p sums.
+  static void cancelNegSummands(llvm::SmallVectorImpl<Expr> &terms,
+                                mpz_class &c, unsigned &plain, unsigned &sums) {
+    auto isNeg = [](const Expr &t) {
+      return isOpX<BSUB>(t) && t->arity() == 2 && numVal0(t->arg(0));
+    };
+    for (size_t j = 0; j < terms.size();) {
+      if (!isNeg(terms[j])) {
+        ++j;
+        continue;
+      }
+      const Expr x = terms[j]->arg(1);
+      llvm::SmallVector<Expr, 8> xs;
+      llvm::SmallVector<size_t, 8> hit;
+      mpz_class cx = 0;
+      // the plain form first: x itself a summand
+      bool all = false;
+      for (size_t i = 0; i < terms.size() && !all; ++i)
+        if (i != j && terms[i] == x) {
+          hit.push_back(i);
+          xs.push_back(x);
+          all = true;
+        }
+      // the sum form: the summands of x among the others, each used once
+      unsigned nw;
+      if (!all && isOpX<BADD>(x)) {
+        for (size_t k = 0; k < x->arity(); ++k)
+          if (op::bv::isBvNum(x->arg(k), nw))
+            smallarith::addTo(cx, numVal(x->arg(k)));
+          else
+            xs.push_back(x->arg(k));
+        llvm::SmallVector<bool, 16> used(terms.size(), false);
+        used[j] = true;
+        all = true;
+        for (const Expr &s : xs) {
+          size_t i = 0;
+          while (i < terms.size() && (used[i] || terms[i] != s))
+            ++i;
+          if (i == terms.size()) {
+            all = false;
+            break;
+          }
+          used[i] = true;
+          hit.push_back(i);
+        }
+      }
+      if (!all) {
+        ++j;
+        continue;
+      }
+      const bool sum = xs.size() != 1 || xs[0] != x;
+      ++(sum ? sums : plain);
+      c = c - cx;
+      hit.push_back(j);
+      llvm::sort(hit, std::greater<size_t>());
+      for (size_t i : hit)
+        terms.erase(terms.begin() + i);
+      j = 0;
+    }
   }
 
   /// `a` and `b` are numerals of one width: their values (reduced mod 2^w).
@@ -1100,10 +1171,59 @@ public:
         }
         i = found ? 0 : i + 1;
       }
-      if (any) {
-        m_stats.count("ptrindex.cancel-neg");
+      // ptrindex.cancel-neg-sum: (0 - x, s) with x = x_1 + ... + x_k + cx
+      // against the summands of the other indices of stride s (each index
+      // a sum split one level): x * s - (x_1 + ... + x_k + cx) * s = 0
+      // (mod 2^n), the numerals of the stride's indices go to c. Exact.
+      // The stride's indices are rebuilt only when a sum cancels.
+      mpz_class cAdj = 0;
+      bool sumAny = false;
+      for (size_t q = 0; q < idx.size(); ++q) {
+        const Expr &xq = idx[q].first;
+        if (!(isOpX<BSUB>(xq) && xq->arity() == 2 && numVal0(xq->arg(0)) &&
+              isOpX<BADD>(xq->arg(1))))
+          continue;
+        const mpz_class s = idx[q].second;
+        llvm::SmallVector<Expr, 8> ts;
+        mpz_class cs = 0;
+        unsigned nw;
+        for (const auto &[x, st] : idx) {
+          if (st != s)
+            continue;
+          if (isOpX<BADD>(x)) {
+            for (size_t k = 0; k < x->arity(); ++k)
+              if (op::bv::isBvNum(x->arg(k), nw))
+                smallarith::addTo(cs, numVal(x->arg(k)));
+              else
+                ts.push_back(x->arg(k));
+          } else {
+            ts.push_back(x);
+          }
+        }
+        unsigned plain = 0, sums = 0;
+        cancelNegSummands(ts, cs, plain, sums);
+        if (sums == 0)
+          continue;
+        for (unsigned k = 0; k < sums; ++k)
+          m_stats.count("ptrindex.cancel-neg-sum");
+        std::vector<std::pair<Expr, mpz_class>> rest;
+        for (const auto &p : idx)
+          if (p.second != s)
+            rest.push_back(p);
+        for (const Expr &t : ts)
+          rest.push_back({t, s});
+        cAdj = cAdj + cs * s;
+        idx = std::move(rest);
+        sumAny = true;
+        q = static_cast<size_t>(-1); // rescan
+      }
+      if (any || sumAny) {
+        if (any)
+          m_stats.count("ptrindex.cancel-neg");
         e = ptr::ptrIndex(PtrOpKind::PTR_INDEX, ptr::base(e), idx,
-                          ptr::constant(e), ptr::byteOffset(e));
+                          cAdj != 0 ? modPow2(ptr::constant(e) + cAdj, n)
+                                    : ptr::constant(e),
+                          ptr::byteOffset(e));
       }
     }
     if (std::optional<RewriteResult> r = pullIteNode(e))
@@ -3904,8 +4024,6 @@ public:
     mpz_class ca = 0;
     unsigned sw = 0;
     deciderSummands(hi, sa, ca, sw);
-    if (ca != 0)
-      return std::nullopt;
     const ObjectBase *ob = nullptr;
     for (size_t i = 0; i < sa.size();) {
       if (const ObjectBase *o =
@@ -3918,19 +4036,11 @@ public:
       }
       ++i;
     }
-    for (size_t i = 0; i < sa.size();) {
-      bool found = false;
-      for (size_t j = 0; j < sa.size() && !found; ++j) {
-        const Expr &n = sa[j];
-        if (j != i && isOpX<BSUB>(n) && n->arity() == 2 && numVal0(n->arg(0)) &&
-            n->arg(1) == sa[i]) {
-          sa.erase(sa.begin() + std::max(i, j));
-          sa.erase(sa.begin() + std::min(i, j));
-          found = true;
-        }
-      }
-      i = found ? 0 : i + 1;
-    }
+    unsigned plain = 0, sums = 0;
+    cancelNegSummands(sa, ca, plain, sums);
+    // no numeral; after a sum cancelled, its numeral mod 2^w
+    if (sums ? modPow2(ca, w) != 0 : ca != 0)
+      return std::nullopt;
     if (!ob || !sa.empty() || ob->base.getBitWidth() != w)
       return std::nullopt;
     PairKey k;
@@ -4986,20 +5096,13 @@ public:
         llvm::any_of(terms, [&](const Expr &t) {
           return isOpX<BSUB>(t) && t->arity() == 2 && numVal0(t->arg(0));
         })) {
-      for (size_t i = 0; i < terms.size();) {
-        bool found = false;
-        for (size_t j = 0; j < terms.size() && !found; ++j) {
-          const Expr &n = terms[j];
-          if (j != i && isOpX<BSUB>(n) && n->arity() == 2 &&
-              numVal0(n->arg(0)) && n->arg(1) == terms[i]) {
-            terms.erase(terms.begin() + std::max(i, j));
-            terms.erase(terms.begin() + std::min(i, j));
-            m_stats.count("add.cancel-neg");
-            found = true;
-          }
-        }
-        i = found ? 0 : i + 1;
-      }
+      unsigned plain = 0, sums = 0;
+      cancelNegSummands(terms, sum, plain, sums);
+      for (unsigned k = 0; k < plain; ++k)
+        m_stats.count("add.cancel-neg");
+      for (unsigned k = 0; k < sums; ++k)
+        m_stats.count("add.cancel-neg-sum");
+      sum = modPow2(sum, w);
     }
 
     // bases first, numeral last; with simplify the others sorted by id
@@ -6796,13 +6899,21 @@ public:
   Expr shadowKeyIn(const Expr &t, const Expr &idx, const Expr &d) {
     if (!m_opts.shadowKeyIn || !shadowMemory(t))
       return Expr();
+    mpz_class nlo, nhi;
+    const Expr n = memOpLen(t);
+    if (!lenRange(n, nlo, nhi))
+      return Expr();
+    return shadowKeyInLen(idx, d, n, nhi);
+  }
+  /// shadowKeyIn's rewrite of (idx - d) <u n for a 2w + 1-bit length term
+  /// \p n whose value is at most \p nhi (the caller's bound).
+  Expr shadowKeyInLen(const Expr &idx, const Expr &d, const Expr &n,
+                      const mpz_class &nhi) {
     std::optional<PairKey> kj = pairKey(idx), kd = pairKey(d);
     if (!kj || !kd || kj->real != kd->real || kj->w != kd->w || kj->c != 0 ||
         kd->c != 0)
       return Expr();
-    mpz_class nlo, nhi;
-    const Expr n = memOpLen(t);
-    if (!lenRange(n, nlo, nhi) || nhi > pairBlock(kj->w))
+    if (nhi > pairBlock(kj->w))
       return Expr();
     const unsigned w = kj->w;
     unsigned k = 0; // the least k with n <= 2^k
@@ -6934,7 +7045,78 @@ public:
     if (!isOpX<BCONCAT>(e))
       return Expr();
     m_stats.count("shadow.key-copy");
-    return bv::concat(e->arg(0), mk<BADD>(ks->lo, mk<BSUB>(kj->lo, kd->lo)));
+    // a copy between equal offsets (S = Y): S + (X - Y) = X (mod
+    // 2^(w+1)); the solver cancels that too, the rule below would hide it
+    if (ks->lo == kd->lo)
+      return bv::concat(e->arg(0), kj->lo);
+    Expr diff = mk<BSUB>(kj->lo, kd->lo);
+    if (Expr nd = shadowCopyDiff(kj->lo, kd->lo, kj->w, nhi))
+      diff = nd;
+    return bv::concat(e->arg(0), mk<BADD>(ks->lo, diff));
+  }
+
+  /// shadow.key-copy-diff: X - Y of shadow.key-copy at w + 1 bits, X =
+  /// zext(x) and Y = zext(y) of w bits, is zext(x - y) in the copy's hit
+  /// when n <= 2^(w+1) (\p nhi; shadow.key-copy's own bound): the hit is
+  /// (concat(B, X) - concat(B, Y)) <u n, and X < Y would borrow from B, a
+  /// difference of at least 2^(2w+1) - 2^w >= n; so x >= y and x - y does
+  /// not wrap (derived with z3 at w = 1..8, utils/derive-shadow-keys.py;
+  /// docs/design/ShadowMemories.md 3.6). The w-bit x - y drops the
+  /// summands x and y share (as a multiset, numerals combined): (a + t) -
+  /// a is t. Exact where the source key is read; null otherwise.
+  Expr shadowCopyDiff(const Expr &X, const Expr &Y, unsigned w,
+                      const mpz_class &nhi) {
+    if (nhi > pairBlock(w))
+      return Expr();
+    auto inner = [&](const Expr &e) -> Expr {
+      if (isOpX<BZEXT>(e) && e->arity() >= 1 && widthOf(e->arg(0)) == w)
+        return e->arg(0);
+      return Expr();
+    };
+    const Expr x = inner(X), y = inner(Y);
+    if (!x || !y)
+      return Expr();
+    auto split = [](const Expr &e, llvm::SmallVectorImpl<Expr> &ts,
+                    mpz_class &c) {
+      unsigned nw;
+      auto take = [&](const Expr &t) {
+        if (op::bv::isBvNum(t, nw))
+          smallarith::addTo(c, numVal(t));
+        else
+          ts.push_back(t);
+      };
+      if (isOpX<BADD>(e))
+        for (size_t i = 0; i < e->arity(); ++i)
+          take(e->arg(i));
+      else
+        take(e);
+    };
+    llvm::SmallVector<Expr, 8> xs, ys;
+    mpz_class cx = 0, cy = 0;
+    split(x, xs, cx);
+    split(y, ys, cy);
+    // the shared summands (each of y's at most once in x's)
+    size_t shared = 0;
+    for (size_t i = 0; i < ys.size();) {
+      auto it = llvm::find(xs, ys[i]);
+      if (it == xs.end()) {
+        ++i;
+        continue;
+      }
+      xs.erase(it);
+      ys.erase(ys.begin() + i);
+      ++shared;
+    }
+    m_stats.count("shadow.key-copy-diff");
+    if (shared == 0)
+      return bv::zext(mk<BSUB>(x, y), w + 1);
+    const mpz_class c = modPow2(cx - cy, w);
+    if (c != 0)
+      xs.push_back(num(c, w));
+    Expr t = sumOf(xs, w);
+    if (!ys.empty())
+      t = mk<BSUB>(t, sumOf(ys, w));
+    return bv::zext(t, w + 1);
   }
 
   RewriteResult rowMemOp(const Expr &exp, const Expr &t, const Expr &idx) {
@@ -7208,12 +7390,15 @@ public:
   ///     genAlignedByShape): no cell of the run, whatever n is; no premise;
   ///   Hit: In over the extent and aligned: idx = k >>u a < nlo <= n;
   ///   Open: else, with \p open the undecided part of the membership (the
-  ///     alignment test, the count test, or both).
+  ///     alignment test, the count test, or both). With \p keyIn, on the
+  ///     offsets of pair keys: the alignment test by shadow.key-aligned
+  ///     (genKeyAligned), the count test, at a key of the run's own
+  ///     object, by shadow.key-in (genKeyIn).
   /// \p dec gets the leaf's reasons; \p kv the exact offset (-1: none).
   enum class GenLeaf { Hit, Skip, Unaligned, Open };
   GenLeaf genLeaf(const Expr &t, const Expr &j, const Expr &d, bool haveE,
                   const mpz_class &elo, const mpz_class &ehi, bool inb,
-                  Decision &dec, mpz_class &kv, Expr &open) const {
+                  bool keyIn, Decision &dec, mpz_class &kv, Expr &open) {
     const unsigned a = op::array::genStrideLog2(t), w = widthOf(d);
     kv = -1;
     Decision dr;
@@ -7242,13 +7427,108 @@ public:
     // an open leaf keeps the reasons of what was decided (the alignment by
     // shape): no premise among them
     dec.add(dr);
-    if (r == Range::In) // aligned open: In and aligned imply idx < nlo <= n
-      open = genAligned(k, a);
-    else if (aligned)
-      open = genBelowCount(k, n, w, a);
-    else
-      open = genIn(k, n, w, a);
+    Expr align;
+    if (!aligned) {
+      align = keyIn ? genKeyAligned(t, j, d) : Expr();
+      if (!align)
+        align = genAligned(k, a);
+    }
+    if (r == Range::In) { // aligned open: In and aligned imply idx < nlo <= n
+      open = align;
+      return GenLeaf::Open;
+    }
+    // an exact k leaves a numeral against n: nothing to narrow
+    Expr count = keyIn && kv.sgn() < 0 ? genKeyIn(t, j, d) : Expr();
+    if (!count)
+      count = genBelowCount(k, n, w, a);
+    open = aligned ? count : mk<AND>(align, count);
     return GenLeaf::Open;
+  }
+
+  /// shadow.key-aligned (docs/design/BoxSet.md, "Pair keys"): the alignment
+  /// part k[a-1:0] = 0 of the membership of a read at the pair key \p j in
+  /// an mgen run from the pair key \p d (2w + 1 bits, no numeral outside
+  /// the concat, a <= w + 1), on the offsets: (X - Y)[a-1:0] = 0, an a-bit
+  /// difference of their low bits (LowBits). Exact, any bases: concat(B, X)
+  /// = B 2^(w+1) + X, so k = X - Y mod 2^(w+1). Null otherwise.
+  Expr genKeyAligned(const Expr &t, const Expr &j, const Expr &d) {
+    const unsigned a = op::array::genStrideLog2(t);
+    if (!a || !m_opts.shadowKeyAligned || !shadowMemory(t))
+      return Expr();
+    std::optional<PairKey> kj = pairKey(j), kd = pairKey(d);
+    if (!kj || !kd || kj->w != kd->w || kj->c != 0 || kd->c != 0 ||
+        a > kj->w + 1)
+      return Expr();
+    m_stats.count("shadow.key-aligned");
+    return mk<EQ>(m_lowBits.of(mk<BSUB>(kj->lo, kd->lo), a), num(0, a));
+  }
+
+  /// An upper bound of the count \p n of an mgen as an integer: its range
+  /// (lenRange), else by shape: the clamp sea-lower-shadow writes,
+  /// ite(x <u C, x, C) with C a numeral, is at most C (x < C on the first
+  /// branch); another ite, the larger of its branches' bounds; anything
+  /// else 2^v - 1 at v bits. Memoized per call (shared ite branches).
+  mpz_class genCountUpper(const Expr &n) const {
+    llvm::DenseMap<ENode *, mpz_class> memo;
+    return genCountUpperM(n, memo);
+  }
+  mpz_class genCountUpperM(const Expr &n,
+                           llvm::DenseMap<ENode *, mpz_class> &memo) const {
+    if (auto it = memo.find(&*n); it != memo.end())
+      return it->second;
+    mpz_class r, lo;
+    unsigned nw;
+    if (lenRange(n, lo, r)) {
+      // r: n's range
+    } else if (isOpX<ITE>(n)) {
+      const Expr c = n->arg(0), x = n->arg(1), y = n->arg(2);
+      if (op::bv::isBvNum(y, nw) && isOpX<BULT>(c) && c->arg(0) == x &&
+          c->arg(1) == y)
+        r = numVal(y);
+      else
+        r = std::max(genCountUpperM(x, memo), genCountUpperM(y, memo));
+    } else {
+      r = 1;
+      mpz_mul_2exp(r.get_mpz_t(), r.get_mpz_t(), widthOf(n));
+      mpz_sub_ui(r.get_mpz_t(), r.get_mpz_t(), 1);
+    }
+    memo[&*n] = r;
+    return r;
+  }
+
+  /// shadow.key-in on an mgen run (docs/design/BoxSet.md, "Pair keys"):
+  /// the count part zext(k >>u a) <u zext(n) of a read at the pair key \p j
+  /// of a run from the pair key \p d (2w + 1 bits, one object), when the
+  /// extent's bound E_hi = 2^a * ub(n) (genCountUpper) is at most 2^(w+1).
+  /// As integers, floor(k / 2^a) < n iff k < 2^a * n = E, and E < 2^(2w+1),
+  /// so the test is k <u E at 2w + 1 bits: shadowKeyIn's in-test of a range
+  /// of length E, rewritten by the same rule (its side conditions are
+  /// checked there). Exact, no premise. Null when the rule does not apply.
+  Expr genKeyIn(const Expr &t, const Expr &j, const Expr &d) {
+    if (!m_opts.shadowKeyIn || !shadowMemory(t))
+      return Expr();
+    const unsigned W = widthOf(d), a = op::array::genStrideLog2(t);
+    if (W % 2 == 0)
+      return Expr();
+    const Expr n = t->arg(2); // the i64 count
+    const mpz_class nhi = genCountUpper(n);
+    mpz_class ehi;
+    mpz_mul_2exp(ehi.get_mpz_t(), nhi.get_mpz_t(), a);
+    if (ehi > pairBlock((W - 1) / 2))
+      return Expr();
+    mpz_class nlo, nhi2;
+    Expr e;
+    if (lenRange(n, nlo, nhi2) && nlo == nhi2) {
+      e = num(ehi, W);
+    } else {
+      // n <= ehi < 2^W: its value at W bits, then times 2^a (no wrap)
+      const unsigned nw = widthOf(n);
+      Expr nW = W > nw   ? op::bv::zext(n, W)
+                : W < nw ? bv::extract(W - 1, 0, n)
+                         : n;
+      e = a ? mk<BSHL>(nW, num(mpz_class((unsigned long)a), W)) : nW;
+    }
+    return shadowKeyInLen(j, d, e, ehi);
   }
 
   /// The membership of a read at \p l in mgen \p t over the leaf pairs of
@@ -7263,7 +7543,7 @@ public:
   };
   Expr genTree(const Expr &t, const Expr &l, const Expr &r, bool haveE,
                const mpz_class &elo, const mpz_class &ehi, bool inb,
-               GenTreeCounts &c) const {
+               GenTreeCounts &c) {
     const Expr a = op::ptr::stripObservation(l),
                b = op::ptr::stripObservation(r);
     auto branches = [&](const Expr &cond, const Expr &lt, const Expr &rt,
@@ -7281,7 +7561,8 @@ public:
     Decision d;
     mpz_class kv;
     Expr open;
-    GenLeaf g = genLeaf(t, a, b, haveE, elo, ehi, inb, d, kv, open);
+    GenLeaf g =
+        genLeaf(t, a, b, haveE, elo, ehi, inb, /*keyIn=*/true, d, kv, open);
     c.all.add(d);
     if (d.premises & (PremASep | PremANull))
       c.premised.emplace_back(a, b);
@@ -7388,7 +7669,10 @@ public:
     Decision dec;
     mpz_class kv;
     Expr open;
-    GenLeaf g = genLeaf(t, idx, d, haveE, elo, ehi, inb, dec, kv, open);
+    // the count and alignment tests on the offsets (shadow.key-in /
+    // -aligned) only where the ite is built
+    GenLeaf g = genLeaf(t, idx, d, haveE, elo, ehi, inb,
+                        /*keyIn=*/m_opts.expandUnknownRow, dec, kv, open);
     const Expr k = kv.sgn() >= 0 ? num(kv, w) : mk<PTR_DIFF>(idx, d);
     switch (g) {
     case GenLeaf::Skip:

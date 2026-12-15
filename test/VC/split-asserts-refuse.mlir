@@ -20,7 +20,7 @@
 // INBSTATIC: --split-asserts is not with --check-inb-static{{.*}}[vc.split-asserts-job]
 // INBTIME: --split-asserts is not with --check-inb-max-time{{.*}}[vc.split-asserts-job]
 // RNOLOWER: --recover-asserts needs --lower
-// RJOB: --recover-asserts is not with --check-inb, --check-align or --check-ptr-index{{.*}}[vc.recover-asserts-job]
+// RJOB: --recover-asserts is not with --check-inb, --check-align, --check-ptr-index or --check-shadow-start{{.*}}[vc.recover-asserts-job]
 sea.program @main {
   %x = sea.nondet "x" [0] : i1
   sea.cond_br %x, ^ok, ^err

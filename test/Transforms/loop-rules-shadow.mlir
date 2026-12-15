@@ -25,10 +25,10 @@
 // CHECK: %[[F0:[0-9]+]] = sea.mem.nondet "f" [3] shadow : !sea.mem<!sea.ptr<64>, i8>
 // CHECK: sea.mem.nondet "sea.summary.state" [{{[0-9]+}}] shadow : !sea.mem<!sea.ptr<64>, i8>
 // CHECK: sea.box.set %[[F0]][%{{[0-9]+}}]
-// CHECK-LABEL: sea.program @one.pair.1 {
+// CHECK-LABEL: sea.program @one.pair.1 attributes {sea.pair_iteration
 // CHECK: sea.mem.nondet "sea.pair.a.state" [{{[0-9]+}}] shadow : !sea.mem<!sea.ptr<64>, i8>
 // CHECK: sea.mem.nondet "sea.pair.b.state" [{{[0-9]+}}] shadow : !sea.mem<!sea.ptr<64>, i8>
-// CHECK-LABEL: sea.program @reads.pair.1 {
+// CHECK-LABEL: sea.program @reads.pair.1 attributes {sea.pair_iteration
 // CHECK: sea.mem.nondet "sea.pair.a.state" [{{[0-9]+}}] shadow : !sea.mem<!sea.ptr<64>, i8>
 // MAN: "one": {
 // MAN: "role": "within"

@@ -54,8 +54,9 @@ struct UnrollCounts {
 /// regions) the context \p prefix followed by the site's own context:
 /// a site in a nested region of a copied op keeps what its region says
 /// (a future loop op's iteration) and gets the copy's context in front,
-/// outermost first, as the interpreter's run context is. A null or empty
-/// \p prefix changes nothing.
+/// outermost first, as the interpreter's run context is. Every sea.assert
+/// in \p root gets \p prefix followed by its own kAssertCtxAttr the same
+/// way. A null or empty \p prefix changes nothing.
 void extendSiteContexts(mlir::Operation *root, mlir::ArrayAttr prefix);
 
 /// Unrolls `program` (reducible, in loop-closed form: sea-lcssa) to

@@ -126,21 +126,45 @@ The values a loop takes and returns are its *state*.
 - Memory follows Mem-SSA as everywhere else. `iter` consumes the initial
   version, as a branch to a block argument does. Linearity and `inplace`
   stay as in Memory.md. A memory the loop only reads is an `ins` operand.
-- Verifier rule: `loop.next` and `loop.exit` pass the last version of each
-  memory on their path, never an earlier version. Precisely: no consumer
-  of a memory operand (Memory.md, "In place": an update's memory operand,
-  a branch operand, a nested loop's `iter` operand; `sea::isMemConsumer`)
-  other than the terminator itself reaches the terminator's block in the
-  (acyclic) body, and no memory version is passed twice. An update or a
-  nested loop consumes the version in its own block, so the search starts
-  there; a branch consumes it only on the edges that carry it, so the
-  search starts at those successors (`cond_br %c, ^x(%m), ^y` with `^y:
-  loop.exit 0 (%m)` is linear). A memory input (`ins`) has no consumer in the
-  body, and no version is both state and input of one loop. Reads of an earlier
-  version are where sea-run and the formal semantics diverge: sea-run
-  reads the current buffer, and the semantics reads the version named
-  (Memory.md, "In place"). A state that carries such a version would make
-  the loop's meaning depend on that divergence.
+- Verifier rule (last version): `loop.next` and `loop.exit` pass the
+  last version of each memory on their path, never an earlier version.
+  Precisely: no consumer of a memory operand (Memory.md, "In place": an
+  update's memory operand, a branch operand, a nested loop's `iter`
+  operand; `sea::isMemConsumer`) other than the terminator itself may run
+  before the terminator on its path in the (acyclic) body, and no memory
+  version is passed twice. An update or a nested loop consumes the version
+  in its own block; a branch consumes it only on the edges that carry it
+  (`cond_br %c, ^x(%m), ^y` with `^y: loop.exit 0 (%m)` is linear). The
+  rule tests the terminator's own operand: a plain update of `%m`, then
+  `sea.br ^e(%m)` and `^e(%x): loop.exit 0 (%x)`, verifies (Memory.md
+  allows plain consumers to share a version).
+- Verifier rule (in place): Memory.md's, on the body: a version that an
+  `inplace` update consumes has no other consumer on its path, where a
+  block argument counts as the version an edge of the path binds to it. So
+  `sea.memset %m ... inplace` then `cond_br %c, ^e(%m), ^e(%m)` does not
+  verify, nor `cond_br %c, ^j(%m), ^j(%m)` then an in-place update of `%m`
+  in `^j`, nor `sea.br ^e(%m, %m)` when one of the two arguments is
+  updated in place. A nested loop's `iter` operand is treated like a
+  branch to a block argument: it counts as an in-place update when the
+  nested body updates its head argument, or an argument forwarded from it
+  or carried to a head argument by `loop.next`, in place (so a nested loop
+  that writes `%m` in place, then `sea.br ^e(%m)`, does not verify), and
+  it binds the argument of an exit block of the nested loop when the
+  nested body passes its head argument, or such an alias (forwarded, or
+  carried to a head argument by `loop.next`), unchanged to that
+  `loop.exit` (on some path: a possible alias counts as one). So when a
+  nested loop passes `%m` through, an in-place update of its result
+  conflicts with any other consumer of `%m` on the path; when the nested
+  body updates the version first (a plain update too), its result is a new
+  version. Two plain updates of one version are a persistent fork and
+  verify. `sea::MemIteration` (SeaOps.h) checks it, and sea-lift-loops
+  runs it on the loops it makes.
+  A memory input (`ins`) has no consumer in the body, and no version is
+  both state and input of one loop. Reads of an earlier version are
+  where sea-run and the formal semantics diverge: sea-run reads the
+  current buffer, and the semantics reads the version named (Memory.md,
+  "In place"). A state that carries such a version would make the loop's
+  meaning depend on that divergence.
 - Verifier rule (first slice): no op that creates an object in the body:
   `sea.alloca`, `sea.malloc` and `sea.ptr.nondet` (which creates object
   `nondet.<site>`, `Interpreter.cpp:1887-1895`), and no op that names an
@@ -274,6 +298,26 @@ with these choices beyond the steps above:
   (`sea-lift-loops.postcondition`) checks that the program verifies, that
   the CFG loops left are exactly the refused ones and that one sea.loop
   was made per accepted loop; the WTO is checked against CFGLoopInfo first.
+- Trivial arguments. Before the checks, the pass drops every block
+  argument whose incoming values are all one value v or the argument
+  itself, to a fixpoint (a drop can make another one trivial: the head of
+  an inner loop, then its exit argument, then the outer head): v replaces
+  it. Otherwise a value the loop carries unchanged, typically a memory
+  it only reads, would be state, which a summary havocs; upstream
+  canonicalize keeps such an argument when it has uses (its
+  `dropRedundantArguments` does not count the self-reference). Exact
+  (v dominates the block: every first entry passes v). Kept: an argument
+  whose v is defined in a loop that does not contain the block (the exit
+  arguments of loop-closed form), and a memory argument whose drop
+  would break the memory rules for an input below (the sea.loop rules
+  forbid consuming an input memory): in the outermost loop that
+  contains the block and not v's definition (where v would be an
+  input), another consumer of v in that loop or on a path into it (a
+  consumer on a path that never enters the loop, such as an error
+  branch, is fine), or a consumer of the argument itself other than an
+  exit edge of that loop (an update of it in the loop). The log event
+  `lift.loops` counts the drops (`trivial-args=<n>`);
+  `test/Transforms/lift-loops-trivial-args.mlir`.
 - Memory rules on the CFG, with reachability through the edges of one
   iteration (no feedback edge): a memory input (defined outside, used in
   the loop) is consumed in the loop only on an exit edge; no consumer of
@@ -282,10 +326,14 @@ with these choices beyond the steps above:
   or feedback edge passes a version once, and no other consumer of it
   reaches the edge's block in the same iteration. For a `sea.br` back
   edge these are the verifier's rules on the lifted loop, which the
-  postcondition checks again. For an edge of a `cond_br`, which goes
-  through a new body block, the verifier's last-version check sees only
-  that block's own argument and holds trivially: there the CFG check is
-  the only guard.
+  postcondition checks again; for an edge of a `cond_br`, which goes
+  through a new body block, the CFG check is the guard. Then the memory
+  rules of the verifier itself: the pass lifts a clone of the program and
+  runs `sea::loopMemoryViolation` (the sea.loop verifier's memory check)
+  on every sea.loop it makes; a nest with a loop that breaks one stays a
+  CFG nest (`lift.memory-linearity`, naming the rule and the op). So the
+  lifter and the verifier cannot disagree on memory, at the cost of
+  lifting twice.
 - An exit edge that passes a memory input goes to a new block outside
   the body (`<id>.w<k>`), which passes the input itself; the body passes
   only the values it defines (a `loop.exit` of an input would consume
@@ -460,8 +508,11 @@ program. The verdict rests on Inv, a named premise discharged by the
   `assert-failed` when the context is not empty, for both CFG loops (from
   `runCtx`) and `sea.loop`.
   In the unrolled program the asserts are merged by the lowering, and
-  `sea.block_ctx` does not survive it (Unroll.md, step 3), so the context
-  comes from `--replay-original`.
+  `sea.block_ctx` does not survive it (Unroll.md, step 3); the context
+  of a copied assert comes from the attribute sea-unroll puts on it,
+  `sea.assert_ctx`, which sea-merge-asserts keeps on the branch it makes
+  (Unroll.md, "Names"), and `--replay-original` gives it for the
+  original program's run.
 
 ## Formal semantics and summaries
 
@@ -630,7 +681,9 @@ D7. `assert-ctx:` in run reports (section 4). It is independent of
 `sea.loop` and useful for CFG loops now. Implemented: `sea-run` prints
 `assert-ctx: [i,j]` (jsonl `assert_ctx`) from the interpreter's run
 context, and `sea-vc --replay-original` prints `replay.original:
-assert-ctx:` for the original program's run.
+assert-ctx:` for the original program's run; the replay of an unrolled
+program prints `replay: assert-ctx:` from the copied assert's
+`sea.assert_ctx` (Unroll.md, "Names").
 
 D8. Summary havoc of a carried memory with pointer pieces or tracked
 marks. Havocking a carried memory whole (section 3, "Summaries") also
@@ -749,7 +802,8 @@ special forms, until a use needs more.
   ("sea.summary.exit") and `assume Post_j(x, s0, v')` when Post_j is
   given. The three obligation asserts carry the names `sea.summary.init`,
   `.step`, `.exit` (a NameLoc around the loop's or the terminator's
-  location), which a replay prints with the failing assert. The program
+  location), which a replay prints with the failing assert; strong
+  prints show the values they read ("Replay prints"). The program
   gets `sea.summarized = <n>`.
 - Refusals (warning `summarize.<why>`, the loop and its summary stay):
   `nested` (in a sea.loop body or a CFG loop: c is not a constant, so
@@ -1010,6 +1064,10 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
 - `head`: the first `sea.block_ids` entry of the loop's entry block (the
   id of the loops file and of sea-unroll's cuts); absent when it has
   none (a hand-written loop).
+- `name`: the loop's `sea.loop_name`, when it has one ("Loop names");
+  then the name of its declarations and rule options.
+- `programs.<name>.side_prefix`: the prefix of the program's
+  declarations, when `side-prefix` gives one.
 - `at`: the loop op's position (`at_inlined` when it came from a macro).
 - `status`: `summarized`, or `refused` with `refusal`, the warning kind
   (`summarize.nested`, ...); a refused loop has only `index`, `head`,
@@ -1039,9 +1097,14 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
   the program is the program's own. Each is named by its location, in
   the fields of sea-vc's jsonl `assert-op` record (`op`, `op_inlined`,
   `op_name`), here `at`, `at_inlined`, `at_name`; the text report's
-  `assert-op: <at> [inlined-at=..] [name=<at_name>]` matches it. Two
-  asserts of a program at one location make the match ambiguous: warning
-  `summarize.manifest-ambiguous`, naming the location.
+  `assert-op: <at> [inlined-at=..] [name=<at_name>]` matches it. An
+  assert the pass adds (a role other than `body`) for an op whose
+  location is a name without a file position (`loc("w0")`) is located
+  `w0:0:0`, the name as the file and no line: sea-vc gives a location
+  without a position the position of its op in sea-vc's own input, which
+  the manifest cannot know, so the pass gives it one that both name
+  alike. Two asserts of a program at one location make the match
+  ambiguous: warning `summarize.manifest-ambiguous`, naming the location.
 - `stripped`: whether the markers were dropped.
 
 Sites are site numbers, stable within the obligation program (VC name
@@ -1078,11 +1141,14 @@ client defines.
   its own (manifest `summary: given` vs `generated`). The loops are then
   summarized as any other.
 - Names: `@<program>.loop.<head>.inv` and `@<program>.loop.<head>.post.<j>`,
-  `<head>` the first `sea.block_ids` id of the loop's head (MLIR quotes a
-  name that is no bare identifier). A loop whose head has none is refused,
-  warning `summarize.generate-no-head` (run `sea-stamp-block-ids` first,
-  "Loop names" below); a name the module has already (two loops with one
-  head id, or a sea.func of that name) is error
+  `<head>` the loop's name: its `sea.loop_name`, else the first
+  `sea.block_ids` id of the loop's head (MLIR quotes a name that is no
+  bare identifier); `<program>` the program's name, or the prefix
+  `side-prefix=<program>=<prefix>` gives it ("Loop names" below). A loop
+  with neither is refused, warning `summarize.generate-no-head` (run
+  `sea-stamp-block-ids` first); a name the module has already (two loops
+  with one head id, a sea.func of that name, or another program's
+  declaration under the same prefix) is error
   `summarize.generate-name-clash`. The generated name is the only key.
 - Signatures: `sea.func` takes integers only (PureFunctions.md, D4), so
   the arguments are the integer components, in order: inv (state...,
@@ -1092,7 +1158,8 @@ client defines.
   event `lower.summarize-loops` counts them (`omitted-args=`).
 - Declarations: the pass adds one `sea.func private @f(<types>) -> i1`
   without a body per function, at the end of the module, tagged
-  `sea.summary.generated = {program, head, role, exit}`. A call always
+  `sea.summary.generated = {program, head, role, exit}` (`head`: the
+  loop's name, "Loop names"). A call always
   names a declared or defined `sea.func`. `--link` replaces a declaration
   by the side file's definition of the same signature
   (`link.signature-mismatch` otherwise). A declaration left without a
@@ -1121,7 +1188,7 @@ verify, so sea-opt fails after the pass) and a default definition `true`
 
 ### Loop write rules
 
-`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>|<h1>+<h2>,...`, `pair=<h>|<h1>+<h2>,...`
+`footprint=<h>,...`, `distinct=<h>,...`, `effect=<h>|<h1>+<h2>,...`, `effect-mask=<h>,...`, `pair=<h>|<h1>+<h2>,...`
 and `instrument-only=true` apply the loop write rules of
 [LoopWriteRules.md](LoopWriteRules.md) (sections 4.1, 4.3 and 4.2) to the
 loops with those head ids, before summarization:
@@ -1158,9 +1225,9 @@ loops with those head ids, before summarization:
   loop's initial memory, `count - lo0` bytes from `b + lo0` (no fresh
   memory: the manifest's exit entry names it, `effect_value`, and its
   `fresh_sites` entry is `null`); the code after the loop runs on it. A
-  symbolic count needs `sea-vc --seam` or `--mem=lambda`. First
-  stage: the updates are memsets of constant length, and every exit
-  passes the head's memory unchanged.
+  symbolic count needs `sea-vc --seam` or `--mem=lambda`. The updates
+  are memsets of any length and integer stores, and every exit passes
+  the head's memory unchanged.
 - effect over two loops, `effect=<h1>+<h2>` (L1 before L2, L2's memory
   L1's exit memory, tiles interleaved: round r writes L1's tile, then
   L2's right after it): per loop `.tile.lo` / `.tile.len` ((r: i64,
@@ -1187,7 +1254,9 @@ loops with those head ids, before summarization:
   are unmarked in G (`sea.pair.disjoint`). Every other assert of the
   pair program is an assume, so its unsat proves that no byte is written
   by two iterations only together with the iteration program and the
-  `--check-inb` jobs of both programs (the manifest's `rests_on`). Under `instrument-only` pair adds the
+  `--check-inb` jobs of both programs (the manifest's `rests_on`); every
+  sea-vc run of the pair program says so, `assume.pair-iteration:
+  program=<p> asserts=<n>` (LoopWriteRules.md, section 6). Under `instrument-only` pair adds the
   write-once claim instead: a shadow memory in the loop's state, checked
   and marked at each write (`sea.loop.once`), for bounded runs.
 - pair of two loops, `pair=<h1>+<h2>` (L1 before L2, L2's memory L1's
@@ -1202,7 +1271,7 @@ loops with those head ids, before summarization:
   a run of the source.
 - Refusals are errors (LoopWriteRules.md, section 4.4): the summary
   refusals, `summarize.write-memories` / `-memory-kind` / `-op` / `-base`,
-  `summarize.write-not-state` and `summarize.pair-cfg` (distinct: writes
+  and `summarize.pair-cfg` (distinct: writes
   in more than one block; pair: writes not in one block that dominates
   every `loop.next` and reaches no `loop.exit`),
   `summarize.pair-prefix-loop` (pair: a loop before it that the prefix
@@ -1252,6 +1321,86 @@ adding, removing or moving a block renumbers the blocks after it in that
 order, so a side file keyed by those names follows such edits only if the
 producer gives stable ids (the exporter's, which the pass never changes).
 
+Given names. A producer names a loop with `sea.loop_name = "<name>"` on
+the terminator of its head block (the entry block of the sea.loop body;
+for a CFG loop, the branch at the end of its head, which
+`sea-lift-loops` makes that entry block, keeping the attribute):
+
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+
+sea-summarize-loops names a loop with a `sea.loop_name` by it, and every
+other loop by its head id, as before: in the generated declarations
+(`@<program>.loop.tiles.inv`, `.fp.lo`, `.rank`, ...), in the pair
+programs (`@<program>.pair.tiles`), and in the rule options
+(`footprint=tiles`, `pair=tiles+copy`, `effect=tiles@2`). A named loop
+is not named by its head id: `footprint=1` on it is
+`summarize.rule-head`. Adding a block before the loop changes its head
+id, not its name, so the side file stays valid. The sea canonicalizer
+keeps the attribute where it keeps a block's ids (the merge of the
+head's only successor into the head; a fold that ends the head early).
+Positional ids stay the names of the loops file, of `sea-unroll{at=}`
+and of `--sea-dump-loops`, which do not read `sea.loop_name`.
+
+- A name is a string `[A-Za-z_][A-Za-z0-9_]*`, otherwise error
+  `summarize.loop-name`: no `.` (the roles of a declaration name follow
+  the loop's name after a `.`), none of the separators of the rule
+  options (`,` `+` `@`), and never a number, so never a position id.
+- Two loops of a program with one name, one of them given, are error
+  `summarize.loop-name-clash` (the name keys the declarations and the
+  options). Two loops with one head id and no given name stay as
+  before (`summarize.generate-name-clash` under generate).
+- A `sea.loop_name` on any other op names nothing: warning
+  `summarize.loop-name-ignored` (for example a CFG loop that
+  `sea-lift-loops` refused). The pass's output keeps a `sea.loop_name`
+  only on the head of a `sea.loop`: the head of a summarized loop is a
+  block of the obligation program, and the pair programs' copies are no
+  loops, so their names are dropped.
+- Two loops of a program with one name, given or a head id, that a rule
+  option names (either side of `<h1>+<h2>` too) are error
+  `summarize.rule-head`: the option cannot tell them apart.
+- These checks run when generate or a rule asks for names.
+
+Side prefix. `side-prefix=<program>=<prefix>,...` names the
+declarations of the loops of `<program>` `@<prefix>.loop.<name>.<role>`
+instead of `@<program>.loop.<name>.<role>`, so a side file written for
+one program serves a program of another name, such as a mutant:
+
+    sea-opt --mlir-print-debuginfo --sea-stamp-block-ids \
+      --sea-summarize-loops='generate=inv footprint=tiles side-prefix=fill_m3=fill strip-markers=true manifest=m.json' \
+      fill_m3.mlir -o obl.mlir
+    sea-vc --link=fill-defs.mlir --lower --program=fill_m3 obl.mlir
+
+- The prefix names the declarations only. Programs keep their names, the
+  pair program too (`@fill_m3.pair.tiles`), and so does the
+  `sea.summary.generated` tag's `program`.
+- A program the module does not have, an item not of the form
+  `<program>=<prefix>`, or two prefixes for one program are error
+  `summarize.side-prefix`. Without the option nothing changes.
+- Two programs of one module given one prefix, with loops of one name,
+  would share a declaration: refused, `summarize.generate-name-clash`
+  (or `summarize.rule-name-clash`), as two loops of one name. Run them
+  as separate modules.
+- A declaration the side file does not define is still error
+  `call.undefined` in sea-vc: a prefix or name the side file does not
+  define fails; a side-file function bound to another loop is still
+  checked by its obligations.
+
+The manifest records the names: a loop entry's `name` (its
+`sea.loop_name`, next to `head`, the head id, when it has one), and a
+program entry's `side_prefix` when the option gives one; each
+declaration's name is in `functions`. In the rule entries (`heads`, a
+pair program's `rests_on`), `head` is the loop's name as the options
+take it. Without a `sea.loop_name` and without `side-prefix` the
+manifest is as before.
+
+Rejected: a name from the loop's location (a NameLoc, or the file
+position the client emits). The location of a lifted loop is that of its
+head's first op, which may be a value's name; positions are not unique
+(two loops on one line, a macro) and change with source edits; and every
+program with such locations would get new names, not only the ones that
+ask. A `loop-names=<program>:<head>=<name>` option keys on the head id,
+so it moves with the blocks as the side file does.
+
 `sea-dump-loops` gives each loop's head, position, depth and exits (the
 loops file, a stable contract for bounds), not its signature; the
 signature of each function to define is in the summary manifest, which a
@@ -1259,6 +1408,87 @@ client gets without keeping the output (`generate=... manifest=<f>`); the
 manifest still needs `--mlir-print-debuginfo` or `--emit-bytecode`, since
 the pass refuses a manifest with text output without debug info,
 `-o /dev/null` included (`summarize.manifest-no-debuginfo`).
+
+### Replay prints
+
+A sat of an obligation says which assert failed; to read it one needs
+the values the assert read, most of which are no input of the replay:
+the successor state is computed in the body, and an exit value often
+too. `sea-summarize-loops` therefore adds print ops of those values to
+the iteration program, so neither the user nor a client inserts
+`sea.print`s by hand. Per summarized loop, scopes `loop.<head>.<what>`,
+`<head>` the loop's name of "Loop names" (its `sea.loop_name`, else its
+head id; `loop.#<index>`, the manifest's index, for a loop with neither):
+
+| scope | values | where |
+|---|---|---|
+| `init` | s0 | in P, before `sea.summary.init` |
+| `in` | the ins x | in P, before `sea.summary.init` |
+| `state` | the fresh state s | in P, after `assume Inv(s, x)` |
+| `next` | s', the values of `loop.next` | in its block, once all are defined |
+| `exit.<j>` | v, the values of `loop.exit j` (every exit, with or without Post_j) | in its block, once all are defined |
+
+Each value is tagged by the NameLoc name of its block argument (the
+head's for s0, s and s'; the head's or the operand's for x; the exit
+block's for v), the manifest's `name`, else by its position:
+
+    print: loop.1.state.i = 9 : ui32
+    print: loop.1.next.i = 11 : ui32
+
+and, for a loop with `sea.loop_name = "scan"`, `print: loop.scan.next.i
+= 11 : ui32`, which stays when a block is added before the loop.
+
+`next` and `exit.<j>` sit right after the last of their values defined
+in the terminator's block (at its start when none is), so they come
+before the loop rules' asserts at the terminator (`sea.loop.rank`,
+`sea.loop.count`, ...) and before the body's asserts that follow the
+values, and a failure of any of those shows them too. Only integer,
+address, pointer and struct values are printed: a memory (or a value of
+any other type) is not (a sea.print shows a register value; a range
+would need an address and a length the pass does not know), and its
+position is skipped.
+
+A sea.box.all claim is not printed either: a value that is one, or an
+i1 `sea.and` / `sea.or` tree over one (`sea::mayPrintStrong`), gets the
+tag line `print: loop.<head>.<what>.<name> = <unprinted: box.all claim>`
+instead. A strong print would be a use of the claim out of assert
+polarity, which sea-lower-box-all refuses (error `box-all.use-print`,
+on a program that proves without the print), and a use in the cone of
+the box's index, which keeps sea-merge-witnesses from merging it
+(Print.md, "Strong prints made by passes";
+test/VC/loop-summary-prints-box.mlir).
+
+Strong prints, not weak ones: the successor and exit values are
+computed, rarely carry a name, and a weak print would need a fresh
+NameLoc (which renames the value's VC symbol) and would dangle where
+the lowering folds the value. OpSem encodes no print, and the VC takes
+the cone of the asserts, so the query is byte-identical without the
+prints (test/VC/loop-summary-prints.mlir, with and without
+`strip-markers` and `--seam`). A print may keep a value alive that
+nothing else uses (a component Inv ignores, an exit value nothing after
+the loop reads); the lowering and the replay then compute it, so counter
+lines may change (`validate: checked=`, `vc.assume-fold`'s
+`int-uses`, `lambda.*` under `--mem=lambda`), the query does not.
+`--print=off` hides the output only; `--print-refs=weak` turns the
+prints into weak ones, which removes the strong uses (and renames
+values, Print.md).
+
+The prints are ordinary ops, so they stay in the plain obligation
+program of `strip-markers=true` and print in a client's own sea-vc
+run, and in sea-run. Not printed: the pair programs' copies of the
+body (`@<program>.pair.<head>`), the instrument-only program (no
+summary; its prints would be the source's), the fresh exit values v'
+(their `nondet:` lines show them). The oracles `sea-summarize-loops-test`,
+`sea-loop-effect-test` and `sea-loop-effect2-test` compare the prints
+of the original and the summarized program after the loop: they leave
+out the `loop.` scopes, which the original has no counterpart of.
+
+Names: the MLIR parser keeps no SSA names, so a hand-written program
+gets names only from locations (`^head(%i: i64 loc("i"), ...)`); a
+producer that has names (the SeaHorn exporter, a front end) puts them
+in NameLocs, and `--mlir-print-debuginfo` keeps them between tools.
+A value printed without one, and a value that `--print-refs=weak`
+leaves without one, are still a strong value at a stable position.
 
 ### Open decisions
 
@@ -1272,10 +1502,16 @@ the pass refuses a manifest with text output without debug info,
   a client hits the ambiguity.
 - O3. A sea-vc flag that strips. Recommendation: none; the two stages
   are the interface.
-- O4. Prints of the initial state, the ins, the successor state and the
-  exit values, emitted by the pass. Recommendation: a follow-up with a
-  use; the manifest's sites and types cover the fresh values.
-- Decided: declarations resolved by `--link`, names from `sea.block_ids`
-  with a refusal without them, integer-only signatures with the omitted
+- O4. Closed: the pass prints the initial state, the ins, the fresh
+  state, the successor state and the exit values ("Replay prints"); the
+  use was a failing step whose replay showed neither the successor nor
+  the components' names.
+- O5. Two programs of one module that share a prefix and a loop name:
+  refused (implemented), or one declaration that both call when the
+  signatures match. Recommendation: refuse until a client runs mutants in
+  one module.
+- Decided: declarations resolved by `--link`, names from `sea.loop_name`
+  or `sea.block_ids` with a refusal without them, the program's name or
+  a `side-prefix` before them, integer-only signatures with the omitted
   components in the manifest, `generate=inv|inv-post` without a default
   ("Generated summary functions").

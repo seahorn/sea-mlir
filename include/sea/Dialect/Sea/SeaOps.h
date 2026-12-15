@@ -16,7 +16,11 @@
 #include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include <memory>
 
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaTypes.h"
@@ -93,6 +97,134 @@ namespace sea {
 /// operand of a sea.loop (not its `ins`). Readers (load, memmove's
 /// source, is_modified) are not consumers.
 bool isMemConsumer(mlir::OpOperand &use);
+/// The blocks that may run after `use`, a consumer of a memory version
+/// (isMemConsumer), took it, added to `seen`: for a branch, the blocks
+/// reachable from the successor of the edge that forwards this operand (none
+/// when no edge forwards it); for any other consumer, the blocks reachable
+/// from its own block, that block included. A version passed in a block
+/// of `seen` is not the last one on its path: loopWrites' check of
+/// forwarded exit memories (LoopWriteExit::source).
+void memConsumerReach(mlir::OpOperand &use,
+                      llvm::SmallPtrSetImpl<mlir::Block *> &seen);
+
+/// A broken memory rule of a sea.loop body (docs/design/PureLoops.md, the
+/// verifier rules on memory): `at` with `message`, and the other op of the
+/// pair, if any, with `noteText`.
+struct LoopMemoryViolation {
+  LoopMemoryViolation(mlir::Operation *at, std::string message,
+                      mlir::Operation *note = nullptr,
+                      std::string noteText = "")
+      : at(at), message(std::move(message)), note(note),
+        noteText(std::move(noteText)) {}
+  mlir::Operation *at;
+  std::string message;
+  mlir::Operation *note;
+  std::string noteText;
+};
+/// The first memory rule that the body of the sea.loop `loop` breaks: a
+/// consumed input, a version passed twice by loop.next / loop.exit, not the
+/// last version (rule L), the in-place rule (rule I). The sea.loop
+/// verifier's check, also run by sea-lift-loops on the loops it makes.
+std::optional<LoopMemoryViolation> loopMemoryViolation(mlir::Operation *loop);
+
+/// One iteration of a loop body as an acyclic CFG, for the memory rules
+/// of the sea.loop verifier and of sea-lift-loops (which states them on
+/// the CFG before lifting). `counts(use)`: the consumer use belongs to the
+/// iteration's own level (a sea.loop body; in a CFG loop, the blocks of
+/// the loop that no inner loop contains, and the exit edges of inner loops
+/// into them); `topo` numbers the blocks the iteration may visit so that
+/// every followed edge u -> v has topo(u) < topo(v); `follows(u, v)`: the
+/// edge stays in the iteration (not a feedback or exit edge); `nested(use)`:
+/// for a use that starts a nested loop (a sea.loop's `iter` operand, an
+/// edge into an inner CFG loop's head), what the nested loop does with
+/// that version (`Nested`); none for any other use. Reachability is a DFS
+/// bounded by the target's number, cached; every traversal is iterative.
+class MemIteration {
+public:
+  /// A nested loop seen from the iteration: `inPlace`, its body updates
+  /// the version in place (its head argument, or an argument forwarded
+  /// from it, has an `inplace` consumer); `passes`, the block arguments of
+  /// the iteration its exits may bind to the version unchanged (the head
+  /// argument or such an alias passed to a loop.exit, on some path: a
+  /// possible alias counts as one).
+  struct Nested {
+    bool inPlace = false;
+    llvm::SmallVector<mlir::BlockArgument, 2> passes;
+  };
+  MemIteration(
+      llvm::function_ref<bool(mlir::OpOperand &)> counts,
+      llvm::function_ref<unsigned(mlir::Block *)> topo,
+      llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows,
+      llvm::function_ref<std::optional<Nested>(mlir::OpOperand &)> nested)
+      : counts(counts), topo(topo), follows(follows), nested(nested) {}
+
+  /// A conflict of the in-place rule (Memory.md, "In place"): `later` and
+  /// `earlier` consume one version, or one and an alias of it (a block
+  /// argument that an edge of the path bound to it), on one path, and one
+  /// of them, or a consumer its version is forwarded to on that path,
+  /// updates it `inplace` (a nested loop whose body does counts as one).
+  /// Two plain consumers are a persistent fork.
+  struct Conflict {
+    mlir::Operation *later = nullptr;
+    mlir::Operation *earlier = nullptr;
+  };
+  /// The first conflict over the memory values defined in `blocks` (block
+  /// arguments and op results), or none.
+  std::optional<Conflict>
+  findInPlaceConflict(llvm::ArrayRef<mlir::Block *> blocks);
+  /// A consumer of the operand `use` of a loop.next / loop.exit that may
+  /// run before it on its path: the version passed is not the last one.
+  /// Null when none.
+  mlir::Operation *earlierConsumer(mlir::OpOperand &use);
+  /// True if `to` is reachable from `from` (inclusive) along followed edges.
+  bool reaches(mlir::Block *from, mlir::Block *to);
+  /// The `nested` answer of the sea.loop verifier for the `iter` operand
+  /// `use` of the sea.loop `loop`: from its head argument, every use
+  /// followed (a sea.loop body is isolated: its uses are its own), through
+  /// branches, nested loops' `iter` (and what they pass through) and
+  /// `loop`'s own loop.exit operands to its exit blocks' arguments.
+  static Nested nestedLoop(mlir::Operation *loop, unsigned iterIndex);
+
+private:
+  /// Where a consumer use takes the version: an op in its block, or a
+  /// branch edge (`succ` >= 0).
+  struct Pos {
+    mlir::Block *block;
+    mlir::Operation *op;
+    int succ;
+  };
+  /// The blocks before (reaching) and after (reached from) a point.
+  struct Around {
+    llvm::DenseSet<mlir::Block *> before, after;
+  };
+  Pos posOf(mlir::OpOperand &use);
+  /// x may run before y (or they are one point) on some path
+  bool le(const Pos &x, const Pos &y);
+  bool le(const Pos &x, const Pos &y, const Around &q, bool xIsQ);
+  const Around &around(const Pos &q);
+  /// the block argument a followed edge binds `use` to, if any
+  /// the block arguments `use` binds its version to: a followed edge's
+  /// argument, or what a nested loop passes through
+  llvm::SmallVector<mlir::BlockArgument, 2> forwardedTo(mlir::OpOperand &use);
+  std::optional<Nested> nestedOf(mlir::OpOperand &use);
+  bool inPlace(mlir::OpOperand &use);
+  bool leads(mlir::OpOperand &use);
+  bool leadsValue(mlir::Value v);
+  bool conflictAfter(const Pos &q, mlir::Value a);
+  llvm::SmallVector<mlir::OpOperand *, 4> consumers(mlir::Value v);
+
+  // function_refs: the callables passed to the constructor must outlive
+  // the MemIteration (name them as locals; never pass temporaries)
+  llvm::function_ref<bool(mlir::OpOperand &)> counts;
+  llvm::function_ref<unsigned(mlir::Block *)> topo;
+  llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows;
+  llvm::function_ref<std::optional<Nested>(mlir::OpOperand &)> nested;
+  llvm::DenseMap<std::pair<mlir::Block *, mlir::Block *>, bool> reachCache;
+  llvm::DenseMap<mlir::Value, bool> leadCache;
+  llvm::DenseMap<mlir::OpOperand *, std::optional<Nested>> nestedCache;
+  llvm::DenseMap<std::pair<mlir::Operation *, int>, std::unique_ptr<Around>>
+      aroundCache;
+};
 /// The first sea.loop in `root` (docs/design/PureLoops.md), or null.
 mlir::Operation *findLoopOp(mlir::Operation *root);
 /// Why `op` may not be in a sea.box.set body (empty: it may): a pure
@@ -113,6 +245,14 @@ bool isPrintOp(mlir::Operation *op);
 /// program's shape: an assert is "right before" the halt with prints
 /// between them).
 mlir::Operation *nextNonPrintOp(mlir::Operation *op);
+/// Whether a pass may give `v` a strong print without changing what the
+/// lowering accepts or the query: false when `v` is a sea.box.all claim or
+/// an i1 sea.and / sea.or tree over one. sea-lower-box-all wants every use
+/// of a claim, through and / or, in assert polarity (a print is error
+/// box-all.use-print), and sea-merge-witnesses refuses a box index whose
+/// cone reaches a print (docs/design/Print.md, "Strong prints made by
+/// passes").
+bool mayPrintStrong(mlir::Value v);
 /// The names a weak print may use for `v` (docs/design/Print.md): the name
 /// of its NameLoc (a block argument, or the result of a one-result op), and
 /// `nd.<site>` for the result of a nondet op (sea.nondet,
@@ -201,9 +341,19 @@ bool isAbstract(ProgramOp program);
 /// sea-vc --smt2 prints the ids of each block guard (`; sea.block-ids`),
 /// from which query-diff builds the Skolem hints of --project-blocks.
 inline constexpr llvm::StringLiteral kBlockIdsAttr = "sea.block_ids";
+/// The stable name of a loop, on the terminator of its head block (the
+/// entry block of a sea.loop body; the head of a CFG loop, which
+/// sea-lift-loops makes that entry block): a string `[A-Za-z_][A-Za-z0-9_]*`
+/// that sea-summarize-loops uses instead of the head's first block id in
+/// the names of generated declarations and in its rule options
+/// (docs/design/PureLoops.md, "Loop names"). Given by the producer; no pass
+/// makes one. The block's folds keep it as they keep its ids (a merge of
+/// its only successor into the block, a fold that ends the block early).
+inline constexpr llvm::StringLiteral kLoopNameAttr = "sea.loop_name";
 /// The ids of `b` (on its terminator), or null.
 mlir::ArrayAttr blockIdsOf(mlir::Block *b);
-/// Puts the ids of `from`'s block on `to` (a terminator), if it has any.
+/// Puts the ids of `from`'s block on `to` (a terminator), if it has any,
+/// and its loop name (kLoopNameAttr).
 void copyBlockIds(mlir::Block *from, mlir::Operation *to);
 /// The ids of a merged block: `a` then `b`, without repeats; null if both
 /// are null.

@@ -1,0 +1,21 @@
+ORACLE (test/README.md): sea-isolate-allocas vs the interpreter
+(docs/design/PromoteAllocas.md, section 6; unittests/PromoteAllocas,
+--isolate): on random seaimp programs over random CFGs with private
+scalars, structs and arrays (accessed at symbolic offsets, sometimes past
+their end, and at constant offsets of overlapping widths), objects
+allocated in loops (of irreducible CFGs too), decoys for each escape
+reason, non-linear second memories and int-to-ptr programs, lowered by
+sea-lower-seaimp, the interpreter on P and on sea-lower-seaimp of
+sea-isolate-allocas(P) (half the programs with symbolic-offsets), given
+the same inputs (a cell of an isolated object's new root = the cell of
+the root it came from), reaches the same status with the same prints and
+the same error; every object gets the verdict its kind expects.
+
+RUN: sea-promote-allocas-test --isolate | FileCheck %s
+CHECK: arrays-symbolic-isolated:
+CHECK: runs-out-of-bounds:
+CHECK: runs-out-of-bounds-isolated:
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -213,8 +213,8 @@ static cl::opt<bool> smt2(
 
 static cl::opt<bool>
     terms("terms",
-          cl::desc("Print the query in the arena term format "
-                   "and exit (bit-vector / Boolean only); default off"),
+          cl::desc("Print the query in the arena term format and exit; "
+                   "default off"),
           cl::cat(catSmt2), cl::init(false));
 
 /// --smt2 or --terms: stdout is the query, the statistics go to stderr
@@ -317,6 +317,12 @@ static cl::opt<unsigned>
                              "<= K indices; default 16"),
                     cl::value_desc("K"), cl::init(sea::kBoxAllExpandDefault),
                     cl::cat(catLower), cl::Hidden);
+
+static cl::opt<bool> mergeWitnessesOpt(
+    "merge-witnesses",
+    cl::desc("With --lower: box.all indices share one nondet; sets "
+             "--box-all-expand=0 unless given; default off"),
+    cl::init(false), cl::cat(catLower));
 
 static cl::list<std::string>
     lowerDisable("lower-disable",
@@ -555,6 +561,17 @@ static cl::opt<bool> checkInbKeep(
     "check-inb-keep",
     cl::desc("With --check-inb: keep the temporary job directory and print it"),
     cl::init(false), cl::cat(catChecks), cl::Hidden);
+static cl::opt<sea::RangeFoldMode> checkInbRangeFold(
+    "check-inb-range-fold",
+    cl::desc("With --check-inb: sea-range-fold on the program with every "
+             "check, before the split (the earlier checks are facts); "
+             "default on"),
+    cl::values(clEnumValN(sea::RangeFoldMode::Off, "off", "not run"),
+               clEnumValN(sea::RangeFoldMode::Fold, "on", "fold (default)"),
+               clEnumValN(sea::RangeFoldMode::Check, "check",
+                          "the paranoid job: check every fold the job's range "
+                          "fold makes, instead of the bounds")),
+    cl::init(sea::RangeFoldMode::Fold), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> checkInbMaxTime(
     "check-inb-max-time",
     cl::desc("With --check-inb: start no part after this many s (a part not "
@@ -585,7 +602,7 @@ static cl::opt<std::string> splitAssertsOnly(
     "split-asserts-only",
     cl::desc("With --split-asserts: check only the assert selected by the "
              "fields of its part line (name=, at=, inlined-at=, conjunct=, "
-             "part=; a lone word is a name); default all"),
+             "ctx=, part=; a lone word is a name); default all"),
     cl::value_desc("selector"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<unsigned> splitAssertsMaxTime(
     "split-asserts-max-time",
@@ -600,8 +617,8 @@ static cl::opt<std::string> abstractIn(
     cl::value_desc("file"), cl::init(""), cl::cat(catChecks), cl::Hidden);
 static cl::opt<bool> splitAssertsLog(
     "split-asserts-log",
-    cl::desc("With --split-asserts: print the assumed asserts per part "
-             "(location, name=, part=); default off"),
+    cl::desc("With --split-asserts: print the assumed asserts per part; "
+             "default off"),
     cl::init(false), cl::cat(catChecks));
 
 static cl::opt<bool> checkPtrIndex(
@@ -609,6 +626,12 @@ static cl::opt<bool> checkPtrIndex(
     cl::desc(
         "With --lower: assert every used GEP no-wrap promise; default off"),
     cl::init(false), cl::cat(catChecks));
+
+static cl::opt<bool> checkShadowStart(
+    "check-shadow-start",
+    cl::desc("With --lower: assert that no range op of a pointer-keyed "
+             "shadow memory starts before its object; default off"),
+    cl::init(false), cl::cat(catChecks), cl::Hidden);
 
 static cl::opt<bool>
     vcTypecheck("vc-typecheck",
@@ -1139,6 +1162,12 @@ static cl::opt<bool> seamShadowKeyIn(
     cl::desc("With --seam: shadow pair-key reads compare offsets; default on"),
     cl::init(true), cl::cat(catSeam), cl::Hidden);
 
+static cl::opt<bool> seamShadowKeyAligned(
+    "seam-shadow-key-aligned",
+    cl::desc("With --seam: box.set reads over pair keys test alignment on "
+             "offsets; default on"),
+    cl::init(true), cl::cat(catSeam), cl::Hidden);
+
 static cl::opt<bool>
     seamShadowKeyCopy("seam-shadow-key-copy",
                       cl::desc("With --seam: shadow reads through memmove use "
@@ -1233,8 +1262,8 @@ static cl::opt<bool> seamStoreMap(
 
 static cl::opt<std::string>
     seamTrail("seam-trail",
-              cl::desc("With --seam or --simplify: write the rule trail (JSON "
-                       "lines) to this file; default none"),
+              cl::desc("With --seam or --simplify: write the rule trail to "
+                       "this file; default none"),
               cl::value_desc("file"), cl::cat(catSeam));
 
 static cl::opt<bool> seamTrailText(
@@ -1257,7 +1286,7 @@ static cl::opt<std::string>
 static cl::opt<std::string>
     eqAudit("eq-audit",
             cl::desc("With --seam: classify undecided equalities (N per "
-                     "source, 200 without N); default off"),
+                     "source); default off"),
             cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
 
 static cl::opt<unsigned>
@@ -1432,9 +1461,8 @@ static void settleResult(int rc) {
 
 static cl::opt<unsigned>
     solveTimeout("timeout",
-                 cl::desc("Solver check wall-clock limit, s; 0 (default): "
-                          "none; not VC generation; expiry: unknown and "
-                          "warning vc.solve-timeout"),
+                 cl::desc("Solver check wall-clock limit, s (not VC "
+                          "generation; expiry: unknown); 0 (default): none"),
                  cl::init(0), cl::value_desc("seconds"), cl::cat(catSolve));
 
 /// Warning vc.solve-timeout: the solve of the query ended at a limit
@@ -1489,27 +1517,26 @@ static cl::opt<unsigned> memLimit(
 
 static cl::opt<bool>
     vcgenOnly("vcgen-only",
-              cl::desc("Generate and check the VC, print statistics, `result: "
-                       "none`; no solver; default off"),
+              cl::desc("Generate and check the VC, print statistics; no "
+                       "solver; default off"),
               cl::init(false), cl::cat(catSmt2));
 
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
 // the safety query
 static cl::opt<std::string> reachOpt(
     "reach",
-    cl::desc("Per target, is it reached with every earlier assume holding? "
-             "Kinds (comma list): checks, blocks, failures, covers, all; "
-             "alone: checks,covers; default off"),
+    cl::desc("Is each target reached, earlier assumes holding? Kinds: "
+             "checks, blocks, failures, covers, all (alone: checks,covers); "
+             "default off"),
     cl::init(""), cl::ValueOptional, cl::value_desc("kinds"),
     cl::cat(catReach));
 // the kinds --reach selects (none: off), from reachOpt and --reach-failures
 static sea::ReachKinds reachKinds;
-static cl::list<std::string> reachOnly(
-    "reach-only",
-    cl::desc("With --reach: only the targets this selector matches "
-             "(repeatable; name=, at=, inlined-at=, site=, id=; a lone word "
-             "is a name)"),
-    cl::value_desc("selector"), cl::cat(catReach));
+static cl::list<std::string>
+    reachOnly("reach-only",
+              cl::desc("With --reach: only the targets a selector matches "
+                       "(repeatable; name=, at=, inlined-at=, site=, id=)"),
+              cl::value_desc("selector"), cl::cat(catReach));
 static cl::opt<uint64_t>
     reachRlimit("reach-rlimit",
                 cl::desc("z3 rlimit per reach query; 0 (default): none"),
@@ -2140,6 +2167,8 @@ static volatile sig_atomic_t gMemLimitYices = 0;
     (void)!::write(1, jerr, sizeof(jerr) - 1);
   else
     (void)!::write(2, err, sizeof(err) - 1);
+  // a check job's directories (JobDirCleanup.h)
+  sea::jobdir::removeNow();
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2172,6 +2201,8 @@ static volatile sig_atomic_t gMemLimitYices = 0;
     (void)!::write(1, jerr, sizeof(jerr) - 1);
   else
     (void)!::write(2, err, sizeof(err) - 1);
+  // a check job's directories (JobDirCleanup.h)
+  sea::jobdir::removeNow();
   ::_exit(settled ? gSettledStatus : 3);
 }
 
@@ -2400,6 +2431,8 @@ static int *volatile gPlantNull = nullptr;
                     "lines");
   sea::diag::printSummary();
   errs().flush();
+  // a check job's directories (JobDirCleanup.h)
+  sea::jobdir::removeNow();
   ::_exit(8);
 }
 
@@ -2951,6 +2984,12 @@ static void printIteStats(const sea::IteCensus &c, sea::ProgramOp program,
 }
 
 int main(int argc, char **argv) {
+  // a part or a cut round starts with SIGINT / SIGTERM / SIGHUP blocked
+  // (JobDirCleanup.h): unblocked first. Then, before InitLLVM's handlers,
+  // the signals the job directories' cleanup leaves alone (ignored by the
+  // parent, as under nohup)
+  sea::jobdir::unblockOnStart();
+  sea::jobdir::noteInherited();
   InitLLVM y(argc, argv);
   // SEA_LOG / SEA_LOG_FILE, before --log entries override them
   sea::log::init();
@@ -3169,10 +3208,20 @@ int main(int argc, char **argv) {
         sea::LowerDisableAssumeFold | sea::LowerDisablePruneEdges;
   if (rangeFoldOpt != sea::RangeFoldMode::Off && !lower)
     return fail("--range-fold needs --lower");
+  // the --check-inb job's own options (--split-asserts refuses them below,
+  // vc.split-asserts-job)
+  if (!checkInb && !splitAssertsOpt)
+    for (const cl::Option *opt : std::initializer_list<const cl::Option *>{
+             &checkInbDir, &checkInbKeep, &checkInbStatic, &checkInbMaxTime,
+             &checkInbRangeFold})
+      if (opt->getNumOccurrences())
+        return fail("--" + opt->ArgStr + " needs --check-inb");
   if (expandMemMoveOpt && !lower)
     return fail("--expand-memmove needs --lower");
   if (boxAllExpandOpt.getNumOccurrences() && !lower)
     return fail("--box-all-expand needs --lower");
+  if (mergeWitnessesOpt && !lower)
+    return fail("--merge-witnesses needs --lower");
   if (boxAllExpandOpt > sea::kMaxBoxAllExpand)
     return fail("--box-all-expand=" + Twine(boxAllExpandOpt) +
                 " is above the limit (" + Twine(sea::kMaxBoxAllExpand) + ")");
@@ -3399,48 +3448,65 @@ int main(int argc, char **argv) {
   // (calls in lemma regions are inlined with the program's) and before any
   // other pass or copy sees the program (docs/design/Lemmas.md): each
   // application -> assert requires / assume ensures, each lemma's
-  // obligation a branch of the program, so the one verdict includes them
+  // obligation a branch of the program, so the one verdict includes them.
+  // The jobs that drop the program's asserts (--check-inb, --check-align,
+  // --check-ptr-index) lower each application to assume (requires =>
+  // ensures) instead, with no obligation branch: their answers rest on the
+  // obligations (assume.lemma-obligations), which the program's own run
+  // checks
   // whether this run lowered lemmas (a witness replays on the program
   // after sea-lower-lemmas; a program lowered before needs no such step)
   bool loweredLemmas = false;
   {
-    FailureOr<sea::LemmaCounts> lc = sea::lowerLemmas(*module);
-    if (failed(lc))
-      return 1;
-    loweredLemmas = lc->lemmas > 0;
     // a program lowered before (sea-opt --sea-lower-lemmas, an R_T of
-    // --reach-programs) carries the lemmas' names too (kLemmasAttr)
-    const bool lemmaPrograms =
+    // --reach-programs) carries the lemmas' names (kLemmasAttr); read
+    // before this run's lowering, which sets it too
+    const bool loweredBefore =
         llvm::any_of(module->getOps<sea::ProgramOp>(), [](sea::ProgramOp p) {
           return bool(p->getAttr(sea::kLemmasAttr));
         });
-    if (lemmaPrograms) {
-      // the jobs whose property is not the program's asserts would drop
-      // the obligations and keep the assumed ensures; --recover-asserts
-      // reads SeaHorn's one error block, which a program with obligation
-      // branches does not have. --reach runs: its targets include the
-      // obligation branches, and its unreachable answers rest on the
-      // obligations, reported as assume.lemma-obligations (the program's
-      // own run discharges it)
-      std::string job = checkInb         ? "--check-inb"
-                        : checkAlign     ? "--check-align"
-                        : checkPtrIndex  ? "--check-ptr-index"
-                        : recoverAsserts ? "--recover-asserts"
-                                         : "";
-      if (!job.empty()) {
-        sea::diag::error(
-            "lemma.job",
-            job + " with lemmas: " +
-                (recoverAsserts && job == "--recover-asserts"
-                     ? std::string("the recovery takes a SeaHorn export with "
-                                   "one error block; the lemmas' obligations "
-                                   "are asserts of branches of their own")
-                     : std::string("the job does not check the lemmas' "
-                                   "obligations, and its answer would rest "
-                                   "on their ensures")) +
-                " (docs/design/Lemmas.md)");
-        return 1;
-      }
+    const bool dropsAsserts =
+        checkInb || checkAlign || checkPtrIndex || checkShadowStart;
+    FailureOr<sea::LemmaCounts> lc =
+        sea::lowerLemmas(*module, dropsAsserts && !recoverAsserts
+                                      ? sea::LemmaLowering::AssumeImplication
+                                      : sea::LemmaLowering::Obligations);
+    if (failed(lc))
+      return 1;
+    loweredLemmas = lc->lemmas > 0;
+    // refused: --recover-asserts with lemmas, which reads SeaHorn's one
+    // error block (a program with obligation branches does not have it,
+    // and with applications lowered to implications the obligations would
+    // go unchecked by the property job itself); and the jobs that drop the
+    // program's asserts on a program lowered before, whose applications
+    // are `assert requires; assume ensures`: the job would drop the
+    // requires and keep the ensures. --reach runs: its targets include the
+    // obligation branches, and its unreachable answers rest on the
+    // obligations, reported as assume.lemma-obligations (the program's own
+    // run discharges it)
+    std::string job;
+    if (recoverAsserts && (loweredLemmas || loweredBefore))
+      job = "--recover-asserts";
+    else if (dropsAsserts && loweredBefore)
+      job = checkInb        ? "--check-inb"
+            : checkAlign    ? "--check-align"
+            : checkPtrIndex ? "--check-ptr-index"
+                            : "--check-shadow-start";
+    if (!job.empty()) {
+      sea::diag::error(
+          "lemma.job",
+          job + " with lemmas: " +
+              (job == "--recover-asserts"
+                   ? std::string("the recovery takes a SeaHorn export with "
+                                 "one error block; the lemmas' obligations "
+                                 "are asserts of branches of their own")
+                   : std::string("a program whose lemmas were lowered "
+                                 "before (sea.lemmas): its applications "
+                                 "assert requires and assume ensures, and "
+                                 "the job drops the asserts; give it the "
+                                 "module with its lemmas")) +
+              " (docs/design/Lemmas.md)");
+      return 1;
     }
     if (lc->lemmas) {
       // each obligation is a branch ending in its own sea.halt: only the
@@ -3458,12 +3524,14 @@ int main(int argc, char **argv) {
       rec.text = "lemmas: count=" + std::to_string(lc->lemmas) +
                  " applies=" + std::to_string(lc->applies);
       gOut->emit(rec);
-      if (lc->z3Params && !splitAssertsOpt)
+      // the jobs that drop the asserts check no obligation: z3_params
+      // have nothing to apply to there
+      if (lc->z3Params && !dropsAsserts && !splitAssertsOpt)
         sea::diag::warn("lemma.z3-params-unused",
                         "a lemma has z3_params: they apply to its parts "
                         "under --split-asserts; this one query runs with "
                         "the command line's solver options");
-      else if (lc->z3Params && !z3Family())
+      else if (lc->z3Params && !dropsAsserts && !z3Family())
         sea::diag::warn("lemma.z3-params-ignored",
                         "a lemma has z3_params, but the solver is not z3: "
                         "they have no effect on its parts");
@@ -3575,11 +3643,12 @@ int main(int argc, char **argv) {
     if (!lower)
       return fail("--recover-asserts needs --lower (the recovered program "
                   "has one assert per site, not the BMC form)");
-    if (checkInb || checkAlign || checkPtrIndex) {
+    if (checkInb || checkAlign || checkPtrIndex || checkShadowStart) {
       sea::diag::error("vc.recover-asserts-job",
                        "--recover-asserts is not with --check-inb, "
-                       "--check-align or --check-ptr-index: the job drops "
-                       "the program's asserts");
+                       "--check-align, --check-ptr-index or "
+                       "--check-shadow-start: the job drops the program's "
+                       "asserts");
       return 1;
     }
     // several programs recovered: each line names its program
@@ -3709,8 +3778,10 @@ int main(int argc, char **argv) {
     // other job is refused, with its reason.
     if (unrollCheckCuts) {
       std::string with, why;
-      if (checkAlign || checkPtrIndex) {
-        with = checkAlign ? "--check-align" : "--check-ptr-index";
+      if (checkAlign || checkPtrIndex || checkShadowStart) {
+        with = checkAlign      ? "--check-align"
+               : checkPtrIndex ? "--check-ptr-index"
+                               : "--check-shadow-start";
         why = "not composed: the job instruments the program inside the "
               "lowering, and no cut query is made there (no use yet)";
       }
@@ -3836,7 +3907,7 @@ int main(int argc, char **argv) {
            llvm::concat<const std::string>(cutArgs, cutLateArgs)) {
         auto [name, value] = t.ltrim('-').split('=');
         if (name == "check-inb" || name == "check-align" ||
-            name == "check-ptr-index" ||
+            name == "check-ptr-index" || name == "check-shadow-start" ||
             name == "check-ptr-index-assume-asserts" || name == "reach" ||
             ((name == "range-fold" || name == "ptr-companion") &&
              value == "check"))
@@ -3926,11 +3997,33 @@ int main(int argc, char **argv) {
       if (reach || missing)
         lemmaObligationsAssumed = ls.size();
     }
+  // a pair program of sea-summarize-loops (pair=): the asserts of the
+  // iteration program it assumes (assume.pair-iteration), read before any
+  // pass: its unsat holds only when they hold (LoopWriteRules.md, 6)
+  std::string pairIterationProgram;
+  uint64_t pairIterationAsserts = 0;
+  if (program)
+    if (auto d =
+            program->getAttrOfType<DictionaryAttr>(sea::kPairIterationAttr)) {
+      auto p = d.getAs<StringAttr>("program");
+      auto n = d.getAs<IntegerAttr>("asserts");
+      if (!p || !n || n.getInt() < 0) {
+        sea::diag::error("vc.pair-iteration-attr",
+                         "the program's " + sea::kPairIterationAttr +
+                             " is not {program = <name>, asserts = <n>}",
+                         program.getLoc());
+        return 1;
+      }
+      if (n.getInt() > 0) {
+        pairIterationProgram = p.getValue().str();
+        pairIterationAsserts = n.getInt();
+      }
+    }
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
-       !seamShadowKeyIn || !seamShadowKeyCopy || seamCheckInbPremise ||
-       !seamLayout || !seamArm || !seamPruneSize0 || seamWide ||
-       seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
+       !seamShadowKeyIn || !seamShadowKeyAligned || !seamShadowKeyCopy ||
+       seamCheckInbPremise || !seamLayout || !seamArm || !seamPruneSize0 ||
+       seamWide || seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
        seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
        seamResolveIteNodes || seamPullConcat ||
        seamCongruence.getNumOccurrences() ||
@@ -3938,7 +4031,8 @@ int main(int argc, char **argv) {
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
                 "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
-                "--seam-shadow-key-in, --seam-shadow-key-copy, "
+                "--seam-shadow-key-in, --seam-shadow-key-aligned, "
+                "--seam-shadow-key-copy, "
                 "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
                 "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
                 "--seam-leaf-split-partial, --seam-offset-leaves, "
@@ -4262,6 +4356,8 @@ int main(int argc, char **argv) {
       with = "--check-align";
     else if (checkPtrIndex)
       with = "--check-ptr-index";
+    else if (checkShadowStart)
+      with = "--check-shadow-start";
     else if (reach)
       with = "--reach";
     else if (rangeFoldOpt == sea::RangeFoldMode::Check)
@@ -4281,6 +4377,8 @@ int main(int argc, char **argv) {
       with = "--check-inb-static";
     else if (checkInbMaxTime.getNumOccurrences())
       with = "--check-inb-max-time";
+    else if (checkInbRangeFold.getNumOccurrences())
+      with = "--check-inb-range-fold";
     if (!with.empty()) {
       sea::diag::error("vc.split-asserts-job",
                        "--split-asserts is not with " + with +
@@ -4289,6 +4387,32 @@ int main(int argc, char **argv) {
                            "compose, or an option of the --check-inb job "
                            "(docs/design/RecoverAsserts.md)");
       return 1;
+    }
+  }
+  // --merge-witnesses: exact for the safety query only; a job that turns
+  // asserts into assumes (--split-asserts' parts), drops them for checks of
+  // its own (--check-*, --range-fold=check, --ptr-companion=check), checks
+  // the addresses of SeaM's decisions (--seam-check-inb-premise: a merged
+  // load outside its box would fail it) or asks for reachability (--reach)
+  // runs without (docs/design/WitnessMerge.md, "Assumed asserts and jobs")
+  bool mergeWitnesses = mergeWitnessesOpt;
+  if (mergeWitnessesOpt) {
+    const char *job =
+        splitAssertsOpt                             ? "--split-asserts"
+        : checkInb                                  ? "--check-inb"
+        : checkAlign                                ? "--check-align"
+        : checkPtrIndex                             ? "--check-ptr-index"
+        : checkShadowStart                          ? "--check-shadow-start"
+        : rangeFoldOpt == sea::RangeFoldMode::Check ? "--range-fold=check"
+        : ptrCompanion == CompanionMode::Check      ? "--ptr-companion=check"
+        : seamCheckInbPremise                       ? "--seam-check-inb-premise"
+        : reachKinds.any()                          ? "--reach"
+                                                    : nullptr;
+    if (job) {
+      mergeWitnesses = false;
+      sea::diag::warn("vc.merge-witnesses-job",
+                      Twine("--merge-witnesses is not run with ") + job +
+                          " (exact for the safety query only)");
     }
   }
   if (checkInb || splitAssertsOpt) {
@@ -4307,13 +4431,14 @@ int main(int argc, char **argv) {
     // --ptr-companion=check replaces the property of the query (every
     // split pointer load's guard, not the program's assertions): in a
     // part it would drop the part's bounds check
-    if (checkInb && (checkAlign || checkPtrIndex || reach ||
+    if (checkInb && (checkAlign || checkPtrIndex || checkShadowStart || reach ||
                      rangeFoldOpt == sea::RangeFoldMode::Check ||
                      ptrCompanion == CompanionMode::Check)) {
       sea::diag::error("vc.check-jobs",
                        "--check-inb is a job of its own: not with "
-                       "--check-align, --check-ptr-index, --reach, "
-                       "--range-fold=check or --ptr-companion=check");
+                       "--check-align, --check-ptr-index, "
+                       "--check-shadow-start, --reach, --range-fold=check "
+                       "or --ptr-companion=check");
       return 1;
     }
     if (checkInb && !sea::isAbstract(program)) {
@@ -4350,6 +4475,9 @@ int main(int argc, char **argv) {
     jo.dir = splitAssertsOpt ? std::string(splitAssertsDir)
                              : std::string(checkInbDir);
     jo.staticDischarge = checkInbStatic;
+    // --split-asserts: not run (its parts' queries stay as they were)
+    jo.rangeFold = splitAssertsOpt ? sea::RangeFoldMode::Off
+                                   : checkInbRangeFold.getValue();
     jo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
     jo.maxSeconds = splitAssertsOpt ? splitAssertsMaxTime : checkInbMaxTime;
     jo.logAssumed = splitAssertsLog;
@@ -4464,6 +4592,8 @@ int main(int argc, char **argv) {
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = vcgenOnly;
     jo.lemmaObligations = lemmaObligationsAssumed;
+    jo.pairIterationProgram = pairIterationProgram;
+    jo.pairIterationAsserts = pairIterationAsserts;
     jo.source = inputFilename;
     for (int i = 1; i < argc; ++i)
       jo.jobArgs.push_back(argv[i]);
@@ -4617,16 +4747,27 @@ int main(int argc, char **argv) {
                     "still identifies null with address 0 (placement puts "
                     "the null object there; assume.addr0-is-null: vc)");
   if (rangeFoldOpt == sea::RangeFoldMode::Check &&
-      (checkAlign || checkPtrIndex)) {
+      (checkAlign || checkPtrIndex || checkShadowStart)) {
     sea::diag::error("vc.check-jobs",
                      "--range-fold=check is a job of its own (each check "
                      "job drops the program's asserts): run one at a time");
     return 1;
   }
-  if (checkAlign && checkPtrIndex) {
+  if (int(checkAlign) + int(checkPtrIndex) + int(checkShadowStart) > 1) {
     sea::diag::error("vc.check-jobs",
-                     "--check-align and --check-ptr-index are separate jobs "
-                     "(each drops the program's asserts): run one at a time");
+                     "--check-align, --check-ptr-index and "
+                     "--check-shadow-start are separate jobs (each drops the "
+                     "program's asserts): run one at a time");
+    return 1;
+  }
+  if (checkShadowStart && !lower)
+    return fail("--check-shadow-start needs --lower (the job instruments the "
+                "program in the lowering)");
+  if (checkShadowStart && !sea::isAbstract(program)) {
+    sea::diag::error("vc.check-shadow-start-config",
+                     "--check-shadow-start needs an abstract program "
+                     "(pointers with their objects)",
+                     program.getLoc());
     return 1;
   }
   // --replay-original: the input before any pass of sea-vc (with
@@ -4675,8 +4816,14 @@ int main(int argc, char **argv) {
         sea::PlaceFiles{placeIn, placeOut, symbolicSizeOpt, maxSymbolicSizeOpt,
                         placeSlotsOpt, placeRedzoneOpt},
         rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
-        boxAllExpandOpt, widenMemoryPerClass, /*expandByteFills=*/!seam,
-        ptrMetaAddrOpt, ptrMetaRootOpt, boxSetKeep);
+        // --merge-witnesses: no expansion unless --box-all-expand is
+        // given (an expanded claim leaves no witness to merge;
+        // docs/design/WitnessMerge.md, "Default")
+        mergeWitnesses && !boxAllExpandOpt.getNumOccurrences()
+            ? 0u
+            : unsigned(boxAllExpandOpt),
+        widenMemoryPerClass, /*expandByteFills=*/!seam, ptrMetaAddrOpt,
+        ptrMetaRootOpt, boxSetKeep, mergeWitnesses, checkShadowStart);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -4895,6 +5042,14 @@ int main(int argc, char **argv) {
   // sea-lower-box-all's counters (a program with sea.box.all ops)
   if (auto d = program->getAttrOfType<DictionaryAttr>(sea::kBoxAllStatsAttr)) {
     sea::stats::Line &l = lowerStats.line("vc.box-all");
+    for (NamedAttribute a : d)
+      if (auto i = dyn_cast<IntegerAttr>(a.getValue()))
+        l.kv(a.getName().getValue(), i.getInt());
+  }
+  // sea-merge-witnesses' counters (--merge-witnesses)
+  if (auto d = program->getAttrOfType<DictionaryAttr>(
+          sea::kMergeWitnessesStatsAttr)) {
+    sea::stats::Line &l = lowerStats.line("vc.merge-witnesses");
     for (NamedAttribute a : d)
       if (auto i = dyn_cast<IntegerAttr>(a.getValue()))
         l.kv(a.getName().getValue(), i.getInt());
@@ -5218,7 +5373,7 @@ int main(int argc, char **argv) {
     const char *skip = nullptr;
     if (!lower && !sinkAssumes)
       skip = "no lowering: the same program";
-    else if (checkAlign || checkPtrIndex)
+    else if (checkAlign || checkPtrIndex || checkShadowStart)
       skip = "a check job: its assertions are not the program's";
     else if (ptrIntCheck)
       skip = "--ptr-companion=check: the property is A-PTRINT";
@@ -5307,8 +5462,43 @@ int main(int argc, char **argv) {
       undetermined = "the original program reads an earlier memory version "
                      "(memmove source or is_modified: a Mem-SSA no-clobber "
                      "claim the in-place interpreter cannot check)";
+    // the original's first failing assert is a claim over a box
+    // (sea.box.all in its condition): the lowered program checks each
+    // claim at one index (shared by --merge-witnesses), the original
+    // evaluates it whole and may fail it first, on the same inputs, while
+    // the lowered program goes on to fail a later claim. That run is a
+    // counterexample of the original too, of another assert
+    // (docs/design/WitnessMerge.md, "Which assert fails"). Any other
+    // mismatch stays a mismatch (a lowering bug's signal)
+    bool otherAssert = false;
+    if (!match && !undetermined && origId &&
+        o.run.status == sea::RunStatus::AssertFailed && !o.run.deferredCount) {
+      sea::AssertOp failed;
+      orig.walk([&](sea::AssertOp a) {
+        if (auto id = a->getAttrOfType<IntegerAttr>(sea::kAssertIdAttr);
+            id && uint64_t(id.getInt()) == *origId)
+          failed = a;
+      });
+      if (failed) {
+        SmallVector<Value> work{failed.getCond()};
+        llvm::DenseSet<Value> seen{failed.getCond()};
+        while (!work.empty() && !otherAssert) {
+          Operation *d = work.pop_back_val().getDefiningOp();
+          if (!d)
+            continue;
+          if (isa<sea::BoxAllOp>(d)) {
+            otherAssert = true;
+            break;
+          }
+          for (Value v : d->getOperands())
+            if (seen.insert(v).second)
+              work.push_back(v);
+        }
+      }
+    }
     const char *matchText = match          ? "yes"
                             : undetermined ? "undetermined"
+                            : otherAssert  ? "other-assert"
                                            : "no";
     SEA_PHASE_END(phase)
         .kv("status", sea::stringifyRunStatus(o.run.status))
@@ -5384,7 +5574,7 @@ int main(int argc, char **argv) {
       r.printEach(vout(), brunchStats);
     }
     gOut->flush();
-    if (match)
+    if (match || otherAssert)
       return 0;
     if (undetermined) {
       sea::diag::warn("vc.replay-original-undetermined",
@@ -5444,6 +5634,7 @@ int main(int argc, char **argv) {
     seamOpts.shadowIndex = seamShadowIndex;
     seamOpts.cancelNeg = seamCancelNeg;
     seamOpts.shadowKeyIn = seamShadowKeyIn;
+    seamOpts.shadowKeyAligned = seamShadowKeyAligned;
     seamOpts.shadowKeyCopy = seamShadowKeyCopy;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
@@ -7491,6 +7682,12 @@ int main(int argc, char **argv) {
       if (lemmaObligationsAssumed)
         vcAssumes.site(Name::LemmaObligations, "lemmas",
                        lemmaObligationsAssumed);
+      // a pair program: the iteration program's asserts it assumes
+      if (pairIterationAsserts) {
+        vcAssumes.site(Name::PairIteration, "program",
+                       llvm::StringRef(pairIterationProgram));
+        vcAssumes.site(Name::PairIteration, "asserts", pairIterationAsserts);
+      }
       vcAssumes.report(r);
       if (sem.seam()) {
         // whether the premises are on, always visible: the accesses they

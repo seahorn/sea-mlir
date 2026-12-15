@@ -5,7 +5,9 @@ loops, exits across levels, continue of an outer loop, irreducible CFGs,
 unreachable blocks, objects named in loops, two inputs of one type,
 loops that only read the outer state memory and pass it on their exits,
 stale reads of a consumed memory version), lowered by sea-lower-seaimp
-and sea-lcssa, the interpreter on P, on sea-lift-loops(P) and on
+and sea-lcssa, with trivial head arguments added (an input or a memory
+passed back unchanged, which the lift drops; some with an error path that
+updates the memory and never reaches the loop), the interpreter on P, on sea-lift-loops(P) and on
 sea-inline-loops of it, given the same (site, context) inputs, reaches the
 same status with the same prints and the same reads (site, context,
 value; memory cells too); sea-unroll of P and of the inlined lift make the

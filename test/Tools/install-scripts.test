@@ -1,0 +1,73 @@
+The utils/ scripts that user workflows name are installed as bin/sea-<name>
+(CMakeLists.txt, component sea-scripts; docs/Release.md, "What is
+installed"). The list here is independent of the install rules: a script
+dropped from the install, or one installed but not listed here, fails.
+Each installed copy runs on its own, away from the source tree (no import
+of a utils/ sibling).
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: %cmake --install %sea_obj_root --component sea-scripts --prefix %t/prefix > %t/install.log
+RUN: ls %t/prefix/bin | FileCheck %s --check-prefix=BIN
+BIN: {{^}}sea-fuzz-driver{{$}}
+BIN-NEXT: {{^}}sea-fuzz-par{{$}}
+BIN-NEXT: {{^}}sea-gen-straddle-lemmas{{$}}
+BIN-NEXT: {{^}}sea-reduce-test{{$}}
+BIN-NEXT: {{^}}sea-seam-trail{{$}}
+BIN-NOT: {{.}}
+
+RUN: test -x %t/prefix/bin/sea-fuzz-driver
+RUN: test -x %t/prefix/bin/sea-fuzz-par
+RUN: test -x %t/prefix/bin/sea-gen-straddle-lemmas
+RUN: test -x %t/prefix/bin/sea-reduce-test
+RUN: test -x %t/prefix/bin/sea-seam-trail
+
+RUN: cd %t && %t/prefix/bin/sea-fuzz-driver --help | FileCheck %s --check-prefix=DRIVER
+DRIVER: usage: sea-fuzz-driver
+RUN: cd %t && %t/prefix/bin/sea-fuzz-par --help | FileCheck %s --check-prefix=PAR
+PAR: usage: sea-fuzz-par
+RUN: cd %t && %t/prefix/bin/sea-reduce-test --help | FileCheck %s --check-prefix=REDUCE
+REDUCE: usage: sea-reduce-test
+RUN: cd %t && %t/prefix/bin/sea-seam-trail --help | FileCheck %s --check-prefix=TRAIL
+TRAIL: usage: sea-seam-trail
+
+The installed generator writes the module the guide checks
+(docs/guide/lemmas.md).
+RUN: cd %t && %t/prefix/bin/sea-gen-straddle-lemmas --w 3 --load 5 --width 16 > %t/straddle.mlir
+RUN: %python %sea_src_root/utils/gen-straddle-lemmas.py --w 3 --load 5 --width 16 > %t/straddle-src.mlir
+RUN: diff %t/straddle.mlir %t/straddle-src.mlir
+RUN: FileCheck %s --check-prefix=GEN < %t/straddle.mlir
+GEN: sea.lemma @straddle_3_5
+
+The fuzz scripts take the sea-run next to their real path (an install;
+a Homebrew-style symlink to the script), with no sea-run on PATH; a
+--sea-run that does not exist is a one-line error, not a traceback.
+RUN: ln -s %sea_bin/sea-run %t/prefix/bin/sea-run
+RUN: mkdir -p %t/brew/bin
+RUN: ln -s %t/prefix/bin/sea-fuzz-par %t/brew/bin/sea-fuzz-par
+RUN: ln -s %t/prefix/bin/sea-fuzz-driver %t/brew/bin/sea-fuzz-driver
+RUN: cd %t && env PATH=/usr/bin:/bin %t/brew/bin/sea-fuzz-par -n 1 --out par -- %sea_src_root/test/VC/print/replay.mlir --fuzz=2000 | FileCheck %s --check-prefix=PARGO
+PARGO: {{^}}fuzz-par.first-failure: process=0 {{.*}} kind=failure
+RUN: cd %t && env PATH=/usr/bin:/bin %t/brew/bin/sea-fuzz-driver %sea_src_root/test/VC/print/replay.mlir --strategy='{"sites": {}}' --requests 2000 | FileCheck %s --check-prefix=DRIVERGO
+DRIVERGO: {{^}}status: assert-failed=1
+RUN: cd %t && not env PATH=/usr/bin:/bin %t/prefix/bin/sea-fuzz-par -n 1 --out par2 --sea-run %t/nope -- p.mlir --fuzz=1 2>&1 | FileCheck %s --check-prefix=NOSEA -DTOOL=fuzz-par
+RUN: cd %t && not env PATH=/usr/bin:/bin %t/prefix/bin/sea-fuzz-driver p.mlir --strategy='{"sites": {}}' --sea-run %t/nope 2>&1 | FileCheck %s --check-prefix=NOSEA -DTOOL=fuzz-driver
+NOSEA: {{^}}[[TOOL]]: error: --sea-run {{.*}}nope: no such program{{$}}
+NOSEA-NOT: Traceback
+
+The reduce-test --agent text keeps each usage on its own line.
+RUN: %t/prefix/bin/sea-reduce-test --agent | FileCheck %s --check-prefix=AUDIT
+AUDIT: {{^}}  sea-reduce-test audit --mode result --result none \{{$}}
+AUDIT-NEXT: {{^}}      --config=
+
+docs/Release.md names each installed script.
+RUN: FileCheck %s --check-prefix=DOC < %sea_src_root/docs/Release.md
+DOC: ### What is installed
+DOC: `bin/sea-reduce-test`
+DOC: `bin/sea-gen-straddle-lemmas`
+DOC: `bin/sea-fuzz-par`
+DOC: `bin/sea-fuzz-driver`
+DOC: `bin/sea-seam-trail`
+DOC: The following are not installed:
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

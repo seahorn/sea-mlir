@@ -40,11 +40,12 @@ jq one-liners:
   sea-vc p.mlir --format=jsonl | jq -r 'select(.kind=="result").value'
   ... | jq -c 'select(.kind=="replay") | {status, at, path}'
   ... | jq -r 'select(.kind=="print") | [.path, .repr] | @tsv'
+  ... | jq -r 'select(.kind=="print" and (.scope//""|startswith("loop."))) | .text'   # a summarized loop's values
   ... | jq 'select(.kind=="stat" and (.key|startswith("seam.rule."))) | {(.key): .value}'
   ... | jq -s 'map(select(.kind=="stat" and (.brunch|not))) | map({(.key): .value}) | add'
 ```
 
-<a id="brunch-stats"></a>BRUNCH STATS (--brunch-stats): also prints `BRUNCH_STAT <key> <value>` lines (one token values; brunch collects them into a CSV, utils/bench.py too): result, vc-time, solve-time, status (the exit status; not for status 1 before the verdict), seam.premises (assumed\|off) with seam.premises-accesses / seam.premises-conditions, the assume.\* lines split the same way (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc, assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs / -room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with assume.addr0-is-null-null-uses), vc.goal-constant true with vc.goal-constant-cause folded\|no-assert (decided before the solver), with --ack-relax vc.ack-relax-stop / -rounds / -kept / -conflicts, and with --seam-stats every seam.\* counter and time (also vc.\*-time). With --smt2 they go to stderr with the other statistics. Existing output unchanged.
+<a id="brunch-stats"></a>BRUNCH STATS (--brunch-stats): also prints `BRUNCH_STAT <key> <value>` lines (one token values; brunch collects them into a CSV, a source checkout's utils/bench.py too): result, vc-time, solve-time, status (the exit status; not for status 1 before the verdict), seam.premises (assumed\|off) with seam.premises-accesses / seam.premises-conditions, the assume.\* lines split the same way (assume.a-sep-seam, assume.a-sep-drop-fresh-memhavoc, assume.memset-bound-count / -bound, assume.symbolic-size-bound-allocs / -room, assume.unroll-bound-cuts / -bound, assume.addr0-is-null vc with assume.addr0-is-null-null-uses), vc.goal-constant true with vc.goal-constant-cause folded\|no-assert (decided before the solver), with --ack-relax vc.ack-relax-stop / -rounds / -kept / -conflicts, and with --seam-stats every seam.\* counter and time (also vc.\*-time). With --smt2 they go to stderr with the other statistics. Existing output unchanged.
 
 ### Output files
 

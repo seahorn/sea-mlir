@@ -41,7 +41,7 @@ The rest of this page builds from source.
 | CMake | 3.31 or later | LLVM's minimum (sea-mlir alone needs 3.20) |
 | Ninja, a C++17 compiler | | tested with clang 18 and lld |
 | lit, FileCheck | from the LLVM install or `pip install lit` | tests only |
-| Python 3, PyYAML | | tests, `sea-reduce-test`, benchmarks |
+| Python 3, PyYAML | | tests, the installed scripts (standard library only), benchmarks (PyYAML) |
 
 ## Configure, build, test, install
 
@@ -102,18 +102,25 @@ expensive checks adds `expensive checks on`.
 | `bin/sea-run` | the interpreter, the reference semantics of the dialect |
 | `bin/sea-opt` | `mlir-opt` with the sea dialect and its passes |
 | `bin/sea-reduce`, `bin/sea-reduce-test` | test-case reduction ([The reducer](../reference/reducer.md)) |
+| `bin/sea-gen-straddle-lemmas` | lemma modules for a fact that depends on constants ([Lemmas](lemmas.md#facts-that-depend-on-constants-generated-lemmas)) |
+| `bin/sea-fuzz-par`, `bin/sea-fuzz-driver` | several `sea-run --fuzz` processes, and the reference driver of `sea-run --fuzz-serve` ([Fuzzing](../reference/fuzzing.md)) |
+| `bin/sea-seam-trail` | queries the SeaM rule trail of `sea-vc --seam-trail` (`--agent`) |
 | `bin/sea-seam-export` | SeaM terms as JSON, for the Lean conformance checks ([SeaM export](../reference/seam-export.md)) |
 | `share/sea-mlir/profiles/` | example profiles ([Profiles](../reference/profiles.md)) |
 | `share/doc/sea-mlir/` | `README.md`, `CHANGELOG.md`, `docs/` |
 
 The C++ libraries and headers are not installed; there is no released
-API. The scripts in `utils/` (benchmarks, fuzzers, oracles) are
-development tools that run from a source tree.
+API. The installed scripts above are `utils/` scripts of the source
+tree; the other scripts in `utils/` (benchmarks, comparisons of builds,
+fuzzers of sea-mlir itself, oracles) are development tools that run from
+a source checkout.
 
 ## Runtime requirements
 
 `sea-run`, `sea-opt` and `sea-reduce` need only the C and C++ runtime,
-zlib and zstd. LLVM and MLIR are linked statically.
+zlib and zstd. LLVM and MLIR are linked statically. The installed
+scripts (`sea-reduce-test`, `sea-gen-straddle-lemmas`, `sea-fuzz-par`,
+`sea-fuzz-driver`, `sea-seam-trail`) need Python 3, standard library only.
 
 `sea-vc` and `sea-seam-export` link the solvers as shared libraries:
 `libz3.so` with `libgmp` and `libgmpxx`; with Bitwuzla,

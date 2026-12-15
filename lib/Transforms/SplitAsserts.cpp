@@ -284,6 +284,19 @@ FailureOr<unsigned> splitAssertsCount(ProgramOp program) {
   });
   if (covers.wasInterrupted())
     return failure();
+  // merged witnesses (sea-merge-witnesses) are exact for the asserts as
+  // asserts; an assert assumed in a part would make its witness an
+  // assumption, which merging does not preserve
+  // (docs/design/WitnessMerge.md, "Assumed asserts")
+  if (auto d = program->getAttrOfType<DictionaryAttr>(kMergeWitnessesStatsAttr))
+    if (auto m = d.getAs<IntegerAttr>("merged"); m && m.getInt() > 0) {
+      diag::error("split-asserts.merged-witnesses",
+                  "sea-split-asserts: the program's witnesses were merged "
+                  "(sea-merge-witnesses); a part would assume asserts that "
+                  "read a merged witness: split before merging",
+                  program.getLoc());
+      return failure();
+    }
   unsigned k = 0;
   program.walk([&](AssertOp) { ++k; });
   return k;

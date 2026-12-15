@@ -6,20 +6,34 @@
 // sea-lower-lemmas (docs/design/Lemmas.md, "Lowering"). For a module with
 // lemmas, in every sea.program P:
 //   1. each `sea.apply @L(t)` -> L's requires on t, `sea.assert` of it
-//      (named `apply.L.requires`), L's ensures on t, `sea.assume` of it
-//      (named `apply.L.ensures`);
+//      (named `apply.L.k.requires`), L's ensures on t, `sea.assume` of it
+//      (named `apply.L.k.ensures`), k the application's index among the
+//      applications of L in its scope (P's own, or one lemma's body), in
+//      walk order from 0: each application's names are its own;
 //   2. for each lemma L (module order) an obligation branch: one nondet per
 //      argument (`lemma.L.arg<i>`), `sea.assume` of requires (named
 //      `lemma.L.requires`), a copy of the body with its applications
 //      lowered as in 1, and at each sea.lemma.end the ensures, `sea.assert`
 //      of it (named `lemma.L.ensures`) and `sea.halt`. Every assert of the
 //      branch is named `lemma.L.<label>` (a guide's own name, `assert<i>`
-//      for an unnamed one, `apply.K.requires`, `ensures`) and carries
+//      for an unnamed one, `apply.K.k.requires`, `ensures`) and carries
 //      kLemmaAttr (and kLemmaZ3ParamsAttr when L has z3_params);
 //   3. a new entry block: per lemma an i1 `sea.nondet "lemma.L"` and a
 //      cond_br to its branch, the last else-edge to the old entry. Fresh
 //      sites follow P's largest one.
 // P gets kLemmasAttr, the lemmas' names. Then the lemmas are erased.
+//
+// Mode assume-implication (LemmaLowering::AssumeImplication, option
+// `mode=assume-implication`; sea-vc's choice for --check-inb, --check-align
+// and --check-ptr-index): each `sea.apply @L(t)` -> `sea.assume` of
+// `!requires(t) | ensures(t)` (named `apply.L.k.implication`, k as in 1),
+// no obligation branch, no new entry. A valid lemma makes the assume true on
+// every execution: a job's answer rests on the obligations, which the program's
+// own run checks (kLemmasAttr names them, no assert of theirs is left:
+// sea-vc reports assume.lemma-obligations). Not `assert requires; assume
+// ensures`: those jobs drop the program's asserts, which would leave the
+// ensures assumed unconditionally (docs/design/Lemmas.md, "Jobs that drop
+// the program's asserts").
 //
 // Meaning. P safe iff P with its applications is safe and every obligation
 // holds, given an acyclic apply graph (the sea.apply verifier): the
@@ -31,18 +45,21 @@
 //   Produces: no sea.lemma in the module, no sea.apply / sea.lemma.end in
 //     a program (checked: sea-lower-lemmas.postcondition). A module
 //     without lemmas is unchanged.
-//   Reports: the log event lower.lemmas (lemmas=<n> applies=<k>).
+//   Reports: the log event lower.lemmas (lemmas=<n> applies=<k>
+//     mode=<mode>).
 //
 //===----------------------------------------------------------------------===//
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Transforms/Lemmas.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/StringMap.h"
 
 using namespace mlir;
 
@@ -88,17 +105,65 @@ struct Lowering {
   }
 
   /// `apply @L(t)` -> assert requires(t); assume ensures(t). `prefix`:
-  /// the label prefix of the branch it is in (empty: the program's own).
-  void lowerApply(ApplyOp a, StringRef prefix, LemmaOp owner) {
+  /// the label prefix of the branch it is in (empty: the program's own);
+  /// `index`: the application's among those of L in that scope.
+  void lowerApply(ApplyOp a, StringRef prefix, LemmaOp owner, unsigned index) {
     auto l = symbols.lookup<LemmaOp>(a.getLemma());
     OpBuilder b(a);
     Location at = a.getLoc();
-    std::string base = (prefix + "apply." + a.getLemma()).str();
+    std::string base =
+        (prefix + "apply." + a.getLemma() + "." + Twine(index)).str();
     Value r = inlineFormula(b, l.getPre(), a.getArgs(), at);
     tag(AssertOp::create(b, named(base + ".requires", at), r), owner);
     Value e = inlineFormula(b, l.getPost(), a.getArgs(), at);
     AssumeOp::create(b, named(base + ".ensures", at), e);
     a.erase();
+  }
+
+  /// The applications of one scope, in walk order: each numbered among
+  /// those of its lemma.
+  void lowerApplies(ArrayRef<ApplyOp> scope, StringRef prefix, LemmaOp owner) {
+    llvm::StringMap<unsigned> next;
+    for (ApplyOp a : scope)
+      lowerApply(a, prefix, owner, next[a.getLemma()]++);
+  }
+
+  /// assume-implication: `apply @L(t)` -> assume (!requires(t) |
+  /// ensures(t)), named `apply.L.<index>.implication`, in a program block
+  /// (no lemma body is copied in this mode). `index`: the application's
+  /// among those of L in the program, as lowerApplies numbers them.
+  void lowerApplyAsImplication(ApplyOp a, unsigned index) {
+    auto l = symbols.lookup<LemmaOp>(a.getLemma());
+    OpBuilder b(a);
+    Location at = a.getLoc();
+    Value r = inlineFormula(b, l.getPre(), a.getArgs(), at);
+    Value e = inlineFormula(b, l.getPost(), a.getArgs(), at);
+    Type i1 = b.getI1Type();
+    Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
+    Value nr = XorOp::create(b, at, r, one);
+    Value imp = OrOp::create(b, at, nr, e);
+    AssumeOp::create(
+        b,
+        named(("apply." + a.getLemma() + "." + Twine(index) + ".implication")
+                  .str(),
+              at),
+        imp);
+    a.erase();
+  }
+
+  /// assume-implication: every application of P lowered, P named the
+  /// lemmas (none of whose obligations is left).
+  void lowerProgramAsImplication(ProgramOp p, ArrayRef<LemmaOp> lemmas) {
+    SmallVector<ApplyOp> work;
+    p.walk([&](ApplyOp a) { work.push_back(a); });
+    applies += work.size();
+    llvm::StringMap<unsigned> next;
+    for (ApplyOp a : work)
+      lowerApplyAsImplication(a, next[a.getLemma()]++);
+    SmallVector<Attribute> names;
+    for (LemmaOp l : lemmas)
+      names.push_back(l.getSymNameAttr());
+    p->setAttr(kLemmasAttr, ArrayAttr::get(p.getContext(), names));
   }
 
   /// L's obligation as a branch of `region`; its first block.
@@ -150,8 +215,7 @@ struct Lowering {
           ends.push_back(e);
         }
       }
-    for (ApplyOp ap : applies)
-      lowerApply(ap, prefix, l);
+    lowerApplies(applies, prefix, l);
     for (LemmaEndOp e : ends) {
       OpBuilder eb(e);
       Value post = inlineFormula(eb, l.getPost(), args, e.getLoc());
@@ -166,8 +230,7 @@ struct Lowering {
     SmallVector<ApplyOp> work;
     p.walk([&](ApplyOp a) { work.push_back(a); });
     applies += work.size();
-    for (ApplyOp a : work)
-      lowerApply(a, "", LemmaOp());
+    lowerApplies(work, "", LemmaOp());
     // fresh sites after the program's largest
     uint64_t nextSite = 0;
     p.walk([&](NondetSiteOpInterface s) {
@@ -211,7 +274,7 @@ struct Lowering {
 
 } // namespace
 
-FailureOr<LemmaCounts> lowerLemmas(ModuleOp module) {
+FailureOr<LemmaCounts> lowerLemmas(ModuleOp module, LemmaLowering mode) {
   LemmaCounts counts;
   SmallVector<LemmaOp> lemmas(module.getOps<LemmaOp>());
   if (lemmas.empty())
@@ -221,8 +284,12 @@ FailureOr<LemmaCounts> lowerLemmas(ModuleOp module) {
       lemmas, [](LemmaOp l) { return l.getZ3Params().has_value(); });
   SymbolTable symbols(module);
   Lowering low{symbols};
-  for (ProgramOp p : module.getOps<ProgramOp>())
-    low.lowerProgram(p, lemmas);
+  for (ProgramOp p : module.getOps<ProgramOp>()) {
+    if (mode == LemmaLowering::AssumeImplication)
+      low.lowerProgramAsImplication(p, lemmas);
+    else
+      low.lowerProgram(p, lemmas);
+  }
   counts.applies = low.applies;
   for (LemmaOp l : lemmas)
     l.erase();
@@ -250,6 +317,9 @@ class LowerLemmasPass
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerLemmasPass)
 
+  LowerLemmasPass() = default;
+  LowerLemmasPass(const LowerLemmasPass &other) : PassWrapper(other) {}
+
   StringRef getArgument() const final { return "sea-lower-lemmas"; }
   StringRef getDescription() const final {
     return "sea.apply -> assert requires / assume ensures; every lemma's "
@@ -257,14 +327,35 @@ public:
            "(docs/design/Lemmas.md)";
   }
   void runOnOperation() override {
-    FailureOr<LemmaCounts> n = lowerLemmas(getOperation());
+    LemmaLowering m;
+    if (mode == "obligations") {
+      m = LemmaLowering::Obligations;
+    } else if (mode == "assume-implication") {
+      m = LemmaLowering::AssumeImplication;
+    } else {
+      diag::error("lemma.option", "sea-lower-lemmas: mode must be "
+                                  "obligations or assume-implication, not '" +
+                                      mode + "'");
+      return signalPassFailure();
+    }
+    FailureOr<LemmaCounts> n = lowerLemmas(getOperation(), m);
     if (failed(n))
       return signalPassFailure();
     if (n->lemmas)
       SEA_LOG(logLowerLemmas, log::Flow)
           .kv("lemmas", n->lemmas)
-          .kv("applies", n->applies);
+          .kv("applies", n->applies)
+          .kv("mode", StringRef(mode));
   }
+
+  Option<std::string> mode{
+      *this, "mode",
+      llvm::cl::desc("obligations (default): each application assert "
+                     "requires / assume ensures, each obligation a branch; "
+                     "assume-implication: each application assume "
+                     "(requires => ensures), no obligation (the jobs that "
+                     "drop the program's asserts)"),
+      llvm::cl::init("obligations")};
 };
 } // namespace
 

@@ -12,6 +12,8 @@
 //                                       head, else #<n>: its position among
 //                                       the program's loops
 //   loop-writes.memory: s<k> | none     the written memory state component
+//   loop-writes.other-written: s<k>,... with memory=<k>: the other memory
+//                                       state components the body writes
 //   loop-writes.base: x<k>              the `ins` pointer (with updates)
 //   loop-writes.update: <op> offset=<term> length=<term> [from-state=no]
 //   loop-writes.updates: <n>
@@ -26,8 +28,15 @@
 // `sea.` prefix (icmp with its predicate), a memory operand `mem`. An
 // offset is `c + scale*value + ...`, its value sign-extended (`sext64`)
 // when narrower than 64 bits; terms deeper than 12 ops print as `...`.
-// `from-state=no`: an offset or length term is not a function of the
-// head's arguments (LoopWrite::fromState).
+// `offset-from=<sources>` / `length-from=<sources>` (comma-separated
+// writeSourceNames): printed when the offset terms / the length reach
+// something besides the head's arguments and constants
+// (LoopWrite::offsetSources / lengthSources: a nondet site, a read of an
+// unwritten or of the written memory).
+//
+// Option memory=<k>: the claimed memory of every loop (loopWrites'
+// `claimed`; docs/design/LoopWriteRules.md, section 3, "The claimed
+// memory"); none by default.
 //
 // A refusal is also an error of its kind (sea::diag::error), and the pass
 // fails after reporting every loop. The program is read, not changed.
@@ -40,6 +49,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace mlir;
@@ -126,12 +136,22 @@ class TestLoopWritesPass
     : public PassWrapper<TestLoopWritesPass, OperationPass<ModuleOp>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TestLoopWritesPass)
+  TestLoopWritesPass() = default;
+  TestLoopWritesPass(const TestLoopWritesPass &other) : PassWrapper(other) {}
   StringRef getArgument() const final { return "sea-test-loop-writes"; }
   StringRef getDescription() const final {
     return "Test only: print sea::loopWrites of every sea.loop (stderr)";
   }
+  Option<int> memory{*this, "memory",
+                     llvm::cl::desc("the claimed memory's state index for "
+                                    "every loop (-1: none)"),
+                     llvm::cl::init(-1)};
 
   void runOnOperation() override {
+    if (memory < -1) {
+      getOperation().emitError("memory must be >= 0, or -1 for none");
+      return signalPassFailure();
+    }
     bool refused = false;
     llvm::raw_ostream &os = llvm::errs();
     for (ProgramOp program : getOperation().getOps<ProgramOp>()) {
@@ -150,7 +170,10 @@ public:
         os << "\n";
         ++index;
         LoopWritesRefusal why;
-        std::optional<LoopWrites> lw = loopWrites(loop, roles, why);
+        std::optional<unsigned> claim;
+        if (memory >= 0)
+          claim = unsigned(memory);
+        std::optional<LoopWrites> lw = loopWrites(loop, roles, why, claim);
         if (!lw) {
           os << "loop-writes.refused: " << why.kind << "\n";
           diag::error(why.kind, why.message, why.at->getLoc());
@@ -162,6 +185,12 @@ public:
           os << "loop-writes.memory: none\n";
         } else {
           os << "loop-writes.memory: s" << *lw->memory << "\n";
+          if (!lw->otherWritten.empty()) {
+            os << "loop-writes.other-written:";
+            for (auto [j, k] : llvm::enumerate(lw->otherWritten))
+              os << (j ? ",s" : " s") << k;
+            os << "\n";
+          }
           if (!lw->updates.empty())
             os << "loop-writes.base: x" << lw->base << "\n";
         }
@@ -169,8 +198,15 @@ public:
           StringRef name = w.op->getName().getStringRef();
           name.consume_front("sea.");
           os << "loop-writes.update: " << name << " offset=" << tp.offset(w)
-             << " length=" << tp.length(w)
-             << (w.fromState ? "" : " from-state=no") << "\n";
+             << " length=" << tp.length(w);
+          const unsigned args = write_source::State | write_source::Invariant;
+          if (w.offsetSources & ~args)
+            os << " offset-from="
+               << llvm::join(writeSourceNames(w.offsetSources), ",");
+          if (w.lengthSources & ~args)
+            os << " length-from="
+               << llvm::join(writeSourceNames(w.lengthSources), ",");
+          os << "\n";
         }
         os << "loop-writes.updates: " << lw->updates.size() << "\n";
         os << "loop-writes.exits:";

@@ -42,12 +42,13 @@ PROVED: {{^}}program: @fill
 PROVED: {{^}}solver-answer: unsat
 PROVED: {{^}}result: unsat
 RUN: sea-vc obl.mlir --link=fill-defs.mlir --lower --seam --ackermannize=off --check-inb | FileCheck %s --check-prefix=INB
+INB: {{^}}check-inb.range-fold: mode=on checks-folded=1
 INB: {{^}}check-inb.part: 0 id=0 at=fill.mlir:23:11 result=unsat
-INB: {{^}}check-inb.part: 1 id=1 at=fill.mlir:26:5 result=unsat
-INB: {{^}}check-inb.part: 9 id=9 at=fill.mlir:28:5 result=unsat
-INB: {{^}}check-inb.part: 10 id=10 at=fill.mlir:36:9 result=unsat
-INB: {{^}}check-inb.parts: total=11 unsat=11 sat=0 unknown=0 other=0 skipped=0
-INB: {{^}}check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null
+INB: {{^}}check-inb.part: 1 id=2 at=fill.mlir:26:5 result=unsat
+INB: {{^}}check-inb.part: 8 id=9 at=fill.mlir:28:5 result=unsat
+INB: {{^}}check-inb.part: 9 id=10 at=fill.mlir:36:9 result=unsat
+INB: {{^}}check-inb.parts: total=10 unsat=10 sat=0 unknown=0 other=0 skipped=0
+INB: {{^}}check-inb.discharges: a-inb a-sep a-null a-nowrap under=addr0-is-null,range-fold
 INB: {{^}}result: unsat
 
 # A wrong loop: the page's one-line change
@@ -60,6 +61,8 @@ BAD: {{^}}solver-answer: sat
 BAD: {{^}}nondet: site=4 callee=sea.summary.state width=64 value=
 BAD: {{^}}replay: assert-failed
 BAD: {{^}}replay: assert-op: fill-bad.mlir:23:11 name=sea.loop.within
+BAD: {{^}}print: loop.1.in.0 = {{[0-9]+}} : ui64
+BAD: {{^}}print: loop.1.state.0 = {{[0-9]+}} : ui64
 BAD: {{^}}validate: checked={{[0-9]+}} mismatches=0
 BAD: {{^}}result: sat
 
@@ -84,7 +87,7 @@ BOUNDED: {{^}}result: unsat
 RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 pair=1 strip-markers=true manifest=mp.json' fill.mlir -o obl-pair.mlir
 RUN: FileCheck %s --check-prefix=PAIRMOD < obl-pair.mlir
 PAIRMOD-DAG: sea.program @fill {
-PAIRMOD-DAG: sea.program @fill.pair.1 {
+PAIRMOD-DAG: sea.program @fill.pair.1 attributes {sea.pair_iteration = {asserts = 4 : i64, program = "fill"}} {
 PAIRMOD-DAG: sea.func private @fill.loop.1.rank(i64, i64) -> i64
 RUN: %python -c "import json,sys; p=json.load(open(sys.argv[1]))['programs']['fill.pair.1']; print('kind', p['kind']); [print('rests_on', r.get('asserts', r.get('check')), r['program'], *[a['at_name'] for a in r.get('assumed', [])], '/', *[a['at_name'] for a in r.get('dropped', [])]) for r in p['rests_on']]" mp.json | FileCheck %s --check-prefix=PAIRMAN
 PAIRMAN: kind pair
@@ -95,8 +98,8 @@ RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill | 
 RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill.pair.1 | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill --ackermannize=off --check-inb | FileCheck %s --check-prefixes=UNSAT,INB1
 RUN: sea-vc obl-pair.mlir --link=fill-defs.mlir --lower --seam --program=fill.pair.1 --ackermannize=off --check-inb | FileCheck %s --check-prefixes=UNSAT,INB2
-INB1: {{^}}check-inb.parts: total=11 unsat=11 sat=0
-INB2: {{^}}check-inb.parts: total=2 unsat=2 sat=0
+INB1: {{^}}check-inb.parts: total=[[N1:[0-9]+]] unsat=[[N1]] sat=0
+INB2: {{^}}check-inb.parts: total=[[N2:[0-9]+]] unsat=[[N2]] sat=0
 UNSAT: {{^}}result: unsat
 
 # Refusals the table names
@@ -110,6 +113,50 @@ RUN: not sea-vc obl.mlir --lower --seam 2>&1 | FileCheck %s --check-prefix=UNDEF
 UNDEF: [call.undefined]
 RUN: not sea-vc obl.mlir --link=fill-defs.mlir --lower 2>&1 | FileCheck %s --check-prefix=SYM
 SYM: [vc.box-set-symbolic]
+
+# Offsets from a table: the rules apply (summarize.write-not-state
+# before), the table's loads get instances in both programs
+RUN: cp %S/Inputs/table.mlir %t/
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 effect=1 pair=1 strip-markers=true manifest=table.json' table.mlir -o table.s.mlir
+RUN: sea-opt --mlir-print-debuginfo --canonicalize --sea-instantiate-assumes='manifest=table.i.json' table.s.mlir -o table.obl.mlir
+RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1]))['programs']; [print('inst', p, len(a['terms'])) for p in sorted(m) for a in m[p]['assumptions']]" table.i.json | FileCheck %s --check-prefix=TABLE
+TABLE: inst table 2{{$}}
+TABLE: inst table.pair.1 4{{$}}
+
+# A loop that writes two memories: the marks claimed, the counter memory
+# loop state (summarize.write-memories without the claim)
+RUN: cp %S/Inputs/marks.mlir %t/
+RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1@1 distinct=1@1 effect=1@1 pair=1@1 strip-markers=true manifest=marks.json' marks.mlir -o marks.s.mlir
+RUN: %python -c "import json,sys; w=json.load(open(sys.argv[1]))['programs']['marks']['loops'][0]['writes']; print('writes', w['memory'], w['memory_by'], *w['other_written'])" marks.json | FileCheck %s --check-prefix=MARKS
+MARKS: writes 1 option 2{{$}}
+
+# Loops of a CFG program (last: it writes obl.mlir and m.json again)
+RUN: cp %S/Inputs/prog.mlir %t/
+RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir 2>&1 | FileCheck %s --check-prefix=CFG
+CFG: promote: program=tiles objects=2 promoted=1 kept=1 slots=1
+RUN: FileCheck %s --check-prefix=CFGDECL < obl.mlir
+CFGDECL-DAG: sea.func private @tiles.loop.1.inv(i32, i32) -> i1
+CFGDECL-DAG: sea.program @tiles.pair.1
+
+# End-to-end recipe for a CFG program: the page's text block, on prog.mlir
+# (h = 1, p = tiles, no effect: nothing reads the memory after the loop).
+# A smoke test of the commands: prog.mlir has one claim per program and no
+# box.all assumption, so neither the merge nor the instances do anything.
+RUN: cp %S/Inputs/prog-defs.mlir %t/defs.mlir
+RUN: sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-isolate-allocas=symbolic-offsets=true --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 distinct=1 pair=1 strip-markers=true manifest=m.json' prog.mlir -o obl.mlir 2>&1 | FileCheck %s --check-prefix=RECIPE
+RECIPE: promote: program=tiles objects=2 promoted=1 kept=1 slots=1
+RUN: sea-opt --mlir-print-debuginfo --canonicalize --sea-instantiate-assumes='manifest=i.json' obl.mlir -o obl.mlir
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --merge-witnesses --program=tiles | FileCheck %s --check-prefix=RECIPEVC
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --merge-witnesses --program=tiles.pair.1 | FileCheck %s --check-prefix=RECIPEVC
+RECIPEVC: {{^}}vc.merge-witnesses:
+RECIPEVC: {{^}}result: unsat
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=tiles | FileCheck %s --check-prefix=RECIPEOK
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --ackermannize=off --check-inb --program=tiles.pair.1 | FileCheck %s --check-prefix=RECIPEOK
+RUN: sea-vc obl.mlir --link=defs.mlir --lower --seam --split-asserts --program=tiles | FileCheck %s --check-prefix=RECIPESPLIT
+RECIPEOK: {{^}}result: unsat
+RECIPESPLIT-DAG: {{^}}split-asserts.part: {{.*}} name=sea.loop.within {{.*}}result=unsat
+RECIPESPLIT-DAG: {{^}}split-asserts.part: {{.*}} name=sea.loop.distinct {{.*}}result=unsat
+RECIPESPLIT: {{^}}result: unsat
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

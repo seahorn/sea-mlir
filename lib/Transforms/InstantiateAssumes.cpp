@@ -842,7 +842,8 @@ void rewrite(Pre &p, ProgramOp program, BlockIdNamer &ids, uint64_t &nextSite,
         in = AndOp::create(b, loc, fits, in);
       }
       Value ok = OrOp::create(b, loc, zero, in);
-      auto a = AssertOp::create(b, named(ctx, "sea.instances.domain", loc), ok);
+      auto a =
+          AssertOp::create(b, obligationLoc("sea.instances.domain", loc), ok);
       p.asserts.push_back({"domain", a});
     }
   }
@@ -875,7 +876,7 @@ void rewrite(Pre &p, ProgramOp program, BlockIdNamer &ids, uint64_t &nextSite,
     Value ok = map.lookupOrDefault(p.box.getYielded());
     Value in = ICmpOp::create(b, loc, ICmpPredicate::ult, k, n0);
     Value out = XorOp::create(b, loc, in, true1());
-    auto a = AssertOp::create(b, named(ctx, "sea.instances.witness", loc),
+    auto a = AssertOp::create(b, obligationLoc("sea.instances.witness", loc),
                               OrOp::create(b, loc, out, ok));
     p.asserts.push_back({"witness", a});
   }

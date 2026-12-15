@@ -15,7 +15,7 @@
 // Tracking: a tracked fill marks its object (sea-lower-tracking).
 // RUN: sea-vc %s --lower --program=tracked | FileCheck %s --check-prefix=UNSAT
 // The A-INB job checks the fill's range once: in bounds.
-// RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb --program=safe | FileCheck %s --check-prefix=INB
+// RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb --check-inb-range-fold=off --program=safe | FileCheck %s --check-prefix=INB
 // RUN: sea-vc %s --lower --seam --ackermannize=off --check-inb --program=oob | FileCheck %s --check-prefix=INB-OOB
 // Without --lower the VC refuses a fill.
 // RUN: not sea-vc %s --program=placed 2>&1 | FileCheck %s --check-prefix=REFUSE

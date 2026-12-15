@@ -1,0 +1,432 @@
+// The loop write rule effect on loops that sea-lift-loops made from CFG
+// loops (docs/design/LoopWriteRules.md, section 4.2): the lifter routes
+// the exit edge of the head's cond_br through a body block,
+// `^e(%x): sea.loop.exit 0(%x)`, so the exit passes the memory as a block
+// argument. Effect follows it back to the head's memory argument (every
+// incoming edge forwards it) and applies: a CFG loop that sets 8 bytes
+// per iteration, n <= 8 iterations, then a claim that every byte below
+// 8 n is 1. The obligations and the claim hold under --seam. A tile one
+// byte short fails the value obligation. A lifted loop whose exiting
+// iteration writes (in the head, before the exit test; or on one of two
+// paths that join before the exit) is still refused. Two lifted loops in
+// sequence get the effect over both.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{lift} = sea-opt --sea-lcssa --sea-lift-loops --sea-stamp-block-ids
+// DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-summarize-loops
+// DEFINE: %{vc} = sea-vc --lower --seam
+
+// The lifted form: the exit passes a block argument of its own block.
+// RUN: %{lift} %t/fill.mlir -o %t/fill-l.mlir
+// RUN: FileCheck %s --check-prefix=LIFT < %t/fill-l.mlir
+// LIFT: sea.loop iter
+// LIFT: sea.cond_br %{{[0-9]+}}, ^{{bb[0-9]+}}, ^[[E:bb[0-9]+]](%arg0, %arg1 : i64, !sea.mem<!sea.ptr<64>, i8>)
+// LIFT: ^[[E]](%{{[0-9]+}}: i64, %[[X:[0-9]+]]: !sea.mem<!sea.ptr<64>, i8>):
+// LIFT-NEXT: sea.loop.exit 0(%{{[0-9]+}}, %[[X]] :
+
+// Effect applies; the box.set replaces the exit's memory operand.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/m.json' %t/fill-l.mlir -o %t/obl.mlir
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// MAN: "effect_value": 1,
+// MAN: "rule": "effect",
+// MAN-NEXT: "status": "applied"
+// RUN: %{vc} --link=%t/defs.mlir --program=fill %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+
+// A tile one byte short (memset of 7 bytes, len = 8): sea.loop.value
+// fails, with a replayed counterexample.
+// RUN: %{lift} %t/short.mlir -o %t/short-l.mlir
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/ms.json' %t/short-l.mlir -o %t/obl-short.mlir
+// RUN: sed 's/@fill\./@short./' %t/defs.mlir > %t/defs-short.mlir
+// RUN: %{vc} --link=%t/defs-short.mlir --program=short %t/obl-short.mlir | FileCheck %s --check-prefix=SHORT
+// SHORT: replay: assert-op: {{.*}} name=sea.loop.value
+// SHORT: validate: checked={{[0-9]+}} mismatches=0
+// SHORT: result: sat
+
+// Refused: the exiting iteration writes, in the head before the exit
+// test, or on one path into a join of the body that exits.
+// RUN: %{lift} %t/refuse.mlir -o %t/refuse-l.mlir
+// RUN: not %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/r.json' %t/refuse-l.mlir -o %t/r.mlir 2>&1 | FileCheck %s --check-prefix=REF
+// REF: loop 1 of program @head_writes refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
+// REF: loop 1 of program @join_writes refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
+
+// A forwarded form written as sea.loop, applied and proved: two levels of
+// forwarding, a join whose edges both pass the head's memory, then ^e(%x).
+// (Forwarded forms that write the memory in place before the exit do not
+// verify: test/Dialect/Sea/loop-forwarded.mlir.) Refused: a plain update
+// of %m on the exiting path, then %m forwarded to the exit, which
+// verifies (the verifier's last-version rule tests the exit's own
+// operand); loopWrites keeps the exit's operand as its source.
+// DEFINE: %{rules0} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
+// RUN: not %{rules0}='generate=inv effect=1 strip-markers=true manifest=%t/f.json' %t/plain.mlir -o %t/f.mlir 2>&1 | FileCheck %s --check-prefix=FWD
+// FWD: loop 1 of program @fwd_plain refused: a sea.loop.exit passes a written version{{.*}}[summarize.effect-exit-writes]
+// RUN: %{rules0}='generate=inv effect=1 strip-markers=true manifest=%t/f2.json' %t/fwd2.mlir -o %t/obl-fwd2.mlir
+// RUN: sed 's/@fill\./@fwd2./' %t/defs.mlir > %t/defs-fwd2.mlir
+// RUN: %{vc} --link=%t/defs-fwd2.mlir %t/obl-fwd2.mlir | FileCheck %s --check-prefix=PROVED
+
+// Effect over two lifted loops (effect=1+4): the first writes the first
+// half of each 8-byte cell, the second the other half. canonicalize after
+// the lifter folds the second loop's preheader into the first loop's exit
+// block (the chain check); both exits still pass a block argument.
+// RUN: %{lift} --canonicalize %t/two.mlir -o %t/two-l.mlir
+// RUN: FileCheck %s --check-prefix=LIFT2 < %t/two-l.mlir
+// LIFT2: sea.loop iter
+// LIFT2: ^bb1(%[[X:[0-9]+]]: !sea.mem<!sea.ptr<64>, i8>):
+// LIFT2-NEXT: sea.loop.exit 0(%[[X]] :
+// LIFT2: sea.loop iter
+// LIFT2: ^bb1(%[[Y:[0-9]+]]: !sea.mem<!sea.ptr<64>, i8>):
+// LIFT2-NEXT: sea.loop.exit 0(%[[Y]] :
+// RUN: %{rules}='generate=inv effect=1+4 strip-markers=true manifest=%t/m2.json' %t/two-l.mlir -o %t/obl2.mlir
+// RUN: %{vc} --link=%t/defs2.mlir %t/obl2.mlir | FileCheck %s --check-prefix=PROVED
+
+//--- fill.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+sea.program @fill {
+  %n = sea.nondet "n" [0] : i64
+  %c8 = sea.const 8 : i64
+  %le = sea.icmp ule, %n, %c8 : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  sea.br ^head(%c0, %m0 : i64, !m)
+^head(%i: i64, %m: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done(%i, %m : i64, !m)
+^body:
+  %off = sea.mul %i, %c8 : i64
+  %p = sea.ptr.add %a, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %m1 = sea.memset %m[%p], %one, %c8 inplace : !m
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %m1 : i64, !m)
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [3] : i64
+  %lim = sea.mul %n, %c8 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %one8 = sea.const 1 : i8
+  %ok = sea.icmp eq, %vj, %one8 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- short.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+sea.program @short {
+  %n = sea.nondet "n" [0] : i64
+  %c8 = sea.const 8 : i64
+  %le = sea.icmp ule, %n, %c8 : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  sea.br ^head(%c0, %m0 : i64, !m)
+^head(%i: i64, %m: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done(%i, %m : i64, !m)
+^body:
+  %off = sea.mul %i, %c8 : i64
+  %p = sea.ptr.add %a, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %c7 = sea.const 7 : i64
+  %m1 = sea.memset %m[%p], %one, %c7 inplace : !m
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %m1 : i64, !m)
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [3] : i64
+  %lim = sea.mul %n, %c8 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %one8 = sea.const 1 : i8
+  %ok = sea.icmp eq, %vj, %one8 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- refuse.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// the head writes the tile, then tests: the exit passes the written memory
+sea.program @head_writes {
+  %n = sea.nondet "n" [0] : i64
+  %c8 = sea.const 8 : i64
+  %sz = sea.const 72 : i64
+  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  sea.br ^head(%c0, %m0 : i64, !m)
+^head(%i: i64, %m: !m):
+  %off = sea.mul %i, %c8 : i64
+  %p = sea.ptr.add %a, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %m1 = sea.memset %m[%p], %one, %c8 inplace : !m
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done(%m1 : !m)
+^body:
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %m1 : i64, !m)
+^done(%mf: !m):
+  sea.halt
+}
+
+// two paths join in the body: one writes the tile, one does not; the
+// join's block argument (two different incoming memories) is exited
+sea.program @join_writes {
+  %n = sea.nondet "n" [0] : i64
+  %c8 = sea.const 8 : i64
+  %sz = sea.const 72 : i64
+  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  sea.br ^head(%c0, %m0 : i64, !m)
+^head(%i: i64, %m: !m):
+  %b = sea.nondet "b" [3] : i1
+  sea.cond_br %b, ^w, ^join(%m : !m)
+^w:
+  %off = sea.mul %i, %c8 : i64
+  %p = sea.ptr.add %a, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %m1 = sea.memset %m[%p], %one, %c8 inplace : !m
+  sea.br ^join(%m1 : !m)
+^join(%mj: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done(%mj : !m)
+^body:
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %mj : i64, !m)
+^done(%mf: !m):
+  sea.halt
+}
+
+//--- two.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @hv {
+  %n = sea.nondet "n" [0] : i64
+  %c8 = sea.const 8 : i64
+  %c7 = sea.const 7 : i64
+  %le = sea.icmp ule, %n, %c7 : i64
+  sea.assume %le
+  %c4 = sea.const 4 : i64
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  %one = sea.const 1 : i8
+  %c1 = sea.const 1 : i64
+  sea.br ^h1(%c0, %m0 : i64, !m)
+^h1(%i: i64, %m: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^b1, ^mid(%m : !m)
+^b1:
+  %off = sea.mul %i, %c8 : i64
+  %p = sea.ptr.add %a, %off : !sea.ptr<64>, i64
+  %m1 = sea.memset %m[%p], %one, %c4 inplace : !m
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^h1(%i1, %m1 : i64, !m)
+^mid(%mm: !m):
+  sea.br ^h2(%c0, %mm : i64, !m)
+^h2(%k: i64, %q: !m):
+  %lt2 = sea.icmp ult, %k, %n : i64
+  sea.cond_br %lt2, ^b2, ^done(%q : !m)
+^b2:
+  %off2 = sea.mul %k, %c8 : i64
+  %off3 = sea.add %off2, %c4 : i64
+  %p2 = sea.ptr.add %a, %off3 : !sea.ptr<64>, i64
+  %q1 = sea.memset %q[%p2], %one, %c4 inplace : !m
+  %k1 = sea.add %k, %c1 : i64
+  sea.br ^h2(%k1, %q1 : i64, !m)
+^done(%mf: !m):
+  %j = sea.nondet "j" [3] : i64
+  %lim = sea.mul %n, %c8 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %ok = sea.icmp eq, %vj, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- defs2.mlir
+// i <= n <= 7, per loop
+sea.func @hv.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %c7 = sea.const 7 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c7 : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @hv.loop.4.inv(%i: i64, %n: i64) -> i1 {
+  %c7 = sea.const 7 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c7 : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+// iteration r of the first loop writes [8 r, 8 r + 4), of the second
+// [8 r + 4, 8 r + 8); both run n times; every written byte is 1
+sea.func @hv.loop.1.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+sea.func @hv.loop.4.rank(%i: i64, %n: i64) -> i64 {
+  sea.return %i : i64
+}
+sea.func @hv.loop.1.tile.lo(%r: i64, %n: i64) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @hv.loop.4.tile.lo(%r: i64, %n: i64) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @hv.loop.1.tile.len(%r: i64, %n: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @hv.loop.4.tile.len(%r: i64, %n: i64) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @hv.loop.1.trips.0(%n: i64) -> i64 {
+  sea.return %n : i64
+}
+sea.func @hv.loop.4.trips.0(%n: i64) -> i64 {
+  sea.return %n : i64
+}
+sea.func @hv.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+
+//--- plain.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// the exiting path updates %m (plain), then forwards %m
+sea.program @fwd_plain {
+  %n = sea.nondet "n" [0] : i64
+  %sz = sea.const 72 : i64
+  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %c8 = sea.const 8 : i64
+    %off = sea.mul %i, %c8 : i64
+    %p = sea.ptr.add %a_, %off : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^w
+  ^w:
+    %c = sea.nondet "c" [3] : i1
+    %m1 = sea.memset %m[%p], %one, %c8 : !m
+    sea.cond_br %c, ^e(%m : !m), ^e(%m : !m)
+  ^e(%x: !m):
+    sea.loop.exit 0 (%x : !m)
+  ^body:
+    %m2 = sea.memset %m[%p], %one, %c8 : !m
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m2 : i64, !m
+  }
+^done(%mf: !m):
+  sea.halt
+}
+
+//--- fwd2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// the exit's memory reaches it through two block arguments: a join whose
+// edges both pass the head's memory, then ^e(%x)
+sea.program @fwd2 {
+  %n = sea.nondet "n" [0] : i64
+  %c8 = sea.const 8 : i64
+  %le = sea.icmp ule, %n, %c8 : i64
+  sea.assume %le
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^w
+  ^w:
+    %c = sea.nondet "c" [4] : i1
+    sea.cond_br %c, ^j(%m : !m), ^j(%m : !m)
+  ^j(%mj: !m):
+    sea.br ^e(%mj : !m)
+  ^e(%x: !m):
+    sea.loop.exit 0 (%i, %x : i64, !m)
+  ^body:
+    %k8 = sea.const 8 : i64
+    %off = sea.mul %i, %k8 : i64
+    %p = sea.ptr.add %a_, %off : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %m1 = sea.memset %m[%p], %one, %k8 inplace : !m
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  }
+^done(%if: i64, %mf: !m):
+  %j = sea.nondet "j" [3] : i64
+  %lim = sea.mul %n, %c8 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %one8 = sea.const 1 : i8
+  %ok = sea.icmp eq, %vj, %one8 : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- defs.mlir
+// i <= n <= 8
+sea.func @fill.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %c8 = sea.const 8 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c8 : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+// iteration i writes [8 * i, 8 * i + 8)
+sea.func @fill.loop.1.fp.lo(%i: i64, %n: i64) -> i64 {
+  %c8 = sea.const 8 : i64
+  %lo = sea.mul %i, %c8 : i64
+  sea.return %lo : i64
+}
+sea.func @fill.loop.1.fp.len(%i: i64, %n: i64) -> i64 {
+  %c8 = sea.const 8 : i64
+  sea.return %c8 : i64
+}
+// every written byte is 1
+sea.func @fill.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+// leaving with counter i, the written range ends at 8 * i
+sea.func @fill.loop.1.effect.count.0(%n: i64, %i: i64) -> i64 {
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %i, %c8 : i64
+  sea.return %end : i64
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

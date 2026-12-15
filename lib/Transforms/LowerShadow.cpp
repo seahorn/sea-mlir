@@ -47,6 +47,13 @@
 //                            an address-indexed shadow memory)
 //       shadow.tracked       a tracked update, is_modified or
 //                            reset_modified of a pair-form memory
+//     Warning: shadow.range-before-object, a range operation (memset,
+//       memmove side, memhavoc, fill, box.set) of a pair-form memory whose
+//       start offset is a constant negative as a signed number (an
+//       allocation, global, ptr.base or null through ptr.add / ptr.index of
+//       constants): it covers none of the object's cells from offset 0
+//       (ShadowMemories.md, "Ranges that start before their object";
+//       sea-vc --check-shadow-start checks every execution).
 //
 //===----------------------------------------------------------------------===//
 
@@ -61,6 +68,7 @@
 #include "mlir/Pass/Pass.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringExtras.h"
 
 using namespace mlir;
 
@@ -108,6 +116,77 @@ bool mayComeFromInt(Value p) {
     // allocations, globals, null, nondet and loaded pointers: an object
   }
   return false;
+}
+
+/// The size of \p p's object, zero-extended to \p m bits, when it is a
+/// constant: an allocation of a constant size or a global, through ptr.add,
+/// ptr.index and ptr.base (offsets do not matter). None otherwise (null,
+/// nondet, loaded pointers, symbolic sizes).
+std::optional<APInt> constObjectSize(Value p, unsigned m) {
+  for (unsigned steps = 0; steps < 64; ++steps) {
+    Operation *def = p.getDefiningOp();
+    if (!def)
+      return std::nullopt;
+    if (auto g = dyn_cast<GlobalOp>(def))
+      return APInt(64, g.getSize()).zextOrTrunc(m);
+    if (isa<AllocaOp, MallocOp>(def)) {
+      APInt c;
+      if (!matchPattern(def->getOperand(0), m_ConstantInt(&c)))
+        return std::nullopt;
+      return c.zextOrTrunc(m);
+    }
+    if (auto add = dyn_cast<PtrAddOp>(def))
+      p = add.getPtr();
+    else if (auto pi = dyn_cast<PtrIndexOp>(def);
+             pi && isa<PtrType>(pi.getBase().getType()))
+      p = pi.getBase();
+    else if (auto pb = dyn_cast<PtrBaseOp>(def))
+      p = pb.getPtr();
+    else
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+/// The offset of \p p in its object, w bits, when it is a constant: an
+/// allocation, a global, a ptr.base or null (offset 0) through ptr.add of
+/// a constant and ptr.index of constant indices. None otherwise.
+std::optional<APInt> constOffset(Value p) {
+  unsigned w = cast<PtrType>(p.getType()).getWidth();
+  APInt off(w, 0);
+  for (unsigned steps = 0; steps < 64; ++steps) {
+    Operation *def = p.getDefiningOp();
+    if (!def)
+      return std::nullopt;
+    if (isa<AllocaOp, MallocOp, GlobalOp, PtrBaseOp, PtrNullOp>(def))
+      return off;
+    if (auto add = dyn_cast<PtrAddOp>(def)) {
+      APInt c;
+      if (!matchPattern(add.getOffset(), m_ConstantInt(&c)))
+        return std::nullopt;
+      off += c;
+      p = add.getPtr();
+      continue;
+    }
+    if (auto pi = dyn_cast<PtrIndexOp>(def)) {
+      if (!isa<PtrType>(pi.getBase().getType()))
+        return std::nullopt;
+      off += APInt(w, uint64_t(pi.getOffset()), /*isSigned=*/true,
+                   /*implicitTrunc=*/true);
+      for (auto [k, i] : llvm::enumerate(pi.getIndices())) {
+        APInt c;
+        if (!matchPattern(i, m_ConstantInt(&c)))
+          return std::nullopt;
+        APInt s(w, uint64_t(pi.getStrides()[k]), /*isSigned=*/true,
+                /*implicitTrunc=*/true);
+        off += c.sextOrTrunc(w) * s;
+      }
+      p = pi.getBase();
+      continue;
+    }
+    return std::nullopt;
+  }
+  return std::nullopt;
 }
 
 class LowerShadowPass
@@ -171,6 +250,31 @@ void LowerShadowPass::runOnOperation() {
     }
   if (!ok)
     return signalPassFailure();
+  // a range that starts before its object: by the contract its cells are
+  // (object, 2^w - k + j), none of the object's own; rarely what is meant.
+  // Not when the start cell is inside an object of a known size above
+  // 2^(w-1) (sea-run counts no such access as outside: shadowKey)
+  for (const PairFormAccess &a : accesses) {
+    if (isa<LoadOp, StoreOp>(a.op))
+      continue;
+    std::optional<APInt> off = constOffset(a.addr);
+    if (!off || !off->isNegative())
+      continue;
+    unsigned m = off->getBitWidth() + 64;
+    std::optional<APInt> size = constObjectSize(a.addr, m);
+    if (size && size->ugt(off->zext(m)))
+      continue;
+    {
+      diag::warn("shadow.range-before-object",
+                 "a range operation of a pointer-keyed shadow memory starts at "
+                 "offset " +
+                     llvm::toString(*off, 10, /*Signed=*/true) +
+                     " of its object: it writes or reads none of "
+                     "the object's cells from offset 0 (keys do not wrap; "
+                     "sea-vc --check-shadow-start checks every execution)",
+                 a.op->getLoc());
+    }
+  }
 
   MLIRContext *ctx = &getContext();
   // the new memory types: every memory value of a pair class

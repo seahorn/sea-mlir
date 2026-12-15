@@ -6,9 +6,13 @@
 // Plain-main driver (no gtest). ORACLE (test/README.md): Lemma E of the
 // loop write rule effect (docs/design/LoopWriteRules.md, section 4.2), on
 // sampled runs. For a random loop P over a pointer-indexed byte memory
-// whose straight-line body writes one tile per iteration with memsets of
-// constant length, out of order, and random rule functions (lo, len,
-// value, count), and for a run R of P on inputs I:
+// whose straight-line body writes one tile per iteration, one block at a
+// time out of order, each block by a memset of constant length, a memset
+// whose length is a loop input (symbolic in the body), or an integer store
+// of the block's bytes (i8 to i64, the value replicated: its bytes are
+// little-endian, so the value function is the one of the memsets), and
+// random rule functions (lo, len, value, count), and for a run R of P on
+// inputs I:
 //
 //   if the instrumented loop P' (sea-summarize-loops{effect
 //   instrument-only}) halts on I, i.e. every obligation (within, value,
@@ -24,13 +28,15 @@
 // S * i + d, len = L, value a function of the offset, count = lo of the
 // exit state); on a loop without mutation every obligation must hold. A
 // part of the programs has a mutation that breaks an obligation on some
-// runs (a memset moved onto another's offset or one byte out of its tile,
+// runs (a write moved onto another's offset or one byte out of its tile,
 // a wrong value in iteration 1 only, so that a value assert that checks
 // the wrong tile lets it through, a tile stride one too long, a count off
-// by one). Coverage that must occur: runs whose obligations hold with
-// at least two iterations and with a value that depends on the offset, a
-// failure of each obligation, and runs where an obligation fails and the
-// box.set differs from the exit memory (the obligations are load-bearing).
+// by one, a write one byte short of its block). Coverage that must occur:
+// runs whose obligations hold with at least two iterations and with a
+// value that depends on the offset, with a store and with a memset of a
+// symbolic length; a failure of each obligation; runs where an obligation
+// fails and the box.set differs from the exit memory (the obligations are
+// load-bearing), a short write among them.
 //
 // A third of the programs write a shadow memory (sea.mem.nondet ...
 // shadow, docs/design/LoopWriteRules.md, stage 9); half of those key it by
@@ -41,6 +47,20 @@
 // mutation. Coverage that must occur for them: runs whose obligations
 // hold, and a run that fails sea.loop.nowrap on which the box.set differs
 // from the exit memory (the obligation is load-bearing).
+//
+// Masked programs (effect-mask, section 4.2, "Masked tiles"), after the
+// others: some blocks of each tile are gaps, not written; mask(e) selects
+// the written blocks and the loop's initial memory is the gap function
+// gap(e) on the object's 64 bytes (a sea.box.set before the loop), so the
+// gap assert after the loop holds and the box.set (mask ? value : gap) is
+// compared with the exit memory as above. Two more mutations: a gap block
+// written too (sea.loop.mask fails), and one gap byte of the initial
+// memory in the first tile flipped, which must fail sea.loop.gap in S on
+// every run of one or more iterations. Coverage: masked runs whose
+// obligations hold with two or more iterations, on a shadow memory too;
+// sea.loop.mask failures; gap-flip runs failing sea.loop.gap; and no run
+// fails sea.loop.gap on an initial memory consistent with gap (printed,
+// must be 0).
 //
 // Prints `failures: N`.
 //
@@ -78,7 +98,19 @@ int failures = 0;
     }                                                                          \
   } while (0)
 
-enum Mutation { None, Dup, Far, WrongValue, Stride, Count };
+enum Mutation {
+  None,
+  Dup,
+  Far,
+  WrongValue,
+  Stride,
+  Count,
+  Short,
+  // masked programs only: a gap block written too; one gap byte of the
+  // loop's initial memory in the first tile not the gap function's
+  GapWrite,
+  GapFlip
+};
 
 const char *mutationName(Mutation m) {
   switch (m) {
@@ -94,17 +126,39 @@ const char *mutationName(Mutation m) {
     return "stride";
   case Count:
     return "count";
+  case Short:
+    return "short";
+  case GapWrite:
+    return "gap-write";
+  case GapFlip:
+    return "gap-flip";
   }
   return "?";
 }
 
+uint64_t mix(uint64_t h) {
+  h ^= h >> 31;
+  h *= 0xD6E8FEB86659FD93ull;
+  return h ^ (h >> 32);
+}
+
+/// How a block is written.
+enum Write { MemsetConst, MemsetInput, Store };
+
 /// A random effect loop: tiles of K blocks of B bytes at lo(i) = S * i +
-/// d, d = B * dd, written by one memset per block in a random order; the
+/// d, d = B * dd, written by one update per block in a random order; the
 /// value of byte e is V, or V + ((e udiv B) & 1) when `alt`.
 struct EffectGen {
   std::mt19937_64 rng;
-  explicit EffectGen(uint64_t seed) : rng(seed * 6364136223846793005ull + 1) {}
+  /// the kinds of the writes, the wide blocks and the short mutation: a
+  /// stream of their own
+  std::mt19937_64 wrng;
+  explicit EffectGen(uint64_t seed)
+      : rng(seed * 6364136223846793005ull + 1), wrng(mix(seed) + 7) {}
   int pick(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
+  int wpick(int lo, int hi) { return lo + int(wrng() % unsigned(hi - lo + 1)); }
+  /// the kind of each block's write; a store or memset of a program
+  unsigned stores = 0, inputLengths = 0;
 
   int B = 1, K = 1, L = 1, S = 1, dd = 0, d = 0, V = 1;
   bool alt = false;
@@ -118,26 +172,81 @@ struct EffectGen {
     shadow = seed % 3 == 2;
     high = shadow && seed % 6 == 5 ? 8 + int(seed % 33) : 0;
   }
+  /// a masked program (effect-mask): the blocks j with row[j] are written,
+  /// the others are gaps; the loop's initial memory holds gap(e) =
+  /// (GM * e + GC) & 15 on the whole object (a sea.box.set before the
+  /// loop), so it is consistent with the gap function unless GapFlip
+  bool masked = false;
+  std::vector<bool> row;
+  int GM = 1, GC = 0;
+  /// GapWrite: the gap block written; GapFlip: the gap block of the first
+  /// tile whose first byte is flipped
+  int gapVictim = 0;
+  void maskShape(uint64_t seed) {
+    masked = true;
+    shadow = seed % 3 == 2;
+    high = 0;
+  }
+  int gapOf(int e) const { return (GM * e + GC) & 15; }
 
   std::string program() {
     B = pick(1, 4);
     K = pick(1, 4);
+    // a quarter of the programs: blocks of 8 bytes (i64 stores), at most
+    // two per tile, so the tiles stay in the object
+    if (wpick(0, 3) == 0) {
+      B = 8;
+      K = std::min(K, 2);
+    }
     L = B * K;
     dd = pick(0, 2);
     d = B * dd;
     V = pick(1, 9);
     alt = pick(0, 1);
-    int r = pick(0, 9);
-    mut = r < 5 ? None : Mutation(r - 4);
+    if (masked && K < 2)
+      K = 2;
+    L = B * K;
+    if (masked) {
+      // at least one row and one gap
+      row.assign(K, false);
+      for (int j = 0; j < K; ++j)
+        row[j] = pick(0, 1);
+      row[pick(0, K - 1)] = true;
+      int g0 = pick(0, K - 1);
+      if (llvm::count(row, true) > 1 || !row[g0])
+        row[g0] = false;
+      else
+        row[(g0 + 1) % K] = false;
+      GM = pick(1, 7);
+      GC = pick(0, 15);
+    }
+    int r = masked ? pick(0, 11) : pick(0, 9);
+    mut = r < 5     ? None
+          : r < 10  ? Mutation(r - 4)
+          : r == 10 ? GapWrite
+                    : GapFlip;
     if (mut == Dup && K < 2)
       mut = None;
+    if (mut == None && B >= 2 && wpick(0, 4) == 0)
+      mut = Short;
     S = mut == Stride ? L + 1 : L;
     std::vector<int> order(K);
     for (int j = 0; j < K; ++j)
       order[j] = j;
     std::shuffle(order.begin(), order.end(), rng);
     int victim = pick(0, K - 1);
+    if (masked) {
+      // the victim of a mutation is a row, gapVictim a gap
+      std::vector<int> rows, gaps;
+      for (int j = 0; j < K; ++j)
+        (row[j] ? rows : gaps).push_back(j);
+      victim = rows[pick(0, int(rows.size()) - 1)];
+      gapVictim = gaps[pick(0, int(gaps.size()) - 1)];
+    }
     int other = (victim + 1) % K;
+    std::vector<Write> kinds(K);
+    for (int j = 0; j < K; ++j)
+      kinds[j] = Write(wpick(0, 2));
 
     std::string s =
         std::string("!m = !sea.mem<!sea.ptr<64>, i8>\nsea.program @e {\n"
@@ -154,11 +263,15 @@ struct EffectGen {
                             "!sea.ptr<64>\n")) +
         (shadow ? "  %m0 = sea.mem.nondet \"m\" [3] shadow : !m\n"
                 : "  %m0 = sea.mem.nondet \"m\" [3] : !m\n") +
-        std::string("  %z = sea.const 0 : i32\n"
-                    "  sea.loop iter(%z, %m0 : i32, !m) ins(%n, %a : i32, "
-                    "!sea.ptr<64>) "
-                    "exits [^done] {\n") +
-        "  ^h(%i: i32, %m: !m, %n_: i32, %b: !sea.ptr<64>):\n"
+        initialMemory() + "  %z = sea.const 0 : i32\n  %lb = sea.const " +
+        std::to_string(B) +
+        " : i64\n"
+        "  sea.loop iter(%z, " +
+        loopMemory() +
+        " : i32, !m) ins(%n, %lb, %a : i32, i64, "
+        "!sea.ptr<64>) "
+        "exits [^done] {\n"
+        "  ^h(%i: i32, %m: !m, %n_: i32, %lb_: i64, %b: !sea.ptr<64>):\n"
         "    %lt = sea.icmp ult, %i, %n_ : i32\n"
         "    sea.cond_br %lt, ^body, ^o\n"
         "  ^body:\n"
@@ -171,11 +284,20 @@ struct EffectGen {
         "    %ki = sea.mul %i, %kc : i32\n"
         "    %c1 = sea.const 1 : i32\n"
         "    %vv = sea.const " +
-        std::to_string(V) + " : i8\n    %z8 = sea.const 0 : i8\n";
+        std::to_string(V) +
+        " : i8\n    %z8 = sea.const 0 : i8\n"
+        "    %lshort = sea.const " +
+        std::to_string(B - 1) +
+        " : i64\n"
+        "    %one64 = sea.const 1 : i64\n"
+        "    %lbshort = sea.sub %lb_, %one64 : i64\n";
     std::string mem = "%m";
     for (int q = 0; q < K; ++q) {
       int j = order[q];
       std::string id = std::to_string(q);
+      // a gap block is not written (unless the mutation writes it)
+      if (masked && !row[j] && !(mut == GapWrite && j == gapVictim))
+        continue;
       int blk = (mut == Dup && j == victim) ? other : j;
       int off = d + blk * B + ((mut == Far && j == victim) ? 1 : 0);
       s += "    %p" + id + " = sea.ptr.index %b [%i] strides [" +
@@ -202,8 +324,33 @@ struct EffectGen {
              " = sea.select %wq" + id + ", %wc" + id + ", %r" + id + " : i8\n";
       else
         s += "    %v" + id + " = sea.add %r" + id + ", %z8 : i8\n";
-      s += "    %w" + id + " = sea.memset " + mem + "[%p" + id + "], %v" + id +
-           ", %len inplace : !m\n";
+      bool shortWrite = mut == Short && j == victim;
+      if (kinds[j] == Store) {
+        // the B bytes of the block, each %v: zext(v) * 0x0101...01, one
+        // byte short with the mutation
+        int bytes = shortWrite ? B - 1 : B;
+        std::string ty = "i" + std::to_string(8 * bytes);
+        uint64_t ones = 0;
+        for (int k = 0; k < bytes; ++k)
+          ones |= uint64_t(1) << (8 * k);
+        if (bytes == 1)
+          s += "    %sv" + id + " = sea.add %v" + id + ", %z8 : i8\n";
+        else
+          s += "    %se" + id + " = sea.zext %v" + id + " : i8 to " + ty +
+               "\n    %sk" + id + " = sea.const " + std::to_string(ones) +
+               " : " + ty + "\n    %sv" + id + " = sea.mul %se" + id + ", %sk" +
+               id + " : " + ty + "\n";
+        s += "    %w" + id + " = sea.store " + mem + "[%p" + id + "], %sv" +
+             id + " inplace : !m, " + ty + "\n";
+        ++stores;
+      } else {
+        bool input = kinds[j] == MemsetInput;
+        inputLengths += input;
+        std::string len = input ? (shortWrite ? "%lbshort" : "%lb_")
+                                : (shortWrite ? "%lshort" : "%len");
+        s += "    %w" + id + " = sea.memset " + mem + "[%p" + id + "], %v" +
+             id + ", " + len + " inplace : !m\n";
+      }
       mem = "%w" + id;
     }
     s += "    %i1 = sea.add %i, %c1 : i32\n"
@@ -213,7 +360,7 @@ struct EffectGen {
          "  ^o:\n"
          "    sea.loop.exit 0 (%i, %m : i32, !m)\n"
          "  } inv {\n"
-         "  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):\n"
+         "  ^bb0(%si: i32, %sm: !m, %sn: i32, %slb: i64, %sb: !sea.ptr<64>):\n"
          "    %ok = sea.const 1 : i1\n"
          "    sea.yield %ok\n"
          "  }\n"
@@ -228,11 +375,50 @@ struct EffectGen {
     return s;
   }
 
+  /// the loop's initial memory: %m0, or for a masked program the gap
+  /// function on the object's 64 bytes (%mg), one byte flipped with GapFlip
+  /// (%mi)
+  std::string loopMemory() const {
+    return !masked ? "%m0" : mut == GapFlip ? "%mi" : "%mg";
+  }
+  std::string initialMemory() const {
+    if (!masked)
+      return "";
+    std::string s = "  %gn = sea.const 64 : i64\n"
+                    "  %mg = sea.box.set %m0[%a] (%gt) = 0 to %gn {\n" +
+                    gapBody("%gt", "    ") + "  } inplace : !m\n";
+    if (mut != GapFlip)
+      return s;
+    int off = d + gapVictim * B;
+    return s + "  %fo = sea.const " + std::to_string(off) +
+           " : i64\n  %fp = sea.ptr.add %a, %fo : !sea.ptr<64>, i64\n"
+           "  %fv = sea.const " +
+           std::to_string(gapOf(off) ^ 1) +
+           " : i8\n  %mi = sea.store %mg[%fp], %fv inplace : !m, i8\n";
+  }
+  /// the ops of gap(e) for the i64 value `e`, ending in a yield (box.set
+  /// body) or a return (the gap function)
+  std::string gapBody(StringRef e, StringRef ind, bool ret = false) const {
+    std::string s;
+    s += ind.str() + "%gk = sea.const " + std::to_string(GM) + " : i64\n";
+    s += ind.str() + "%gx = sea.mul " + e.str() + ", %gk : i64\n";
+    s += ind.str() + "%gc = sea.const " + std::to_string(GC) + " : i64\n";
+    s += ind.str() + "%gy = sea.add %gx, %gc : i64\n";
+    s += ind.str() + "%gf = sea.const 15 : i64\n";
+    s += ind.str() + "%gz = sea.and %gy, %gf : i64\n";
+    s += ind.str() + "%gv = sea.trunc %gz : i64 to i8\n";
+    s += ind.str() + (ret ? "sea.return %gv : i8\n" : "sea.yield %gv : i8\n");
+    return s;
+  }
+
   /// the definitions of the rule functions
   std::string defs() const {
-    auto lo = [&](StringRef name, int extra) {
+    // lo(i), over (i, n, lb) for fp.lo, over (n, lb, i) (inputs, then
+    // the exit's integers) for count
+    auto lo = [&](StringRef name, int extra, bool exitArgs = false) {
       return "sea.func @" + name.str() +
-             "(%i: i32, %n: i32) -> i64 {\n"
+             (exitArgs ? "(%n: i32, %lb: i64, %i: i32) -> i64 {\n"
+                       : "(%i: i32, %n: i32, %lb: i64) -> i64 {\n") +
              "  %w = sea.sext %i : i32 to i64\n"
              "  %s = sea.const " +
              std::to_string(S) +
@@ -245,10 +431,11 @@ struct EffectGen {
              "  sea.return %y : i64\n}\n";
     };
     std::string s = lo("e.loop.1.fp.lo", 0);
-    s += "sea.func @e.loop.1.fp.len(%i: i32, %n: i32) -> i64 {\n"
+    s += "sea.func @e.loop.1.fp.len(%i: i32, %n: i32, %lb: i64) -> i64 {\n"
          "  %l = sea.const " +
          std::to_string(L) + " : i64\n  sea.return %l : i64\n}\n";
-    s += "sea.func @e.loop.1.effect.value(%e: i64, %n: i32) -> i8 {\n"
+    s += "sea.func @e.loop.1.effect.value(%e: i64, %n: i32, %lb: i64) -> "
+         "i8 {\n"
          "  %vv = sea.const " +
          std::to_string(V) + " : i8\n";
     if (alt)
@@ -263,16 +450,32 @@ struct EffectGen {
       s += "  %r = sea.add %vv, %vv : i8\n";
     s += "  sea.return %r : i8\n}\n";
     // count_0(n, i) = lo of the exit state (one more with the mutation)
-    s += lo("e.loop.1.effect.count.0", mut == Count ? 1 : 0);
+    s += lo("e.loop.1.effect.count.0", mut == Count ? 1 : 0, true);
+    if (masked) {
+      // mask(e): block ((e - d) udiv B) urem K is a row
+      uint64_t bits = 0;
+      for (int j = 0; j < K; ++j)
+        bits |= uint64_t(row[j]) << j;
+      s += "sea.func @e.loop.1.effect.mask(%e: i64, %n: i32, %lb: i64) -> i1 "
+           "{\n"
+           "  %d = sea.const " +
+           std::to_string(d) +
+           " : i64\n  %x = sea.sub %e, %d : i64\n  %bb = sea.const " +
+           std::to_string(B) +
+           " : i64\n  %q = sea.udiv %x, %bb : i64\n  %kk = sea.const " +
+           std::to_string(K) +
+           " : i64\n  %r = sea.urem %q, %kk : i64\n  %m = sea.const " +
+           std::to_string(bits) +
+           " : i64\n  %s = sea.lshr %m, %r : i64\n  %one = sea.const 1 : "
+           "i64\n  %b = sea.and %s, %one : i64\n  %t = sea.icmp eq, %b, %one "
+           ": i64\n  sea.return %t : i1\n}\n";
+      s += "sea.func @e.loop.1.effect.gap(%e: i64, %n: i32, %lb: i64) -> i8 "
+           "{\n" +
+           gapBody("%e", "  ", true) + "}\n";
+    }
     return s;
   }
 };
-
-uint64_t mix(uint64_t h) {
-  h ^= h >> 31;
-  h *= 0xD6E8FEB86659FD93ull;
-  return h ^ (h >> 32);
-}
 
 /// The inputs: n and the initial memory's cells from the seed; for S, the
 /// fresh state (i) of D6.
@@ -331,7 +534,10 @@ struct Run {
   }
 };
 
-Run run(sea::ProgramOp p, Source &src, Block *head) {
+/// `summarized`: `p` is a program sea-summarize-loops made; its replay
+/// prints (scopes `loop.<head>.*`, PureLoops.md "Replay prints"), which
+/// the original has no counterpart of, are left out.
+Run run(sea::ProgramOp p, Source &src, Block *head, bool summarized) {
   sea::RunOptions o;
   o.maxSteps = 200000;
   Run out;
@@ -347,7 +553,8 @@ Run run(sea::ProgramOp p, Source &src, Block *head) {
     if (auto n = sea::locNameOf(*r.assertLoc))
       out.assertName = *n;
   for (const sea::PrintRecord &pr : r.prints)
-    out.prints.push_back(pr.text);
+    if (!summarized || !llvm::StringRef(pr.path).starts_with("loop."))
+      out.prints.push_back(pr.text);
   return out;
 }
 
@@ -359,7 +566,7 @@ sea::ProgramOp programOf(ModuleOp m) {
 /// summarized) and the declarations replaced by `defs`; null on failure.
 OwningOpRef<ModuleOp> withRules(MLIRContext &ctx, const std::string &text,
                                 const std::string &defs, bool instrumentOnly,
-                                unsigned seed) {
+                                bool masked, unsigned seed) {
   OwningOpRef<ModuleOp> m = parseSourceString<ModuleOp>(text, &ctx);
   if (!m)
     return nullptr;
@@ -372,6 +579,7 @@ OwningOpRef<ModuleOp> withRules(MLIRContext &ctx, const std::string &text,
   sea::SummarizeOptions opts;
   opts.instrumentOnly = instrumentOnly;
   opts.rules["1"].effect = true;
+  opts.rules["1"].masked = masked;
   FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(q, opts);
   CHECK(succeeded(n) && n->ruled == 1 && n->ruleErrors == 0 &&
             n->summarized == (instrumentOnly ? 0u : 1u),
@@ -399,16 +607,28 @@ int main() {
   ctx.loadDialect<sea::SeaDialect>();
   ctx.printOpOnDiagnostic(true);
 
-  const unsigned kPrograms = 150, kInputs = 4;
+  // kPrograms unmasked programs, then kMasked masked ones
+  const unsigned kPrograms = 150, kMasked = 90, kInputs = 4;
   unsigned runs = 0, held = 0, heldLong = 0, heldAlt = 0, differs = 0;
   // shadow programs: runs whose obligations hold, runs that fail
   // sea.loop.nowrap with a box.set that differs from the exit memory
   unsigned shadowHeld = 0, shadowHigh = 0, noWrapDiffers = 0;
+  // runs whose obligations hold over a store or a memset of an input
+  // length, with two or more iterations; short writes broken and differing
+  unsigned heldStore = 0, heldInput = 0, shortDiffers = 0;
+  // masked programs: runs whose obligations hold with two or more
+  // iterations (on a shadow memory); gap-flip runs that fail sea.loop.gap
+  // in S; S failing sea.loop.gap on an initial memory consistent with gap
+  // (must stay 0)
+  unsigned maskedHeld = 0, maskedShadowHeld = 0, gapFlipFails = 0,
+           gapConsistentFails = 0;
   std::map<std::string, unsigned> broken;
   std::map<std::string, unsigned> mutations;
-  for (unsigned seed = 0; seed < kPrograms; ++seed) {
+  for (unsigned seed = 0; seed < kPrograms + kMasked; ++seed) {
     EffectGen g(seed);
     g.shape(seed);
+    if (seed >= kPrograms)
+      g.maskShape(seed);
     std::string text = g.program();
     std::string defs = g.defs();
     ++mutations[mutationName(g.mut)];
@@ -418,8 +638,10 @@ int main() {
                   << text);
     if (!orig)
       continue;
-    OwningOpRef<ModuleOp> inst = withRules(ctx, text, defs, true, seed);
-    OwningOpRef<ModuleOp> sum = withRules(ctx, text, defs, false, seed);
+    OwningOpRef<ModuleOp> inst =
+        withRules(ctx, text, defs, true, g.masked, seed);
+    OwningOpRef<ModuleOp> sum =
+        withRules(ctx, text, defs, false, g.masked, seed);
     if (!inst || !sum)
       continue;
     sea::ProgramOp p = programOf(*orig);
@@ -431,7 +653,7 @@ int main() {
     for (unsigned in = 0; in < kInputs; ++in) {
       uint64_t s = seed * 100 + in;
       Source src(s);
-      Run a = run(p, src, head);
+      Run a = run(p, src, head, false);
       ++runs;
       CHECK(a.status == "halted" && a.lastI && a.prints.size() == 64,
             "seed " << seed << " input " << in << ": P\n"
@@ -439,12 +661,14 @@ int main() {
       if (a.status != "halted" || !a.lastI)
         continue;
       Source src2(s);
-      Run b = run(programOf(*inst), src2, nullptr);
+      Run b = run(programOf(*inst), src2, nullptr, false);
       // the rule functions of an unmutated program are right: every
       // obligation holds (completeness of the instrumentation on runs)
       // (near 2^64 the tiles may pass it: sea.loop.nowrap, or within,
       // which compares the keys over the integers, fails there)
-      CHECK(g.mut != None || b.status == "halted" ||
+      // (a gap byte flipped in the initial memory: an obligation of S
+      // only, after the loop)
+      CHECK((g.mut != None && g.mut != GapFlip) || b.status == "halted" ||
                 (g.high && (b.assertName == "sea.loop.nowrap" ||
                             b.assertName == "sea.loop.within")),
             "seed " << seed << " input " << in
@@ -452,7 +676,27 @@ int main() {
                     << b.show() << text << defs);
       Source src3(s);
       src3.freshI = *a.lastI;
-      Run c = run(programOf(*sum), src3, nullptr);
+      Run c = run(programOf(*sum), src3, nullptr, true);
+      if (b.status == "halted" && c.status == "assert-failed" &&
+          c.assertName == "sea.loop.gap") {
+        // the gap assert fails: only on a flipped gap byte, which is in
+        // the written range when the loop runs once or more
+        ++held;
+        gapFlipFails += g.mut == GapFlip;
+        gapConsistentFails += g.mut != GapFlip;
+        CHECK(g.mut == GapFlip, "seed " << seed << " input " << in
+                                        << ": sea.loop.gap fails on an "
+                                           "initial memory consistent with "
+                                           "gap\n"
+                                        << c.show() << text << defs);
+        continue;
+      }
+      CHECK(!(b.status == "halted" && g.mut == GapFlip &&
+              a.lastI->getZExtValue() >= 1),
+            "seed " << seed << " input " << in
+                    << ": a flipped gap byte in the written range passes "
+                       "sea.loop.gap\n"
+                    << c.show() << text << defs);
       if (b.status == "halted") {
         // every obligation held on the run: the box.set is the exit
         // memory
@@ -461,6 +705,11 @@ int main() {
         shadowHigh += g.high && a.lastI->getZExtValue() >= 1;
         heldLong += a.lastI->getZExtValue() >= 2;
         heldAlt += g.alt && a.lastI->getZExtValue() >= 1;
+        heldStore += g.stores && a.lastI->getZExtValue() >= 2;
+        heldInput += g.inputLengths && a.lastI->getZExtValue() >= 2;
+        maskedHeld += g.masked && a.lastI->getZExtValue() >= 2;
+        maskedShadowHeld +=
+            g.masked && g.shadow && a.lastI->getZExtValue() >= 2;
         CHECK(b.prints == a.prints, "seed " << seed << " input " << in
                                             << ": P' differs from P\n--- P\n"
                                             << a.show() << "--- P'\n"
@@ -480,6 +729,8 @@ int main() {
                     << b.show() << text);
       ++broken[b.assertName];
       differs += c.status != "halted" || c.prints != a.prints;
+      shortDiffers += g.mut == Short && b.assertName == "sea.loop.value" &&
+                      (c.status != "halted" || c.prints != a.prints);
       noWrapDiffers += b.assertName == "sea.loop.nowrap" &&
                        (c.status != "halted" || c.prints != a.prints);
       // only a shadow memory keyed near 2^64 can break the no-wrap
@@ -495,7 +746,17 @@ int main() {
                << ")\nbroken-and-differs: " << differs
                << "\nshadow: held with two or more iterations: " << shadowHeld
                << ", held near 2^64: " << shadowHigh
-               << ", nowrap broken and differs: " << noWrapDiffers << "\n";
+               << ", nowrap broken and differs: " << noWrapDiffers
+               << "\nheld with two or more iterations over a store: "
+               << heldStore
+               << ", over a memset of an input length: " << heldInput
+               << "\nshort write broken and differs: " << shortDiffers
+               << "\nmasked programs: " << kMasked
+               << ", held with two or more iterations: " << maskedHeld
+               << " (shadow: " << maskedShadowHeld
+               << "), gap-flip fails sea.loop.gap: " << gapFlipFails
+               << "\ngap failures on consistent memory: " << gapConsistentFails
+               << "\n";
   for (auto &[k, v] : mutations)
     llvm::outs() << "mutation " << k << ": " << v << "\n";
   for (auto &[k, v] : broken)
@@ -503,7 +764,10 @@ int main() {
   CHECK(heldLong > 0 && heldAlt > 0 && differs > 0 &&
             broken["sea.loop.within"] > 0 && broken["sea.loop.value"] > 0 &&
             broken["sea.loop.tile"] > 0 && broken["sea.loop.count"] > 0 &&
-            shadowHeld > 0 && shadowHigh > 0 && noWrapDiffers > 0,
+            shadowHeld > 0 && shadowHigh > 0 && noWrapDiffers > 0 &&
+            heldStore > 0 && heldInput > 0 && shortDiffers > 0 &&
+            maskedHeld > 0 && maskedShadowHeld > 0 && gapFlipFails > 0 &&
+            broken["sea.loop.mask"] > 0 && gapConsistentFails == 0,
         "coverage");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

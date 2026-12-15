@@ -1,0 +1,141 @@
+// sea-isolate-allocas lets the loop write rules make claims about a CFG
+// loop that also writes a private scratch array
+// (docs/design/PromoteAllocas.md, section 6; docs/design/LoopWriteRules.md,
+// section 3, "The claimed memory"): each iteration i < n <= 8 sets the
+// 32-byte tile 32 i of a 256-byte object to 1 and stores i into a 32-byte
+// stack array at the symbolic offset 4 i. In one memory the two writes
+// have two `ins` bases: every rule refuses the loop. With the array in a
+// memory of its own (symbolic-offsets=true) the loop writes two memories:
+// the rules refuse it until the option names the claimed one, effect=1@1;
+// then the effect proves the claim after the loop (every byte below 32 n
+// is 1), in bounds. A tile one byte short fails sea.loop.value; a scratch
+// store past the array's end changes no claim and fails the program's own
+// bounds check (--check-inb), which an answer about the isolated program
+// rests on as for every abstract program.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{lift} = --mlir-print-debuginfo --sea-lower-seaimp --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids
+// DEFINE: %{iso} = sea-opt --sea-isolate-allocas=symbolic-offsets=true %{lift}
+// DEFINE: %{vc} = sea-vc --link=%t/defs.mlir --lower --seam --program=fill
+
+// One memory: two bases. The default (constant offsets only) keeps the
+// array in it.
+// RUN: not sea-opt %{lift} --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=%t/r.json' %t/eff.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=BASE
+// RUN: not sea-opt --sea-isolate-allocas %{lift} --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=%t/r.json' %t/eff.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefixes=BASE,KEPT
+// KEPT: isolate.kept: program=fill reason=symbolic-offset count=1
+// BASE: [summarize.write-base]
+
+// Two memories, no claimed one named.
+// RUN: not %{iso} --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=%t/r.json' %t/eff.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=MEMS
+// MEMS: isolate: program=fill objects=2 isolated=1 kept=1 memories=1 symbolic=1
+// MEMS: [summarize.write-memories]
+
+// The claimed memory named: proved, in bounds.
+// RUN: %{iso} --sea-summarize-loops='generate=inv effect=1@1 strip-markers=true manifest=%t/m.json' %t/eff.mlir -o %t/obl.mlir 2> /dev/null
+// RUN: FileCheck %s --check-prefix=MAN --implicit-check-not=refus < %t/m.json
+// MAN: "rule": "effect",
+// MAN: "memory": 1,
+// MAN-NEXT: "memory_by": "option",
+// MAN-NEXT: "other_written": [
+// MAN-NEXT: 2
+// RUN: %{vc} %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED: result: unsat
+
+// A 31-byte tile: a byte of each tile keeps 0, sea.loop.value fails.
+// RUN: sed 's/%%len = sea.const 32/%%len = sea.const 31/' %t/eff.mlir > %t/gap.mlir
+// RUN: %{iso} --sea-summarize-loops='generate=inv effect=1@1 strip-markers=true manifest=%t/g.json' %t/gap.mlir -o %t/gap.s.mlir 2> /dev/null
+// RUN: %{vc} %t/gap.s.mlir | FileCheck %s --check-prefix=GAP
+// GAP: replay: assert-op: {{.*}}gap.mlir:{{[0-9]+}}:{{[0-9]+}} name=sea.loop.value
+// GAP: validate: {{.*}} mismatches=0
+// GAP: result: sat
+
+// The scratch store at 5 i: past the array's end for i = 6, 7. The claim
+// still holds; the bounds check of that store fails.
+// RUN: sed 's/%%c4 = sea.const 4 : i64/%%c4 = sea.const 5 : i64/' %t/eff.mlir > %t/oob.mlir
+// RUN: %{iso} --sea-summarize-loops='generate=inv effect=1@1 strip-markers=true manifest=%t/o.json' %t/oob.mlir -o %t/oob.s.mlir 2> /dev/null
+// RUN: %{vc} %t/oob.s.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --ackermannize=off --check-inb %t/oob.s.mlir | FileCheck %s --check-prefix=OOB
+// OOB: check-inb.part: {{.*}} at=[[AT:.*oob.mlir:[0-9]+:[0-9]+]] result=sat {{.*}} fail-at=[[AT]]
+// OOB: result: sat
+
+//--- eff.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+
+// The tile loop with a scratch array, then the claim on every byte below
+// 32 n.
+sea.program @fill {
+  %n = sea.nondet "n" [1] : i64
+  %c8 = sea.const 8 : i64
+  %le = sea.icmp ule, %n, %c8 : i64
+  sea.assume %le
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] label "a" : i64 -> !sea.ptr<64>
+  %bsz = sea.const 32 : i64
+  %buf = sea.alloca %bsz align 4 [3] label "buf" : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %z8 = sea.const 0 : i8
+  %m1 = sea.memset %m0[%a], %z8, %sz inplace : !m
+  %c0 = sea.const 0 : i64
+  sea.br ^head(%c0, %m1 : i64, !m)
+^head(%i: i64, %m: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^body, ^done
+^body:
+  %c32 = sea.const 32 : i64
+  %off = sea.mul %i, %c32 : i64
+  %p = sea.ptr.add %a, %off : !sea.ptr<64>, i64
+  %one = sea.const 1 : i8
+  %len = sea.const 32 : i64
+  %m2 = sea.memset %m[%p], %one, %len inplace : !m
+  %c4 = sea.const 4 : i64
+  %bo = sea.mul %i, %c4 : i64
+  %q = sea.ptr.add %buf, %bo : !sea.ptr<64>, i64
+  %v = sea.trunc %i : i64 to i32
+  %m3 = sea.store %m2[%q], %v inplace align 4 : !m, i32
+  %c1 = sea.const 1 : i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^head(%i1, %m3 : i64, !m)
+^done:
+  %j = sea.nondet "j" [5] : i64
+  %k32 = sea.const 32 : i64
+  %lim = sea.mul %n, %k32 : i64
+  %jin = sea.icmp ult, %j, %lim : i64
+  sea.assume %jin
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %m[%pj] : !m -> i8
+  %one8 = sea.const 1 : i8
+  %eq = sea.icmp eq, %vj, %one8 : i8
+  sea.assert %eq
+  sea.halt
+}
+
+//--- defs.mlir
+// i <= n <= 8
+sea.func @fill.loop.1.inv(%i: i64, %n: i64) -> i1 {
+  %c8 = sea.const 8 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %c8 : i64
+  %v = sea.and %a, %b : i1
+  sea.return %v : i1
+}
+sea.func @fill.loop.1.fp.lo(%i: i64, %n: i64) -> i64 {
+  %c32 = sea.const 32 : i64
+  %o = sea.mul %i, %c32 : i64
+  sea.return %o : i64
+}
+sea.func @fill.loop.1.fp.len(%i: i64, %n: i64) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+sea.func @fill.loop.1.effect.value(%e: i64, %n: i64) -> i8 {
+  %one = sea.const 1 : i8
+  sea.return %one : i8
+}
+sea.func @fill.loop.1.effect.count.0(%n: i64) -> i64 {
+  %c32 = sea.const 32 : i64
+  %o = sea.mul %n, %c32 : i64
+  sea.return %o : i64
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

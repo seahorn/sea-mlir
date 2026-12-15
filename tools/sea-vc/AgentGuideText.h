@@ -61,7 +61,7 @@ OPTIONS: sea-vc --help (--help-hidden: all).
 DOCS PAGES: docs/agents/sea-vc/index.md (per --help category),
 docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
-sea-seam-export --agent, utils/reduce-test.py --agent (minimize a job).
+sea-seam-export --agent, sea-reduce-test --agent (minimize a job).
 )";
 
 inline const sea::AgentTopic kAgentTopics[] = {
@@ -83,7 +83,8 @@ INPUT FORM (checked; anything else is an error, never approximated):
   top level: sea.program, sea.func and sea.lemma ops only
   (input.top-level-op); --link=<file> adds a side file's sea.func macros
   (--agent=solve). Lemmas are lowered first; the run checks every
-  lemma's obligation too (`lemmas:` line; docs/design/Lemmas.md).
+  lemma's obligation too (`lemmas:` line; docs/design/Lemmas.md; not
+  --check-inb / --check-align / --check-ptr-index: assume.lemma-obligations).
   loop-free; one sea.halt; exactly one sea.assert right before it; no
   critical edges; distinct cond_br targets. No sea.halt and no sea.assert
   (every path ends in sea.unreachable): statically safe.
@@ -92,7 +93,8 @@ INPUT FORM (checked; anything else is an error, never approximated):
   objects; place.* lines), sea.box.all / sea.box.set, merging asserts,
   wide accesses, intrinsics. Loops also need --unroll=k (--agent=unroll).
   nsw / nuw are trusted semantics; the VC encodes the wrapped value (an
-  over-approximation, as SeaHorn) unless --range-fold=on uses them.
+  over-approximation, as SeaHorn) unless a range fold uses them
+  (--range-fold=on, --check-inb's fold; counted wrap-flags=).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -117,6 +119,8 @@ FOOT-GUNS:
   - --timeout bounds the solver's check only, not lowering, encoding or the
     SeaM rewrite: a VC blowup runs past it. Bound those with --mem-limit,
     --max-nodes (exit 8) or an external `timeout`; --progress shows the phase.
+    z3 itself can stop seconds past --timeout (a check is stopped only where
+    z3 polls its limit): give an external timeout a margin (limitations.md).
   - --mem-limit is RLIMIT_AS (address space, not resident memory): set it
     above the expected resident size with headroom; macOS ignores it
     (warning vc.mem-limit-unenforced; solver limits only).
@@ -152,7 +156,7 @@ WHEN THE REPLAY DOES NOT CONFIRM (exit code -> meaning -> next):
   2  a value differs (`mismatch:` lines) or the run does not fail:
      a VC or interpreter bug, or a load of an earlier memory version whose
      cell was clobbered (`replay: no-clobber-violated:` names it: the
-     program's Mem-SSA claim, not the VC) -> reduce it (utils/reduce-test.py)
+     program's Mem-SSA claim, not the VC) -> reduce it (sea-reduce-test)
   4  (--seam) the run leaves an object: A-INB fails, the program has a
      memory-safety error (`seam.inb-violation:`); also a failed premise
      assert (`premise.failed:`, --symbolic-size=assert)
@@ -170,6 +174,12 @@ PRINTS (show values in the counterexample; the VC ignores them):
   --print=lines|tree|off, --print-limit=N (default 1000), --print-locs,
   --print-refs=weak|strong (convert before the lowering; default asis)
   Keep names between tools: sea-opt --mlir-print-debuginfo.
+  A summarized loop prints what its obligations read (strong, made by
+  sea-summarize-loops, also with strip-markers): print: loop.<head>.<w>.
+  <name> = .., w = init (s0), in, state (fresh s), next (loop.next's
+  values), exit.<j>; name = the block argument's loc name, else its
+  position; no memories; a box.all claim: <unprinted: box.all claim>
+  (docs/design/PureLoops.md, "Replay prints").
 
 LOCATIONS (<where> in assert-at, assert-op, assert-path, print at=):
   the op's source position, else its position in the .mlir file, `-` if none;
@@ -229,7 +239,7 @@ SESSION:
        `log: vc.phase start|end phase=<p>`: a killed run's last start names
        the phase (lower, encode, simplify, solver-term, ackermann, solve,
        replay)
-  4. reduce on a counter, not on time: utils/reduce-test.py --agent
+  4. reduce on a counter, not on time: sea-reduce-test --agent
   5. change one thing, compare counters, then times (seeds for variance)
 
 COMBINATIONS (goal -> flags; each one changes the query):
@@ -264,6 +274,13 @@ FOOT-GUNS:
   - z3's QF_BV tactic stops simplifying after 300 MB of process allocation
     (warning smt.aig-limit-exceeded): a sign the query grew; raise it per
     job with --z3-aig-max-memory, never by default.
+
+SPEED: --range-fold=on on the normal lowering (off by default) folds
+comparisons the integer ranges settle; no premise but the counted nsw / nuw
+flags (wrap-flags=, an upper bound); --range-fold=check checks it
+(docs/agents/sea-vc/lower.md, "SPEED"). --split-asserts does not run it
+by itself: with --range-fold=on each part's lowering folds (wrap-flags on
+the split-asserts.split line).
 
 MORE: docs/agents/slow-vc.md (steps 0-8), docs/agents/blowups.md (census,
 growth, switches), docs/agents/sea-vc/slow.md (every stats and budget line),
@@ -361,7 +378,7 @@ COMBINATIONS (goal -> flags):
   no premises at all              --seam-premises=0 (and --seam-layout=0)
   what fired                      --seam-stats (seam.<counter>: <n>)
   check every rewrite             --seam-check[=N] (exit 5 if one is invalid)
-  the rule trail                  --seam-trail=t.jsonl (utils/seam-trail.py)
+  the rule trail                  --seam-trail=t.jsonl (sea-seam-trail)
   undecided equalities            --eq-audit[=N] (were they decidable?)
   wide accesses as one term       --seam-wide (experimental)
   read-only bytes as 8-byte words --seam-words=auto [--words-check]
@@ -405,8 +422,11 @@ LEDGER (lines an answer rests on; read them after every unsat):
   seam.premises: assumed ...     A-SEP / A-NULL / A-NOWRAP (--agent=seam)
   assume.a-sep|a-null|a-nowrap: seam=<n>   rewrites resting on each
   assume.unroll-bound: cuts=<m> bound=<k>  executions within --unroll only
-  assume.lemma-obligations: lemmas=<n>   ensures assumed, obligations
-                                         unchecked (--reach, R_T)
+  assume.lemma-obligations: lemmas=<n>   obligations unchecked: --reach /
+    R_T (ensures assumed), --check-inb / --check-align / --check-ptr-index
+    (requires => ensures assumed)
+  assume.pair-iteration: program=<p> asserts=<n>   a pair program assumes
+    n asserts of iteration program <p>: unsat needs <p> unsat too
   assume.memset-bound: count=<n> bound=<K> symbolic lengths <= K (no --seam)
   assume.symbolic-size-bound: allocs=<n> room=<r>   sizes <= room
   assume.ptr-meta-intact / ptr-int-copy-inb / ptrint-provenance /
@@ -421,8 +441,14 @@ JOBS (premise -> command -> unsat means):
              every `align` promise of a load / store / memset / memmove
   GEP flags  sea-vc p.mlir --lower --check-ptr-index
              every used inbounds / nusw / nuw promise of sea.ptr.index
+  shadow     sea-vc p.mlir --lower --check-shadow-start
+             no shadow range op starts before its object (buf - 1;
+             no premise: the keys do not wrap, such a range misses)
   ranges     sea-vc p.mlir --lower --range-fold=check
-             every fold of --range-fold=on is valid
+             every fold of --range-fold=on is valid, checked under the
+             program's nsw / nuw flags (also the job's: --check-inb-range-fold)
+  job folds  --check-inb ... --check-inb-range-fold=check
+             every fold of the job's range fold (under=range-fold)
   A-PTRINT   sea-vc p.mlir --lower --seam --ptr-companion=check
              every split pointer load reads the stored pointer
   sizes      --symbolic-size=assert: assert, not assume, room >= size
@@ -431,7 +457,8 @@ JOBS (premise -> command -> unsat means):
 
 SESSION (A-INB):
   1. sea-vc p.mlir --check-inb --lower --seam --ackermannize=off
-       one part per bounds check left after static discharge, each a
+       one part per bounds check left after static discharge and the
+       range fold (check-inb.range-fold:, under=range-fold), each a
        sea-vc process (earlier checks assumed)
   2. read check-inb.part: <i> ... at=<loc> [inlined-at=<loc>,...]
      result= status= (inlined-at: an inlined access's call sites),
@@ -446,10 +473,11 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
   1. sea-vc p.mlir --lower --recover-asserts --split-asserts --split-asserts-log
        one part per sassert, the asserts before it on its path assumed
   2. read split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...]
-     [name=<n>] [conjunct=<i>/<n>] assumed=<n> result= time= (conjunct:
-     which part of a split or.cond; inlined-at: an inlined assert's call
-     sites, innermost caller first; at= is its own position; name: its
-     location's name) (split-asserts.assumed: <i> <loc> [name=] part=<j>
+     [name=<n>] [conjunct=<i>/<n>] [ctx=[i,..]] assumed=<n> result= time=
+     (conjunct: which part of a split or.cond; inlined-at: an inlined
+     assert's call sites, innermost caller first; at= is its own position;
+     name: its location's name; ctx: an --unroll copy's context, stable
+     across bounds) (split-asserts.assumed: <i> <loc> [name=] [ctx=] part=<j>
      ...: the lemmas it rests on); folded=part|split: settled before the
      solver (unsat, no time); result=skipped reason=max-time: not started
      (--split-asserts-max-time); model lines follow a part: ... part=<i>
@@ -457,12 +485,13 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
      at= is the failing lemma); unsat iff every part is; else unknown (a
      part that timed out: strengthen or split the lemma at its at=)
   4. one assert only: --split-asserts-only=<name> (or fields copied from
-     its part line: "name=<n> inlined-at=<loc>", at=, conjunct=, part=);
+     its part line: "name=<n> inlined-at=<loc>", at=, conjunct=, ctx=,
+     part=);
      the asserts it assumes are not checked: under= earlier-asserts; no
      match or several: error (candidates listed), no part run
 
 READ (jsonl kind: fields):
-  check-inb.part: part, id, at, [at_inlined], result, status, time
+  check-inb.part: part, id, at, [at_inlined], [ctx], result, status, time
   check-inb.parts: total, unsat, sat, unknown, other, skipped, premise
   check-inb.discharges: premises, under
   premise: status, name, [size, room], at
@@ -510,14 +539,17 @@ SESSION:
   3. sea-vc p.mlir --lower --split-asserts
        one part per assert; a lemma's guides are assumed in its later
        parts, and its z3_params apply to its parts only (e.g. int-blasting:
-       "smt.bv.solver=2"); unsat iff every part is
+       "smt.bv.solver=2"); the lemmas' parts run (and print) first;
+       unsat iff every part is
 
 READ:
   lemmas: count=<n> applies=<k>           (jsonl kind lemmas)
   split-asserts.part: <i> ... name=<n> assumed=<k> result=
-    name=lemma.<L>.<label>  a guide (or .ensures, .apply.<K>.requires)
-    name=apply.<L>.requires  an application whose arguments break the
-      lemma's requires
+    name=lemma.<L>.<label>  a guide (or .ensures, .apply.<K>.<k>.requires)
+    name=apply.<L>.<k>.requires  application k of L (program order, from
+      0) whose arguments break the lemma's requires; in a loop under
+      --unroll each copy adds ctx=[i,..]: select one with
+      --split-asserts-only="name=apply.<L>.<k>.requires ctx=[i]"
     other names: the program's own asserts
   sat: `nondet: ... callee=lemma.<L> value=1` took L's obligation;
     `replay: assert-op: ... name=` names the failed assert
@@ -530,14 +562,16 @@ FOOT-GUNS:
     it rests on the false ensures; the verdict is sat.
   - z3_params without --split-asserts: warning lemma.z3-params-unused
     (one query, the command line's options); other solvers ignore them.
-  - Refused: lemmas without --lower (lemma.lower); --check-inb,
-    --check-align, --check-ptr-index, --recover-asserts (lemma.job: they
-    would rest on unchecked ensures); an apply in a sea.loop, requires or
-    a macro (lemma.apply-place); a cycle of applications (lemma.cycle).
-  - --reach: unreachable answers rest on the obligations
-    (assume.lemma-obligations); the program's own run discharges them.
+  - Refused: lemmas without --lower (lemma.lower); --recover-asserts
+    (lemma.job); --check-inb, --check-align, --check-ptr-index on a
+    program lowered before (sea.lemmas, lemma.job); an apply in a
+    sea.loop, requires or a macro (lemma.apply-place); a cycle of
+    applications (lemma.cycle).
+  - --reach, --check-inb, --check-align, --check-ptr-index: answers rest
+    on the obligations (assume.lemma-obligations); the check jobs assume
+    each apply as requires => ensures; the program's own run discharges.
   - A fact that depends on constants (a divisor): one lemma per constant,
-    named for it; utils/gen-straddle-lemmas.py generates such modules.
+    named for it; sea-gen-straddle-lemmas generates such modules.
 
 MORE: docs/guide/lemmas.md (worked example, refusals), docs/design/Lemmas.md
 (semantics, lowering, limits); sea-run --agent (lemma-violated).
@@ -551,7 +585,8 @@ SESSION:
        k = 4 executions of each loop head per context (a body that runs n
        times needs k = n + 1); a back edge past k goes to a cut
   2. sat: a real counterexample within the bound (replayed; sites carry a
-     context: `nondet: site=7 ctx=[3] ...`)
+     context: `nondet: site=7 ctx=[3] ...`; the failing copy of an assert:
+     `replay: assert-ctx: [3]`; --split-asserts parts: ` ctx=[3]`)
      unsat: holds only for executions within the bound:
      `assume.unroll-bound: cuts=<m> bound=<k>`
   3. sea-vc p.mlir --lower --unroll=4 --unroll-check-cuts
@@ -619,13 +654,21 @@ CHOOSE (rule=<head> -> claim -> you define @<prog>.loop.<head>.<fn>):
   footprint  each write in [lo, lo + len) from the base       fp.lo fp.len
   distinct   no byte written twice in one iteration            -
   effect     memory after = box.set of value over [lo0, count)  fp.lo fp.len
-             (constant-length memsets; exits write nothing)    effect.value
+             (memsets, integer stores; exits write nothing)    effect.value
                                                                effect.count.<j>
   pair       no byte written by two iterations (pair program)  rank
+  effect-mask  effect with gaps (pitched rows): value on masked   + effect.mask
+             offsets, gap (initial memory) on the others          effect.gap
   effect=<h1>+<h2>, pair=<h1>+<h2>: two loops in sequence, the second
              starting from the first's memory (tile.lo / tile.len / rank /
              trips.0 per loop for effect)
   generate=inv adds .inv (the invariant); rules combine: effect=1 pair=1
+  names that survive edits: {sea.loop_name = "tiles"} on the head's branch
+             (then effect=tiles, @<prog>.loop.tiles.*); a mutant reuses the
+             side file with side-prefix=<mutant>=<prog>
+  <head>@<k>: the rules are about memory state component k, the loop's
+             other memories are loop state (needed when it writes two;
+             summarize.write-memories otherwise); pair=1@2+5@1
 
 SESSION:
   1. sea-opt --sea-stamp-block-ids --sea-dump-loops=format=wto p.mlir -o /dev/null
@@ -650,6 +693,7 @@ READ (replay: assert-op: ... name=<n> of a sat):
   sea.loop.distinct            a byte written twice in one iteration
   sea.loop.value|tile|count    effect: tile values, adjacency, exit count
   sea.loop.nowrap              effect on a shadow memory: a tile reaches offset 2^64
+  sea.loop.mask|gap            effect-mask: a write off the mask, a gap not as declared
   sea.loop.rank / sea.pair.disjoint   pair: rank growth, a common byte
   sea.loop.rank.init|rank.step|adjacent|trips   effect of two loops
   nondet: ... callee=sea.summary.state   the arbitrary iteration's state
@@ -667,8 +711,11 @@ FOOT-GUNS:
   - Refusals are sea-opt errors (the manifest marks the loop refused):
     summarize.rules-two-stage (add strip-markers=true manifest=),
     summarize.rule-head (stamp ids; read the head from wto),
-    summarize.manifest-no-debuginfo, summarize.effect-write-op,
-    summarize.write-not-state; full table: docs/guide/loop-rules.md.
+    summarize.manifest-no-debuginfo, summarize.effect-write-op; full
+    table: docs/guide/loop-rules.md.
+  - An offset read from a memory the loop carries (a counter in a stack
+    cell) is arbitrary in the obligation programs: warning
+    summarize.write-from-state-memory; run sea-promote-allocas first.
   - sea-vc: call.undefined (a declaration without --link definition),
     vc.box-set-symbolic (effect's count is symbolic: add --seam).
 
@@ -697,7 +744,7 @@ SESSION:
        each reachable target's inputs to w/reach-<k>.txt:
        sea-run <lowered program> --input-file=w/reach-<k>.txt reaches it
   4. compare two lowerings or encodings target by target:
-     utils/cover-diff.py (targets match by site=<k>)
+     utils/cover-diff.py in a source checkout (targets match by site=<k>)
 
 COMBINATIONS:
   run inputs first, query the rest  --reach-corpus=<dir|file> --reach-fuzz=1000
@@ -777,7 +824,7 @@ COMBINATIONS:
   one file per split part          --split-smt2=<prefix> (--agent=split)
   the last --ack-relax round       --ack-relax-smt2=<file>
 
-COMPARE (utils/, each with --agent):
+COMPARE (utils/ of a source checkout, not installed; each with --agent):
   query-diff.py     two sea-vc binaries, one corpus: identical / order /
                     both-unsat / equiv-sat / DIFF / unknown per job; the
                     gate of a change that must not change queries
@@ -821,11 +868,13 @@ SESSION:
        jq -c 'select(.kind=="diag")' run.jsonl
   4. sea-vc p.mlir --lower --brunch-stats
        also `BRUNCH_STAT <key> <value>` lines (one-token values; brunch and
-       utils/bench.py collect them into a CSV)
+       a source checkout's utils/bench.py collect them into a CSV)
 
 JQ (on run.jsonl):
   jq -c 'select(.kind=="replay") | {status, at, path}'
   jq -r 'select(.kind=="print") | [.path, .repr] | @tsv'
+  jq -r 'select(.kind=="print" and (.scope//""|startswith("loop.")))
+         | .text'                  a summarized loop's values
   jq -c 'select(.kind=="stat" and (.key|startswith("assume.")))'
   jq 'select(.kind=="stat" and (.key|startswith("seam.rule."))) | {(.key): .value}'
   jq -s 'map(select(.kind=="stat" and (.brunch|not))) | map({(.key): .value}) | add'
@@ -891,7 +940,7 @@ STATUS (code: condition -> meaning -> next step):
      failure: vc.replay-no-failure; vc.ackermann-inconsistent)
      -> a bug in the VC or the interpreter, or a load of a clobbered
         earlier memory version
-     -> reduce on the status (utils/reduce-test.py --agent) and report
+     -> reduce on the status (sea-reduce-test --agent) and report
   3  unknown: the solver gave up, --timeout, --mem-limit
      -> no verdict; not a tool failure
      -> raise the limit or find the cost: --agent=slow (a solve at its
@@ -915,7 +964,7 @@ STATUS (code: condition -> meaning -> next step):
      the input program (vc.replay-original-mismatch)
      -> a pass changed the program, or the program depends on placement
      -> find the pass (docs/agents/sea-vc/lower.md) or reduce the case
-        (utils/reduce-test.py --agent); report
+        (sea-reduce-test --agent); report
   7  (--narrow-check) a narrowed read index not proven
      (vc.narrow-check-unproven)
      -> the narrowing is not discharged
@@ -929,7 +978,8 @@ STATUS (code: condition -> meaning -> next step):
      -> raise those loops' bounds: --agent=unroll step 4
   10 (--summarize-loops) sat of the summarized program, no run of the
      original confirms it (summary-cex: unconfirmed, result: unknown)
-     -> inconclusive
+     -> inconclusive; print: loop.<head>.* lines show the values the
+        failed obligation read (state, next, exit.<j>)
      -> unroll those loops instead (--unroll) for a concrete run
   Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
   4, 5 or 6 stops the split with it.

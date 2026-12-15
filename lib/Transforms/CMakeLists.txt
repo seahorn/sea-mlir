@@ -23,6 +23,7 @@ add_mlir_library(SeaTransforms
   CheckAlign.cpp
   CheckInb.cpp
   CheckPtrIndex.cpp
+  CheckShadowStart.cpp
   WidenMemory.cpp
   ApplyTracking.cpp
   LowerShadow.cpp
@@ -40,8 +41,12 @@ add_mlir_library(SeaTransforms
   PruneEdges.cpp
   PtrIntIdiom.cpp
   LowerBoxAll.cpp
+  MergeWitnesses.cpp
   LowerSeaImp.cpp
   EraseMemSsa.cpp
+  MemChain.cpp
+  IsolateAllocas.cpp
+  PromoteAllocas.cpp
   TestInsertPrints.cpp
   DumpLoopsWto.cpp
   InlineCalls.cpp

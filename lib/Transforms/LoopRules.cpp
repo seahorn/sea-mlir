@@ -68,14 +68,39 @@
 // kept, since a tracked update is refused, summarize.write-op /
 // mem-tracked); hvalue the value assert; htile the tile assert, its
 // second conjunct the no-wrap premise; hexit the count assert and the
-// check that every exit passes the head's memory argument
+// check that every exit passes the head's memory argument, directly or
+// forwarded through body block arguments with no consumer of it reaching
+// the exit (LoopWriteExit::source, the form sea-lift-loops makes)
 // (summarize.effect-exit-writes); hclean (the tile at next holds no pointer
-// pieces) the summary refusal summarize.mem-pointer-pieces (no pointer
-// store in the program, so no memory holds pieces) with the updates
-// restricted to integer memsets (summarize.effect-write-op); one memory
-// component, summarize.effect-other-memory. KeepsTable of the summary (no
-// allocation in the body) is the sea.loop verifier's. No fixed trip count
-// is needed: the count function is of the exit values.
+// pieces) through tile_effect_noPtr: the summary refusal
+// summarize.mem-pointer-pieces (no pointer store in the program, so no memory
+// holds pieces, the fresh one included) with the updates restricted to
+// integer stores and memsets of any length (summarize.effect-write-op), which
+// keep a memory free of pieces (noPtr_run'_store, noPtr_run'_memset). Other
+// memory state components, written or not, are loop state: Lemma E's state is
+// any type, and its premises and conclusion speak of the written memory's
+// projection only; the summary havocs the others at the exits (section 3, "The
+// claimed memory"). KeepsTable of the summary (no allocation in the body) is
+// the sea.loop verifier's. No fixed trip count is needed: the count function is
+// of the exit values.
+//
+// effect with a mask (effect-mask=, one loop; section 4.2, "Masked
+// tiles"): a tile with gaps (rows of a pitched block). Declarations
+// .effect.mask ((e: i64, integer inputs) -> i1) and .effect.gap ((e: i64,
+// integer inputs) -> i8);
+// after each update's within assert, offset o and length L:
+//
+//   assert box.all (t) = (0) to (L) { mask(o + t, x) }   sea.loop.mask
+//
+// the value assert holds on masked offsets only (`not mask(lo + t, x) or
+// load ... == value(lo + t, x)`), and the summarizer, at each exit before
+// the box.set, asserts that the unmasked offsets of [lo0, count_j) hold
+// gap in the loop's initial memory m0 (buildEffectGap, sea.loop.gap); the
+// box.set's body is select(mask(e), value(e), gap(e)), e = lo0 + t.
+// sea-bed's masked_tile_effect (_noPtr, _shadow): hwithin is within and
+// mask together (an update changes only bytes it writes), hvalue the
+// masked value assert, the gap condition of the exit taken the gap
+// assert, the rest as for effect.
 //
 // pair (one loop, section 4.3). A declaration @<p>.loop.<h>.rank over the
 // integer state components and the integer inputs (-> i64), called at the
@@ -116,11 +141,19 @@
 // instrument-only one write-once claim runs through both loops: W leaves
 // L1 at its exits (an exit block argument) and enters L2's state.
 //
-// The restrictions of the first stage (section 1.2, use 1): the updates
-// are sea.memset of a constant length with offsets that are functions of
-// the head's arguments (summarize.write-not-state); every exit passes the
-// written memory (summarize.effect-exit-memory otherwise, also for a loop
-// that writes none).
+// The restrictions of effect (section 4.2): the updates are sea.store of
+// an integer or sea.memset of any length; every exit passes the written
+// memory (summarize.effect-exit-memory otherwise, also for a loop that
+// writes none).
+//
+// Offsets and lengths of any source (section 3, "Offsets of any source"):
+// no rule looks at what an offset is computed from; the asserts use the
+// update's own pointer and length. The manifest's writes record each
+// update's sources (LoopWrite::offsetSources), and a read of a memory
+// state component (written or not) is warned about,
+// summarize.write-from-state-memory: the iteration and pair programs start
+// from an arbitrary state, so such an offset is unconstrained there
+// (incomplete, not unsound).
 //
 // Contract.
 //   Accepts: a top-level sea.loop that the summary refusals accept, with a
@@ -182,6 +215,19 @@ json::Object ruleJson(StringRef rule, StringRef status) {
 /// where the block sits in the body's CFG does not matter (a rotated loop
 /// writes, then branches to sea.loop.next or sea.loop.exit). Pair's ghost,
 /// which leaves the iteration, needs more (section 4.3).
+/// An update the effect rule takes (docs/design/LoopWriteRules.md, section
+/// 4.2): a sea.store of an integer or a sea.memset of any length. Both
+/// write plain bits, so a memory with no pointer piece keeps none
+/// (sea-bed's noPtr_run'_store, noPtr_run'_memset), which with the summary
+/// refusal summarize.mem-pointer-pieces gives Lemma E's hclean
+/// (tile_effect_noPtr). A memmove copies its source's pieces; memhavoc,
+/// sea.mem.fill and box.set have no use yet.
+bool effectWriteOp(const LoopWrite &u) {
+  if (auto st = dyn_cast<StoreOp>(u.op))
+    return isa<IntegerType>(st.getValue().getType());
+  return isa<MemSetOp>(u.op);
+}
+
 std::string ghostCfgRefusal(const LoopWrites &w, Block *&blk) {
   blk = w.updates.front().op->getBlock();
   for (const LoopWrite &u : w.updates)
@@ -346,8 +392,8 @@ unsigned threadWriteOnce(LoopOp loop, ArrayRef<LoopPairUpdate> updates,
         Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, x, z8);
         YieldOp::create(b, ul, e);
       }
-      auto a = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopOnceName), ul), box.getResult());
+      auto a = AssertOp::create(b, obligationLoc(kLoopOnceName, ul),
+                                box.getResult());
       out.assertRoles[a] = "once";
       ++asserts;
       w = MemSetOp::create(b, ul, memTy, w, up.ptr, one8, l, b.getUnitAttr(),
@@ -435,6 +481,17 @@ Value callValue(OpBuilder &b, Location loc, StringRef name, Value e,
       .getResult(0);
 }
 
+/// fn(e, x) of type `res`, at the builder's insertion point (the mask's
+/// i1, the gap's i8)
+Value callOffsetFn(OpBuilder &b, Location loc, StringRef name, Type res,
+                   Value e, ValueRange insInts) {
+  SmallVector<Value> args{e};
+  llvm::append_range(args, insInts);
+  return CallOp::create(b, loc, TypeRange{res}, name, args, ArrayAttr(),
+                        ArrayAttr())
+      .getResult(0);
+}
+
 } // namespace
 
 bool hasDataAccess(ProgramOp program) {
@@ -462,6 +519,65 @@ json::Array loopRulesCheckInb(ProgramOp program) {
   return a;
 }
 
+json::Object loopWritesJson(const LoopWrites &w) {
+  json::Object out;
+  if (!w.memory)
+    return out;
+  out["memory"] = *w.memory;
+  out["memory_by"] = w.claimed ? "option" : "writes";
+  json::Array other;
+  for (unsigned k : w.otherWritten)
+    other.push_back(k);
+  out["other_written"] = std::move(other);
+  if (!w.updates.empty())
+    out["base"] = w.base;
+  json::Array ups;
+  for (const LoopWrite &u : w.updates) {
+    json::Object o{{"op", u.op->getName().getStringRef().str()}};
+    addLoc(o, u.op->getLoc());
+    json::Array off, len;
+    for (StringRef n : writeSourceNames(u.offsetSources))
+      off.push_back(n.str());
+    for (StringRef n : writeSourceNames(u.lengthSources))
+      len.push_back(n.str());
+    o["offset_sources"] = std::move(off);
+    o["length_sources"] = std::move(len);
+    ups.push_back(std::move(o));
+  }
+  out["updates"] = std::move(ups);
+  return out;
+}
+
+void warnStateMemorySources(ProgramOp program, StringRef head,
+                            const LoopWrites &w) {
+  Operation *first = nullptr;
+  unsigned written = 0, unwritten = 0;
+  for (const LoopWrite &u : w.updates) {
+    unsigned src = u.offsetSources | u.lengthSources;
+    written += bool(src & write_source::WrittenMemory);
+    unwritten += bool(src & write_source::StateMemory);
+    if (!first &&
+        (src & (write_source::WrittenMemory | write_source::StateMemory)))
+      first = u.op;
+  }
+  if (!first)
+    return;
+  diag::warn("summarize.write-from-state-memory",
+             "sea-summarize-loops: loop " + head + " of program @" +
+                 program.getSymName() +
+                 ": writes with an offset or length "
+                 "read from a memory state component of the loop (" +
+                 Twine(written) + " from the written memory, " +
+                 Twine(unwritten) +
+                 " from another one); the rules apply, but the "
+                 "iteration and pair programs start from an arbitrary "
+                 "state, so such an offset is unconstrained there and an "
+                 "obligation may fail on a correct loop (incomplete, not "
+                 "unsound; the manifest's writes give each source; a "
+                 "counter kept in a private cell: sea-promote-allocas)",
+             first->getLoc());
+}
+
 static SmallVector<LoopPairUpdate> pairUpdates(const LoopWrites &w) {
   SmallVector<LoopPairUpdate> ups;
   for (const LoopWrite &u : w.updates) {
@@ -483,12 +599,20 @@ Value buildEffectLo0(OpBuilder &b, const LoopEffectPlan &plan, LoopOp loop) {
       .getResult(0);
 }
 
+Value buildEffectCount(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
+                       unsigned exit, ValueRange ins, ValueRange exitValues) {
+  SmallVector<Value> args = integersOf(ins);
+  llvm::append_range(args, integersOf(exitValues));
+  return CallOp::create(b, loc, TypeRange{b.getI64Type()},
+                        plan.countNames[exit], args, ArrayAttr(), ArrayAttr())
+      .getResult(0);
+}
+
 Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
                      unsigned exit, Value m0, Value base, Value lo0,
-                     ValueRange ins, ValueRange exitValues) {
+                     ValueRange ins, ValueRange exitValues, Value count) {
   Type i64 = b.getI64Type();
   SmallVector<Value> insInts = integersOf(ins);
-  Value count;
   if (plan.multiEnd) {
     // several loops: every operand computed before the loops
     m0 = plan.multiM0;
@@ -496,12 +620,8 @@ Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
     lo0 = plan.multiLo0;
     insInts.assign(plan.multiIns.begin(), plan.multiIns.end());
     count = plan.multiEnd;
-  } else {
-    SmallVector<Value> args(insInts);
-    llvm::append_range(args, integersOf(exitValues));
-    count = CallOp::create(b, loc, TypeRange{i64}, plan.countNames[exit], args,
-                           ArrayAttr(), ArrayAttr())
-                .getResult(0);
+  } else if (!count) {
+    count = buildEffectCount(b, loc, plan, exit, ins, exitValues);
   }
   Value n = SubOp::create(b, loc, count, lo0, UnitAttr());
   Value p = PtrAddOp::create(b, loc, base.getType(), base, lo0);
@@ -513,12 +633,46 @@ Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
   OpBuilder::InsertionGuard g(b);
   b.setInsertionPointToStart(body);
   Value e = AddOp::create(b, loc, lo0, t, UnitAttr());
-  YieldOp::create(b, loc, callValue(b, loc, plan.valueName, e, insInts));
+  Value v = callValue(b, loc, plan.valueName, e, insInts);
+  if (!plan.maskName.empty()) {
+    // a masked effect: value on the masked offsets, gap on the others
+    Value m = callOffsetFn(b, loc, plan.maskName, b.getI1Type(), e, insInts);
+    Value g = callOffsetFn(b, loc, plan.gapName, b.getI8Type(), e, insInts);
+    v = SelectOp::create(b, loc, b.getI8Type(), m, v, g);
+  }
+  YieldOp::create(b, loc, v);
   return set.getResult();
 }
 
-LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
-                             StringRef head, const LoopRuleRequest &request,
+Operation *buildEffectGap(OpBuilder &b, Location loc,
+                          const LoopEffectPlan &plan, Value m0, Value base,
+                          Value lo0, Value count, ValueRange ins) {
+  Type i1 = b.getI1Type(), i8 = b.getI8Type(), i64 = b.getI64Type();
+  SmallVector<Value> insInts = integersOf(ins);
+  Value n = SubOp::create(b, loc, count, lo0, UnitAttr());
+  auto box =
+      BoxAllOp::create(b, loc, i1, ValueRange{n}, b.getDenseI64ArrayAttr({0}),
+                       b.getDenseI64ArrayAttr({1}));
+  Block *body = new Block;
+  box.getBody().push_back(body);
+  Value t = body->addArgument(i64, loc);
+  {
+    OpBuilder::InsertionGuard g(b);
+    b.setInsertionPointToStart(body);
+    Value e = AddOp::create(b, loc, lo0, t, UnitAttr());
+    Value m = callOffsetFn(b, loc, plan.maskName, i1, e, insInts);
+    Value q = PtrAddOp::create(b, loc, base.getType(), base, e);
+    Value x = LoadOp::create(b, loc, i8, m0, q, IntegerAttr());
+    Value gv = callOffsetFn(b, loc, plan.gapName, i8, e, insInts);
+    Value eq = ICmpOp::create(b, loc, ICmpPredicate::eq, x, gv);
+    YieldOp::create(b, loc, OrOp::create(b, loc, m, eq));
+  }
+  return AssertOp::create(b, obligationLoc(kLoopGapName, loc), box.getResult());
+}
+
+LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
+                             StringRef prefix, LoopOp loop, StringRef head,
+                             const LoopRuleRequest &request,
                              const MemoryRoles &roles, LoopRuleOutcome &out) {
   // effect's first obligation is footprint's within
   LoopRuleRequest req = request;
@@ -554,7 +708,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   };
 
   LoopWritesRefusal why;
-  std::optional<LoopWrites> writes = loopWrites(loop, roles, why);
+  std::optional<LoopWrites> writes = loopWrites(loop, roles, why, req.memory);
   if (!writes)
     return refuseAll(why.kind, why.message, why.at, asked);
 
@@ -567,24 +721,6 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                      "prefix cannot summarize it (docs/design/"
                      "LoopWriteRules.md, Q15)",
                      req.pairPrefixLoop, {"pair"});
-
-  // distinct and effect need offsets and lengths that are functions of
-  // the head's arguments (LoopWrite::fromState)
-  SmallVector<StringRef, 2> needState;
-  if (req.distinct)
-    needState.push_back("distinct");
-  if (req.effect)
-    needState.push_back("effect");
-  if (req.pair)
-    needState.push_back("pair");
-  if (!needState.empty())
-    for (const LoopWrite &u : writes->updates)
-      if (!u.fromState)
-        return refuseAll("summarize.write-not-state",
-                         "a write's offset or length is not a function of "
-                         "the head's arguments (it reads memory, a nondet "
-                         "site, a region or a block argument of the body)",
-                         u.op, needState);
 
   Block *ghostBlock = nullptr;
   if (req.distinct && !writes->updates.empty())
@@ -643,23 +779,13 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                        "sea.box.set of the written memory)",
                        loop, {"effect"});
     for (const LoopWrite &u : writes->updates)
-      if (!isa<MemSetOp>(u.op) || !u.constantLength)
-        return refuseAll(
-            "summarize.effect-write-op",
-            "an update other than a sea.memset of constant length (" +
-                u.op->getName().getStringRef() +
-                "; the first stage takes the tiled fill of "
-                "docs/design/LoopWriteRules.md, section 1.2, use 1)",
-            u.op, {"effect"});
-    for (unsigned k = 0; k < nIter; ++k)
-      if (k != *writes->memory &&
-          isa<MemType>(headBlk.getArgument(k).getType()))
-        return refuseAll("summarize.effect-other-memory",
-                         "state component " + Twine(k) +
-                             " is a memory besides the written one "
-                             "(component " +
-                             Twine(*writes->memory) + ")",
-                         loop, {"effect"});
+      if (!effectWriteOp(u))
+        return refuseAll("summarize.effect-write-op",
+                         "an update other than a sea.store of an integer or "
+                         "a sea.memset (" +
+                             u.op->getName().getStringRef() +
+                             "; docs/design/LoopWriteRules.md, section 4.2)",
+                         u.op, {"effect"});
     Value mem = headBlk.getArgument(*writes->memory);
     for (const LoopWriteExit &e : writes->exits) {
       if (!e.operand)
@@ -667,7 +793,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                          "a sea.loop.exit passes no version of the written "
                          "memory (the effect replaces that value)",
                          e.op, {"effect"});
-      if (e.op->getOperand(*e.operand) != mem)
+      if (e.source != mem)
         return refuseAll("summarize.effect-exit-writes",
                          "a sea.loop.exit passes a written version of the "
                          "memory, not the head's argument: the exiting "
@@ -676,9 +802,11 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     }
   }
 
-  std::string base = program.getSymName().str() + ".loop." + head.str();
+  std::string base = prefix.str() + ".loop." + head.str();
   std::string loName = base + ".fp.lo", lenName = base + ".fp.len";
   std::string valueName = base + ".effect.value";
+  std::string maskName = base + ".effect.mask", gapName = base + ".effect.gap";
+  const bool masked = req.effect && req.masked;
   std::string rankName = base + ".rank";
   std::string pairName = program.getSymName().str() + ".pair." + head.str();
   SmallVector<std::string> countNames;
@@ -695,6 +823,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       names.push_back(valueName);
       llvm::append_range(names, countNames);
     }
+    if (masked)
+      names.append({maskName, gapName});
     if (req.pair)
       names.append({rankName, pairName});
     SmallVector<StringRef, 3> declaring;
@@ -711,19 +841,10 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                          declaring);
   }
 
-  // the manifest's writes
+  // the manifest's writes, with each update's sources
   if (writes->memory) {
     out.hasWrites = true;
-    out.writes["memory"] = *writes->memory;
-    if (!writes->updates.empty())
-      out.writes["base"] = writes->base;
-    json::Array ups;
-    for (const LoopWrite &u : writes->updates) {
-      json::Object o{{"op", u.op->getName().getStringRef().str()}};
-      addLoc(o, u.op->getLoc());
-      ups.push_back(std::move(o));
-    }
-    out.writes["updates"] = std::move(ups);
+    out.writes = loopWritesJson(*writes);
   }
 
   Instrumenter ins(loop);
@@ -731,8 +852,9 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   Location loc = loop.getLoc();
   Type i1 = b.getI1Type(), i64 = b.getI64Type(), i8 = b.getI8Type();
   unsigned asserts = 0;
-  size_t want = writes->updates.size() *
-                (unsigned(req.footprint) + unsigned(req.distinct));
+  size_t want =
+      writes->updates.size() *
+      (unsigned(req.footprint) + unsigned(req.distinct) + unsigned(masked));
   // a shadow written memory (docs/design/LoopWriteRules.md, stage 9): its
   // keys do not wrap; within compares them over the integers, effect's
   // tile gets the absolute no-wrap (sea.loop.nowrap); its accesses need
@@ -796,6 +918,9 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
   };
 
   Value lo, len;
+  // the within assert of each update, in the order of writes->updates (a
+  // masked effect's mask assert follows it)
+  SmallVector<Operation *> withinAsserts;
   if (req.footprint) {
     // declarations and the calls at the top of the head block
     declare(loName, "fp.lo", types, i64, json::Array(argsJson),
@@ -813,9 +938,9 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       Value l = ins.length(u, ul);
       Value ok = withinTest(b, ul, o, l, lo, len, shadow,
                             headBlk.getArgument(nIter + writes->base), u.ptr);
-      auto a = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopWithinName), ul), ok);
+      auto a = AssertOp::create(b, obligationLoc(kLoopWithinName, ul), ok);
       out.assertRoles[a] = "within";
+      withinAsserts.push_back(a);
       ++asserts;
     }
     json::Object o = ruleJson("footprint", "applied");
@@ -852,9 +977,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
           Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, x, z8);
           YieldOp::create(b, ul, e);
         }
-        auto a = AssertOp::create(
-            b, NameLoc::get(b.getStringAttr(kLoopDistinctName), ul),
-            box.getResult());
+        auto a = AssertOp::create(b, obligationLoc(kLoopDistinctName, ul),
+                                  box.getResult());
         out.assertRoles[a] = "distinct";
         ++asserts;
         ghost = MemSetOp::create(b, ul, memTy, ghost, u.ptr, one8, l,
@@ -901,6 +1025,41 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       declare(name, "effect.count", ct, i64, std::move(cargs),
               std::move(commit), unsigned(j));
     }
+    if (masked) {
+      // mask (e, inputs) -> i1 and gap (e, inputs) -> i8, value's arguments
+      json::Array fnArgs{json::Object{{"from", "offset"}, {"type", "i64"}}};
+      for (const json::Value &v : insJson)
+        fnArgs.push_back(v);
+      declare(maskName, "effect.mask", valueTypes, i1, json::Array(fnArgs),
+              json::Array(insOmitted), std::nullopt);
+      declare(gapName, "effect.gap", valueTypes, i8, std::move(fnArgs),
+              json::Array(insOmitted), std::nullopt);
+      // after each update's within assert: every byte it writes is at an
+      // offset the mask selects (hwithin of masked_tile_effect, with
+      // within: the update changes only the masked tile)
+      for (auto [u, wa] : llvm::zip_equal(writes->updates, withinAsserts)) {
+        Location ul = u.op->getLoc();
+        b.setInsertionPointAfter(wa);
+        Value o = ins.offset(u, ul);
+        Value l = ins.length(u, ul);
+        auto box = BoxAllOp::create(b, ul, i1, ValueRange{l},
+                                    b.getDenseI64ArrayAttr({0}),
+                                    b.getDenseI64ArrayAttr({1}));
+        Block *body = new Block;
+        box.getBody().push_back(body);
+        Value tv = body->addArgument(i64, ul);
+        {
+          OpBuilder::InsertionGuard g(b);
+          b.setInsertionPointToStart(body);
+          Value e = AddOp::create(b, ul, o, tv, UnitAttr());
+          YieldOp::create(b, ul, callOffsetFn(b, ul, maskName, i1, e, insInts));
+        }
+        auto ma = AssertOp::create(b, obligationLoc(kLoopMaskName, ul),
+                                   box.getResult());
+        out.assertRoles[ma] = "mask";
+        ++asserts;
+      }
+    }
 
     Value bArg = headBlk.getArgument(nIter + writes->base);
     SmallVector<Operation *> terms;
@@ -914,9 +1073,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
         // a shadow memory: the tile's keys stay below offset 2^64, first
         // (the value assert reads the tile through ptr.add, which wraps)
         if (shadow) {
-          auto na = AssertOp::create(
-              b, NameLoc::get(b.getStringAttr(kLoopNoWrapName), tl),
-              tileNoWrap(b, tl, bArg, lo, len));
+          auto na = AssertOp::create(b, obligationLoc(kLoopNoWrapName, tl),
+                                     tileNoWrap(b, tl, bArg, lo, len));
           out.assertRoles[na] = "nowrap";
           ++asserts;
           ++want;
@@ -937,11 +1095,17 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
           Value x = LoadOp::create(b, tl, i8, m1, q, IntegerAttr());
           Value want8 = callValue(b, tl, valueName, e, insInts);
           Value eq = ICmpOp::create(b, tl, ICmpPredicate::eq, x, want8);
+          // a masked effect: only the offsets the mask selects hold value
+          if (masked) {
+            Value m = callOffsetFn(b, tl, maskName, i1, e, insInts);
+            Value one = ConstOp::create(b, tl, i1, IntegerAttr::get(i1, 1));
+            Value notM = XorOp::create(b, tl, m, one);
+            eq = OrOp::create(b, tl, notM, eq);
+          }
           YieldOp::create(b, tl, eq);
         }
-        auto va = AssertOp::create(
-            b, NameLoc::get(b.getStringAttr(kLoopValueName), tl),
-            box.getResult());
+        auto va = AssertOp::create(b, obligationLoc(kLoopValueName, tl),
+                                   box.getResult());
         out.assertRoles[va] = "value";
         // tile: the next tile starts where this one ends, without wrap
         SmallVector<Value> nextArgs = integersOf(next.getValues());
@@ -951,8 +1115,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
         Value adj = ICmpOp::create(b, tl, ICmpPredicate::eq, lo1, end);
         Value nw = ICmpOp::create(b, tl, ICmpPredicate::uge, end, lo);
         Value ok = AndOp::create(b, tl, adj, nw);
-        auto ta = AssertOp::create(
-            b, NameLoc::get(b.getStringAttr(kLoopTileName), tl), ok);
+        auto ta = AssertOp::create(b, obligationLoc(kLoopTileName, tl), ok);
         out.assertRoles[ta] = "tile";
         asserts += 2;
         want += 2;
@@ -963,8 +1126,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       llvm::append_range(cargs, integersOf(exit.getValues()));
       Value cnt = ins.call(tl, countNames[exit.getExit()], cargs);
       Value ok = ICmpOp::create(b, tl, ICmpPredicate::eq, cnt, lo);
-      auto ca = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopCountName), tl), ok);
+      auto ca = AssertOp::create(b, obligationLoc(kLoopCountName, tl), ok);
       out.assertRoles[ca] = "count";
       ++asserts;
       ++want;
@@ -975,11 +1137,17 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
     plan.base = writes->base;
     plan.loName = loName;
     plan.valueName = valueName;
+    if (masked) {
+      plan.maskName = maskName;
+      plan.gapName = gapName;
+    }
     plan.countNames = countNames;
     for (const LoopWriteExit &e : writes->exits)
       plan.exitOperand[e.op] = *e.operand;
     out.effect = std::move(plan);
     json::Object o = ruleJson("effect", "applied");
+    if (masked)
+      o["masked"] = true;
     // the box.set's range check (Sea.boxSet's guard): sea-vc --check-inb
     // of this program checks the box.set at the exit as an access of its
     // own, so a Post_j that does not fix count_j fails that part. On a
@@ -1011,8 +1179,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       llvm::append_range(nextArgs, insInts);
       Value rank1 = ins.call(tl, rankName, nextArgs);
       Value lt = ICmpOp::create(b, tl, ICmpPredicate::ult, rank, rank1);
-      auto ra = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopRankName), tl), lt);
+      auto ra = AssertOp::create(b, obligationLoc(kLoopRankName, tl), lt);
       out.assertRoles[ra] = "rank";
       ++asserts;
       ++want;
@@ -1048,13 +1215,19 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
                                "a listed update of the written memory got "
                                "no rule assert",
                                loop.getOperation());
+  // applied: a read of a memory state component is warned about (the
+  // updates are the ones loopWrites found before the instrumentation)
+  warnStateMemorySources(program, head, *writes);
   return success();
 }
 
 LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
                             StringRef h1, LoopOp second, StringRef h2,
                             Operation *prefixLoop, bool writeOnce,
-                            const MemoryRoles &roles, LoopPairOutcome &out) {
+                            const MemoryRoles &roles,
+                            std::optional<unsigned> claim1,
+                            std::optional<unsigned> claim2,
+                            LoopPairOutcome &out) {
   std::string heads = (h1 + "+" + h2).str();
   out.rule = json::Object{{"rule", "pair"},
                           {"heads", json::Array{h1.str(), h2.str()}}};
@@ -1068,10 +1241,10 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
     return failure();
   };
   LoopWritesRefusal why;
-  std::optional<LoopWrites> w1 = loopWrites(first, roles, why);
+  std::optional<LoopWrites> w1 = loopWrites(first, roles, why, claim1);
   if (!w1)
     return refuse(why.kind, why.message, why.at);
-  std::optional<LoopWrites> w2 = loopWrites(second, roles, why);
+  std::optional<LoopWrites> w2 = loopWrites(second, roles, why, claim2);
   if (!w2)
     return refuse(why.kind, why.message, why.at);
 
@@ -1082,15 +1255,6 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
                   "prefix cannot summarize it (docs/design/"
                   "LoopWriteRules.md, Q15)",
                   prefixLoop);
-
-  for (const LoopWrites *w : {&*w1, &*w2})
-    for (const LoopWrite &u : w->updates)
-      if (!u.fromState)
-        return refuse("summarize.write-not-state",
-                      "a write's offset or length is not a function of the "
-                      "head's arguments (it reads memory, a nondet site, a "
-                      "region or a block argument of the body)",
-                      u.op);
 
   // pair-chain: one memory, L2's written memory is L1's exit memory
   // (through memory updates between the loops)
@@ -1212,16 +1376,21 @@ LogicalResult checkLoopPair(ModuleOp module, ProgramOp program, LoopOp first,
   plan.secondUpdates = pairUpdates(*w2);
   out.plan = std::move(plan);
   out.rule["status"] = "applied";
+  out.writes1 = loopWritesJson(*w1);
+  out.writes2 = loopWritesJson(*w2);
+  warnStateMemorySources(program, h1, *w1);
+  warnStateMemorySources(program, h2, *w2);
   // instrument-only makes no pair program
   if (!writeOnce)
     out.rule["pair_program"] = name;
   return success();
 }
 
-LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
-                               StringRef h1, LoopOp second, StringRef h2,
-                               const MemoryRoles &roles,
-                               LoopEffectsOutcome &out) {
+LogicalResult
+checkLoopEffects(ModuleOp module, ProgramOp program, StringRef prefix,
+                 LoopOp first, StringRef h1, LoopOp second, StringRef h2,
+                 const MemoryRoles &roles, std::optional<unsigned> claim1,
+                 std::optional<unsigned> claim2, LoopEffectsOutcome &out) {
   std::string heads = (h1 + "+" + h2).str();
   out.rule = json::Object{{"rule", "effect"},
                           {"heads", json::Array{h1.str(), h2.str()}}};
@@ -1235,10 +1404,10 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
     return failure();
   };
   LoopWritesRefusal why;
-  std::optional<LoopWrites> w1 = loopWrites(first, roles, why);
+  std::optional<LoopWrites> w1 = loopWrites(first, roles, why, claim1);
   if (!w1)
     return refuse(why.kind, why.message, why.at);
-  std::optional<LoopWrites> w2 = loopWrites(second, roles, why);
+  std::optional<LoopWrites> w2 = loopWrites(second, roles, why, claim2);
   if (!w2)
     return refuse(why.kind, why.message, why.at);
 
@@ -1251,34 +1420,21 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
       return refuse("summarize.effect-exit-memory",
                     Twine(which) + " writes no memory", l);
     for (const LoopWrite &u : w->updates) {
-      if (!u.fromState)
-        return refuse("summarize.write-not-state",
-                      "a write's offset or length is not a function of the "
-                      "head's arguments",
-                      u.op);
-      if (!isa<MemSetOp>(u.op) || !u.constantLength)
+      if (!effectWriteOp(u))
         return refuse("summarize.effect-write-op",
-                      "an update other than a sea.memset of constant length "
-                      "(" +
+                      "an update other than a sea.store of an integer or a "
+                      "sea.memset (" +
                           u.op->getName().getStringRef() + ")",
                       u.op);
     }
-    Block &hb = l.getHead();
-    const unsigned nIter = l.getIterInit().size();
-    for (unsigned k = 0; k < nIter; ++k)
-      if (k != *w->memory && isa<MemType>(hb.getArgument(k).getType()))
-        return refuse("summarize.effect-other-memory",
-                      Twine(which) + ": state component " + Twine(k) +
-                          " is a memory besides the written one",
-                      l);
-    Value mem = hb.getArgument(*w->memory);
+    Value mem = l.getHead().getArgument(*w->memory);
     for (const LoopWriteExit &e : w->exits) {
       if (!e.operand)
         return refuse("summarize.effect-exit-memory",
                       "a sea.loop.exit passes no version of the written "
                       "memory",
                       e.op);
-      if (e.op->getOperand(*e.operand) != mem)
+      if (e.source != mem)
         return refuse("summarize.effect-exit-writes",
                       "a sea.loop.exit passes a written version of the "
                       "memory, not the head's argument: the exiting "
@@ -1322,20 +1478,23 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                   "trip counts are compared there)",
                   second);
 
-  // L2's operands are computed before L1 (Theorem E-k's x2 and s02)
+  // L2's operands are computed before L1 (Theorem E-k's x2 and s02): its
+  // inputs and every initial state value but the written memory, the
+  // other memory components included (Lean's L2 starts from init₂ m, a
+  // function of L1's exit memory m only)
   {
     DominanceInfo dom(program);
     SmallVector<Value> ops(second.getIns());
     for (auto [k, iv] : llvm::enumerate(second.getIterInit()))
-      if (k != *w2->memory && isa<IntegerType>(iv.getType()))
+      if (k != *w2->memory)
         ops.push_back(iv);
     for (Value o : ops)
       if (!dom.properlyDominates(o, first))
         return refuse("summarize.pair-operands",
-                      "an input or an integer initial state value of the "
-                      "second loop is defined after the first loop (Theorem "
-                      "E-k: the second loop's start depends on the memory "
-                      "only)",
+                      "an input or an initial state value (other than the "
+                      "written memory) of the second loop is defined after "
+                      "the first loop (Theorem E-k: the second loop's start "
+                      "depends on the written memory only)",
                       o.getDefiningOp() ? o.getDefiningOp()
                                         : second.getOperation());
   }
@@ -1359,7 +1518,7 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
   }
 
   // names (a generated rank of the loop is shared, e.g. with pair)
-  std::string p = program.getSymName().str();
+  std::string p = prefix.str();
   for (auto [l, h] : {std::make_pair(first, h1), std::make_pair(second, h2)}) {
     std::string base = p + ".loop." + h.str();
     for (const char *sfx : {".tile.lo", ".tile.len", ".trips.0"})
@@ -1385,6 +1544,10 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
                 MemoryRoles::Role::Shadow;
   out.plan = LoopEffectsPlan{first, second, h1.str(), h2.str(), w1, w2, shadow};
   out.rule["status"] = "applied";
+  out.writes1 = loopWritesJson(*w1);
+  out.writes2 = loopWritesJson(*w2);
+  warnStateMemorySources(program, h1, *w1);
+  warnStateMemorySources(program, h2, *w2);
   // the box.set's range check (Sea.boxSet's guard) on a data memory and
   // the program's A-INB under --seam: --check-inb of the program when it
   // accesses a data memory, as for one loop (a shadow written memory's
@@ -1394,13 +1557,14 @@ LogicalResult checkLoopEffects(ModuleOp module, ProgramOp program, LoopOp first,
 }
 
 LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
-                               const LoopEffectsPlan &plan, bool summarize,
-                               LoopRuleOutcome &out1, LoopRuleOutcome &out2) {
+                               StringRef prefix, const LoopEffectsPlan &plan,
+                               bool summarize, LoopRuleOutcome &out1,
+                               LoopRuleOutcome &out2) {
   LoopOp first = plan.first, second = plan.second;
   OpBuilder b(module.getContext());
   Builder ab(module.getContext());
   Type i1 = b.getI1Type(), i8 = b.getI8Type(), i64 = b.getI64Type();
-  std::string p = program.getSymName().str();
+  std::string p = prefix.str();
   auto call = [&](Location loc, StringRef name, Type res, ValueRange args) {
     return CallOp::create(b, loc, TypeRange{res}, name, args, ArrayAttr(),
                           ArrayAttr())
@@ -1409,9 +1573,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
   auto c64 = [&](Location loc, uint64_t v) {
     return ConstOp::create(b, loc, i64, IntegerAttr::get(i64, v)).getResult();
   };
-  auto named = [&](StringRef n, Location loc) {
-    return NameLoc::get(b.getStringAttr(n), loc);
-  };
+  auto named = [&](StringRef n, Location loc) { return obligationLoc(n, loc); };
   // the manifest's arguments of a value list
   auto argsJson = [&](StringRef from, ValueRange vs) {
     json::Array a;
@@ -1938,9 +2100,8 @@ FailureOr<ProgramOp> buildPairProgram(ModuleOp module, ProgramOp program,
       Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, v, z8);
       YieldOp::create(b, ul, e);
     }
-    auto a = AssertOp::create(
-        b, NameLoc::get(b.getStringAttr(kPairDisjointName), ul),
-        box.getResult());
+    auto a = AssertOp::create(b, obligationLoc(kPairDisjointName, ul),
+                              box.getResult());
     info.disjoint.push_back(a);
   }
   for (auto [blk, t] : terminatorsOf(L2, bmap)) {

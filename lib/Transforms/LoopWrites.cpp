@@ -11,8 +11,11 @@
 // every version that descends from it in the body, through the result of
 // an update (operand 0 of an op that returns the next version) or a branch
 // to a block argument (sea::isMemConsumer). Component k is written when its
-// chain holds an update. At most one component may be written, and two
-// chains must not meet.
+// chain holds an update. Two chains must not meet. The written chain is the
+// claimed component's when the caller names one (every other memory
+// component is loop state, its updates unlisted; docs/design/
+// LoopWriteRules.md, section 3, "The claimed memory"); without a claim at
+// most one component may be written.
 //
 // Every memory that leaves the body or meets another path is a version of
 // a state chain: each memory operand of a sea.loop.next (at position k: a
@@ -32,8 +35,10 @@
 //   - each update's pointer is a chain of sea.ptr.add / sea.ptr.index from
 //     one `ins` pointer b, the same for every update (summarize.write-base);
 //     the offset is the chain's sum, a constant plus scaled terms;
-//     LoopWrite::fromState says whether the terms and the length are
-//     functions of the head's arguments.
+//     LoopWrite::offsetSources / lengthSources say what the terms and the
+//     length are computed from (state, inputs, nondet sites, reads of
+//     memories: no state component, an unwritten state component, the
+//     written one); no source is refused.
 // The written memory must be a pointer-indexed data or shadow memory of
 // the exact byte layout over 64-bit pointers (summarize.write-memory-kind):
 // the note's memory model, and what the rules' declared functions (i64
@@ -52,12 +57,13 @@
 //     argument, nested loop exits included; none for any other memory),
 //     computed to a fixpoint. Every block argument, sea.loop.exit operand
 //     and sea.loop.next operand (at k: origin k) has an origin; every
-//     update of the written component is listed and none of another
-//     component exists; an exit passes at most one version of the written
-//     chain; no nested sea.loop takes a version as state. It shares only
-//     incoming() (the edges into a block argument) with the main check. The
-//     footprint and pair theorems rest on this: no write of the chain is
-//     missed and no memory replaces it unseen.
+//     update of the written component is listed, and an update of
+//     another component exists only for a component the claim made loop
+//     state (LoopWrites::otherWritten); an exit passes at most one version
+//     of the written chain; no nested sea.loop takes a version as state. It
+//     shares only incoming() (the edges into a block argument) with the main
+//     check. The footprint and pair theorems rest on this: no write of the
+//     chain is missed and no memory replaces it unseen.
 //
 //===----------------------------------------------------------------------===//
 
@@ -138,28 +144,142 @@ SmallVector<Incoming> incoming(BlockArgument a) {
   return in;
 }
 
-/// Whether `v` is computed from the head's arguments and constants only,
-/// by ops without memory operands, nondet sites or regions, and not
-/// through a block argument of the body.
-bool fromState(Value v, Block *head, llvm::DenseMap<Value, bool> &memo) {
+/// The value `v` equals on every path into its block (exitSource):
+/// a block argument of a body block other than the head resolves to the one
+/// value its incoming edges forward, when every edge forwards a value and
+/// they all resolve to the same one; anything else is itself. A cycle of
+/// body blocks (none in a verified body, whose back edges are loop.next)
+/// stops the walk: the argument is itself. Exact: each edge passes a value
+/// equal to the common one, so the argument is that value.
+Value forwardedSource(Value v, Block *head,
+                      llvm::DenseMap<Value, Value> &memo) {
+  auto a = dyn_cast<BlockArgument>(v);
+  if (!a || a.getOwner() == head ||
+      a.getOwner()->getParent() != head->getParent())
+    return v;
   if (auto it = memo.find(v); it != memo.end())
-    return it->second;
-  // a cycle (possible only in a block the head does not reach) is no
-  // function of the state
-  memo[v] = false;
-  bool ok;
-  if (auto a = dyn_cast<BlockArgument>(v)) {
-    ok = a.getOwner() == head;
-  } else {
-    Operation *d = v.getDefiningOp();
-    ok = d->getNumRegions() == 0 && !isa<NondetSiteOpInterface>(d) &&
-         llvm::none_of(d->getOperandTypes(),
-                       [](Type t) { return isa<MemType>(t); });
-    for (Value o : d->getOperands())
-      ok = ok && fromState(o, head, memo);
+    return it->second ? it->second : v;
+  memo[v] = Value(); // in progress: a cycle resolves to the argument
+  Value common;
+  bool one = true;
+  for (Incoming in : incoming(a)) {
+    Value r = in.value ? forwardedSource(in.value, head, memo) : Value();
+    if (!r || (common && r != common)) {
+      one = false;
+      break;
+    }
+    common = r;
   }
-  memo[v] = ok;
-  return ok;
+  Value res = one && common ? common : v;
+  memo[v] = res;
+  return res;
+}
+
+/// LoopWriteExit::source of `operand`, the written memory's operand of the
+/// sea.loop.exit `exit`: forwardedSource, kept only when that value is the
+/// last version wherever the exit runs. The aliases S are the source and
+/// the block arguments forwarded to the operand (each equals the source
+/// when its block runs). A consumer of a value of S, other than `exit` and
+/// the edges into those arguments, that reaches the exit's block
+/// (memConsumerReach, the sea.loop verifier's test) took the version
+/// before the exit: an update writes it in place, so the exit passes a
+/// written memory under a stale name, `cond_br %c, ^e(%m), ^e(%m)` after
+/// `sea.memset %m`. Then the source is the operand itself. The sea.loop
+/// verifier refuses that body when the update is `inplace` (its in-place
+/// rule); a plain update verifies, and this test refuses it
+/// (test/VC/loop-rules-effect-lifted.test, @fwd_plain).
+Value exitSource(Value operand, Operation *exit, Block *head,
+                 llvm::DenseMap<Value, Value> &memo) {
+  Value src = forwardedSource(operand, head, memo);
+  if (src == operand)
+    return operand;
+  llvm::SetVector<Value> aliases;
+  aliases.insert(operand);
+  for (size_t i = 0; i < aliases.size(); ++i) {
+    auto a = dyn_cast<BlockArgument>(aliases[i]);
+    if (aliases[i] == src || !a)
+      continue;
+    for (Incoming in : incoming(a))
+      aliases.insert(in.value);
+  }
+  llvm::SmallPtrSet<Block *, 16> seen;
+  for (Value v : aliases)
+    for (OpOperand &use : v.getUses()) {
+      if (use.getOwner() == exit || !isMemConsumer(use))
+        continue;
+      if (auto br = dyn_cast<BranchOpInterface>(use.getOwner()))
+        if (std::optional<BlockArgument> to =
+                br.getSuccessorBlockArgument(use.getOperandNumber());
+            to && aliases.contains(*to))
+          continue;
+      memConsumerReach(use, seen);
+    }
+  return seen.contains(exit->getBlock()) ? operand : src;
+}
+
+/// The write_source bits of `vs` (values of the body of the loop with head
+/// `head` and `nIter` state components): the leaves their definitions reach
+/// through operands, every edge into a block argument of the body, and the
+/// values an op with regions uses from outside them. `owner` maps each
+/// version of a memory state chain to its component, `written` is the
+/// written component. A union over everything reached, so a cycle (a body
+/// CFG loop, or a block the head does not reach) needs no fixpoint.
+unsigned sourcesOf(ArrayRef<Value> vs, Block *head, unsigned nIter,
+                   const llvm::DenseMap<Value, unsigned> &owner,
+                   std::optional<unsigned> written) {
+  namespace ws = write_source;
+  unsigned out = 0;
+  llvm::DenseSet<Value> seen;
+  SmallVector<Value> work(vs.begin(), vs.end());
+  // an operand: a version of a state chain is a leaf, any other value
+  // (an `ins` memory or a body-made one included) is followed
+  auto operand = [&](Value v) {
+    if (isa<MemType>(v.getType())) {
+      auto it = owner.find(v);
+      if (it != owner.end()) {
+        out |= written && it->second == *written ? ws::WrittenMemory
+                                                 : ws::StateMemory;
+        return;
+      }
+      out |= ws::UnwrittenMemory;
+    }
+    work.push_back(v);
+  };
+  while (!work.empty()) {
+    Value v = work.pop_back_val();
+    if (!seen.insert(v).second)
+      continue;
+    if (auto a = dyn_cast<BlockArgument>(v)) {
+      if (a.getOwner() == head) {
+        out |= a.getArgNumber() < nIter ? ws::State : ws::Invariant;
+        continue;
+      }
+      // a join of the body: every incoming value; an edge without one (no
+      // branch op) passes an unknown value
+      for (Incoming in : incoming(a)) {
+        if (in.value)
+          operand(in.value);
+        else
+          out |= ws::Nondet;
+      }
+      continue;
+    }
+    Operation *d = v.getDefiningOp();
+    if (isa<NondetSiteOpInterface>(d))
+      out |= ws::Nondet;
+    for (Value o : d->getOperands())
+      operand(o);
+    // an op with regions (a sea.box.all): the values its regions use from
+    // outside it
+    d->walk([&](Operation *inner) {
+      if (inner == d)
+        return;
+      for (Value o : inner->getOperands())
+        if (!d->isAncestor(o.getParentRegion()->getParentOp()))
+          operand(o);
+    });
+  }
+  return out;
 }
 
 std::string opName(Operation *op) { return op->getName().getStringRef().str(); }
@@ -252,6 +372,20 @@ std::string notInsWhy(Value root, LoopOp loop) {
 
 } // namespace
 
+SmallVector<StringRef, 6> writeSourceNames(unsigned sources) {
+  SmallVector<StringRef, 6> names;
+  for (auto [bit, name] :
+       {std::pair<unsigned, StringRef>{write_source::State, "state"},
+        {write_source::Invariant, "invariant"},
+        {write_source::Nondet, "nondet"},
+        {write_source::UnwrittenMemory, "unwritten-memory"},
+        {write_source::StateMemory, "state-memory"},
+        {write_source::WrittenMemory, "written-memory"}})
+    if (sources & bit)
+      names.push_back(name);
+  return names;
+}
+
 /// The postcondition, by a walk that does not use the chains: the origin of
 /// every memory value of the body (the state component it is a version
 /// of), propagated through operand 0 of every op that returns one memory
@@ -259,8 +393,9 @@ std::string notInsWhy(Value root, LoopOp loop) {
 /// (a body-made memory, an `ins` memory, a nested loop's exit) has none.
 /// Then: every sea.loop.next passes at position k a version of k, every
 /// sea.loop.exit and every block argument a version of some component,
-/// every update of the written component is listed, no update of another
-/// component exists, and no nested sea.loop consumes a version. Returns
+/// every update of the written component is listed, an update of another
+/// component exists only for one in LoopWrites::otherWritten, and no
+/// nested sea.loop consumes a version. Returns
 /// the op that breaks it, or null.
 static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
   enum : int { Unknown = -3, Foreign = -2, Conflict = -1 };
@@ -341,10 +476,16 @@ static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
           if (isa<MemType>(v.getType()) && get(v) >= 0)
             return &op;
       } else if (isUpdate(op) && get(op.getOperand(0)) >= 0) {
-        if (!out.memory || get(op.getOperand(0)) != int(*out.memory) ||
-            !listed.contains(&op))
+        int o = get(op.getOperand(0));
+        if (out.memory && o == int(*out.memory)) {
+          if (!listed.contains(&op))
+            return &op;
+          ++updatesOfWritten;
+        } else if (!llvm::is_contained(out.otherWritten, unsigned(o))) {
+          // an update of a component that is neither the written one nor
+          // a written one of the claim's loop state
           return &op;
-        ++updatesOfWritten;
+        }
       }
     }
   }
@@ -354,7 +495,8 @@ static Operation *postconditionBreak(LoopOp loop, const LoopWrites &out) {
 }
 
 std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
-                                     LoopWritesRefusal &why) {
+                                     LoopWritesRefusal &why,
+                                     std::optional<unsigned> claimed) {
   auto refuse = [&](StringRef kind, const Twine &msg, Operation *at) {
     why.kind = kind.str();
     why.message = msg.str();
@@ -364,8 +506,23 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
   Block &head = loop.getHead();
   const unsigned nIter = loop.getIterInit().size();
 
-  // the chains of the memory state components; the written one
+  // the claimed memory: a memory state component
+  if (claimed && (*claimed >= nIter ||
+                  !isa<MemType>(head.getArgument(*claimed).getType())))
+    return refuse("summarize.rule-memory",
+                  llvm::formatv("the claimed memory @{0} is not a memory "
+                                "state component (the loop has {1} state "
+                                "components{2})",
+                                *claimed, nIter,
+                                *claimed < nIter ? ", and this one is not a "
+                                                   "memory"
+                                                 : ""),
+                  loop);
+
+  // the chains of the memory state components; the written one (the
+  // claimed one, when named)
   LoopWrites out;
+  out.claimed = claimed.has_value();
   Chain written;
   llvm::DenseMap<Value, unsigned> owner; // version -> component
   for (unsigned k = 0; k < nIter; ++k) {
@@ -380,12 +537,36 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                     "{0} and {1} meet at a block argument",
                                     it->second, k),
                       loop);
+    if (claimed) {
+      if (k == *claimed) {
+        out.memory = k;
+        written = std::move(c);
+        continue;
+      }
+      // another component: loop state, whatever updates it, but a nested
+      // loop's state is not followed (the postcondition's origins stop
+      // there)
+      for (Operation *op : c.consumers)
+        if (isa<LoopOp>(op))
+          return refuse("summarize.write-op",
+                        llvm::formatv("a nested sea.loop carries memory state "
+                                      "component {0}",
+                                      k),
+                        op);
+      if (!c.consumers.empty())
+        out.otherWritten.push_back(k);
+      continue;
+    }
     if (c.consumers.empty())
       continue;
     if (out.memory)
       return refuse("summarize.write-memories",
                     llvm::formatv("memory state components {0} and {1} are "
-                                  "both written (one written memory only)",
+                                  "both written: name the one the rules are "
+                                  "about, <rule>=<head>@<index> (the others "
+                                  "are then loop state; docs/design/"
+                                  "LoopWriteRules.md, section 3, \"The "
+                                  "claimed memory\")",
                                   *out.memory, k),
                     loop);
     out.memory = k;
@@ -424,6 +605,7 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
   // every memory that leaves the body or reaches a block argument is a
   // version of a state component's chain (next: of its own position's);
   // anything else replaces a chain, or hands out a memory, unseen
+  llvm::DenseMap<Value, Value> sources;
   for (Block &b : loop.getBody()) {
     Operation *t = b.getTerminator();
     if (auto next = dyn_cast<LoopNextOp>(t)) {
@@ -439,7 +621,7 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                         t);
       }
     } else if (isa<LoopExitOp>(t)) {
-      LoopWriteExit ex{t, std::nullopt};
+      LoopWriteExit ex{t, std::nullopt, Value()};
       for (auto [j, v] : llvm::enumerate(t->getOperands())) {
         if (!isa<MemType>(v.getType()))
           continue;
@@ -459,6 +641,7 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                       *ex.operand, j),
                         t);
         ex.operand = j;
+        ex.source = exitSource(v, t, &head, sources);
       }
       out.exits.push_back(ex);
     }
@@ -484,9 +667,8 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
   }
 
   if (out.memory) {
-    // the base pointer, and whether offset and length are state functions
+    // the base pointer, and where offsets and lengths come from
     std::optional<unsigned> base;
-    llvm::DenseMap<Value, bool> memo;
     for (LoopWrite &w : out.updates) {
       Value root = pointerChain(w);
       auto a = dyn_cast<BlockArgument>(root);
@@ -505,11 +687,13 @@ std::optional<LoopWrites> loopWrites(LoopOp loop, const MemoryRoles &roles,
                                     *base, in),
                       w.op);
       base = in;
-      w.fromState = llvm::all_of(w.terms,
-                                 [&](const LoopWriteTerm &t) {
-                                   return fromState(t.value, &head, memo);
-                                 }) &&
-                    (!w.length || fromState(w.length, &head, memo));
+      SmallVector<Value> terms;
+      for (const LoopWriteTerm &t : w.terms)
+        terms.push_back(t.value);
+      w.offsetSources = sourcesOf(terms, &head, nIter, owner, out.memory);
+      if (w.length)
+        w.lengthSources =
+            sourcesOf({w.length}, &head, nIter, owner, out.memory);
     }
     out.base = base.value_or(0);
   }

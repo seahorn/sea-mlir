@@ -1,0 +1,331 @@
+// RUN: split-file %s %t
+// RUN: sea-vc %t/before.mlir --lower --seam --replay-original 2>&1 | FileCheck %s --check-prefix=BEFORE
+// RUN: sea-vc %t/before.mlir --lower 2>&1 | FileCheck %s --check-prefix=BEFORE
+// RUN: sea-run %t/before.mlir | FileCheck %s --check-prefix=INTERP
+// RUN: sea-vc %t/before.mlir --lower --seam --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: sea-vc %t/before.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: sea-vc %t/past.mlir --lower --seam 2>&1 | FileCheck %s --check-prefix=PAST
+// RUN: sea-vc %t/past.mlir --lower --seam --check-shadow-start 2>&1 | FileCheck %s --check-prefix=PAST
+// RUN: sea-vc %t/sym.mlir --lower --seam 2>&1 | FileCheck %s --check-prefix=SYM
+// RUN: sea-vc %t/sym.mlir --lower --seam --check-shadow-start 2>&1 | FileCheck %s --check-prefix=SYM-JOB
+// RUN: sea-vc %t/empty.mlir --lower --seam --check-shadow-start 2>&1 | FileCheck %s --check-prefix=EMPTY
+// RUN: sea-vc %t/move.mlir --lower --seam --check-shadow-start 2>&1 | FileCheck %s --check-prefix=MOVE
+// RUN: sea-vc %t/data.mlir --lower --seam --check-shadow-start 2>&1 | FileCheck %s --check-prefix=NONE
+// RUN: sea-vc %t/big.mlir --lower 2>&1 | FileCheck %s --check-prefix=BIG
+// RUN: sea-vc %t/big.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=BIG
+// RUN: sea-run %t/big.mlir | FileCheck %s --check-prefix=BIG-INTERP
+// RUN: sea-vc %t/bigpast.mlir --lower 2>&1 | FileCheck %s --check-prefix=BIGPAST
+// RUN: sea-vc %t/bigpast.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB-SAT
+// RUN: sea-run %t/bigpast.mlir | FileCheck %s --check-prefix=BIGPAST-INTERP
+// RUN: sea-vc %t/dropped.mlir --lower 2>&1 | FileCheck %s --check-prefix=DROPPED
+// RUN: sea-vc %t/dropped.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=DROPPED-JOB
+// RUN: sea-vc %t/mvdst.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB-SAT
+// RUN: sea-vc %t/fill.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB-SAT
+// RUN: sea-vc %t/havoc.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB-SAT
+// RUN: sea-vc %t/boxset.mlir --lower --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB-SAT
+// RUN: sea-vc %t/boxset.mlir --lower --seam --check-shadow-start 2>&1 | FileCheck %s --check-prefix=JOB-SAT
+// RUN: not sea-vc %t/before.mlir --check-shadow-start 2>&1 | FileCheck %s --check-prefix=NOLOWER
+// RUN: not sea-vc %t/before.mlir --lower --check-shadow-start --check-align 2>&1 | FileCheck %s --check-prefix=JOBS
+//
+// A range operation of a pointer-keyed shadow memory that starts before its
+// object (docs/design/ShadowMemories.md, "Ranges that start before their
+// object"): keys do not wrap, so a memset of 4 cells from buf - 1 writes
+// (buf, 2^64 - 1), (buf, 2^64), ..., none of buf's cells 0..2. That is the
+// semantics (sea-run agrees and counts it, interp.shadow-outside), so the
+// claim on cell 0 fails. sea-vc warns when the start is a constant before
+// the object; --check-shadow-start asks whether any execution starts a
+// range before its object.
+//
+// BEFORE: starts at offset -1 of its object{{.*}}[shadow.range-before-object]
+// BEFORE: result: sat
+// INTERP: status: assert-failed
+// INTERP: interp.shadow-outside: 1
+// The job: its assert, named sea.shadow.start, fails at the memset; the
+// program's own assert is dropped.
+// JOB: replay: assert-op: {{.*}}before.mlir:11:9 name=sea.shadow.start
+// JOB: result: sat
+//
+// Past the end is intended: no warning, the job's check holds.
+// PAST-NOT: shadow.range-before-object
+// PAST-NOT: check-shadow-start.none
+// PAST: result: unsat
+//
+// A start that is not a constant: no warning (constants only); the job
+// finds the execution with i = 1.
+// SYM-NOT: shadow.range-before-object
+// SYM: result: unsat
+// SYM-JOB: nondet: site=1 callee=i width=64 value=1
+// SYM-JOB: name=sea.shadow.start
+// SYM-JOB: result: sat
+//
+// A range of length 0 touches no cell (sea-run counts none): no failure.
+// EMPTY: result: unsat
+//
+// A memmove from a shadow source before its object: the source side is
+// checked too.
+// MOVE: name=sea.shadow.start
+// MOVE: result: sat
+//
+// No shadow range operation: nothing to check, said so.
+// NONE: check-shadow-start.none
+// NONE: result: unsat
+//
+// An object of more than 2^(w-1) units (w = 16, size 40000): a start at
+// offset 33000 reads negative but is a cell of the object; sea-run counts
+// nothing outside, and neither the warning nor the job flags it.
+// BIG-NOT: shadow.range-before-object
+// BIG: result: unsat
+// BIG-INTERP: status: halted
+// BIG-INTERP-NOT: interp.shadow-outside
+// At offset -1 (65535 >= 40000) the start is outside: flagged, counted
+// (the memset and the load).
+// BIGPAST: starts at offset -1 of its object{{.*}}[shadow.range-before-object]
+// BIGPAST-INTERP: interp.shadow-outside: {{[1-9]}}
+//
+// The job drops the program's own asserts: a failing one after a range
+// that starts at offset 0 is sat without the job, unsat with it.
+// DROPPED: result: sat
+// DROPPED-JOB: result: unsat
+//
+// Every range operation is checked: memmove destination at buf - 1,
+// mem.fill at buf - 2, memhavoc at buf - 1, box.set of a keyed shadow at
+// buf - 4.
+// JOB-SAT: replay: assert-op: {{.*}} name=sea.shadow.start
+// JOB-SAT: result: sat
+//
+// NOLOWER: --check-shadow-start needs --lower
+// JOBS: [vc.check-jobs]
+
+//--- before.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @before {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %m1 = sea.const -1 : i64
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %buf = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %p = sea.ptr.add %buf, %m1 : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%p], %one, %c4 inplace : !m
+  %t = sea.load %S1[%buf] : !m -> i8
+  %ok = sea.icmp eq, %t, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- past.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @past {
+  %c16 = sea.const 16 : i64
+  %c14 = sea.const 14 : i64
+  %c4 = sea.const 4 : i64
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %buf = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %p = sea.ptr.add %buf, %c14 : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%p], %one, %c4 inplace : !m
+  %t = sea.load %S1[%p] : !m -> i8
+  %ok = sea.icmp eq, %t, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- sym.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @sym {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %c2 = sea.const 2 : i64
+  %z64 = sea.const 0 : i64
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %buf = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [1] : i64
+  %r = sea.icmp ult, %i, %c2 : i64
+  sea.assume %r
+  %ni = sea.sub %z64, %i : i64
+  %p = sea.ptr.add %buf, %ni : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%p], %one, %c4 inplace : !m
+  %t = sea.load %S1[%p] : !m -> i8
+  %ok = sea.icmp eq, %t, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- empty.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @empty {
+  %c16 = sea.const 16 : i64
+  %c0 = sea.const 0 : i64
+  %m1 = sea.const -1 : i64
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %buf = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %n = sea.nondet "n" [1] : i64
+  %e = sea.icmp eq, %n, %c0 : i64
+  sea.assume %e
+  %p = sea.ptr.add %buf, %m1 : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%p], %one, %n inplace : !m
+  %t = sea.load %S1[%buf] : !m -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- move.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @move {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %c2 = sea.const 2 : i64
+  %z64 = sea.const 0 : i64
+  %z = sea.const 0 : i8
+  %a = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %b = sea.alloca %c16 align 1 [1] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [2] : i64
+  %r = sea.icmp ult, %i, %c2 : i64
+  sea.assume %r
+  %ni = sea.sub %z64, %i : i64
+  %q = sea.ptr.add %b, %ni : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memmove %S0[%a], %S0[%q], %c4 inplace : !m
+  %t = sea.load %S1[%a] : !m -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- data.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @data {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %m1 = sea.const -1 : i64
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %buf = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %p = sea.ptr.add %buf, %m1 : !sea.ptr<64>, i64
+  %M0 = sea.mem.const %z : !m
+  %M1 = sea.memset %M0[%p], %one, %c4 inplace : !m
+  %t = sea.load %M1[%buf] : !m -> i8
+  %ok = sea.icmp eq, %t, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- big.mlir
+!m = !sea.mem<!sea.ptr<16>, i8>
+sea.program @big {
+  %sz = sea.const 40000 : i16
+  %c4 = sea.const 4 : i16
+  %o = sea.const 33000 : i16
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %a = sea.alloca %sz align 1 [0] : i16 -> !sea.ptr<16>
+  %p = sea.ptr.add %a, %o : !sea.ptr<16>, i16
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%p], %one, %c4 inplace : !m
+  %t = sea.load %S1[%p] : !m -> i8
+  %ok = sea.icmp eq, %t, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- bigpast.mlir
+!m = !sea.mem<!sea.ptr<16>, i8>
+sea.program @bigpast {
+  %sz = sea.const 40000 : i16
+  %c4 = sea.const 4 : i16
+  %o = sea.const -1 : i16
+  %z = sea.const 0 : i8
+  %one = sea.const 1 : i8
+  %a = sea.alloca %sz align 1 [0] : i16 -> !sea.ptr<16>
+  %p = sea.ptr.add %a, %o : !sea.ptr<16>, i16
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memset %S0[%p], %one, %c4 inplace : !m
+  %t = sea.load %S1[%p] : !m -> i8
+  %ok = sea.icmp eq, %t, %one : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- dropped.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @dropped {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %z = sea.const 0 : i8
+  %a = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memhavoc %S0[%a], %c4 [2] inplace : !m
+  %t = sea.load %S1[%a] : !m -> i8
+  %ok = sea.icmp eq, %t, %z : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- mvdst.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @mvdst {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %m1 = sea.const -1 : i64
+  %z = sea.const 0 : i8
+  %a = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %b = sea.alloca %c16 align 1 [1] : i64 -> !sea.ptr<64>
+  %p = sea.ptr.add %a, %m1 : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memmove %S0[%p], %S0[%b], %c4 inplace : !m
+  sea.halt
+}
+
+//--- fill.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @fill {
+  %c16 = sea.const 16 : i64
+  %m2 = sea.const -2 : i64
+  %z = sea.const 0 : i8
+  %a = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %p = sea.ptr.add %a, %m2 : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.mem.fill %S0[%p], dense<[1, 2, 3, 4]> : tensor<4xi8> inplace : !m
+  sea.halt
+}
+
+//--- havoc.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @havoc {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %m1 = sea.const -1 : i64
+  %z = sea.const 0 : i8
+  %a = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %p = sea.ptr.add %a, %m1 : !sea.ptr<64>, i64
+  %S0 = sea.mem.const %z shadow : !m
+  %S1 = sea.memhavoc %S0[%p], %c4 [2] inplace : !m
+  sea.halt
+}
+
+//--- boxset.mlir
+!s = !sea.mem<!sea.ptr<64>, i8, keyed>
+sea.program @boxset {
+  %c16 = sea.const 16 : i64
+  %c4 = sea.const 4 : i64
+  %m4 = sea.const -4 : i64
+  %z = sea.const 0 : i8
+  %a = sea.alloca %c16 align 1 [0] : i64 -> !sea.ptr<64>
+  %p = sea.ptr.add %a, %m4 : !sea.ptr<64>, i64
+  %s0 = sea.mem.const %z shadow : !s
+  %s1 = sea.box.set %s0[%p] (%t) = 0 to %c4 stride 1 {
+    %v = sea.trunc %t : i64 to i8
+    sea.yield %v : i8
+  } inplace : !s
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

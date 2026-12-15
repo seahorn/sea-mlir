@@ -61,7 +61,7 @@
 // S-LABEL: sea.program @px {
 // S: sea.call @px.loop.1.rank
 // S: sea.assert
-// S-LABEL: sea.program @px.pair.1 {
+// S-LABEL: sea.program @px.pair.1 attributes {sea.pair_iteration
 // The prefix, then A: a fresh state with Inv; the loop's block keeps its
 // ids.
 // S: %[[N:[0-9]+]] = sea.nondet "n" [1] : i32
@@ -173,13 +173,13 @@
 // the pass fails.
 // RUN: not %{rules}='generate=inv pair=1 strip-markers=true manifest=%t/r.json' %t/refuse.mlir -o %t/r.mlir 2> %t/r.err
 // RUN: FileCheck %s --check-prefix=REF < %t/r.err
+// RUN: not grep "@scatter refused" %t/r.err
 // RUN: FileCheck %s --check-prefix=REFMAN < %t/r.json
 // REF-DAG: loop 1 of program @twoblocks refused: the updates are in more than one block {{.*}}[summarize.pair-cfg]
 // REF-DAG: loop 1 of program @rotated refused: an update lies on a path to a sea.loop.exit {{.*}}[summarize.pair-cfg]
 // REF-DAG: loop 1 of program @skip refused: the block of the updates does not dominate every sea.loop.next {{.*}}[summarize.pair-cfg]
-// REF-DAG: loop 1 of program @scatter refused: a write's offset or length is not a function of the head's arguments {{.*}}[summarize.write-not-state]
 // REFMAN-DAG: "refusal": "summarize.pair-cfg",
-// REFMAN-DAG: "refusal": "summarize.write-not-state",
+// REFMAN-DAG: "unwritten-memory"
 // REFMAN-NOT: "status": "summarized"
 
 // A loop without a summary before the pair's loop (the prefix cannot
@@ -316,7 +316,8 @@ sea.program @skip {
   sea.halt
 }
 
-// an offset read from memory: write-not-state
+// an offset read from an `ins` memory: pair applies (no source is
+// refused; docs/design/LoopWriteRules.md, section 3)
 sea.program @scatter {
   %n = sea.nondet "n" [1] : i32
   %sz = sea.const 64 : i64

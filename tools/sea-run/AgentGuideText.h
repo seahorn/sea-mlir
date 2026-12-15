@@ -58,10 +58,10 @@ STATUS (exit code; full list: --agent=status):
 OPTIONS: sea-run --help (one line each, grouped; --help-hidden: all).
 DOCS PAGES: docs/agents/sea-run/index.md (a page per --help category),
 docs/agents/fuzzing.md, docs/reference/fuzzing.md, docs/agents/index.md.
-SISTER TOOLS: sea-vc --agent (all inputs: proofs), utils/fuzz-par.py
---agent (fuzz on several cores), utils/reduce-test.py --agent (minimize),
-utils/fuzz-vc.py, fuzz-seam.py, fuzz-place.py --help (fuzz sea-mlir
-itself: tool bugs, not program bugs).
+SISTER TOOLS: sea-vc --agent (all inputs: proofs), sea-fuzz-par --agent
+(fuzz on several cores), sea-reduce-test --agent (minimize); in a source
+checkout, utils/fuzz-vc.py, fuzz-seam.py, fuzz-place.py --help (fuzz
+sea-mlir itself: tool bugs, not program bugs).
 )";
 
 inline const sea::AgentTopic kAgentTopics[] = {
@@ -150,7 +150,7 @@ WITH SEA-VC (sea-vc --agent):
                    assume.unroll-bound; the list: docs/agents/rules.md),
                    and the trusted front-end promises (this run warns
                    interp.ptr-index-promise / interp.align-promise);
-                   else a sea-mlir bug: reduce (utils/reduce-test.py)
+                   else a sea-mlir bug: reduce (sea-reduce-test)
   unknown, slow    fuzz meanwhile; sea-vc p.mlir --reach=blocks > r.txt
                    (BMC form; a program with loops: --agent=steer)
                    then --fuzz-reachable=r.txt: block coverage of the
@@ -163,7 +163,7 @@ COMBINATIONS (goal -> flags):
   memory-safety findings       --defer-memory-errors (exit 4; --agent=memory)
   start from known inputs      --corpus=o1 (files or directories, run first)
   covered ids as a file        --fuzz-coverage-out=cov.txt
-  several cores                utils/fuzz-par.py -n 4 --out d -- p.mlir
+  several cores                sea-fuzz-par -n 4 --out d -- p.mlir
                                --fuzz-time=600
   one random run, no fuzzer    --missing=random --seed=7
 
@@ -186,9 +186,9 @@ FOOT-GUNS:
     cov-*.txt files, or --keep-going.
   - Without --defer-memory-errors a memory violation ends a trial in
     status error (fuzz.memory-check), not in a finding.
-  - utils/fuzz-vc.py, fuzz-seam.py and fuzz-place.py fuzz sea-mlir (VC
-    against interpreter, SeaM, placement) on generated programs: tool
-    bugs. sea-run --fuzz fuzzes your program.
+  - utils/fuzz-vc.py, fuzz-seam.py and fuzz-place.py (source checkout)
+    fuzz sea-mlir (VC against interpreter, SeaM, placement) on generated
+    programs: tool bugs. sea-run --fuzz fuzzes your program.
 
 MORE: docs/agents/fuzzing.md (the loop, cost, when to stop),
 docs/reference/fuzzing.md, docs/agents/sea-run/fuzz.md;
@@ -229,7 +229,7 @@ COMBINATIONS (symptom -> change):
   how much block coverage is possible    sea-vc p.mlir --reach=blocks > r.txt;
                                          --fuzz-reachable=r.txt
   fuzz.uncovered, flat progress          seed past the gate before them
-  long campaign, spare cores             utils/fuzz-par.py -n <k> --sync
+  long campaign, spare cores             sea-fuzz-par -n <k> --sync
 
 READ (fields: docs/reference/fuzzing.md):
   fuzz.progress: <s> ... blocks= edges= assumes= frontier= [cmp-buckets=]
@@ -269,7 +269,7 @@ SESSION:
   2. sea-run p.mlir --input-file=out.txt
        its nondet: / memread: lines are the inputs; other lines are skipped
   3. compare `status:` and `assert-at:` with sea-vc's `replay:` lines
-  4. they disagree: reduce (utils/reduce-test.py --agent) and report
+  4. they disagree: reduce (sea-reduce-test --agent) and report
 
 SOURCES (each a corpus file that --input-file reads):
   sea-vc text output     nondet: / memread: lines, ctx= kept
@@ -457,7 +457,7 @@ SESSION:
   3. read each response: status, blocked / blocked_at (an assume id), new
      {blocks, edges, assumes}, coverage, input (a list that replays with
      --input-file)
-  4. python3 utils/fuzz-driver.py p.mlir --strategy='{"sites": {"0": {"range": [0, 9]}}}'
+  4. sea-fuzz-driver p.mlir --strategy='{"sites": {"0": {"range": [0, 9]}}}'
        a reference driver to copy: ranges and choices per site
 
 REQUEST (every field optional): inputs {"<site>[@<cell>]": <v>}, missing
@@ -501,7 +501,7 @@ the fuzzer from Python); sea-run --help (category serve).
      a bad --fuzz-reachable file
      -> fix the file or directory
   1  --fuzz: fuzz.replay-mismatch, a failure that does not replay
-     -> a sea-mlir bug: reduce (utils/reduce-test.py) and report
+     -> a sea-mlir bug: reduce (sea-reduce-test) and report
   1  --fuzz-reachable: fuzz.reach-inconsistent, a covered block the sea-vc
      output calls unreachable
      -> a bug of one of the two tools: reduce and report

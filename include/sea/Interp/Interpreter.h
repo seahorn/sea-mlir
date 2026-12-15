@@ -306,7 +306,9 @@ struct RunResult {
   std::optional<mlir::Location> assertLoc;
   /// The loop context the failing assert ran in (the interpreter's run
   /// context: CFG loop iterations of the program's WTO and `sea.loop`
-  /// iterations, outermost first; empty outside loops). Set with assertLoc.
+  /// iterations, outermost first; empty outside loops); for an unrolled
+  /// copy, the context sea-unroll recorded on it (kAssertCtxAttr). Set
+  /// with assertLoc.
   llvm::SmallVector<int64_t, 4> assertCtx;
   /// The op that stands for that assert: the branch sea-merge-asserts put
   /// in its place (the one assertLoc comes from), else the failing

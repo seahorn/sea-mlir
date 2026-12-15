@@ -274,8 +274,9 @@ What the uses fix in the design:
 - the disjointness form of the effect (Q6): no current use; values are
   constants.
 
-Things a reader might expect but that no use needs first: strided or
-pitched single-loop effects, multi-byte written cells, values that read
+Things a reader might expect but that no use needs first: strided
+single-loop effects (a pitched block is the masked effect of section
+4.2), multi-byte written cells, values that read
 memory, writes at offsets read from tables, bodies with branches around
 writes, writes in the exiting iteration, a universal assumption about a
 memory that has been written.
@@ -335,8 +336,9 @@ The rules of this note look at one written memory. Write the state as
 Mem` (`SeaBed.Shallow.Memory`, the exact byte memory of abstract pointers:
 `byte : ObjId → BitVec 64 → BitVec 8`, `piece`, `modified`). In Lean:
 projections `ints : S → Ŝ` and `mem : S → Mem`, and for an exit, `emem : E
-→ Mem` (the exit's value of that memory) and `eints : E → Ê`. The other
-components are refused in the first version (section 4.4). The declared
+→ Mem` (the exit's value of that memory) and `eints : E → Ê`. Other
+memory components are loop state, part of `S` that no rule looks at
+(below, "The claimed memory"). The declared
 functions take `ints s` and the integer inputs; below they are written
 `lo x s` for `lo (xints x) (ints s)`.
 
@@ -377,7 +379,9 @@ For a sea program it is defined by the updates of the memory's chain
 - the **written memory**: the one memory state component whose chain the
   body updates. A memory state component that every `loop.next` and
   `loop.exit` passes unchanged (the head's block argument) is not written.
-  More than one written component: refused (`summarize.write-memories`).
+  More than one written component: refused (`summarize.write-memories`),
+  unless the rule names the claimed memory (below, "The claimed
+  memory"), whose chain is then the written one.
 - every **update** of that chain in the body: `sea.store` (length: the
   stored type's byte size), `sea.memset` (its length), `sea.memmove` (its
   destination range), `sea.memhavoc` (its length), `sea.mem.fill` (its
@@ -431,39 +435,214 @@ above:
   through every edge into a block argument), to a fixpoint; every
   `loop.next`, `loop.exit` and block argument gets a value with an
   origin (`loop.next` at k: origin k), every update of the written
-  component is listed, none of another component exists, and no nested
+  component is listed, an update of another component exists only for
+  a component a claim made loop state (`otherWritten`), and no nested
   loop takes a version as state (`loop-writes.postcondition`);
 - the analysis checks the memory kind itself
   (`summarize.write-memory-kind`, section 4.1): every rule needs it, and
   the offsets are i64 terms only over `!sea.ptr<64>`, so a narrower
   pointer width is refused too;
-- refusals in this order: `write-memories`, `write-memory-kind`,
-  `write-op`, `write-base`; the analysis returns the refusal (kind,
+- refusals in this order: `rule-memory` (a claimed index that is not a
+  memory component), `write-memories`, `write-memory-kind`, `write-op`,
+  `write-base`; the analysis returns the refusal (kind,
   message, op) and its caller reports it;
 - an offset is `c + Σ s_k · v_k`: `c` and the strides from the chain's
   `sea.ptr.index` ops (`s_k = 1` for a `sea.ptr.add`), `v_k` integer
   values of the body, sign-extended to 64 bits when narrower. Nothing
-  restricts what `v_k` is computed from (a load included): footprint's
-  asserts are in the body, where any term is usable. Each write says
-  whether its offset terms and length are functions of the head's
-  arguments (`fromState`: ops without memory operands, nondet sites or
-  regions, not through a block argument of the body); effect, distinct
-  and pair need that and refuse the others;
+  restricts what `v_k` is computed from (a load included): the rules'
+  asserts are in the body, where any term is usable, and their theorems
+  hold for offsets of any source (below, "Offsets of any source"). Each
+  write records the sources of its offset terms and of its length
+  (`offsetSources`, `lengthSources`);
 - a length is a value of the body (`len`, a box.set's count) or a
   constant (a store's byte size, a fill's cell count);
 - `write-base` applies to every caller for now; pair, which could take
-  any pointer (section 4.3), keeps it in stage 6: every use has one base,
-  and `write-not-state` needs the offsets' terms from it.
+  any pointer (section 4.3), keeps it in stage 6: every use has one base.
 
 The test pass `sea-test-loop-writes` prints the result as `loop-writes.*`
 lines (`test/Transforms/loop-writes.mlir`, `loop-writes-refuse.mlir`,
-`loop-writes-escape.mlir`).
+`loop-writes-escape.mlir`); a source other than the head's arguments and
+constants as `offset-from=` / `length-from=`.
+
+### Offsets of any source
+
+The first stages refused, for distinct, effect and pair, a write whose
+offset or length was not a function of the head's arguments
+(`summarize.write-not-state`): a load, a nondet site of the body, a
+join. The refusal guarded no premise, and it is lifted. The argument,
+rule by rule:
+
+- No obligation, declaration or output is built from what an offset is
+  computed from. within uses the update's offset and length as values of
+  the body at the update; distinct and pair mark and check through the
+  update's own pointer and length; effect's value, tile and count
+  asserts and its box.set use the declared functions of the integer
+  state and inputs (`fp.lo`, `fp.len`, `effect.value`,
+  `effect.count.<j>`), never an offset term.
+- The theorems quantify over every state, view and memory of an
+  iteration. Lemma E (`tile_effect`, proved in sea-bed) takes `lo len : S
+  → BitVec 64` and premises `∀ v t s s' t', inv s → ...`; no offset term
+  occurs in it, and `hwithin` is a `Frame` of the tile, whatever cells the
+  body writes and however it computes them. `two_loop_effect_count`
+  likewise, per loop. Theorem D (`distinct_of_ghost`, proved) is about an
+  arbitrary list of (pointer, length) updates. Theorem F's `hwithin`
+  quantifies over `v`, `t` and `s` with `inv`. Theorem P's `hpair` (and
+  P2's `hpair2`) quantifies over the states `sa`, `sb` (their memories
+  included) and the views `va`, `vb` independently, for the one input
+  `x`, and the proof of P from it uses `Head`, `inv` and `rank`, not the
+  offsets.
+- The obligation programs discharge the premises in that form. The
+  iteration program starts from a fresh state (memories included) under
+  `inv` and gives every nondet site of the body a fresh value at `[*]`
+  (`HavocsFromPost`); its `ins` operands are the program's own values
+  before the loop, under the program's assumes. The pair program's A and
+  B start from fresh states and memories, their sites are renumbered
+  apart (independent views), and both read the same `ins` operands (one
+  `x`). So an offset read from an `ins` memory, from a nondet of the
+  body, or from a memory state component is covered as an offset of the
+  state is.
+
+What changes with the source is completeness, so the manifest's `writes`
+records, per update, `offset_sources` and `length_sources`
+(`LoopWrite::offsetSources`, `include/sea/Transforms/LoopWrites.h`): what
+the values reach through operands, edges into block arguments of the
+body and values used inside an op's regions, as a list of
+
+| source | the value reaches | in the iteration and pair programs |
+|---|---|---|
+| `state` | a state component (a head argument before the inputs) | arbitrary under `inv` |
+| `invariant` | an `ins` operand | the loop's own input |
+| `nondet` | a nondet site of the body | fresh; the body's assumes on it hold in each copy |
+| `unwritten-memory` | a read of a memory that is no state component (an `ins` memory, with `invariant`, or one made in the body) | an `ins` memory is the loop's own: facts about it come from the program before the loop, e.g. a `sea.box.all` assume instantiated by `sea-instantiate-assumes` (5.6); a memory made in the body is fresh in each copy (its site renumbered) |
+| `state-memory` | a read of a memory state component the loop does not write | arbitrary (a fresh state) |
+| `written-memory` | a read of a version of the written memory | arbitrary at the head (a fresh state) |
+
+(`[]`: a constant, or a value reaching no source, e.g. a cycle in a
+block the head does not reach). An offset read from a memory state
+component, the written one or another, is unconstrained in the
+obligation programs: an obligation may fail on a correct loop.
+The pass applies the rules, keeps the verdicts (an unsat is still a
+proof) and warns once per loop, `summarize.write-from-state-memory`,
+naming how many writes read the written memory and how many an unwritten
+one. A counter kept in a private cell is the usual cause;
+`sea-promote-allocas` makes it an integer state component
+([PromoteAllocas.md](PromoteAllocas.md)).
+
+For a table read by both copies of the pair program, the instances of
+`sea-instantiate-assumes` need the loads' pointers chained from the
+table's object; the pair program passes the `ins` operands to A's and
+B's head blocks as block arguments, which `canonicalize` folds (one
+predecessor each), so the recipe is `--canonicalize
+--sea-instantiate-assumes` on the obligation program; without it the
+pair program's instances are `pointer-not-chained` (incomplete, the
+assume stays unpinned). Tested end to end in
+`test/VC/loop-rules-offset-source.test` (a table offset, a nondet order
+of the halves of a tile, an offset read from the written memory; a
+mutant per source caught at its assert).
+
+### The claimed memory
+
+A rule makes claims about one memory. A loop that writes two memory state
+components (a tile's marks and a private scratch buffer, say) was refused,
+`summarize.write-memories`. Now a rule names the memory it is about by its
+state component index, `<rule>=<head>@<k>` (for two loops each head
+carries its own: `pair=<h1>@<k1>+<h2>@<k2>`); `sea::loopWrites(loop,
+roles, why, claimed)` takes it. Component `k` is the written memory of
+every rule on that loop, written or not; every other memory component is
+loop state, whatever the body does to it (any update; the summary
+refusals, `mem-tracked`, `mem-pointer-pieces`, `shadow-state`, still apply
+to it as to any havocked memory). There is no automatic choice: a loop
+that writes two memories and names none is refused, and the message says
+how to name one. One claimed memory per loop: every option item naming
+the loop gives the same index or none (`summarize.rule-memory`
+otherwise, as for an index that is not a memory state component).
+
+What changes in the analysis: only the claimed chain's updates are
+listed, classified and instrumented; the other chains are still computed
+(every memory that leaves the body or reaches a block argument must be a
+version of some state chain, two chains must not meet), and their
+written components are recorded (`LoopWrites::otherWritten`, the
+manifest's `other_written`). A nested `sea.loop` that carries another
+chain is refused (`summarize.write-op`; the postcondition's origins do not
+follow a nested loop, and the summary refuses inner loops anyway). The
+postcondition admits an update of a component only when it is the
+claimed one (and listed) or one of `otherWritten`. The refusal
+`summarize.effect-other-memory`, which refused any second memory
+component for effect, is removed, also for a loop that names no claim
+and writes one memory while carrying another unwritten.
+
+Why the rules stay sound with other memories as state, rule by rule:
+
+- **footprint (Theorem F)** and **distinct (Theorem D)** are about the
+  write set `WS` of the claimed memory's chain: the cells its updates
+  write. An update of another memory produces a version of another
+  value; Mem-SSA keeps the claimed memory's value unchanged by it (two
+  memory values never alias: a store returns the next version of its own
+  operand only). Theorem F's `hwithin` quantifies over every state `s`
+  with `inv`, the other memories included; the iteration program starts
+  from a fresh state for every component. `distinct_of_ghost` (proved)
+  is about an arbitrary list of (pointer, length) updates, here the
+  claimed chain's. The adequacy statement (every update of the claimed
+  chain is listed) is the postcondition above.
+- **effect, one loop (Lemma E, `tile_effect`, proved)** takes an
+  arbitrary state type `S` with projections `mem : S → Mem` and `emem :
+  E → Mem`; every premise (`hwithin`, `hvalue`, `htile`, `hclean`,
+  `hexit`) speaks of `mem s`, `mem s'` and `emem e` only, and the
+  conclusion is about `emem e`. The other components are part of `S` and
+  `E`: nothing is assumed about them. The summary replaces only the
+  claimed memory's exit value by the box.set; the other exit values are
+  the summary's own (fresh under `Post_j`, or the iteration's values),
+  and `Sea.summaryPost_refines` with `HavocsFromPost` covers them as for
+  any memory state. `hclean` stays the program-wide
+  `summarize.mem-pointer-pieces`. The shadow form (`tile_effect_shadow`)
+  has the same shape.
+- **effect over two loops (Theorem E-k, `two_loop_effect_count`,
+  proved)** composes L2 from `init₂ (emem₁ e₁)`, with `init₂ : Mem → S₂`:
+  L2's initial state is a function of L1's exit claimed memory alone. The
+  code checked this for the integer state (`summarize.pair-operands`: L2's
+  integer initial values are defined before L1, so `init₂` closes over
+  them). With other memories in L2's state the same check is extended to
+  every initial state component of L2 but the claimed one: an other
+  memory of L2 taken from L1's exit is refused (`pair-operands`), one
+  defined before L1 is a constant of `init₂`. Without that check the
+  theorem would not apply: `init₂` would depend on L1's other exit
+  values. (Lean's `init₂` could take `E₁` instead; not done, no use.)
+- **pair, one loop (Theorem P, stated)**: `hpair` quantifies over both
+  states `sa`, `sb` (every component) and both views; the pair program's
+  copies A and B start from fresh states, one fresh value per state
+  component, memories included, and mark and check the claimed chain's
+  updates only (`WS` of the claimed memory). The rank and Inv are over
+  integers. The proof of P from `hpair` uses `Head`, `inv` and `rank`,
+  never a memory.
+- **pair, two loops (Theorem P2, stated)**: as P; `s02` enters only
+  through `inv2` (B starts from any state), so L2's other memories may
+  come from L1. `summarize.pair-chain` is about the claimed memories: L2's
+  claimed memory descends from L1's exit claimed memory, through updates
+  of that chain between the loops.
+- **instrument-only** marks the claimed updates in the write-once claim
+  `W`; `W` is one more state component.
+
+What other memories cost is completeness only, as for any state: they are
+arbitrary in the obligation programs and at the summarized loop's exits,
+so an offset read from one is unconstrained (`state-memory`, the warning
+`summarize.write-from-state-memory`), and a claim after the loop about an
+other memory fails as a `summary-cex` unless a rule makes it.
+
+The manifest's `writes` records the claim: `memory` (the index),
+`memory_by` (`option` for a claimed memory, `writes` for the one written
+component of a loop that names none) and `other_written`.
+
+Later, on a use: several claimed memories in one loop (one rule instance
+per memory, per-memory function names); the theorems apply per
+projection, independently.
 
 ## 4. The rules
 
 All rules are options of `sea-summarize-loops` (section 6) and need the
 two-stage form (`strip-markers=true manifest=<file>`). Each names the
-loops it applies to by head id. The user functions are generated as
+loops it applies to by name: the head id, or the loop's `sea.loop_name`
+(PureLoops.md, "Loop names", which also gives `side-prefix`, the prefix
+of the declarations' names). The user functions are generated as
 body-less `sea.func` declarations, like `generate=inv`, and defined in a
 `--link` side file. Every declared function takes integers and returns one
 integer (PureFunctions.md, D4).
@@ -539,8 +718,8 @@ summarizes. What the code fixes beyond the text above:
   `sea.mul` by the stride, `sea.add`), the length `L_k` is the update's
   length value or a constant; the asserts are named `sea.loop.within`
   around the update's location;
-- a head id applies to the loop with that head in every program of the
-  module; a head id that names no loop of the module is
+- a head id (or loop name) applies to the loop of that name in every
+  program of the module; one that names no loop of the module is
   `summarize.rule-head`;
 - a loop that writes no memory gets the declarations and no assert;
 - the summary refusals, for a loop a rule names, are errors of their kind
@@ -566,9 +745,21 @@ Input: as for footprint, plus:
 - every `loop.exit` passes, as the written memory's exit value, the head's
   block argument: the exiting iteration writes nothing. Checked on the IR
   (Mem-SSA linearity makes it exact: no update consumed that version on
-  the path). Refused otherwise, `summarize.effect-exit-writes`.
-- the loop carries no other memory state component
-  (`summarize.effect-other-memory`).
+  the path). The operand may be a block argument of a body block every
+  incoming edge of which forwards that argument (recursively; the
+  `^e(%x): loop.exit j(%x)` blocks of `sea-lift-loops`): it equals the
+  head's argument whenever the exit runs (`LoopWriteExit::source`).
+  The forwarded form is accepted only when no consumer of the head's
+  argument or of a forwarding block argument, other than the forwarding
+  edges and the exit, reaches the exit's block (the verifier's test,
+  `sea::memConsumerReach`). Refused otherwise,
+  `summarize.effect-exit-writes`. With an `inplace` update the body does
+  not verify (the sea.loop verifier's in-place rule: `sea.memset %m ...
+  inplace; cond_br %c, ^e(%m), ^e(%m)`); a plain update verifies and is
+  refused here.
+- other memory state components are loop state (section 3, "The
+  claimed memory"); the effect replaces the written memory's exit value
+  only.
 
 Declarations: `fp.lo`, `fp.len` as above, and
 
@@ -604,7 +795,9 @@ exit has one, else the iteration's). A memory exit value is never havocked
 for an effect loop.
 
 **Lemma E (the memory at the exit).** Proved in sea-bed, `tile_effect`
-(module `SeaBed.Shallow.LoopWrite`), with exactly these premises. Premises (sea-bed form):
+(module `SeaBed.Shallow.LoopWriteMask`, the masked form
+`masked_tile_effect` with a mask that selects every offset), with
+exactly these premises. Premises (sea-bed form):
 
     hinit   : inv x s0
     hind    : ∀ v t s s' t', inv x s → (body x s).run' v t = .ok (.next s', t') → inv x s'
@@ -669,8 +862,64 @@ every state with `inv` and every view, by `HavocsFromPost` (the fresh
 state, the fresh memory and the iteration's inputs reach every such state
 and view). `hclean` (the tile written at next holds no pointer pieces)
 follows from the D8 condition of summaries (PureLoops.md, "Summaries:
-first slice"): the pass refuses a program that may store a pointer into
-a memory, so no update of the body writes a pointer piece; the
+first slice"): the pass refuses a program that has a `sea.store` of a
+non-integer value anywhere, box and loop bodies included. sea-bed proves
+the program-wide fact in its deep embedding (`SeaBed.Deep.NoPtr`, links
+in 5.3):
+
+    theorem Prog.reaches_noPtr {p : Prog} (h : p.noPtrOps = true)
+        {lf : Nat} {o : Oracle} {t : ObjTable} {env : Env}
+        (hr : p.Reaches lf p.blocks.size .top 0 p.env0 o t env) :
+        ∀ m, .mem m ∈ env → m.NoPtr
+
+`Prog.noPtrOps` says that no block and no box body has a `sea.store` of a
+pointer or a memory constant (`Instr.putsPtr`); every other op is
+allowed, pointer loads, comparisons and conversions included.
+`Prog.Reaches` is every environment a run reaches: after each prefix of
+a block's ops, in each loop body at each iteration, in each box body at
+each trip. `Val.mem` is the data byte memory; the other memories
+(`Val.kmem`: shadow, keyed) take integer stores only. The per-op
+obligations cover every op but the pointer store, so all ops of the
+body keep a memory without pieces, not only the updates the effect rule
+takes; the fresh memories are `sea.mem.nondet` (`noPtr_ofByte`).
+
+D8 and `noPtrOps` are the same condition, not a stronger one: sea-bed's
+checker decodes a `sea.store` into the data byte memory as `storePtr`
+when its value is a `!sea.ptr<64>` and as an integer store when it is
+an integer (any other value type is refused), and it makes integer
+constants only. So a program that D8 accepts and the checker takes has
+`noPtrOps = true`. D8 refuses more only where the checker refuses too.
+
+The body of a loop of a deep program is `Prog.loopBody p lf fuel ss xs
+es head`, a shallow body `Kinds.T xs → Kinds.T ss → Sea (LoopStep ..)`
+(`SeaBed.Deep.Invariant`; `Prog.loopBody_eq_denote`: the denotation's
+body), and the loop runs as `Sea.loop lf (p.loopBody ..) x s0`, the form
+Lemma E is stated over. `Prog.loopBody_step` with the property
+`MemNoPtr` says that an iteration from a state and inputs whose memories
+have no piece ends, at `next`, in a state whose memories have none;
+`Prog.loop_head_noPtr`, `Prog.loop_exit_noPtr` and
+`Prog.loopBody_reaches_noPtr` state it per loop under `p.noPtrOpsOn bs`
+(the body's blocks `bs` have no such op and continue only among
+themselves), whatever the rest of the program stores.
+
+The proof applies `tile_effect_noPtr` (sea-bed,
+`SeaBed.Shallow.LoopWriteMask`: `tile_effect` with `hclean` replaced by
+`NoPtr (mem s')`) with `body := p.loopBody ..` and the invariant `inv s
+∧ Kinds.All MemNoPtr ss s`: its init by `Prog.reaches_noPtr` at the
+block that enters the loop (`s0` and `x` are read from an environment
+the run reaches), its step and `hnoptr` by `Prog.loopBody_step`.
+Hypothesis (argued here, not proved in sea-bed), narrowed to the glue:
+(a) no sea-bed theorem instantiates `tile_effect_noPtr` with a deep loop
+body; the steps of this paragraph, reading `s0` and `x` from the reached
+environment (`Kinds.ofVals_all`) and projecting the claimed memory out
+of `Kinds.All MemNoPtr ss s` (it is one value of `Kinds.toVals ss s`),
+are argued, each from a proved lemma; (b) D8 implies `p.noPtrOps = true`
+is argued from the checker's decoding above, not checked on the
+imported program. As for every sea-bed result, the deep embedding is
+the program's meaning by the comparison with sea-run (docs/trust/formal.md).
+The writes need not
+cover the tile: a tile cell the iteration leaves alone keeps its bits,
+which the value assert reads, and its piece, which is none. The
 obligation program needs no assert for it.
 
 The guard of `Sea.boxSet` (the range check and the 2^20-cell limit):
@@ -693,8 +942,7 @@ a symbolic count needs `--seam` (mgen) or `--mem=lambda`, else
 `vc.box-set-symbolic`. This is `sea-vc`'s choice on the obligation
 program, not the pass's.
 
-Refused, besides footprint's: `summarize.effect-exit-writes`,
-`summarize.effect-other-memory`. A `tracked` update is refused
+Refused, besides footprint's: `summarize.effect-exit-writes`. A `tracked` update is refused
 (`summarize.write-op`, and the summary's `summarize.mem-tracked`): a
 tracked store also writes its object's mark cell, so two iterations
 writing one object overlap there, and the effect would need a tracked
@@ -717,18 +965,25 @@ text above:
 
 - effect implies footprint (its within asserts are obligation 1); the
   manifest lists both rules, and a refusal of effect skips footprint;
-- the first stage takes the shape of use 1 only, and refuses the rest:
-  every update a `sea.memset` of constant length
-  (`summarize.effect-write-op`: a store, a memset of symbolic length, a
-  memmove, memhavoc, fill or box.set), offsets that are functions of the
-  head's arguments (`summarize.write-not-state`), every exit passing the
+- every update a `sea.store` of an integer (any width; its bytes are
+  little-endian, and the value assert compares each byte of the tile
+  with `value`, so a value function for a stored word gives the byte of
+  the word at each offset) or a `sea.memset` of any length, constant or
+  not (`summarize.effect-write-op` otherwise: a store of a pointer, a
+  memmove, memhavoc, fill or box.set; a memmove copies its source's
+  cells, and the source's `NoPtr` is not part of the invariant `inv ∧
+  NoPtr (mem s)`; the others have no use yet), every exit passing the
   written memory (`summarize.effect-exit-memory`, also for a loop that
-  writes none, which has no box.set to give);
+  writes none, which has no box.set to give). A write shorter than its
+  tile leaves tile bytes the value assert reads from the arbitrary
+  memory of the iteration program (`sea.loop.value` fails), a write past
+  the tile fails `sea.loop.within`, a loop that stops one iteration
+  early fails `sea.loop.count` (`test/VC/loop-rules-effect-store.test`).
+  Offsets of any source (section 3);
 - the checks of the IR: an exit must pass the head's block argument
   itself (`summarize.effect-exit-writes`; a join of versions is refused
-  too), and no other state component is a memory
-  (`summarize.effect-other-memory`; `ins` memories are read-only and
-  allowed);
+  too); other memory state components are loop state, `ins` memories
+  are read-only;
 - the value assert, `value(lo + t, x)` against a load at `ptr.add(b, lo
   + t)`, and the tile assert are inserted before each `sea.loop.next`,
   the count assert before each `sea.loop.exit`, all named around the
@@ -754,16 +1009,20 @@ text above:
   conjunct is a premise of `tile_effect`. Incomplete for such loops, not
   unsound;
 - which premise of `tile_effect` (proved in sea-bed,
-  `SeaBed.Shallow.LoopWrite`, links in 5.3) each part discharges: `hinit` and the
+  `SeaBed.Shallow.LoopWriteMask`, links in 5.3) each part discharges: `hinit` and the
   "next keeps inv" half of `hind`, the summary's init and step asserts;
   `hwithin`, the within asserts, with `Frame`'s marks kept because a
   tracked update is refused (`summarize.write-op`,
   `summarize.mem-tracked`); `hvalue`, the value assert; `htile`, the tile
   assert (its second conjunct the no-wrap premise); `hexit`, the count
-  assert and `summarize.effect-exit-writes`; `hclean`, the summary refusal
-  `summarize.mem-pointer-pieces` (no pointer store in the program, so no
-  memory holds pointer pieces) with the updates restricted to memsets of
-  an i8; one memory component, `summarize.effect-other-memory`. Theorem
+  assert and `summarize.effect-exit-writes`; `hclean`, through
+  `tile_effect_noPtr`, the summary refusal `summarize.mem-pointer-pieces`
+  (no pointer store in the program, so no memory holds pointer pieces:
+  `Prog.reaches_noPtr`, `Prog.loopBody_step`; their instantiation with
+  the loop's body argued, Lemma E above) with the updates restricted to integer stores and memsets
+  (`summarize.effect-write-op`; `noPtr_run'_store`,
+  `noPtr_run'_memset`); other memory components are part of Lemma E's `S` and `E`,
+  unconstrained (section 3, "The claimed memory"). Theorem
   E's `KeepsTable` (no allocation in the body) is the `sea.loop`
   verifier's; `HavocsFromPost` is the summary's (D8). No fixed trip count
   is needed (that is a premise of the disjointness form, `loop_effect`,
@@ -837,7 +1096,9 @@ Premises, per loop:
   whatever that memory is, so L2's invariant may not constrain the memory;
 - the "next keeps inv" half;
 - `hclean`: the tile written at next holds no pointer pieces (local to
-  the tile, as in `tile_effect`);
+  the tile, as in `tile_effect`); the memory at next holding none at all
+  implies it, which is how the code discharges it for both loops, as for
+  one (`tile_effect_noPtr`);
 - `hwithin` and `hvalue` against the tile of iteration `rank s`;
 - exact numbering (rank 0 at entry, +1 per iteration);
 - `hexit`: the exit passes the memory unchanged and `rank s = T`, the same
@@ -900,17 +1161,17 @@ follows the Lean statement:
   integer inputs are L1's, the same SSA values in the same order
   (`summarize.effect-loops-inputs`); the Lean statement has one value
   function of the offset;
-- L2's inputs and integer initial state are computed before L1
+- L2's inputs and initial state, every component but the written memory
+  (other memories included), are computed before L1
   (`summarize.pair-operands`): Lean's L2 starts from `init₂ m`, a
   function of L1's exit memory only.
 
 What the code fixes beyond that:
 
 - both loops take the restrictions of one loop (`effect-write-op`,
-  `write-not-state`, `effect-other-memory`, `effect-exit-memory`,
-  `effect-exit-writes`), checked before the per-loop rules change the
-  loops; a loop in two effects, or also in `effect=<h>`, is
-  `summarize.rule-head`;
+  `effect-exit-memory`, `effect-exit-writes`), checked before the
+  per-loop rules change the loops; a loop in two effects, or also in
+  `effect=<h>`, is `summarize.rule-head`;
 - the chain, precisely: L2's initial written memory is the argument of
   L1's exit block that L1's exit passes its memory in, used by L2 only,
   and that block is reached by L1 only; L2's exit block is reached by L2
@@ -951,11 +1212,118 @@ What the code fixes beyond that:
   run on which every obligation holds, the box.set is the memory after
   both loops, byte by byte.
 
+**Masked tiles** (`effect-mask=<h>`, one loop). A loop over a pitched
+two-dimensional block writes, per iteration, R rows of width w at a pitch
+P > w. Its tile, the hull `[lo, lo + len)` of those rows, has gaps that no
+iteration writes, so the value assert of Lemma E fails there: the gap
+bytes hold whatever the memory held. The masked effect declares which
+offsets of the hull the loop writes and what the others hold before the
+loop:
+
+    @<p>.loop.<h>.effect.mask : (e: i64, input integers...) -> i1
+    @<p>.loop.<h>.effect.gap  : (e: i64, input integers...) -> i8
+
+`mask e` is true when the loop writes offset `e` from `b` (rows that
+start at offset c: `(e - c) urem P ult w`, or `e and (P - 1) ult w` for
+c = 0 and a power-of-two pitch); `gap e` is the byte at a gap offset in the loop's initial memory
+(the constant 0 for a block cleared before the loop, or for a shadow
+memory rooted at `sea.mem.const 0 shadow`). `fp.lo`, `fp.len` give the
+hull, `value` and `count_j` are those of one loop.
+
+Obligations, besides within, tile and count, which are unchanged:
+
+1. after each update, with offset o and length L from `b`:
+   `assert box.all (t) = (0) to (L) { mask(o + t) }` (`sea.loop.mask`):
+   every byte the update writes is at a masked offset;
+2. at each `loop.next`, the value assert on masked offsets only:
+   `assert box.all (t) = (0) to (len) { not mask(lo + t) or load m'[ptr.add(b, lo + t)] == value(lo + t) }`
+   (`sea.loop.value`);
+3. at each exit j of the summarized loop, after Post_j and before the
+   box.set: `assert box.all (t) = (0) to (count_j(x, v') - lo0) { mask(lo0 + t) or load m0[ptr.add(b, lo0 + t)] == gap(lo0 + t) }`
+   (`sea.loop.gap`): the gaps of the written range hold `gap` in the
+   loop's initial memory `m0`.
+
+Output: the box.set of one loop with the body
+`select(mask(lo0 + t), value(lo0 + t), gap(lo0 + t))`.
+
+The gap obligation is about the initial memory only. It is checked once,
+after the loop, over the range of the exit taken, not in each iteration:
+the iteration program starts from a fresh memory, which says nothing of
+`m0`, and an `ins` copy of `m0` would alias the state memory that the
+body updates in place. `m0` is the loop's initial
+memory operand; in the summarized program nothing between the loop's
+place and the box.set consumes it, so the gap loads read it before the
+box.set updates it in place. `instrument-only` adds obligations 1 and 2
+(per iteration, for bounded runs) but no gap assert and no box.set, as
+for the unmasked effect.
+
+**Lemma E-m (masked tiles).** Proved in sea-bed,
+`masked_tile_effect` (module `SeaBed.Shallow.LoopWriteMask`), with
+`masked_tile_effect_noPtr` (no pointer piece in the memory each
+continuing iteration ends with and in `m0`) and
+`masked_tile_effect_shadow` (a shadow memory; the absolute no-wrap of
+`tile_effect_shadow`). The premises of `tile_effect`, with:
+
+- `hwithin`: `Frame (MaskTile b (lo s) (len s) mask)`, the cells of the
+  tile whose offset from `b` the mask selects;
+- `hvalue`: `(mem s').byte ... (b.off + lo s + k) = value (lo s + k)`
+  for `k < len s` with `mask (lo s + k)` only;
+- `hclean`: the masked cells of the tile hold no pointer piece;
+
+and the conclusion for the exit `e` the run takes, under the gap
+condition of that exit: `∀ k < (count e - lo s0).toNat, mask (lo s0 + k)
+= false → (mem s0).byte b.obj (b.off + lo s0 + k) = gap (lo s0 + k)`
+(and no piece there, which `NoPtr` of `m0` gives): the exit memory is
+`Total.boxSet (mem s0) (b.add (lo s0)) (count e - lo s0) false (fun k =>
+maskedValue mask value gap (lo s0 + k))`. The proof tracks the memory as
+`Painted` on the masked cells of the prefix written so far: an iteration
+adds the masked cells of its tile, the gaps keep `m0`, and at the exit
+the gap condition turns `m0` on the gaps into `gap`. With the mask that
+selects every offset it is `tile_effect` (sea-bed's test
+`tile_effect_of_masked`).
+
+Which premise each part discharges: `hwithin`, the within asserts and the
+mask asserts together (an update changes only bytes it writes, which lie
+in the tile and at masked offsets; the composition over the body's
+updates is the one argued for `hwithin` of one loop); `hvalue`, the
+masked value assert; `hclean`, as for one loop (`noPtr` form); `htile`,
+`hexit`, as for one loop; the gap condition, the gap assert. The mask
+of the asserts is evaluated at `o + t` and `lo + t`, offsets from `b`
+modulo 2^64, which is the offset `k - b.off` of `MaskTile` (and
+`ofNat y - b.off` of `MaskShadowTile`, the shadow cell `y = off(p) + t`
+without wrap under within and `sea.loop.nowrap`). Hypothesis (argued
+here, not proved in sea-bed): the gap condition is asserted in the
+summarized program for every exit value `v'` that Post_j admits, while
+the lemma takes it for the exit the run takes; that run's exit values
+satisfy Post_j (the summary's exit assert), so they are among the `v'`
+the assert covers. This is the same step as the box.set's own count over
+`v'`, part of Theorem E's refinement, which is pending for every effect.
+
+The formulas are derived with z3 in `utils/derive-loop-effect.py`
+(`masked-union`: the masked prefix grows by the masked tile; `gap-set`:
+with the gap assert, the memory over the written range is the masked
+box.set body; `gap-needed`: without it, it is not; `mask-all`: the mask
+that selects every offset gives the unmasked body).
+
+Refused: `effect-mask=<h1>+<h2>`, `summarize.effect-mask-loops` (no
+two-loop masked form is stated); a loop in `effect-mask=` and in an effect
+over two loops, `summarize.rule-head`. The manifest's rule entry has
+`masked: true`, the functions roles `effect.mask` and `effect.gap`, the
+asserts roles `mask` and `gap` (the gap assert with its `exit`). Test:
+`test/VC/loop-rules-effect-masked.test` (rows of width 3 at pitch 8, two
+per iteration, proved on a data and a shadow memory; a row one byte into
+the gap, a second row at pitch 9, a row one byte short, gaps that do not
+hold the gap function, each a replayed counterexample of its obligation;
+the unmasked effect of the same loop fails its value assert). The oracle
+`sea-loop-effect-test` does not draw masked programs.
+
 What the effect forms do not cover: a value that depends on more than the
 offset and the integer inputs (a copy from another memory: needs loads in
 a `sea.box.set` body, [BoxSet.md](BoxSet.md), "Open"); tiles whose union
-is not one contiguous range (a single strided or pitched loop) or that do
-not ascend; an exiting iteration that writes.
+is not one contiguous range (a single strided loop: the hull of a stride
+is covered by a mask, its gaps by `gap`) or that do not ascend; a masked
+effect over two loops; gaps whose initial contents are not a function of
+the offset and the integer inputs; an exiting iteration that writes.
 
 ### 4.3 pair
 
@@ -1137,10 +1505,9 @@ fixes beyond the text above:
   `sea.loop.rank` around its location (role `rank`; the declaration's
   role is `rank`, over the integer state components and the integer
   inputs, as `fp.lo`);
-- the first stage's restrictions, beyond the text: writes whose offset or
-  length is a function of the head's arguments (`summarize.write-not-state`,
-  as distinct and effect), one base (`summarize.write-base`, from
-  `loopWrites`); the scatter of section 1.1 waits for stage 10;
+- the first stage's restriction, beyond the text: one base
+  (`summarize.write-base`, from `loopWrites`); the scatter of section 1.1
+  waits for stage 10. Offsets of any source (section 3);
 - `summarize.pair-cfg`: every update in one block, that block dominates
   every block that ends in `loop.next`, and no `loop.exit` block is
   reachable from it in the body (a rotated loop, which writes and then
@@ -1191,6 +1558,17 @@ fixes beyond the text above:
   entry only for a program that accesses a data memory, section 4.5);
   the loop's rule entry names the program,
   `pair_program`;
+- the pair program carries `sea.pair_iteration = {program = "<p>",
+  asserts = <n>}`, n the length of `assumed` (the asserts of the
+  iteration program it assumes: `sea.loop.rank` alone for pair alone,
+  also `sea.loop.within` / `.tile` / `.count` and the summary's with
+  other rules in the run, so its unsat flips with the rules asked).
+  sea-vc reads it before any pass and prints
+  `assume.pair-iteration: program=<p> asserts=<n>` on every run of the
+  pair program (one query: the VC's ledger lines; `--split-asserts` and
+  `--check-inb`: a job line, and `pair-iteration` in `under=`), none for
+  n = 0. Discharged by the iteration program's own run (every assert
+  unsat); a malformed attribute is error `vc.pair-iteration-attr`;
 - `instrument-only` with pair adds the write-once claim: W =
   `sea.mem.const 0 shadow` before the loop, appended to the loop's state
   (the head's argument after the other state components; the `inv`
@@ -1303,11 +1681,9 @@ Implemented (`lib/Transforms/LoopRules.cpp`): the ghost `D` has the
 written memory's type and starts at the top of the block that holds every
 update, with the constants 0 and 1 (i8); the box and the mark use the
 update's pointer and length, so a symbolic length is marked exactly.
-A write whose offset or length is not a function of the head's arguments
-is refused, `summarize.write-not-state`. Distinct itself would accept such
-writes (D is local to the iteration, so the ghost reads whatever the
-write's pointer is); the refusal is kept for effect and pair, which need
-offsets as functions of the state. `summarize.pair-cfg` refuses, for
+Offsets and lengths of any source (section 3): D is local to the
+iteration, so the ghost reads whatever the write's pointer is.
+`summarize.pair-cfg` refuses, for
 distinct, only updates in more than one block: D is local to the block
 that holds them, so the updates are a straight-line list of one iteration
 (the setting of `distinct_of_ghost`) wherever the block sits in the
@@ -1336,23 +1712,27 @@ with `status: refused`.
 | `summarize.rule-head` | all | a head id that names no loop, or a loop without a summary and without `generate=` |
 | `summarize.rule-name-clash` | all | a generated function or pair program name already in the module |
 | `summarize.rules-no-module` | footprint, distinct, effect, pair | the program is in no module, so the declarations have no place |
-| `summarize.write-memories` | all | more than one memory state component is written, or two memory chains meet at a block argument |
-| `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op), or a `loop.next` / `loop.exit` / body block argument memory that is not a version of a state chain |
+| `summarize.rule-memory` | all | `<head>@<k>`: not a number, two indices for one loop, or `k` not the index of a memory state component (section 3, "The claimed memory") |
+| `summarize.write-memories` | all | without a claimed memory, more than one memory state component is written; or two memory chains meet at a block argument |
+| `summarize.write-op` | all | an update of the written chain that the rules do not handle (`tracked`, `reset_modified`, strided set, unknown op), a nested loop on another memory's chain, or a `loop.next` / `loop.exit` / body block argument memory that is not a version of a state chain |
 | `summarize.write-base` | footprint, effect, pair (stage 6) | an update pointer that is not a `ptr.add` / `ptr.index` chain from the one `ins` pointer `b` |
 | `summarize.write-memory-kind` | all | a written memory other than a pointer-indexed exact byte data or shadow memory over `!sea.ptr<64>` (also a memory whose chain mixes data and shadow roots, `MemoryRoles`) |
-| `summarize.effect-exit-writes` | effect | an exit passes a written version, not the head's memory argument |
-| `summarize.effect-other-memory` | effect | another memory state component |
+| `summarize.effect-exit-writes` | effect | an exit passes a written version, not the head's memory argument (directly or forwarded through body block arguments) |
 | `summarize.effect-exit-memory` | effect | an exit passes no version of the written memory, or the loop writes none |
-| `summarize.effect-write-op` | effect (first stage) | an update other than a `sea.memset` of constant length |
-| `summarize.pair-operands` | pair (two loops), effect (several loops) | pair: an input of L2 defined after L1; effect: an input or integer initial state value of a later loop defined after L1 |
+| `summarize.effect-write-op` | effect | an update other than a `sea.store` of an integer or a `sea.memset` (of any length) |
+| `summarize.pair-operands` | pair (two loops), effect (several loops) | pair: an input of L2 defined after L1; effect: an input or an initial state value other than the written memory (other memories included) of a later loop defined after L1 |
 | `summarize.pair-chain` | pair (two loops) | L1 and L2 write different chains: a loop writes no memory, the types differ, or L2's initial written memory is not L1's exit memory through updates between them (section 4.3) |
 | `summarize.pair-prefix-loop` | pair | a loop before the pair's loop (on a path from the entry that does not leave through its exits) without a summary, or with one the summary refusals refuse |
-| `summarize.write-not-state` | distinct, effect, pair | a write whose offset or length is not a function of the head's arguments (`LoopWrite::fromState`: it reads memory, a nondet site, a region or a block argument of the body) |
 | `summarize.pair-cfg` | pair, distinct | pair (one loop): an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; pair (two loops): L1's updates in more than one block, or a `loop.next` / `loop.exit` of L1 reached from that block without it dominating; with `instrument-only` also L2's write-once threading (section 4.3) and a loop in two pairs; distinct: updates in more than one block (until general threading, Q11) |
 | `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory (the argument of Lj's exit block, reached by Lj only), or that exit memory has another use; a loop with more than one exit; L2's exit block reached by another block |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
 | `summarize.effect-loops-inputs` | effect (several loops) | the loops' integer inputs are not the same SSA values in the same order |
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
+| `summarize.effect-mask-loops` | effect-mask | `effect-mask=<h1>+<h2>`: the masked effect is proved for one loop |
+
+One warning, not a refusal: `summarize.write-from-state-memory`, a
+write whose offset or length reads a memory state component (section 3,
+"Offsets of any source"; incomplete, not unsound).
 
 Every summary refusal (`summarize.nested`, `.inner-loop`, `.state-type`,
 `.mem-pointer-pieces`, `.mem-tracked`, `.shadow-state`) applies first;
@@ -1377,7 +1757,8 @@ below states its shadow form and the theorem behind it.
 
 The theorems of the shadow forms are proved in
 [sea-bed](https://github.com/seahorn/sea-bed) (namespace
-`SeaBed.LoopWrite`, files `SeaBed/Shallow/LoopWriteShadow.lean` and
+`SeaBed.LoopWrite`, files `SeaBed/Shallow/LoopWriteShadow.lean`,
+`SeaBed/Shallow/LoopWriteMask.lean` (`tile_effect_shadow`) and
 `SeaBed/Shallow/LoopWriteMulti.lean`):
 
 - `tile_effect_shadow`: Lemma E over a shadow memory (`ShadowTile`, the
@@ -1655,10 +2036,17 @@ conditions 2 and 3 below cannot be dropped. The free-memory premise
   (`loadView_of_noPtr`); elsewhere the load view serves.
 
 These proofs are in sea-bed:
-[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean)
+[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean),
+[`SeaBed/Shallow/LoopWriteMask.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMask.lean)
+(Lemma E, `tile_effect`, and its forms)
 and
-[`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean),
-described in the manual section
+[`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean);
+the program-wide fact behind `hclean` (no pointer store, so no memory a
+run reaches holds a pointer piece) in
+[`SeaBed/Deep/NoPtr.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Deep/NoPtr.lean),
+an instance of the invariant of
+[`SeaBed/Deep/Invariant.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Deep/Invariant.lean);
+the first two are described in the manual section
 ["Loops that write memory"](https://seahorn.github.io/sea-bed/) of the
 Shallow chapter.
 Still pending: that a `sea.box.all` whose body loads is `AllCells` over
@@ -2034,7 +2422,10 @@ The manifest (JSON, keys sorted, readers must not depend on the order):
 - `programs.<name>.assumptions`: every `sea.box.all` assumption of the
   program (a box whose claim reaches a `sea.assume`), in program order;
   `index` its position in that list, `tag` as above, `at` / `at_inlined`
-  / `at_name` its location.
+  / `at_name` its location. The `domain` and `witness` asserts are
+  located at the box, named by their role; a box located by a name only
+  (`loc("tbl")`) gives them the position `tbl:0:0`, as the loop rules'
+  asserts (section 6), so the manifest and sea-vc name them alike.
 - `basis` (taken entries): `sea-bed`, as above; `rests_on`
   (complete entries): the roles of the asserts the label rests on
   (`domain`, `witness`): a sat elsewhere is a run of the source only once
@@ -2112,7 +2503,14 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
 
 - per loop: `rules: [{rule, status, refusal?, rests_on?}]` (every
   applied rule but the pair has `rests_on`, section 4.5); `writes: {memory: <state
-  index>, base: <ins index>, updates: [{at, op}]}`;
+  index>, memory_by: option|writes, other_written: [<state index>...],
+  base: <ins index>, updates: [{at, op, offset_sources,
+  length_sources}]}` (section 3, "Offsets of any source"; also for a
+  loop in a rule over two loops only);
+  `memory_by` says how the claimed memory was chosen (`option`: the
+  `<head>@<k>` claim; `writes`: the one written memory), `other_written`
+  lists the other written memory components (section 3, "The claimed
+  memory");
 - `functions`: the generated declarations, with signatures, as for
   `generate=` (roles `fp.lo`, `fp.len`, `effect.value`, `effect.count`,
   `rank`, `tile.lo`, `tile.len`, `trips`, `cells.*`);
@@ -2122,6 +2520,13 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
   (instrument-only), `pair`, `cells.init`, `cells.step`, `cells.exit`,
   `instances.domain`, `instances.witness`, next to `init`, `step`, `exit`,
   `body`;
+- assert locations: as for the summaries (PureLoops.md), each rule assert
+  is located at its write or step, named by the rule (`at_name`
+  `sea.loop.within`, ...). A write whose location is a name without a
+  file position (`loc("store.h0.p0")`) gives its asserts the position
+  `store.h0.p0:0:0` (`at`; sea-vc reports the same), so the asserts of
+  writes with distinct names are distinct; writes that share a name and
+  have no position stay ambiguous (`summarize.manifest-ambiguous`);
 - per exit of an effect loop: `effect_value`, the index of the exit value
   the box.set replaces (it gets no fresh site);
 - per pair program: `kind: pair`, `loops: [{program, head}]`,
@@ -2260,9 +2665,8 @@ Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
 `SeaBed.Shallow.LoopWriteMulti` (standard axioms only, tests in
 `SeaBed.Tests.LoopWrite` and `SeaBed.Tests.LoopWriteMulti`; links in 5.3):
 
-- `Tile`, `Frame`, `setRun_tile_step` (a tile adjacent to the written
-  prefix extends it) and `tile_effect` (Lemma E, section 4.2), stated over
-  `Sea.loop` directly;
+- `Tile` and `Frame`; Lemma E (`tile_effect`, section 4.2), stated over
+  `Sea.loop` directly, is in `SeaBed.Shallow.LoopWriteMask` (below);
 - `loop_effect` (the disjointness form of the effect, Q6), with
   `summary_unique`, and `storeLoop_eq_boxSet` (an untracked byte-store
   loop is the untracked `Sea.boxSet`, at most 2^20 in-bound cells);
@@ -2276,6 +2680,21 @@ Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
   `two_loop_effect_count` (with `painted_loop_count`, `loop_exit_post`),
   which the implementation follows, and `distinct_of_ghost`
   (Theorem D).
+- in `SeaBed.Shallow.LoopWriteMask` (tests in
+  `SeaBed.Tests.LoopWriteMask`): `MaskTile`, `MaskShadowTile`,
+  `maskedValue` and `masked_tile_effect`, `masked_tile_effect_noPtr`,
+  `masked_tile_effect_shadow` (Lemma E-m, section 4.2, "Masked tiles"),
+  and as their instances with a mask that selects every offset
+  `tile_effect` (Lemma E), `tile_effect_noPtr` and `tile_effect_shadow`.
+- in `SeaBed.Deep.NoPtr`, over the deep embedding (tests in
+  `SeaBed.Tests.DeepInvariant`): `Prog.reaches_noPtr` (a program
+  without a pointer store, `Prog.noPtrOps`, has no pointer piece in any
+  memory a run reaches), `Prog.loop_head_noPtr`, `Prog.loop_exit_noPtr`
+  and `Prog.loopBody_reaches_noPtr` (the same per loop body,
+  `Prog.noPtrOpsOn`), instances of `Prog.reaches_all`,
+  `Prog.loopBody_step` and `Prog.loop_all` (`SeaBed.Deep.Invariant`).
+  They discharge `hclean` with D8 (section 4.2); the instantiation of
+  `tile_effect_noPtr` with a deep loop body is argued, not stated.
 
 The iteration index. `Sea.loop` gives a body no iteration index:
 iteration n runs under the context `[.iter n]`, which only the oracle
@@ -2435,7 +2854,8 @@ that the unrolled controls stay cheap).
    runs of the original up to the new asserts.
 5. **effect, one loop.** The obligations value, tile, count, the exit
    check, the box.set at the exit. Tests: `test/Transforms/loop-rules-effect.mlir`
-   (the rewrite; `effect-exit-writes`, `effect-other-memory`),
+   (the rewrite; `effect-exit-writes`; a second memory component, loop
+   state since the claimed memory of section 3),
    `test/VC/loop-rules-effect.mlir`: the use-1 shape, coverage of an
    arbitrary byte after the loop proved under `--seam` with a symbolic
    count; with the contract weakened (the trip count may be below the
@@ -2457,11 +2877,14 @@ that the unrolled controls stay cheap).
    bound past the object failing `--check-inb`), the oracle
    `test/Transforms/loop-effect-random.test` (`sea-loop-effect-test`) and
    the derivations `utils/derive-loop-effect.py`
-   (`test/Transforms/loop-effect-derive.test`). The first stage refuses
-   every update but a constant-length memset (`summarize.effect-write-op`)
-   and an exit that passes no written memory
+   (`test/Transforms/loop-effect-derive.test`). The first stage refused
+   every update but a constant-length memset; integer stores and memsets
+   of any length came after (`test/VC/loop-rules-effect-store.test`; the
+   oracle draws both). Refused: other updates
+   (`summarize.effect-write-op`) and an exit that passes no written memory
    (`summarize.effect-exit-memory`). Lemma E is `tile_effect`, proved in
-   sea-bed (links in 5.3).
+   sea-bed (links in 5.3), and `tile_effect_noPtr` its form with no
+   pointer piece in the memory.
 
    `P'` unrolled (`--unroll=9`) without `--seam` takes about 170 s of
    z3 solving, against 0.1 s under `--seam`. The cost is z3's array
@@ -2503,7 +2926,8 @@ that the unrolled controls stay cheap).
    and write-once claim, the pair program's shape, the manifest; the
    refusals `summarize.pair-cfg` for writes in two blocks, a rotated loop
    and a write that does not dominate a `loop.next`,
-   `summarize.write-not-state`, `summarize.pair-prefix-loop`,
+   `summarize.write-not-state` (lifted since: section 3, "Offsets of any
+   source"), `summarize.pair-prefix-loop`,
    `summarize.rule-name-clash`, and a `+` list for another rule),
    `test/VC/loop-rules-pair.test` (use 1 with effect, distinct and pair:
    both programs proved, in bounds, the box.all asserts listed as
@@ -2602,8 +3026,11 @@ that the unrolled controls stay cheap).
    effect's value obligation already implies it for a value other than the
    initial content); a read set and read/write interference across
    iterations; a counter in a memory cell (use 4: loads in Inv, or the
-   cells rule over a footprint of two objects); several written memories;
-   single-loop footprints of several ranges or pitched tiles; the
+   cells rule over a footprint of two objects); several claimed memories
+   in one loop (one written memory with the others as loop state:
+   section 3, "The claimed memory");
+   single-loop footprints of several ranges; a masked effect over two
+   loops; the
    disjointness form of the effect (Q6); address-indexed written memories;
    an exiting iteration that writes.
 

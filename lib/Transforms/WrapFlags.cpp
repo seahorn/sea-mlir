@@ -17,9 +17,11 @@
 // not overflow, checked by sea.nego.
 //
 // Contract.
-//   Accepts: any program. Produces: no nsw / nuw attribute (checked); in
-//   assume / assert mode, one check per flag, inserted right before the
-//   flagged op (mode=assert output has several asserts: not BMC form).
+//   Accepts: any program. Produces: no nsw / nuw on add / sub / mul / shl /
+//   abs (checked; sea.ptr.index keeps its GEP flags, its promise is
+//   --check-ptr-index's); in assume / assert mode, one check per flag,
+//   inserted right before the flagged op (mode=assert output has several
+//   asserts: not BMC form).
 //
 //===----------------------------------------------------------------------===//
 
@@ -43,6 +45,7 @@ public:
 
   WrapFlagsPass() = default;
   WrapFlagsPass(const WrapFlagsPass &other) : PassWrapper(other) {}
+  explicit WrapFlagsPass(StringRef m) { mode = m.str(); }
 
   StringRef getArgument() const final { return "sea-wrap-flags"; }
   StringRef getDescription() const final {
@@ -115,7 +118,9 @@ void WrapFlagsPass::runOnOperation() {
     }
   });
   getOperation().walk([&](Operation *op) {
-    if (op->hasAttr("nsw") || op->hasAttr("nuw")) {
+    // sea.ptr.index keeps its GEP flags (its promise is --check-ptr-index's)
+    if (isa<AddOp, SubOp, MulOp, ShlOp, AbsOp>(op) &&
+        (op->hasAttr("nsw") || op->hasAttr("nuw"))) {
       (void)postconditionFailed("sea-wrap-flags", "a no-wrap flag", op);
       signalPassFailure();
       return WalkResult::interrupt();
@@ -128,6 +133,10 @@ void WrapFlagsPass::runOnOperation() {
 
 std::unique_ptr<Pass> createWrapFlagsPass() {
   return std::make_unique<WrapFlagsPass>();
+}
+
+std::unique_ptr<Pass> createWrapFlagsPass(StringRef mode) {
+  return std::make_unique<WrapFlagsPass>(mode);
 }
 
 } // namespace sea

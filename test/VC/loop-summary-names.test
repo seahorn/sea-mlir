@@ -1,0 +1,408 @@
+// Stable side-file names (docs/design/PureLoops.md, "Loop names"): a
+// loop named by sea.loop_name on its head's terminator keeps the names of
+// its generated declarations, and of its rule options, when a block is
+// added before it (a head id is a position and moves); side-prefix gives
+// the declarations of a program of another name (a mutant) the names of
+// the side file. One side file, defs.mlir, written for @fill, serves
+// @fill, a mutant that adds a block before the loop, and a mutant whose
+// write leaves the tile, unchanged.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{opt} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids
+// DEFINE: %{rules} = generate=inv footprint=tiles strip-markers=true
+// DEFINE: %{vc} = sea-vc --link=%t/defs.mlir --lower
+
+// The original: @fill.loop.tiles.*, proved.
+// RUN: %{opt} --sea-summarize-loops='%{rules} manifest=%t/fill.json' %t/fill.mlir -o %t/fill.obl.mlir
+// RUN: FileCheck %s --check-prefix=DECL < %t/fill.obl.mlir
+// DECL-DAG: sea.func private @fill.loop.tiles.inv(i32, i32, i32) -> i1 attributes {sea.summary.generated = {head = "tiles", program = "{{fill(_b)?}}", role = "inv"}}
+// DECL-DAG: sea.func private @fill.loop.tiles.fp.lo(
+// DECL-DAG: sea.func private @fill.loop.tiles.fp.len(
+// RUN: %{vc} --program=fill %t/fill.obl.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED: result: unsat
+// RUN: FileCheck %s --check-prefix=MAN < %t/fill.json
+// MAN: "fill": {
+// MAN: "head": "1",
+// MAN: "name": "tiles",
+// MAN-NOT: "side_prefix"
+
+// A block added before the loop: the head id moves (1 -> 2), the names
+// stay; with side-prefix the program's other name does not reach them.
+// The manifest records the head, the name and the prefix.
+// RUN: %{opt} --sea-summarize-loops='%{rules} side-prefix=fill_b=fill manifest=%t/b.json' %t/fill_b.mlir -o %t/b.obl.mlir
+// RUN: FileCheck %s --check-prefix=DECL < %t/b.obl.mlir
+// RUN: %{vc} --program=fill_b %t/b.obl.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: FileCheck %s --check-prefix=BMAN < %t/b.json
+// BMAN: "fill_b": {
+// BMAN: "functions": [
+// BMAN: "name": "fill.loop.tiles.fp.lo",
+// BMAN: "head": "2",
+// BMAN: "name": "tiles",
+// BMAN: "side_prefix": "fill"
+
+// The mutant whose write leaves the tile fails sea.loop.within with the
+// same side file.
+// RUN: %{opt} --sea-summarize-loops='%{rules} side-prefix=fill_far=fill manifest=%t/far.json' %t/fill_far.mlir -o %t/far.obl.mlir
+// RUN: %{vc} --program=fill_far %t/far.obl.mlir | FileCheck %s --check-prefix=FAR
+// FAR: replay: assert-op: {{.*}}fill_far.mlir:{{[0-9]+}}:11 name=sea.loop.within
+// FAR: result: sat
+
+// Without side-prefix the mutant's declarations are its own, which the
+// side file does not define: an error, not a pass.
+// RUN: %{opt} --sea-summarize-loops='%{rules} manifest=%t/nb.json' %t/fill_b.mlir -o %t/nb.obl.mlir
+// RUN: not %{vc} --program=fill_b %t/nb.obl.mlir 2>&1 | FileCheck %s --check-prefix=UNDEF
+// UNDEF: sea.call of @fill_b.loop.tiles.{{[a-z.]+}}, a declaration without a definition{{.*}}[call.undefined]
+
+// The pair rule by name: @<prefix>.loop.tiles.rank, and the pair program
+// named by its own program and the loop name.
+// RUN: %{opt} --sea-summarize-loops='generate=inv pair=tiles strip-markers=true side-prefix=fill_b=fill manifest=%t/pair.json' %t/fill_b.mlir -o %t/pair.obl.mlir
+// RUN: FileCheck %s --check-prefix=PAIR < %t/pair.obl.mlir
+// RUN: FileCheck %s --check-prefix=PAIRMAN < %t/pair.json
+// PAIR-DAG: sea.program @fill_b.pair.tiles
+// PAIR-DAG: sea.func private @fill.loop.tiles.rank(
+// PAIRMAN: "fill_b.pair.tiles": {
+
+// The obligation and pair programs keep no sea.loop_name: the
+// summarized loop's head is a block of the program now.
+// RUN: FileCheck %s --check-prefix=STRIP < %t/pair.obl.mlir
+// RUN: FileCheck %s --check-prefix=STRIP < %t/b.obl.mlir
+// STRIP-NOT: sea.loop_name
+// The instrumented program keeps its loop, and so the name.
+// RUN: %{opt} --sea-summarize-loops='generate=inv footprint=tiles instrument-only=true manifest=%t/io.json' %t/fill.mlir -o - | FileCheck %s --check-prefix=KEEP
+// KEEP: sea.loop_name = "tiles"
+
+// Two loops of one name, here one head id, that a rule option names:
+// refused (a rule option cannot tell them apart), on either side of
+// <h1>+<h2>.
+// RUN: not sea-opt --mlir-print-debuginfo --sea-summarize-loops='pair=5+6 strip-markers=true manifest=%t/d.json' %t/dupid.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUPID
+// RUN: not sea-opt --mlir-print-debuginfo --sea-summarize-loops='effect=5+6 strip-markers=true manifest=%t/d.json' %t/dupid.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUPID
+// DUPID: two loops of program @dupid are named '5' (head id or sea.loop_name); a rule option cannot tell them apart{{.*}}[summarize.rule-head]
+
+// A named loop is not named by its head id.
+// RUN: not %{opt} --sea-summarize-loops='generate=inv footprint=1 strip-markers=true manifest=%t/x.json' %t/fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=BYID
+// BYID: head id '1' names no sea.loop of the module{{.*}}[summarize.rule-head]
+
+// Refusals: two loops of a program with one name; a name that is no
+// identifier (a position id, here); a side-prefix of a program the module
+// does not have, or not of the form <program>=<prefix>; one prefix per
+// program; a sea.loop_name that is not on a loop's head (warning).
+// RUN: not %{opt} --sea-summarize-loops='generate=inv' %t/twice.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWICE
+// TWICE: two loops of program @twice are named 'tiles'{{.*}}[summarize.loop-name-clash]
+// RUN: not %{opt} --sea-summarize-loops='generate=inv' %t/badname.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=BADNAME
+// BADNAME: sea.loop_name "7" of a loop of program @badname is not a string [A-Za-z_][A-Za-z0-9_]*{{.*}}[summarize.loop-name]
+// RUN: not %{opt} --sea-summarize-loops='generate=inv side-prefix=fill_x=fill' %t/fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOPROG
+// NOPROG: the module has no program @fill_x{{.*}}[summarize.side-prefix]
+// RUN: not %{opt} --sea-summarize-loops='generate=inv side-prefix=fill' %t/fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=FORM
+// FORM: 'fill' is not <program>=<prefix>{{.*}}[summarize.side-prefix]
+// RUN: not %{opt} --sea-summarize-loops='generate=inv side-prefix=fill=a,fill=b' %t/fill.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWOPRE
+// TWOPRE: program fill is given two prefixes{{.*}}[summarize.side-prefix]
+// RUN: %{opt} --sea-summarize-loops='generate=inv' %t/stray.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=STRAY
+// STRAY: [summarize.loop-name-ignored]
+
+// Two programs given one prefix declare one name twice: refused, as two
+// loops of one name.
+// RUN: cat %t/fill.mlir > %t/both.mlir && sed '/^!m =/d' %t/fill_b.mlir >> %t/both.mlir
+// RUN: not %{opt} --sea-summarize-loops='generate=inv side-prefix=fill_b=fill' %t/both.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=SHARE
+// SHARE: the module has a symbol @fill.loop.tiles.inv already{{.*}}[summarize.generate-name-clash]
+
+// A CFG loop: the name on its head's branch survives canonicalize (which
+// merges the head's only successor into it), sea-lcssa and sea-lift-loops.
+// RUN: sea-opt --mlir-print-debuginfo --canonicalize --sea-lcssa --sea-lift-loops --sea-stamp-block-ids --sea-summarize-loops='generate=inv' %t/cfg.mlir -o - | FileCheck %s --check-prefix=CFG
+// CFG: sea.call @count.loop.counter.inv
+// CFG: sea.func private @count.loop.counter.inv
+
+//--- fill.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @fill {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  sea.loop iter(%c0, %c0, %m0 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 32 : i64
+    %w = sea.sext %cell : i32 to i64
+    %p = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1 = sea.memset %m[%p], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m1 : i32, i32, !m
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+//--- fill_b.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @fill_b {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  sea.br ^pre
+^pre:
+  sea.loop iter(%c0, %c0, %m0 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 32 : i64
+    %w = sea.sext %cell : i32 to i64
+    %p = sea.ptr.add %a_, %w : !sea.ptr<64>, i64
+    %m1 = sea.memset %m[%p], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m1 : i32, i32, !m
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+//--- fill_far.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @fill_far {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %ge = sea.icmp sge, %n, %c0 : i32
+  %le = sea.icmp sle, %n, %k : i32
+  %ok = sea.and %ge, %le : i1
+  sea.assume %ok
+  %sz = sea.const 256 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  sea.loop iter(%c0, %c0, %m0 : i32, i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i32, %cell: i32, %m: !m, %n_: i32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp slt, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+  ^body:
+    %one = sea.const 1 : i8
+    %len = sea.const 32 : i64
+    %w = sea.sext %cell : i32 to i64
+    %c4 = sea.const 4 : i64
+    %o = sea.add %w, %c4 : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %m1 = sea.memset %m[%p], %one, %len inplace : !m
+    %c1 = sea.const 1 : i32
+    %step = sea.const 32 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %cell1 = sea.add %cell, %step : i32
+    sea.loop.next %i1, %cell1, %m1 : i32, i32, !m
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+//--- defs.mlir
+sea.func @fill.loop.tiles.inv(%i: i32, %cell: i32, %n: i32) -> i1 {
+  %c0 = sea.const 0 : i32
+  %k = sea.const 8 : i32
+  %s = sea.const 32 : i32
+  %a = sea.icmp sle, %c0, %i : i32
+  %b = sea.icmp sle, %i, %n : i32
+  %c = sea.icmp sle, %n, %k : i32
+  %t = sea.mul %i, %s : i32
+  %d = sea.icmp eq, %cell, %t : i32
+  %ab = sea.and %a, %b : i1
+  %cd = sea.and %c, %d : i1
+  %r = sea.and %ab, %cd : i1
+  sea.return %r : i1
+}
+sea.func @fill.loop.tiles.fp.lo(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %w = sea.sext %i : i32 to i64
+  %c32 = sea.const 32 : i64
+  %r = sea.mul %w, %c32 : i64
+  sea.return %r : i64
+}
+sea.func @fill.loop.tiles.fp.len(%i: i32, %cell: i32, %n: i32) -> i64 {
+  %c32 = sea.const 32 : i64
+  sea.return %c32 : i64
+}
+
+//--- twice.mlir
+sea.program @twice {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^mid] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0
+  }
+^mid:
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "tiles"}
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+//--- badname.mlir
+sea.program @badname {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out {sea.loop_name = "7"}
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+//--- stray.mlir
+sea.program @stray {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32 {sea.loop_name = "tiles"}
+  ^out:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+//--- dupid.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @dupid {
+  %n = sea.nondet "n" [1] : i64
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  sea.br ^l1 {sea.block_ids = ["0"]}
+^l1:
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^l2] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["5"]}
+  ^body:
+    %p = sea.ptr.add %a_, %i : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %one inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m {sea.block_ids = ["b1"]}
+  ^out:
+    sea.loop.exit 0 (%m : !m) {sea.block_ids = ["o1"]}
+  } inv {
+  ^bb0(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^l2(%mA: !m):
+  sea.loop iter(%c0, %mA : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^l3] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["5"]}
+  ^body:
+    %p = sea.ptr.add %a_, %i : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %one inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m {sea.block_ids = ["b2"]}
+  ^out:
+    sea.loop.exit 0 (%m : !m) {sea.block_ids = ["o2"]}
+  } inv {
+  ^bb0(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^l3(%mB: !m):
+  sea.loop iter(%c0, %mB : i64, !m) ins(%n, %a : i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out {sea.block_ids = ["6"]}
+  ^body:
+    %p = sea.ptr.add %a_, %i : !sea.ptr<64>, i64
+    %one = sea.const 1 : i8
+    %m1 = sea.store %m[%p], %one inplace : !m, i8
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %m1 : i64, !m {sea.block_ids = ["b3"]}
+  ^out:
+    sea.loop.exit 0 (%m : !m) {sea.block_ids = ["o3"]}
+  } inv {
+  ^bb0(%i: i64, %m: !m, %n_: i64, %a_: !sea.ptr<64>):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  }
+^done(%mC: !m):
+  sea.halt {sea.block_ids = ["9"]}
+}
+
+//--- cfg.mlir
+sea.program @count {
+  %n = sea.nondet "n" [1] : i32
+  %c0 = sea.const 0 : i32
+  sea.br ^head(%c0 : i32)
+^head(%i: i32):
+  sea.br ^test {sea.loop_name = "counter"}
+^test:
+  %lt = sea.icmp ult, %i, %n : i32
+  sea.cond_br %lt, ^body, ^done
+^body:
+  %c1 = sea.const 1 : i32
+  %i1 = sea.add %i, %c1 : i32
+  sea.br ^head(%i1 : i32)
+^done:
+  %e = sea.icmp eq, %i, %n : i32
+  sea.assert %e
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -19,7 +19,8 @@
 // version consumed twice on one path, or a join without a memory argument
 // whose predecessors leave different versions that are read later are
 // refused (erase-mem-ssa.non-linear). Unreachable blocks are rewritten but
-// not checked (nothing executes them).
+// not checked (nothing executes them). The check is shared with
+// sea-promote-allocas (sea/Transforms/MemChain.h).
 //
 // Rewriting, op by op: every op that reads or updates a version becomes
 // its region op, so the output holds no memory value at all (seaimp code
@@ -63,6 +64,7 @@
 #include "sea/Dialect/SeaImp/SeaImpOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/UnionFind.h"
+#include "sea/Transforms/MemChain.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -95,62 +97,13 @@ public:
   void runOnOperation() override;
 };
 
-bool isRoot(Operation *op) { return isa<MemNondetOp, MemConstOp>(op); }
-
-/// The memory operand an update consumes, or null if `op` is no update.
-Value consumedMem(Operation *op) {
-  if (auto s = dyn_cast<StoreOp>(op))
-    return s.getMem();
-  if (auto s = dyn_cast<MemSetOp>(op))
-    return s.getMem();
-  if (auto s = dyn_cast<MemMoveOp>(op))
-    return s.getMem();
-  if (auto s = dyn_cast<MemHavocOp>(op))
-    return s.getMem();
-  if (auto s = dyn_cast<MemFillOp>(op))
-    return s.getMem();
-  if (auto s = dyn_cast<BoxSetOp>(op))
-    return s.getMem();
-  if (auto s = dyn_cast<ResetModifiedOp>(op))
-    return s.getMem();
-  return {};
-}
+bool isRoot(Operation *op) { return isMemRoot(op); }
+Value consumedMem(Operation *op) { return consumedMemOf(op); }
 
 /// Union-find over memory values.
 using Classes = UnionFind<Value>;
 
-/// The current memory version at a point.
-struct State {
-  enum Kind { Unset, None, Version, Conflict } kind = Unset;
-  Value version;
-  static State none() { return {None, {}}; }
-  static State of(Value v) { return {Version, v}; }
-  bool operator==(const State &o) const {
-    return kind == o.kind && version == o.version;
-  }
-  bool operator!=(const State &o) const { return !(*this == o); }
-  State join(const State &o) const {
-    if (kind == Unset)
-      return o;
-    if (o.kind == Unset || *this == o)
-      return *this;
-    return {Conflict, {}};
-  }
-};
-
 bool isMem(Value v) { return isa<MemType>(v.getType()); }
-
-/// The memory values `op` and the ops nested in it read, in operand order
-/// (duplicates once). For an update, its consumed operand is included.
-llvm::SetVector<Value> memUses(Operation *op) {
-  llvm::SetVector<Value> uses;
-  op->walk([&](Operation *inner) {
-    for (Value v : inner->getOperands())
-      if (isMem(v) && v.getParentRegion() == op->getParentRegion())
-        uses.insert(v);
-  });
-  return uses;
-}
 
 class Eraser {
 public:
@@ -167,14 +120,12 @@ private:
   LogicalResult checkNestedRegionForm(Operation *holder, Operation *inner);
   /// The block's memory argument (the class has one memory), or null.
   BlockArgument memArg(Block *b);
-  State transfer(Block *b, State in, bool check, LogicalResult &ok);
   void rewrite();
 
   ProgramOp program;
   SmallVector<Value> memValues;
   SmallVector<Operation *> roots;
   MemType memType;
-  DenseMap<Block *, State> in, out;
 };
 
 LogicalResult Eraser::collect() {
@@ -373,85 +324,24 @@ BlockArgument Eraser::memArg(Block *b) {
   return {};
 }
 
-State Eraser::transfer(Block *b, State cur, bool check, LogicalResult &ok) {
-  auto require = [&](Operation *op, Value v) {
-    if (!check || failed(ok) || cur == State::of(v))
-      return;
-    diag::error("erase-mem-ssa.non-linear",
-                Twine(kPass) + ": " + op->getName().getStringRef() +
-                    " uses a memory version that is not the current one "
-                    "(the memory SSA is not one linear chain: an earlier "
-                    "version read, or a version consumed twice)",
-                op->getLoc());
-    ok = failure();
-  };
-  for (Operation &op : *b) {
-    if (isRoot(&op)) {
-      cur = State::of(op.getResult(0));
-      continue;
-    }
-    for (Value v : memUses(&op))
-      require(&op, v);
-    if (consumedMem(&op))
-      cur = State::of(op.getResult(0));
-  }
-  return cur;
-}
-
 LogicalResult Eraser::run() {
   if (failed(collect()))
     return failure();
   if (memValues.empty())
     return success();
 
-  Region &body = program.getBody();
-  for (Block &b : body)
-    if (llvm::count_if(b.getArguments(),
-                       [](BlockArgument a) { return isMem(a); }) > 1) {
-      diag::error("erase-mem-ssa.non-linear",
-                  Twine(kPass) +
-                      ": a block has two memory arguments (two versions of "
-                      "one memory live at once)",
-                  b.front().getLoc());
-      return failure();
-    }
-
-  // the current version: iterate to the fixpoint
-  LogicalResult ignored = success();
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (Block &b : body) {
-      State s;
-      if (b.isEntryBlock())
-        s = State::none();
-      else if (BlockArgument a = memArg(&b))
-        s = State::of(a);
-      else
-        for (Block *p : b.getPredecessors())
-          s = s.join(out.lookup(p));
-      if (s.kind == State::Unset)
-        continue; // not reached (yet)
-      State o = transfer(&b, s, /*check=*/false, ignored);
-      if (in.lookup(&b) != s || out.lookup(&b) != o) {
-        in[&b] = s;
-        out[&b] = o;
-        changed = true;
-      }
-    }
-  }
-  LogicalResult ok = success();
-  for (Block &b : body) {
-    auto it = in.find(&b);
-    if (it == in.end())
-      continue; // unreachable
-    (void)transfer(&b, it->second, /*check=*/true, ok);
-    if (failed(ok))
-      return failure();
+  // the chain is linear (sea/Transforms/MemChain.h; one memory: every
+  // memory value is in the class)
+  if (std::optional<MemChainViolation> v =
+          checkMemChainLinear(program.getBody(), isMem)) {
+    diag::error("erase-mem-ssa.non-linear", Twine(kPass) + ": " + v->what,
+                v->at->getLoc());
+    return failure();
   }
 
   rewrite();
 
+  Region &body = program.getBody();
   // postcondition: no memory version is left (seaimp code never holds one)
   Operation *left = nullptr;
   program.walk([&](Operation *op) {

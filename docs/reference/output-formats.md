@@ -81,12 +81,13 @@ The main lines of `sea-vc`:
 | `summary-cex: unconfirmed loops=` | a confirmed `sat` of a program `sea-summarize-loops` made (`loops=` summarized loops): not a run of the original program, since it reads fresh values at context `[*]` or fails a summary obligation (the failing assert's `name=sea.summary.init\|step\|exit`); then `result: unknown`, exit status 10 |
 | `unroll: bound= copies= cuts= loops= [at=]` | `--unroll=k`: sea-unroll's bound (of loops without their own), the block copies, cut blocks and loops; `at=<head>:<k>,...` the per-loop bounds (`--unroll-at`, `--unroll-bounds`; [the loops file](loops-file.md)), only when there are any |
 | `assume.unroll-bound: cuts=<m> bound=<k> [at=<head>:<k>,...]` | `m` > 0: `--unroll=k` left `m` cut blocks, counted as `sea-unroll` made them, before the lowering's folds: the answer holds only for executions in which every loop head runs at most its bound per context (`bound`, or the loop's own in `at=`, only when some loop has one: `--unroll-at` / `--unroll-bounds`); it may be vacuous when every execution reaches a cut. Read from the program's `sea.unroll` attribute, so a dumped unrolled program reports it too; every job prints it (`--check-inb` also in `under=`; `--smt2` / `--split-smt2` queries start with `; sea.assume unroll-bound cuts=<m> bound=<k>`). Discharged by `--unroll-check-cuts`, which then does not print it |
-| `assume.lemma-obligations: lemmas=<n>` | a program whose `n` lemmas' obligations this run does not check: `--reach` on a module with lemmas, or a lowered program (attribute `sea.lemmas`, e.g. an R_T of `--reach-programs`) with no assert left of some obligation. Under `--reach` no reach query checks an assert, so no obligation is checked, and an `unreachable` answer after an application (or in an obligation branch whose body applies a lemma) holds only if the lemmas' ensures do ([Lemmas.md](../design/Lemmas.md#sea-vc)). A `reachable` answer does not rest on it: its replay is an execution in which every assumed ensures held. Discharged by the program's own run, `sea-vc --lower` without `--reach`, which checks every obligation |
+| `assume.pair-iteration: program=<p> asserts=<n>` | a pair program of `sea-summarize-loops` (`pair=`, attribute `sea.pair_iteration`): it assumes `n` asserts of the iteration program `<p>` (the manifest's `rests_on` `assumed`), so its `unsat` holds only when they hold, which `<p>`'s own run checks; which asserts depends on the rules of the run (pair alone: `sea.loop.rank`). One query: with the VC's `assume.*` lines; `--split-asserts` / `--check-inb`: a job line before `split-asserts.under:` / `check-inb.discharges:`, whose `under=` lists `pair-iteration` ([LoopWriteRules.md](../design/LoopWriteRules.md), section 6) |
+| `assume.lemma-obligations: lemmas=<n>` | a program whose `n` lemmas' obligations this run does not check: `--reach` on a module with lemmas; `--check-inb`, `--check-align` or `--check-ptr-index` on one, which assume each application as requires => ensures, true wherever the lemma is valid ([Lemmas.md](../design/Lemmas.md#jobs-that-drop-the-programs-asserts)); or a lowered program (attribute `sea.lemmas`, e.g. an R_T of `--reach-programs`) with no assert left of some obligation. Under `--reach` no reach query checks an assert, so no obligation is checked, and an `unreachable` answer after an application (or in an obligation branch whose body applies a lemma) holds only if the lemmas' ensures do ([Lemmas.md](../design/Lemmas.md#sea-vc)). A `reachable` answer does not rest on it: its replay is an execution in which every assumed ensures held. Discharged by the program's own run, `sea-vc --lower` without `--reach`, which checks every obligation |
 | `unroll-cuts.<line>` | `--unroll-check-cuts` (not with `--reach`, whose ledger is the run's own): a ledger line of the cut query's job (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`, `seam.inb-violation*`, `premise.failed`, and `vc.goal-constant`: the lowering erased every cut, so none is reachable) or a line that explains its failure status (`seam-check*`, `narrow-check*`, `budget*`), relayed with this prefix, those of the last round only (the round whose answer ends the check; when every cut is reached, the last sat round) (jsonl: a `stat` record, key `unroll-cuts.<key>`); the cut check's answer rests on them |
 | `replay: <status>` | the interpreter's status on the model's inputs, normally `assert-failed` (with `--ptr-companion=check` any status: the property is A-PTRINT, [Memory](../agents/sea-vc/memory.md)) |
 | `replay: assert-at: <where>` | after `replay: assert-failed`: where the failing condition is computed ([below](#where-a-counterexample-fails); under `sea-merge-asserts`, the original assert's condition). Only the program can name the reach site of an `assert false`: an exporter that leaves the error branch and the assert unlocated leaves the last op before them, maybe inside an inlined callee |
 | `at: <MLIR location>` | the whole MLIR location of the op that ended the replay (a failing assert: the original assert under `sea-merge-asserts`) |
-| `replay: assert-op: <where>` | the `sea.assert` that failed (the original one under `sea-merge-asserts`) |
+| `replay: assert-op: <where>` | the `sea.assert` that failed (the original one under `sea-merge-asserts`); ` name=<n>` when its location has a name, e.g. `name=sea.shadow.start` for a check of `--check-shadow-start` (a range of a pointer-keyed shadow memory that starts before its object, [ShadowMemories.md](../design/ShadowMemories.md#ranges-that-start-before-their-object)) |
 | `replay: assert-path: <where> <- <where> ...` | up to five distinct locations of executed branches, most recent first, each `<file:line:col>[ inlined-at=..]`; in a program with source locations an unlocated `sea.cond_br` is shown at its condition's location, else at the last op before it in its block, else left out, as an unlocated `sea.br` is ([below](#where-a-counterexample-fails)) |
 | `replay: no-clobber-violated: <file:line:col> ...` | after the mismatches: a load of an earlier memory version whose value mismatches, or that a mismatch depends on (an `is_modified` appears as a load of its shadow memory, at the `is_modified`'s location): the in-place interpreter read a cell overwritten since the version; the program's Mem-SSA no-clobber claim ([Memory.md](../design/Memory.md)) fails there, not the VC; exit 2, `vc.replay-mismatch` names the claim. Also a memmove from an earlier version that a mismatch depends on: it may have copied such cells (not checked per cell); with only memmoves named, `vc.replay-mismatch` leaves a VC bug open |
 | `print: <path> = <value>` | `sat`: a print operation of the program, run on the model's inputs, after the replay status ([notation](print.md)); also `print.object:`, `print.note:`, `print.truncated: <n>` |
@@ -102,13 +103,14 @@ The main lines of `sea-vc`:
 | `seam-check-premise-false: id=<n> rules=<r,...> premises=<p> op=<kind> loc=<loc>` | one premise-false firing, then its `seam-check-lhs:` and `seam-check-rhs:` lines. The rule is correct under its premise, but no assignment satisfies the premise (with the layout). Either the rules gave a pointer the wrong object (a SeaM bug), or the access leaves its object (an A-INB violation: the discharge job, `--check-inb`, finds it), or the firing is on a path no execution takes; the check does not tell these apart (fail closed). Warning and error `seam.check-premise-false` |
 | `vc.sink-assumes: <n>` | assumes moved by `--sink-assumes` |
 | `vc.expand-memmove: k=<K> expanded=<n> bytes=<n> kept-symbolic=<n> kept-over-k=<n> kept-word-layout=<n> kept-abstract=<n> kept-tracked=<n> kept-companion-mirror=<n> kept-ptr-companion=<n>` | `--expand-memmove`: memmoves expanded into copies (and their length in index units, `bytes`) and kept, by reason ([Short memmoves as copies](../design/SeaM-memops.md#short-memmoves-as-copies-expand-memmovek)) |
-| `vc.range-fold: mode=<on\|check> <key>=<n> ...` | `--range-fold`: keys in alphabetical order: `bool`, `checks`, `depth-cap`, `empty`, `facts`, `facts-skipped`, `facts-used`, `icmp`, `no-facts`, `queries`, `select`, `wrap-flags` ([Range folding](../design/RangeFold.md#counters)) |
+| `vc.range-fold: mode=<on\|check> <key>=<n> ...` | `--range-fold`: keys in alphabetical order: `bool`, `checks`, `depth-cap`, `empty`, `facts`, `facts-skipped`, `facts-used`, `icmp`, `no-facts`, `queries`, `select`, `wrap-flags` (folds whose range walk passed an `nsw` / `nuw` flag: an upper bound of the folds that used one; in check mode the folds are checked under the flags) ([Range folding](../design/RangeFold.md#counters)) |
 | `vc.assume-fold: uses=<n> by-assume=<n> by-assert=<n> by-edge=<n> values=<n> branches=<n> selects=<n> asserts-held=<n> asserts-failed=<n> blocks=<n> int-uses=<n> int-values=<n> rounds=<n>` | `--lower` (on by default, exact; only when it folded a use; off: `--lower-disable=assume-fold`): `sea-assume-fold`, uses of i1 values that a dominating assume or assert (its condition, conjuncts, negations), or every edge into a dominating block (`cond_br %c`: 1 on the true edge, 0 on the false one), fixes replaced by constants (`by-assume` / `by-assert` / `by-edge`: by which kind of fact); `branches` / `selects`: ops whose condition became constant; `asserts-held` / `asserts-failed`: asserts whose condition became 1 (dropped) / 0 (a direct failure); `blocks`: blocks no path reaches after it, erased by canonicalize; `int-uses` / `int-values`: uses of an integer `x` replaced by `K` under a fact `x == K` (`icmp eq x, K` true or `icmp ne` false; same sources and regions; integers only, not pointers or addresses), distinct such `x`; `rounds`: rounds that replaced a use (a substitution can make a new fact: `icmp eq y, x` with `x` replaced is `y == K`) ([Assume folding](../design/AssumeFold.md#counters)) |
 | `vc.prune-edges: edges=<n> by-args=<n> dead-target=<n> falsified=<n> cond-br=<n> unreachable=<n> blocks=<n> rounds=<n> fold-uses=<n>` | `--lower` (on by default, exact for the safety query; under `--reach` only with `--reach-fold-facts`; only when it pruned an edge; off: `--lower-disable=prune-edges`): `sea-prune-edges`, edges on which no execution reaches an assert or a halt removed (`by-args`: constant block arguments make the target's leading assume 0; `dead-target`: every path from the target blocks); `falsified`: edges whose arguments falsify an assume, counted where they are (the removed edge may be one before them); `cond-br`: branches made an assume and a br; `unreachable`: branches replaced by `sea.unreachable`; `blocks`: blocks cut off; `rounds`: rounds that pruned, with assume-fold, canonicalize and cse between them; `fold-uses`: uses folded by the assume-fold rewrite between rounds ([Edge pruning](../design/PruneEdges.md#counters)) |
 | `vc.assumed-branches: branches=<n> selects=<n> values=<n>` | cond_br / select ops of the program the VC encodes whose condition is a value an assume fixes (any position; only when there is one): with `sea-assume-fold` on, those no check that fixes it dominates (with it off, all of them); each value is a `split.assumed-candidate` of `--split-candidates` ([Assume folding](../design/AssumeFold.md#what-it-leaves-vcassumed-branches-splitassumed-candidate)) |
 | `vc.expand-mem-fill: expanded=<n> cells=<n> kept=<n> expanded-word-layout=<n> expanded-keyed=<n> expanded-other=<n>` | `--lower` of a program with `sea.mem.fill`: fills expanded into cell stores and the stores made (`cells`), fills kept as SeaM `mfill` terms (`--seam`: byte memories), and under `--seam` the fills expanded by kind of memory ([Constant data in memory](../design/MemFill.md#seam-the-mfill-term)) |
 | `vc.widen-memory: bytes=<n> classes=<n> k=<K> other=<n> widened-2=<n> widened-4=<n> widened-8=<n>` | `--widen-memory=<K>`: memory classes, the classes widened to each word size (`widened-<k>` for every size from max(`K`, 8) down to 2), byte memories kept as bytes, and classes that are not byte memories (word, keyed or wider-cell memories) |
-| `vc.box-all: dead=<n> empty=<n> expand-max=<K> expanded=<n> guarded=<n> lowered=<n> nondets=<n>` | `--lower` of a program with `sea.box.all`: box ops erased unused, constant empty boxes (true), `--box-all-expand`, boxes expanded at every index, boxes entered behind a non-empty test, ops lowered to one index (guarded ones included), index nondets made ([sea.box.all](../design/BoxAll.md)) |
+| `vc.box-all: dead=<n> empty=<n> expand-max=<K> expanded=<n> guarded=<n> lowered=<n> nondets=<n> [witness=<n>]` | `--lower` of a program with `sea.box.all`: box ops erased unused, constant empty boxes (true), `--box-all-expand`, boxes expanded at every index, boxes entered behind a non-empty test, ops lowered to one index (guarded ones included), index nondets made ([sea.box.all](../design/BoxAll.md)); `witness`: indices made in witness form (`--merge-witnesses`) |
+| `vc.merge-witnesses: candidates=<n> merged=<n> refused=<n> [refused-<why>=<n>] reindexed=<n> shared=<n> unused=<n> witnesses=<n>`, or `cyclic=1 merged=0` | `--lower --merge-witnesses` (the plain safety job): `sea-merge-witnesses`' counters: nondets tried (marked `sea.witness`), those whose cone passed, those that reach no assert, those replaced by a shared nondet, the shared nondets, the members whose address reads the shared nondet directly (a member alone with its base, p = q, included), refusals by reason (`assume`, `branch`, `control`, `print`, `flags`, `effect`, `nested`: a nondet in a nested region); `cyclic=1`: a CFG cycle, nothing merged ([witness merging](../design/WitnessMerge.md#counters)) |
 | `vc.ptr-load-unwritten: <n>` | `--lower` with `--ptr-meta-root=zero` (default): pointer loads from a memory no pointer store, memset or fill reaches (syntactic: memory operands, memmove sources, block arguments; roots and memhavoc do not count), each warned `fat.ptr-load-unwritten`. Such a pointer has no object (size 0) and is not dereferenceable, so an assume that it is blocks: a harness that means it as an arbitrary input pointer is vacuous there ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `vc.fold: assume-false=<n> assert-false=<n>` | the lowering folded an assume or assert of constant false (warnings `fold.assume-false`, a proved check or vacuity, not told apart, and `fold.assert-false`; `sea-merge-asserts` also warns `fold.assert-false` for an assert of constant 0, except the only assert right before the halt without a source location: SeaHorn's error marker `assert false; halt`; canonicalize warns it for a merged assert's branch whose condition a later lowering made 0; an assert that becomes constant only in canonicalize's own folders, such as `icmp ne x, x`, is not reported, though the verdict still shows it); only when one did. The counts are of every program in the file the lowering ran on, not only the selected one (`--program`) |
 | `vc.goal-constant: true cause=folded\|no-assert` | the safety goal was decided before the solver, not by it (the line makes no claim that the answer is or is not the intended proof). `folded`: every assertion is true as encoded, by identity (`true`, `x = x` of one term, the connectives over them; after `--simplify` when it is on), whatever made it so: the lowering's folds, which may use the program's facts (`--range-fold` from an assume, load-store forwarding, `sea-assume-fold`), or a claim true by identity. `no-assert`: no assertion is left in a block a path reaches (vacuity, with `vc.statically-safe`). The line only reports (no warning, the status is the unsat's): check that the claim is the intended one. Not under `--reach`; match the key at the start of a line (the cut query's is relayed as `unroll-cuts.vc.goal-constant`); with `--brunch-stats`, `BRUNCH_STAT vc.goal-constant true` and `vc.goal-constant-cause <cause>`. The exit status is the unsat's |
@@ -126,7 +128,7 @@ The main lines of `sea-vc`:
 | `assume.ptr-int-copy-inb: checked=<n> int-loads=<n> partial-ptr-writes=<n>` | `--ptr-meta-addr=check`: `checked` bounds checks of `--check-inb` compared a loaded pointer's address with the address its metadata belongs to; bytes of a pointer far outside its object can equal that address, so the checks rest on the assumption that pointer bytes reaching another pointer's cell other than whole come from pointers in their object or one past their end. Only when the program has `int-loads` integer loads from a pointer-holding memory and an integer write into one, or `partial-ptr-writes` pointer stores / memmoves into one that may cover part of a stored pointer (no `align` or one below the pointer's size, or a memmove length that is not a constant multiple of it) (syntactic); not discharged ([The A-INB discharge job](../design/CheckInb.md#stale-pointer-metadata)) |
 | `assume.memhavoc-null-noop: uses=<n>` | after `replay.original:`, or with the run of the abstract program behind `seam.inb-violation` (and in `sea-run`), `n` > 0: memhavocs of the null pointer the run executed as no-ops, an open semantics decision (`--memhavoc-null`; `=error`: a memory-safety error); BRUNCH_STAT `assume.memhavoc-null-noop-uses` |
 | `assume.addr0-is-null: uses=<n>` | after `replay.original:`, or with the run of the abstract program behind `seam.inb-violation` (and in `sea-run`), `n` > 0: steps of the run that rested on the assumption that address 0 is null (zero bytes loaded as a pointer, null's bytes as an integer, `ptr.to_int` of null); with `--addr0-is-null=false` they stop the run, which is then undetermined |
-| `replay.original: status= at= match=yes\|no\|undetermined nondets= cells= defaulted= unmapped= [box-all-false=(<k>..)] [earlier-version-loads=] [earlier-version-memmoves=] [earlier-version-is-modified=]` | `--replay-original`, `sat` confirmed by the replay: the input program before any pass except sea-inline-calls (which sea-vc runs right after parsing), run on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); `match=yes` if it fails the same assertion, `no` (exit 6, or 4 after a memory-safety violation), `undetermined` (warning `vc.replay-original-undetermined`, exit unchanged) ([below](#replay-on-the-original-program), with what the run reads and when it is undetermined); `at`: `file:line:col` or `-`; `box-all-false`: the first false index of the first false `sea.box.all` of that run (the lowered program's nondet `box.all.<tag>.<d>` is the trip number `t` of dimension `d`, `index = lo + step*t`); the `earlier-version-*` fields: loads, memmoves and `is_modified` ops of the run that read an earlier memory version. Not a match: `replay.original: expected: <loc> [assert=<id>]`, `got:` and `message:` lines follow; `replay.original: assert-ctx: [i,j]`: the failing assert's loop context, outermost loop first (no line outside loops); `replay.original: skipped (<reason>)`: no lowering ran, a check job, or `--ptr-companion=check` |
+| `replay.original: status= at= match=yes\|no\|undetermined\|other-assert nondets= cells= defaulted= unmapped= [box-all-false=(<k>..)] [earlier-version-loads=] [earlier-version-memmoves=] [earlier-version-is-modified=]` | `--replay-original`, `sat` confirmed by the replay: the input program before any pass except sea-inline-calls (which sea-vc runs right after parsing), run on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); `match=yes` if it fails the same assertion, `no` (exit 6, or 4 after a memory-safety violation), `undetermined` (warning `vc.replay-original-undetermined`, exit unchanged), `other-assert` (the original fails first another assertion, one over a `sea.box.all`; exit unchanged) ([below](#replay-on-the-original-program), with what the run reads and when it is undetermined); `at`: `file:line:col` or `-`; `box-all-false`: the first false index of the first false `sea.box.all` of that run (the lowered program's nondet `box.all.<tag>.<d>` is the trip number `t` of dimension `d`, `index = lo + step*t`); the `earlier-version-*` fields: loads, memmoves and `is_modified` ops of the run that read an earlier memory version. Not a match: `replay.original: expected: <loc> [assert=<id>]`, `got:` and `message:` lines follow; `replay.original: assert-ctx: [i,j]`: the failing assert's loop context, outermost loop first (no line outside loops); `replay.original: skipped (<reason>)`: no lowering ran, a check job, or `--ptr-companion=check` |
 
 The [sea-vc reference](../agents/sea-vc/index.md) lists every line, including all counters.
 
@@ -151,9 +153,9 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   assert, below. With `covers`: every `sea.cover`, below. Several kinds
   list their targets in program order, per block the block first. Sites
   the lowering removed (an assume of true, the code after an
-  assume of false) are not listed. With `--check-align` or
-  `--check-ptr-index`, the one merged assert of the promises is a target
-  like any other.
+  assume of false) are not listed. With `--check-align`,
+  `--check-ptr-index` or `--check-shadow-start`, the one merged assert of
+  the job's checks is a target like any other.
 - `site=<k>` (at the end of the line): the reach site of the target, the
   position in program order of the input check it stands for. `--reach`
   tags every `sea.assume` and `sea.assert` of the input with it
@@ -165,8 +167,8 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   once the assert holds; an assert of constant true becomes only that
   assume, with no branch). Checks the lowering makes have none. Two
   lowerings of one input match their targets by site
-  (`utils/cover-diff.py`). A check of the constant true also has
-  `cond=true`, and `next=<k>`, the site of the next target in its block,
+  (`utils/cover-diff.py` in a source checkout). A check of the constant
+  true also has `cond=true`, and `next=<k>`, the site of the next target in its block,
   if there is one: the check is reached iff that target is. Canonicalize
   (in `--lower`) erases such a check, and the site is not listed. With
   `--reach-keep-sites`, canonicalize replaces it (tagged) by a reach-site
@@ -175,7 +177,7 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   for; jsonl field `of`): an input assert whose marker has `cond=true`
   folded to true. The markers of the jobs that drop the program's asserts
   (`--check-inb`, `--check-align`, `--check-ptr-index`,
-  `--range-fold=check`) have no `cond=true`. With `--reach-failures`,
+  `--check-shadow-start`, `--range-fold=check`) have no `cond=true`. With `--reach-failures`,
   the failure of each tagged assert is a target too: a marker `of=sea.assert.fail`
   with the assert's site and the id `<assert id>.fail`, alone in a block
   reached iff an execution reaches the assert with its condition false
@@ -242,8 +244,9 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
   or dead code.
 - Lemmas: the targets include each lemma's obligation branch; a target's
   name (`at=... name=`, jsonl `at_name`) is its location's,
-  `lemma.<L>.<label>` in the branch of L and `apply.<L>.requires` /
-  `apply.<L>.ensures` at an application. Every `lemma.<L>.ensures`
+  `lemma.<L>.<label>` in the branch of L and `apply.<L>.<k>.requires` /
+  `apply.<L>.<k>.ensures` at application k of L (in program order, from
+  0). Every `lemma.<L>.ensures`
   unreachable is a vacuous lemma (its requires is unsatisfiable, or no
   path of its body is feasible under it); an application followed by
   unreachable targets has an ensures that contradicts its context. A
@@ -301,7 +304,7 @@ failing assert, a memory-safety stop) does not matter.
 - `reach.config` has `corpus=<n> fuzz=<n>` at its end.
 - `--reach-query=false`: no query at all; a target no run reached is
   `unknown reason=no-query` (exit status 3), and `reach.config` has
-  `query=0`. `utils/cover-diff.py` runs a witness of one lowering so on
+  `query=0`. `utils/cover-diff.py` (in a source checkout) runs a witness of one lowering so on
   another.
 - Under `--seam`, a run that reaches a target also runs on the input
   program, as a model's run does; a run that leaves an object before the
@@ -330,7 +333,7 @@ asserts and `t` R_T's target block; an edge block of
 first of its target); the ids of an erased block are gone. R_T keeps the
 ids, and `sea-vc --smt2` on a program that carries them ends the query
 with one comment per block guard, `; sea.block-ids <guard> <id>,<id>...`:
-`utils/query-diff.py` builds its Skolem hints from them. A block a path
+`utils/query-diff.py` (in a source checkout) builds its Skolem hints from them. A block a path
 from the entry reaches without ids (a pass lost them) is the warning
 `vc.block-ids-missing`. Without `--reach` (and on a program without ids)
 nothing is added.
@@ -370,7 +373,10 @@ error), `deferred:` (with `--defer-memory-errors`, when the run went past a
 memory-safety violation), `steps:` and `interp.shadow-outside: <n>` (only
 when n > 0: accesses of pointer-indexed shadow memories with a cell outside
 its object, which are not errors; see `sea.mem.const` in
-[the dialect reference](dialect.md)). See
+[the dialect reference](dialect.md); a range from before its object,
+`buf - 1`, is one of them: sea-vc warns `shadow.range-before-object` when
+the start is a constant, and `sea-vc --check-shadow-start` finds any such
+execution, [ShadowMemories.md](../design/ShadowMemories.md#ranges-that-start-before-their-object)). See
 [Deferred memory errors](fuzzing.md#deferred-memory-errors).
 
 ### Replay on the original program
@@ -416,6 +422,15 @@ Otherwise:
   `is_modified` read one), which the in-place
   interpreter reads right only if the program's Mem-SSA claim holds; or
   the run read an `unmapped` input; or the assert cannot be told apart;
+- `match=other-assert`, exit status unchanged: the run fails another
+  assertion first (`assert-failed`, no memory-safety violation before
+  it), and that assertion's condition holds a `sea.box.all`. The lowered
+  program checks each claim at one index (with `--merge-witnesses` one
+  index shared by several claims); the original evaluates the claim whole
+  and may fail it before the lowered program's failing assertion. Its
+  run is a counterexample of the original as well, of the assertion
+  `got:` names. Any other assertion is `match=no`
+  ([witness merging](../design/WitnessMerge.md#which-assert-fails));
 - `match=no` after a memory-safety violation: exit 4
   (`vc.replay-original-memory-error`). Placement gives the program a
   meaning where the abstract program has an error;
@@ -430,7 +445,8 @@ loop, a line `replay.original: assert-ctx: [<i>,<j>]` (jsonl `assert_ctx` of
 the `replay-original` record). Without a lowering (`--lower` or
 `--sink-assumes`) it prints `replay.original: skipped (...)`, and the same
 for the check jobs (`--check-align`, `--check-ptr-index`,
-`--ptr-companion=check`), whose assertions are not the program's.
+`--check-shadow-start`, `--ptr-companion=check`), whose assertions are not
+the program's.
 
 ### The A-INB discharge job
 
@@ -440,12 +456,13 @@ for the check jobs (`--check-align`, `--check-ptr-index`,
 ```text
 check-inb: checks=<n> static=<n> left=<n> zero-length=<n>
 check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)
-check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>
+check-inb.range-fold: mode=<on|check> checks-folded=<n> icmp=<n> addr=<n> bool=<n> select=<n> assert-facts=<n> wrap-flags=<n> checks=<n>   (the job's range fold changed the program, or =check)
+check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n> [wrap-flags=<n>]
 check-inb.ptr-meta: addr=<off|check> checked=<n> unchecked=<n> aligned-ptr-writes=<n> [root=zero int-writes=<n> partial-ptr-writes=<n> intact=<syntax|assumed> unwritten-loads=<n>]   (--ptr-meta-addr=check, or unchecked queries with --ptr-meta-root=zero)
 check-inb-dir: <path>                       (a kept directory only)
 check-inb.manifest: <path> parts=<k>        (--vcgen-only only)
-check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]]
-check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] result=skipped reason=max-time   (a part not started, --check-inb-max-time)
+check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] [ctx=[i,...]] result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]]
+check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] [ctx=[i,...]] result=skipped reason=max-time   (a part not started, --check-inb-max-time)
 premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed a premise assert)
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
 check-inb.part-diags: none | <kind>=<parts> ...
@@ -453,7 +470,10 @@ check-inb.part-diags: none | <kind>=<parts> ...
 check-inb.discharges: a-inb a-sep a-null [a-nowrap] | none under=<name>,... | none
 ```
 
-One `check-inb.part` line per part, as it ends; a part that
+One `check-inb.part` line per part, as it ends (the parts run in part
+order; `--split-asserts` runs the parts of lemma obligations first:
+[Lemmas.md](../design/Lemmas.md); `--check-inb` has no such parts, it
+checks no obligation); a part that
 `--check-inb-max-time` did not start has one too, in its place, with
 `result=skipped reason=max-time` and no status or time (counted in
 `skipped=`). `at` and `fail-at` are
@@ -461,7 +481,12 @@ the innermost position of an inlined op (the callee's, as `assert-at`).
 Only when the op was inlined, `inlined-at=` follows `at=` and
 `fail-at-inlined=` follows `fail-at=`: its call sites, innermost caller
 first, as on the replay lines, so the parts of one access in a helper
-inlined at two lines tell apart. `a-nowrap` is listed only when every
+inlined at two lines tell apart. `ctx=` (jsonl `ctx`, the manifest's
+part entry `ctx`) is the unroll context of the part's assert, only when
+it has one: a copy `--unroll` made of an assert in a loop
+([Unroll.md](../design/Unroll.md#names)); the bounds checks of
+`--check-inb` are made after the unrolling and have none (`id=` tells
+them apart). `a-nowrap` is listed only when every
 placed object is smaller than 2^(w-1) units (warning
 `check-inb.nowrap-not-implied` otherwise). `under=` lists the
 assumptions the result rests on, sorted, or `none`: the parts'
@@ -475,10 +500,33 @@ default), and `ptr-int-copy-inb` when a check compared the address
 (`--ptr-meta-addr=check`) and the program has an integer load from a
 pointer-holding memory and an integer write into one, or a pointer store
 or memmove into one that may cover part of a stored pointer.
+`lemma-obligations` is listed when no part checks the lemmas'
+obligations: `--check-inb` on a module with lemmas (each application
+assumed as requires => ensures) (`--split-asserts`, in
+`split-asserts.under`: an input that lost its obligations).
 `unroll-bound` is listed when the program has cuts, unless
 `--unroll-check-cuts` answered `unroll-cuts: unreachable`; then
 `under=` also has the cut query's `unroll-cuts.assume.*` names in
 effect (but the premises the job discharges).
+`check-inb.range-fold` is printed when the job's range fold
+(`--check-inb-range-fold`, default on;
+[Range fold](../design/CheckInb.md#range-fold)) folded something, or
+with `=check`: `checks-folded`, the checks it settled (no part, no line,
+not in `folded=` of `check-inb.split`; `left=` = `folded=` +
+`checks-folded=` + `parts=` when the lowering adds no assert); its
+folds by kind (`icmp`, `addr`: address
+compares, a pointer's null test among them, `bool`, `select`);
+`assert-facts`, the folds that used an earlier check as a fact;
+`wrap-flags`, the folds whose range walk passed a trusted `nsw` / `nuw`
+flag (an upper bound: whether or not the flag changed the result; the
+answer rests on those flags; `range_fold.wrap_flags` in the
+manifest);
+`checks`, with `=check`, the asserts of the folds, which are then the
+parts. With folds, `under=` names `range-fold`. With `=check` the parts
+check the folds instead of the bounds, under the `nsw` / `nuw` flags
+(assumed), and an unsat prints
+`check-inb.discharges: range-fold under=...` (the parts' assumptions, the
+premises not discharged by this run).
 `check-inb.ptr-meta` counts, with `--ptr-meta-addr=check`, the checks of
 loaded pointers that check the metadata's address and the program's own
 queries that do not, and the pointer writes whose `align` says they
@@ -500,6 +548,8 @@ follows, with `part=<i>`: the job exits 4 (the premise class; with a sat
 part too, the same) and prints `result: unknown`. In jsonl the records are
 `check-inb`, `check-inb.solver` (solver, reason, ro_arrays (`uf` or `array`),
 ro_arrays_reason (`default`, `--ro-arrays` or `--z3-logic`)),
+`check-inb.range-fold` (mode, checks_folded, icmp, addr, bool, select,
+assert_facts, wrap_flags, checks),
 `check-inb.split` (folded, parts, trivial, to_solve),
 `check-inb.ptr-meta` (addr, checked, unchecked, aligned_ptr_writes,
 [root, int_writes, partial_ptr_writes, intact, unwritten_loads]),
@@ -536,31 +586,32 @@ result and the exit status combine the parts as for `--check-inb`.
 | line | meaning |
 |---|---|
 | `vc.recover-asserts: edge=<n> assume=<n> residual=<n> conjuncts=<n> trivial=<n> markers=<n> matched=<n>` | `--recover-asserts`, per recovered program, before the lowering (with ` program=<name>` at the end when it recovers several): the sites of each shape, the edges kept into the error block, the asserts made by splitting conjunctions, the sites that cannot fail, and (`--recover-asserts-markers`, mode B) the marker asserts and the sites they match; a `stat` record |
-| `split-asserts.split: folded=<n> parts=<n> trivial=<n> to-solve=<n>` | `folded`: the asserts after the memory lowering (the program's and the premise asserts it made, `--symbolic-size=assert`) that the optimize stage removed before the split. With no part, `vc.goal-constant: true cause=folded\|no-assert` follows (and `vc.statically-safe:` when no path reaches the halt), as in the one query |
+| `split-asserts.split: folded=<n> parts=<n> trivial=<n> to-solve=<n> [wrap-flags=<n>]` | `folded`: the asserts of the program as given, before the lowering's first fold, and the premise asserts the memory lowering made (`--symbolic-size=assert`), that the lowering removed or folded to true before the split (a literal true, `x == x`, a macro call returning true, an unrolled copy its context settles). With no part, `vc.goal-constant: true cause=folded\|no-assert` follows (and `vc.statically-safe:` when no path reaches the halt), as in the one query. `wrap-flags` (only when above 0, with `--range-fold=on`): the sum over the parts' lowerings (parts settled before the solver, `folded=part`, included) of the folds whose range walk passed an `nsw` / `nuw` flag, an upper bound of the folds that used one; a fold repeated in several parts (an earlier assert assumed in a later part) counts once per part; with `--split-asserts-only`, the selected part's only; `wrap_flags` in the jsonl record and in the manifest's `counters` |
 | `split-asserts.only: part=<i> asserts=<n> unchecked=<n>` | `--split-asserts-only`: the one assert checked (`part`, its line's number), of `asserts` with a line; the `unchecked` others have no line and are not checked, and `split-asserts.under:` lists `earlier-asserts` when the checked one assumes some |
 | `split-asserts-dir: <path>` | a kept job directory (`--split-asserts-dir`, `--vcgen-only`) |
 | `split-asserts.manifest: <path> parts=<k>` | `--vcgen-only`: parts and manifest written, none run |
-| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]` | one per part, as it ends: `at` is the part's assert (no check id), its innermost position when it was inlined, then ` inlined-at=` (only then) its call sites, innermost caller first: the parts of an assert in a helper inlined at two lines share `at`, not `inlined-at` (`fail-at-inlined=` alike for `fail-at`); `name` (only when the assert's location has one, `loc("<name>"(...))`; on an assert sea-recover-asserts made, the exporter's name of the condition's value) its name, as `name=` on `replay: assert-op:`; `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own, `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
-| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [assumed=<n>] result=unsat status=0 folded=part\|split` | an assert settled before any solver, no time: `folded=part`, a part whose own optimize folded its assert to true (`trivial=` of the split line), in its place among the part lines; `folded=split`, an assert the optimize stage before the split removed (`folded=` of the split line), numbered after the parts, after their lines, without `assumed` (when the job cannot name them, warning `vc.split-asserts-folded-unknown` and no such line). It holds under the asserts before it, as a part's assert; `split-asserts.parts:` does not count it |
+| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [ctx=[i,...]] assumed=<n> result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>]` | one per part, as it ends, in the run order: the parts of lemma obligations (`name=lemma.<L>.<label>`) first, then the others, each group in part order (so the numbers `<i>` are not in order when the module has lemmas; [Lemmas.md](../design/Lemmas.md)): `at` is the part's assert (no check id), its innermost position when it was inlined, then ` inlined-at=` (only then) its call sites, innermost caller first: the parts of an assert in a helper inlined at two lines share `at`, not `inlined-at` (`fail-at-inlined=` alike for `fail-at`); `name` (only when the assert's location has one, `loc("<name>"(...))`; on an assert sea-recover-asserts made, the exporter's name of the condition's value) its name, as `name=` on `replay: assert-op:`; `conjunct` (only on a part whose assert sea-recover-asserts made of a split condition, an -O3 `or.cond`) is conjunct i of the site's n, from 1: the parts of one site can share `at` when a conjunct has no source position of its own; `ctx` (only on a copy `--unroll` made of an assert in a loop) the context of the copy, as `ctx=` of a `nondet:` line (`[3,0]`, outermost loop first; [Unroll.md](../design/Unroll.md#names)): the copies of one assert share `at`, `inlined-at` and `name`, and `name`, `at` and `ctx` stay the same when a bound changes, part numbers do not; `assumed` the number of asserts on a path to it that the part assumes (premise asserts the lowering made, `--symbolic-size=assert`, count too); a `sat` part's `at` is the assert that fails |
+| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [ctx=[i,...]] [assumed=<n>] result=unsat status=0 folded=part\|split` | an assert settled before any solver, no time: `folded=part`, a part whose own optimize folded its assert to true (`trivial=` of the split line), in its place among the part lines; `folded=split`, an assert the lowering before the split removed or folded to true (`folded=` of the split line; every assert of the program as given has a line), numbered after the parts, after their lines, without `assumed` (when the job cannot name them, warning `vc.split-asserts-folded-unknown` and no such line). It holds under the asserts before it, as a part's assert; `split-asserts.parts:` does not count it |
 | `nondet: ... part=<i>`, `memread: ... part=<i>`, `print: ... part=<i>` | after the line of a part (and its `split-asserts.assumed:` line) that printed model lines (a sat answer; a part whose replay is impossible may print them too): the part's model lines as the one query prints them ([Counterexamples](../agents/sea-vc/replay.md)), each with ` part=<i>` at the end; jsonl: the same records with field `part` |
-| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] assumed=<n> result=skipped reason=max-time` | a part not started because `--split-asserts-max-time` ran out, in its place among the part lines: the fields of its line before `result=`, no status, no time; counted in `skipped=` of `split-asserts.parts:`, and the result is unknown |
-| `split-asserts.assumed: <i> <loc> [inlined-at=<loc>,...] [name=<name>] part=<j> ... \| none` | `--split-asserts-log`, after each part line: the asserts the part assumes (the `assumed=` of its line), each by its location, then ` inlined-at=` its call sites when it was inlined, ` name=` the name of its location when it has one, and ` part=` the number of the part that checks it (its `split-asserts.part:` line; also with `--split-asserts-only`, which does not run that part). The part line keeps the count only: the list is as long as the asserts before it |
+| `split-asserts.part: <i> at=<loc> [inlined-at=<loc>,...] [name=<name>] [conjunct=<i>/<n>] [ctx=[i,...]] assumed=<n> result=skipped reason=max-time` | a part not started because `--split-asserts-max-time` ran out, in its place among the part lines: the fields of its line before `result=`, no status, no time; counted in `skipped=` of `split-asserts.parts:`, and the result is unknown |
+| `split-asserts.assumed: <i> <loc> [inlined-at=<loc>,...] [name=<name>] [ctx=[i,...]] part=<j> ... \| none` | `--split-asserts-log`, after each part line: the asserts the part assumes (the `assumed=` of its line), each by its location, then ` inlined-at=` its call sites when it was inlined, ` name=` the name of its location when it has one, ` ctx=` its unroll context when it has one, and ` part=` the number of the part that checks it (its `split-asserts.part:` line; also with `--split-asserts-only`, which does not run that part). The part line keeps the count only: the list is as long as the asserts before it |
 | `split-asserts.part-error: <i> <first error>` | a failed part: its first error, all its lines |
 | `split-asserts.parts: total= unsat= sat= unknown= other= skipped= premise= median-time= max-time= solve-time= time=` | the summary: `total` the parts to solve, `skipped` those of them not started (`--split-asserts-max-time`, a `result=skipped` line each) |
 | `split-asserts.part-diags: none \| <kind>=<parts> ...` | the diagnostic kinds of the parts (the tags of their `diag` records) |
-| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds; the job discharges nothing. With `--split-asserts-only`, `earlier-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`; on a sat too, which is a counterexample whatever the assumed asserts), and `lemma.<L>` for each lemma whose obligation this run does not check whole (conservative: every lemma with an assert other than the checked one; [Lemmas.md](../design/Lemmas.md)) |
+| `split-asserts.under: <name>,... \| none` | the parts' `assume.*` names in effect and the `*-assume` warning kinds, and `wrap-flags` when the parts' folds met an `nsw` / `nuw` flag (`split-asserts.split` has the count); the job discharges nothing. With `--split-asserts-only`, `earlier-asserts` when the checked assert rests on asserts this run does not check (`assumed=` above 0, or `folded=split`; on a sat too, which is a counterexample whatever the assumed asserts), and `lemma.<L>` for each lemma whose obligation this run does not check whole (conservative: every lemma with an assert other than the checked one; [Lemmas.md](../design/Lemmas.md)) |
 
 The job directory's `manifest.json` (`--split-asserts-dir`, `--vcgen-only`)
 has the fields of the `--check-inb` manifest
 ([the design note](../design/CheckInb.md#the-manifest)) but `discharge`:
 `format` `sea-vc-split-asserts`, `version`, `sea_vc_version`, `sea_vc`,
 `cwd`, `config`, `source` (`path`, `sha256`), `program`, `args`,
-`counters` (`asserts`: the asserts after the memory lowering, `folded`,
+`counters` (`asserts`: the asserts of the program as given plus the premise asserts the memory lowering made (`asserts = parts + folded`), `folded`,
 `parts`, `trivial`), `abstract` (`abstract.mlir`, the program before the
 lowering, which each part gets as `--abstract-in`; under `--seam` with
 premises on an abstract program only) and `parts`, each with `index`, `at`,
 `at_inlined` (an array of call sites, innermost caller first; only for an
 inlined assert), `at_name` (its location's name; only for a named one),
+`ctx` (its assert's unroll context; only for a copy `--unroll` made),
 `assumed`, `assumed_at` (an array of locations),
 `assumed_at_inlined` (an array per location, empty for one not inlined;
 only when one was),
@@ -583,9 +634,12 @@ After `replay: assert-failed` (`sea-vc`) or `status: assert-failed`
   outer loop and iteration 0 of the inner loop, outermost first. It covers
   CFG loops (the iterations of the interpreter's loop forest) and
   `sea.loop`. A run outside loops prints no line. The replay of a lowered
-  program is loop-free, so `sea-vc` gives the context with
-  `--replay-original`: `replay.original: assert-ctx` is the context of the
-  failing assert in the original program, which still has its loops.
+  program is loop-free: there `assert-ctx` is the context sea-unroll gave
+  the copy of the failing assert (`sea.assert_ctx`, [Unroll.md](../design/Unroll.md#names);
+  `replay: assert-ctx:` of `sea-vc --unroll`), none for an assert outside
+  every loop. With `--replay-original`, `replay.original: assert-ctx` is
+  the context of the failing assert in the original program, which still
+  has its loops.
 - `assert-at` is where the failing condition is computed: the op that
   defines it, or, for a chain of `sea.and`, the first false conjunct. For
   a constant or block-argument condition (SeaHorn merges its checks into
@@ -617,7 +671,10 @@ call sites, innermost first and the entry function's call last:
 location and is the last field: `loc("claim.x")` on line 154 shows as
 `p.mlir:154:3 name=claim.x`, and `loc("claim.x"("a.py":61:4))` as
 `a.py:61:4 name=claim.x`. Print and `print.object` lines write the same as
-`at=<pos> [inlined-at=...] [at_name=<name>]`.
+`at=<pos> [inlined-at=...] [at_name=<name>]`. An assert that
+`sea-summarize-loops` or `sea-instantiate-assumes` adds for an op located
+only by a name, `loc("w0")`, has the position `w0:0:0`: the name as the
+file, line 0 meaning no line; it is not a file on disk.
 
 ### Placement files
 
@@ -659,7 +716,7 @@ as an allocator, and each violation is an error:
 Objects of the file that the program does not have are holes. Two
 lowerings of one program that share a file put their common objects at the
 same addresses, so their queries agree on `obj.<name>`
-(`utils/cover-diff.py`, [Pass validation](../agents/gates.md#pass-validation)).
+(`utils/cover-diff.py` in a source checkout, [Pass validation](../agents/gates.md#pass-validation)).
 Either option needs `--lower`, and a module with one program
 (`place.file-programs`).
 
@@ -740,7 +797,8 @@ The lines of `sea-vc` not in the tables above, by the area of the [sea-vc refere
 |---|---|
 | `check-inb: checks= static= left= zero-length=` | `--check-inb`: the bounds checks, those proved statically, those left, ranges of constant length 0 |
 | `check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)` | `--check-inb`: the parts' solver: `--solver=` wins; else z3 if a z3-only option is given (`--z3-tactic` ...: reason is the option); else yices if the binary has it (default), else z3 (no yices in this build). z3 gets `--ro-arrays=uf` unless given; with `--z3-logic` without UF, `--ro-arrays=array` (reason `--z3-logic`), or the job is refused when the logic has no arrays either (check-inb.z3-logic). The lowering follows it. |
-| `check-inb.split: folded= parts= trivial= to-solve=` | checks the optimize stages removed before the split; parts; parts folded to true in their own optimize; parts run |
+| `check-inb.range-fold: mode= checks-folded= icmp= addr= bool= select= assert-facts= wrap-flags= checks=` | the job's range fold before the split (when it folded something, or `=check`): the checks it settled, its folds by kind, those that used an earlier check, those that used a trusted wrap flag, and with `=check` the asserts of the folds (the parts) |
+| `check-inb.split: folded= parts= trivial= to-solve= [wrap-flags=]` | checks the optimize stages removed before the split; parts; parts folded to true in their own optimize; parts run. `wrap-flags` (only when above 0, with `--range-fold=on`): the parts' lowering folds whose range walk passed an `nsw` / `nuw` flag, summed over the parts, an upper bound; `wrap-flags` in `under=`, `counters.wrap_flags` in the manifest |
 | `check-inb.ptr-meta: addr=check checked= unchecked= aligned-ptr-writes=` | `--ptr-meta-addr=check`: the bounds checks of loaded pointers that check the metadata's address; the program's own sea.ptr.base / dereferenceable of loaded pointers, which do not: under= then names ptr-meta-intact; the pointer stores and memmoves of pointer memory whose align (trusted) says they cover whole pointer cells; under= names ptr-int-copy-inb as in assume.ptr-int-copy-inb. `--ptr-meta-root=zero` (default): followed by root=zero int-writes= partial-ptr-writes= intact=syntax\|assumed (syntax when both are 0: the unchecked queries need no ptr-meta-intact) unwritten-loads= (the pointer loads warned fat.ptr-load-unwritten: a discharge that needs an assume about such a pointer is vacuous there); also with addr=off when there are unchecked queries |
 | `check-inb-dir: <path>` | a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only` |
 | `check-inb.manifest: <path> parts=<k>` | `--check-inb` `--vcgen-only`: parts and manifest written, none run |
@@ -844,7 +902,7 @@ The record kinds of `sea-vc`:
 | `result` | `value` (`sat`\|`unsat`\|`unknown`\|`none`), [`reason`] (`unknown` only: `replay-impossible`, a `sat` whose model the interpreter cannot run or finish (step limit); the text line stays `result: unknown`) |
 | `nondet` | `site`, [`ctx`] (a string, `[3,0]`), `callee`, `width`, `value`, [`part`] (`--split-asserts`: the part whose model it is) |
 | `memread` | `site`, [`ctx`], `addr`, `width`, `value`, [`obj`, `off`] (the object id and the cell's offset in it; text `obj=&<obj>[<off>]`), [`part`] (as `nondet`) |
-| `replay` | `status`, [`at`, `at_inlined`, `at_name`] (assert-at), [`loc`] (`at:`), [`op`, `op_inlined`, `op_name`] (assert-op), [`path`] (an array, most recent first), [`path_inlined`], [`message`]; one record for the `replay:` / `at:` / `message:` lines (its `text` has several lines) |
+| `replay` | `status`, [`at`, `at_inlined`, `at_name`] (assert-at), [`loc`] (`at:`), [`op`, `op_inlined`, `op_name`] (assert-op), [`assert_ctx`] (a string, `[3,0]`: `assert-ctx:`, the unroll context of the failing assert's copy), [`path`] (an array, most recent first), [`path_inlined`], [`message`]; one record for the `replay:` / `at:` / `message:` lines (its `text` has several lines) |
 | `validate` | `checked`, `mismatches`, `dontcare` |
 | `premise` | `status` (`failed`), `name`, [`size`, `room`] (`null`: not found), `at`, [`at_inlined`, `at_name`] (`premise.failed`), [`part`] (`--check-inb`) |
 | `reach` | `id`, `status`, `op`, [`via`, `by`] (decided by a run), [`reason`], [`replay`], [`inb`], [`mismatches`], [`witness`], `time`, [`at`, `at_inlined`, `at_name`], [`site`, [`of`], [`cond`, `next`]] (`--reach`; `reach.config`, `reach.summary` and `reach.runs` are `stat` records) |
@@ -875,18 +933,19 @@ The record kinds of `sea-vc`:
 | `hint` | `topic` (`split`), `open_aliases`, [`ackermann_constraints`] (only with `open_aliases` 0), `option` (`--split-candidates`) |
 | `check-inb` | `checks`, `static`, `left`, `zero_length` (`--check-inb`) |
 | `check-inb.solver` | `solver`, `reason` (`default`\|`--solver`\|`--z3-<option>`\|`no yices in this build`), `ro_arrays` (`uf`\|`array`), `ro_arrays_reason` (`default`\|`--ro-arrays`\|`--z3-logic`) |
+| `check-inb.range-fold` | `mode` (`on`\|`check`), `checks_folded`, `icmp`, `addr`, `bool`, `select`, `assert_facts`, `wrap_flags`, `checks` |
 | `check-inb.split` | `folded` (checks the optimize stages removed before the split), `parts`, `trivial` (folded to true in their own optimize: not run), `to_solve` |
 | `check-inb.ptr-meta` | `addr` (`off`\|`check`), `checked`, `unchecked`, `aligned_ptr_writes`, [`root`, `int_writes`, `partial_ptr_writes`, `intact`, `unwritten_loads`] (`--ptr-meta-addr=check`, or unchecked queries with `--ptr-meta-root=zero`) |
 | `check-inb-dir` | `path` (a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only`) |
 | `check-inb.manifest` | `path`, `parts` (`--check-inb --vcgen-only`: the parts and `manifest.json` written, none run; `result: none`) |
-| `check-inb.part` | `part`, `id`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined access only), `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends. A part not started (`--check-inb-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
+| `check-inb.part` | `part`, `id`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined access only), [`ctx`] (a string, `[3,0]`: the unroll context of the part's assert, only when it has one), `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends. A part not started (`--check-inb-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
 | `check-inb.part-error` | `part`, and the fields of the failed part's first `diag` record of level error: `level`, [`tag`], `message`, [`loc`], [`notes`]; `message` only (its first stderr line naming an error) for a part without one |
 | `check-inb.parts` | `total`, `unsat`, `sat`, `unknown`, `other`, `skipped`, `premise`, `median_time`, `max_time`, `solve_time` (summed over the parts), `time` |
 | `check-inb.part-diags` | one field per diagnostic kind (tag) of the parts' `diag` records: the number of parts that reported it |
 | `check-inb.discharges` | `premises` (`a-inb a-sep a-null[ a-nowrap]` or `none`; `a-nowrap` only when every object is below 2^(w-1) units), `under` (the assumptions the result rests on: the parts' `assume.*` names in effect but the discharged premises, `addr0-is-null` (the job's placement), the job's `*-assume` warning kinds, `memhavoc-null-noop` when a check passed for null or a memhavoc was guarded for it, `ptr-meta-intact` / `ptr-int-copy-inb` when a check rests on the loaded pointer metadata; comma-separated, or `none`) |
 | `split-asserts.split`, `split-asserts-dir`, `split-asserts.manifest`, `split-asserts.part-error`, `split-asserts.parts`, `split-asserts.part-diags` | as the `check-inb` records of the same name (`--split-asserts`) |
-| `split-asserts.part` | `part`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined assert only), [`at_name`] (the location's name), [`conjunct`] (a string `i/n`), `assumed` (not with `folded` `split`), `result`, `status`, `time` (not with `folded`), [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`], [`folded`] (`part`\|`split`: settled before any solver) (`--split-asserts`). A part not started (`--split-asserts-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
-| `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`), [`at_inlined`] (an array per location of its call sites, empty for one not inlined; only when one was, as `path_inlined`), [`at_name`] (an array of the locations' names, `""` for one without; only when one has a name), `parts` (an array: the number of the part that checks each) |
+| `split-asserts.part` | `part`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined assert only), [`at_name`] (the location's name), [`conjunct`] (a string `i/n`), [`ctx`] (a string, `[3,0]`: the unroll context of an assert `--unroll` copied), `assumed` (not with `folded` `split`), `result`, `status`, `time` (not with `folded`), [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`], [`folded`] (`part`\|`split`: settled before any solver) (`--split-asserts`). A part not started (`--split-asserts-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
+| `split-asserts.assumed` | `part`, `at` (an array of locations; `--split-asserts-log`), [`at_inlined`] (an array per location of its call sites, empty for one not inlined; only when one was, as `path_inlined`), [`at_name`] (an array of the locations' names, `""` for one without; only when one has a name), [`at_ctx`] (an array of the asserts' unroll contexts, `""` for one without; only when one has one), `parts` (an array: the number of the part that checks each) |
 | `split-asserts.under` | `under` (comma-separated, or `none`) |
 | `split-asserts.only` | `part`, `asserts`, `unchecked` (`--split-asserts-only`) |
 | `terms` | `text`: the query as a term file (`--terms`); the statistics follow as records on stdout (text mode: stderr) |

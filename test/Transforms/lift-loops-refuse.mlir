@@ -211,5 +211,195 @@ sea.program @nest {
   sea.halt
 }
 
+// -----
+
+// An in-place update of %m, then a branch inside the loop forwards %m
+// (the sea.loop verifier's in-place rule).
+// CHECK: breaks a memory rule of the sea.loop verifier: {{.*}}updates it in place{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inplace_then_forwarded {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %z = sea.const 0 : i64
+  %a = sea.addr.from_int %z : i64 to !sea.addr<64>
+  %b = sea.const 1 : i8
+  %c = sea.nondet "c" [2] : i1
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  %m1 = sea.store %m[%a], %b inplace : !m, i8
+  sea.cond_br %c, ^r(%m : !m), ^x
+^r(%y: !m):
+  sea.br ^h(%y : !m)
+^x:
+  sea.halt
+}
+
+// -----
+
+// The same in an outer loop, the old version passed to an inner loop: the
+// inner loop is fine, the nest stays (lift.nest, shown once above).
+// CHECK: breaks a memory rule of the sea.loop verifier: {{.*}}updates it in place{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inplace_then_inner {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %z = sea.const 0 : i64
+  %a = sea.addr.from_int %z : i64 to !sea.addr<64>
+  %b = sea.const 1 : i8
+  %c = sea.nondet "c" [2] : i1
+  sea.br ^oh(%m0 : !m)
+^oh(%m: !m):
+  %m1 = sea.store %m[%a], %b inplace : !m, i8
+  sea.cond_br %c, ^ih(%m : !m), ^x
+^ih(%q: !m):
+  %d = sea.nondet "d" [3] : i1
+  sea.cond_br %d, ^ih(%q : !m), ^ol
+^ol:
+  sea.br ^oh(%m1 : !m)
+^x:
+  sea.halt
+}
+
+// -----
+
+// An inner loop's exit edge passes the outer state %m (lifted, through a
+// `.w` block that forwards it); its target updates the argument in place,
+// then %m itself.
+// CHECK: breaks a memory rule of the sea.loop verifier: {{.*}}updates it in place{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inner_exit_forwards {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  %d = sea.nondet "d" [3] : i1
+  %a = sea.const 0 : i64
+  %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  %z0 = sea.const 0 : i64
+  %one = sea.const 1 : i64
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  sea.br ^ih(%z0 : i64)
+^ih(%i: i64):
+  %i1 = sea.add %i, %one : i64
+  sea.cond_br %c, ^ih(%i1 : i64), ^v(%m : !m)
+^v(%y: !m):
+  %y1 = sea.store %y[%p], %v inplace : !m, i8
+  %z = sea.store %m[%p], %v : !m, i8
+  sea.cond_br %d, ^h(%y1 : !m), ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// An inner loop that updates its head argument in place takes %m, then
+// %m is forwarded to a block that passes it on the feedback edge (the
+// nested loop's iter, on the CFG).
+// CHECK: breaks a memory rule of the sea.loop verifier: {{.*}}updates it in place{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inner_inplace_then_forward {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  %d = sea.nondet "d" [3] : i1
+  %a = sea.const 0 : i64
+  %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  sea.br ^ih(%m : !m)
+^ih(%q: !m):
+  %q1 = sea.store %q[%p], %v inplace : !m, i8
+  sea.cond_br %c, ^ih(%q1 : !m), ^o
+^o:
+  sea.br ^f(%m : !m)
+^f(%y: !m):
+  sea.cond_br %d, ^h(%y : !m), ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// An inner loop passes its head argument unchanged out of the loop (the
+// lifted loop's result is %m); the result is updated in place, then %m.
+// CHECK: breaks a memory rule of the sea.loop verifier: {{.*}}updates it in place{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inner_passes_then_stale {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  %d = sea.nondet "d" [3] : i1
+  %a = sea.const 0 : i64
+  %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  sea.br ^ih(%m : !m)
+^ih(%q: !m):
+  sea.cond_br %c, ^ih(%q : !m), ^o(%q : !m)
+^o(%r1: !m):
+  %r2 = sea.store %r1[%p], %v inplace : !m, i8
+  %z = sea.store %m[%p], %v : !m, i8
+  sea.cond_br %d, ^h(%r2 : !m), ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// An inner loop exits straight into the head of a sibling inner loop,
+// which updates its argument in place; the outer body also updated %m
+// (plain) before the first inner loop.
+// CHECK: breaks a memory rule of the sea.loop verifier: {{.*}}updates it in place{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @exit_into_sibling_head {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  %d = sea.nondet "d" [3] : i1
+  %e = sea.nondet "e" [4] : i1
+  %a = sea.const 0 : i64
+  %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  %s = sea.store %m[%p], %v : !m, i8
+  sea.br ^k1(%m : !m)
+^k1(%x: !m):
+  sea.cond_br %c, ^k1(%x : !m), ^k2(%x : !m)
+^k2(%b: !m):
+  %b1 = sea.store %b[%p], %v inplace : !m, i8
+  sea.cond_br %d, ^k2(%b1 : !m), ^t(%b1 : !m)
+^t(%z: !m):
+  sea.cond_br %e, ^h(%z : !m), ^out
+^out:
+  sea.halt
+}
+
+// -----
+
+// An inner loop swaps its two states on its feedback edge and updates one
+// in place: in its second iteration it writes the version the outer body
+// then forwards.
+// CHECK: breaks a memory rule of the sea.loop verifier: {{.*}}updates it in place{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inner_swaps_states {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %n0 = sea.mem.nondet "n" [2] : !m
+  %c = sea.nondet "c" [3] : i1
+  %d = sea.nondet "d" [4] : i1
+  %z = sea.const 0 : i64
+  %p = sea.addr.from_int %z : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  sea.br ^h(%m0, %n0 : !m, !m)
+^h(%m: !m, %n: !m):
+  sea.br ^ih(%m, %n : !m, !m)
+^ih(%a: !m, %b: !m):
+  %b1 = sea.store %b[%p], %v inplace : !m, i8
+  sea.cond_br %c, ^ih(%b1, %a : !m, !m), ^x(%a, %b1 : !m, !m)
+^x(%r1: !m, %r2: !m):
+  sea.br ^e(%m, %r2 : !m, !m)
+^e(%y: !m, %w: !m):
+  sea.cond_br %d, ^h(%y, %w : !m, !m), ^out
+^out:
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

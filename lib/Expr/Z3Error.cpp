@@ -9,8 +9,11 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdlib>
+#include <cxxabi.h>
+#include <exception>
 #include <map>
 #include <string>
+#include <typeinfo>
 #include <unistd.h>
 
 namespace sea {
@@ -93,9 +96,43 @@ void z3ReportUnsupported(const std::string &construct) {
   _exit(1);
 }
 
+namespace {
+std::terminate_handler prevTerminate = nullptr;
+
+// z3's memory-out exceptions (error code ERR_MEMOUT): out_of_memory_error
+// (memory_max_size reached, or a failed allocation) and smt::oom_exception.
+// Matched by the mangled name: sea-mlir builds without RTTI and exceptions,
+// and z3 does not export these types.
+bool z3MemoutInFlight() {
+  const std::type_info *t = abi::__cxa_current_exception_type();
+  if (!t)
+    return false;
+  llvm::StringRef name = t->name();
+  name.consume_front("*");
+  return name == "19out_of_memory_error" || name == "N3smt13oom_exceptionE";
+}
+
+// z3 can throw a memory-out where its API cannot catch it: from a noexcept
+// destructor that allocates while it unwinds from an earlier memory-out
+// (sat::solver frees its clauses into a free list). The exception then ends
+// the process through std::terminate: take the memory-limit outcome there.
+[[noreturn]] void z3Terminate() {
+  if (memoutHook && z3MemoutInFlight())
+    memoutHook();
+  if (prevTerminate)
+    prevTerminate();
+  std::abort();
+}
+} // namespace
+
 void setZ3ErrorHooks(void (*flushOutput)(), void (*memout)()) {
   flushOutputHook = flushOutput;
   memoutHook = memout;
+  static bool terminateSet = false;
+  if (memout && !terminateSet) {
+    terminateSet = true;
+    prevTerminate = std::set_terminate(z3Terminate);
+  }
 }
 
 void installZ3ErrorHandler(Z3_context ctx) {

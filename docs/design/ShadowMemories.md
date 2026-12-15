@@ -60,6 +60,8 @@ Offsets past 2^w - 1. `off(p)` is the pointer's offset (w bits, as
 access or a range. Stage 1 stops `sea-run` there (not defined). Stage 2
 defines it (open question 2): no wrap (a cell of the same object that no
 pointer reaches directly; the recommendation) or wrap modulo 2^w.
+A range from before its object (`buf - 1`) therefore misses the
+object's first cells: section 3, "Ranges that start before their object".
 
 **Address index (`!sea.mem<!sea.addr<w>, iC[, layout]>`).** A total map
 from w-bit integers to cells, as any address-indexed memory: the cell of
@@ -265,6 +267,54 @@ differ. Through a loaded pointer they agree under the premises of section
 offset) already: no decoding. The replay of the lowered program prints a
 key as `<object>+<offset>`, decoded through the placement.
 
+### Ranges that start before their object
+
+No wrap has a consequence for a range whose start pointer is before its
+object (offset negative as a signed number, e.g. `buf - 1`): its offset
+is 2^w - k, and its cells are (object, 2^w - k + j), past 2^w - 1. A
+memset of n cells from `buf - 1` writes none of buf's cells 0..n-2 that
+it seems to cover. That is the contract, and sea-run agrees (it counts
+such an access in `interp.shadow-outside`), but a client's claim over the
+marks then misses writes it meant. Two aids, neither changing the
+semantics:
+
+- Warning `shadow.range-before-object` (sea-lower-shadow): a range
+  operation of a pair-form memory (memset, either shadow side of a
+  memmove, memhavoc, mem.fill, box.set) whose start offset is a constant
+  negative number: an allocation, a global, a `sea.ptr.base` or null
+  through `sea.ptr.add` of constants and `sea.ptr.index` of constant
+  indices. Constants only (no false alarms; a symbolic start is the
+  job's), and not when the object has a constant size above the offset
+  read unsigned (the start cell is in an object of more than 2^(w-1)
+  units, as the job's dereferenceable disjunct below).
+- `sea-vc --check-shadow-start` (`sea-check-shadow-start`, before
+  sea-lower-shadow): a job of its own, like `--check-align` and
+  `--check-ptr-index`: before each such operation, `sea.assert (len == 0)
+  | (sea.ptr.diff p, (sea.ptr.base p)) >=s 0 | sea.ptr.dereferenceable p,
+  1`, named `sea.shadow.start`
+  (`replay: assert-op: ... name=sea.shadow.start`); the program's own
+  asserts dropped. Unsat: no execution (within the bound) starts a shadow
+  range before its object. A job rather than extra asserts in the
+  program: it answers its own question whatever the property, and a sat
+  is always a start violation; the same reasons as the other jobs that
+  drop the program's asserts. Every execution it finds is one sea-run
+  counts in `interp.shadow-outside`: sea-run's start cell is outside when
+  the pointer is null, its object dead, or off >=u size
+  (`Interpreter::shadowKey`); the assert fails only when the length is
+  not 0 (a range of length 0 touches no cell, and sea-run counts none),
+  the offset is negative, and `dereferenceable p, 1` is false, which is
+  null or off >=u size. The last disjunct is what makes this hold for an
+  object of more than 2^(w-1) units: a start offset in [2^(w-1), size)
+  reads negative but is a cell of the object, which sea-run does not
+  count; it is not flagged (a negative offset at or past the size is). A
+  dead object's start cell is outside for sea-run and not flagged here:
+  that is liveness, not a start before the object. The converse does not
+  hold: a range that runs past the end is outside too, and intended. No pair-form range
+  operation: warning `check-shadow-start.none` (the unsat says nothing).
+  Abstract programs only (`vc.check-shadow-start-config`). Multi-cell
+  loads and stores from before the object are not checked (not range
+  operations).
+
 ### 3.6 Parity with address keys (stage 3)
 
 Stage 2 left pair keys at 1.4x the VC size and 2.3x the solve time of the
@@ -285,12 +335,16 @@ firings):
   `shadow.key-in` tests (zext_{w+2}(x) - zext_{w+2}(y)) <u n[w+1:0]
   instead. Derived with z3 at w = 1..16: equivalent for n <= 2^(w+1) +
   1, not at 2^(w+1) + 2 (w >= 2); the rule asks n <= 2^(w+1) on n's
-  range;
+  range (on a box.set's run, also on the clamp bound; BoxSet.md, "Pair
+  keys");
   both keys have the same base object (the same term up to cancelling
   summands) and no numeral outside the concat. A store's compare
   concat(B, x) = concat(B, y) becomes x = y (`shadow.key-eq`), on the
   unextended w-bit offsets when both sides are zero extensions of w bits
-  or numerals below 2^w. `--seam-shadow-key-in=0` turns both off.
+  or numerals below 2^w. `--seam-shadow-key-in=0` turns both off, and
+  the count test of a box.set's run as this in-test; its alignment test
+  on the offsets (`shadow.key-aligned`) has its own switch,
+  `--seam-shadow-key-aligned=0` (docs/design/BoxSet.md, "Pair keys").
 - w-bit in-tests. The w + 2-bit form is exact but costs the solver when
   the two offsets share a symbolic summand, the usual case of a run and a
   read at a row offset A + c: z3 cancels A in the w-bit difference
@@ -332,6 +386,44 @@ firings):
   form, so key-apart, the index and key-in apply in the source chain;
   its offset is no zero extension (hx is bit w of S + (X - Y)).
   `--seam-shadow-key-copy=0` turns it off.
+- Offsets in the copy's source key. In concat(B_s, S + (X - Y)) the
+  offsets X = zext(x), Y = zext(y) of sea-lower-shadow keys are zero
+  extensions of w bits, and with a row r in both (x = r + t, y = r) the
+  difference zext(r + t) - zext(r) is w + 1-bit arithmetic the solver
+  does not cancel; the key's bit w then needs that subtractor and an
+  adder. Two exact forms: when S = Y (a copy between equal offsets,
+  the same term) the offset is X; otherwise `shadow.key-copy-diff`
+  writes X - Y as zext(x - y), x - y at w bits with the summands x and y
+  share dropped (as a multiset, numerals combined: (r + t + c) - (r + c')
+  is t + (c - c')). Exact in the copy's hit, where the rule is read:
+  the hit is (concat(B, X) - concat(B, Y)) <u n with n <= 2^(w+1), and
+  X < Y would borrow from B, a difference of at least 2^(2w+1) - 2^w; so
+  x >= y and x - y does not wrap (no premise; without the hit,
+  zext(r + t) - zext(r) is not zext(t) where r + t wraps).
+  `utils/derive-shadow-keys.py` derives it with z3 at w = 1..8
+  (copy-diff, copy-diff-wide, copy-diff-nohit, copy-shared;
+  test/Dialect/Sea/shadow-keys-derive.test runs w = 1..6). Under
+  `--seam-shadow-key-copy`.
+- Nested row pointers (`add.cancel-neg-sum`, `ptrindex.cancel-neg-sum`).
+  A pointer (a + r) + i, an add over a row pointer, has p's summands
+  flat (r, i) but off(p) = r + i one sum, so the key's base p + (0 -
+  off(p)) kept r + i + (0 - (r + i)): no plain x, 0 - x pair, pairKey
+  saw no registered base alone, and every in-test of the key was a
+  2w + 1-bit compare. A summand 0 - x with x = x_1 + ... + x_k + cx now
+  cancels against x_1, ..., x_k among the sum's other summands (a
+  multiset) and takes cx from the numeral; in a node, against the
+  summands of the indices of the same stride s (each index split one
+  level), cx * s from the node's numeral. Identities mod 2^w (z3:
+  cancel-sum, cancel-stride, k = 1..3). The two rewrites are under
+  `--seam-cancel-neg`; the stride's indices are rebuilt only when a sum
+  cancels, so a node without the shape is unchanged. pairKey's reading
+  of a key base cancels both forms regardless of `--seam-cancel-neg`
+  (as it did the plain form): it reads the base, it does not rewrite it.
+
+The three labels `add.cancel-neg-sum`, `ptrindex.cancel-neg-sum` and
+`shadow.key-copy-diff` are new to seam-lean's rule inventory: the first
+two extend `add.cancel-neg` / `ptrindex.cancel-neg`, the third belongs
+with `shadow.key-copy` (a known gap: no pair-keyed shadow model there).
 
 Not changed: a havocked range's reads and their Ackermann constraints
 compare 2w + 1-bit keys (section 9.3: 1.17x the size of the plain
@@ -658,6 +750,34 @@ comparable to the table above), job A took 5.6-6.3 s against stage 1's
 5.7-5.8 s; the four
 smallest jobs of the family solve 2.3-8.4x faster than the w + 2-bit form
 with 1-2% fewer DAG nodes.
+
+### 9.5 Nested row pointers and copy offsets, Debug
+
+test/VC/Inputs/shadow-sum.py with `--nested` (every address (S + A) + c,
+a pointer add over the row pointer) and, for the copy offsets, the
+`--copy` program with the destination at another row r2 (a hand edit
+of the generated program, S != Y); Debug build, one run each, seconds.
+Base: the branch's parent.
+
+| program | form | vc.dag-size base | fix | solve-time base | fix |
+|---|---|---|---|---|---|
+| M = 16, L = 4 | nested | 443 | 321 | 0.200 | 0.012 |
+| M = 48, L = 16 | nested | 3,065 | 2,679 | 1.834 | 0.056 |
+| M = 16, L = 4, copy | flat | 428 | 329 | 0.012 | 0.012 |
+| M = 16, L = 4, copy | nested | 463 | 329 | 0.418 | 0.012 |
+| M = 48, L = 16, copy | flat | 3,610 | 2,711 | 0.054 | 0.058 |
+| M = 48, L = 16, copy | nested | 3,133 | 2,711 | 5.171 | 0.054 |
+| M = 16, L = 4, copy to r2 | flat | 435 | 430 | 0.037 | 0.024 |
+| M = 48, L = 16, copy to r2 | flat | 3,617 | 3,600 | 0.156 | 0.096 |
+
+The nested form is now the flat one (the same DAG); the plain memory's
+DAG is 321 / 2,679 (no copy) and 337 / 2,743 (copy). With the copy
+between equal offsets the source key's offset is the read's own offset X,
+so the shadow program is below the plain one (329 vs 337: no
+w + 1-bit offset arithmetic left). A first form of `shadow.key-copy-diff`
+without the S = Y case wrote S + zext(t) there, which the solver no
+longer simplified to X: 0.012 -> 0.022 s at M = 16; the S = Y case keeps
+the solver's cancellation.
 
 ## 10. Docs
 

@@ -5,15 +5,17 @@
 // RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.txt --jsonl %t.jsonl
 
 // The assert fails in iteration 2 of a loop. The lowered, unrolled program
-// runs without contexts (the copies carry theirs only on sites, and the
-// block context does not survive the lowering), so `replay:` has no
-// assert-ctx; the replay of the original program, which still has its
-// loop, gives the context (docs/design/PureLoops.md, D7).
+// is loop-free: `replay: assert-ctx:` is the context sea-unroll recorded on
+// the copy of the assert (sea.assert_ctx, kept by sea-merge-asserts on its
+// branch; docs/design/Unroll.md, "Names"); the replay of the original
+// program, which still has its loop, gives the same context from its run
+// (docs/design/PureLoops.md, D7).
 // CHECK: replay: assert-failed
-// CHECK-NOT: replay: assert-ctx:
+// CHECK: replay: assert-ctx: [2]
 // CHECK: replay.original: status=assert-failed {{.*}}match=yes
 // CHECK-NEXT: replay.original: assert-ctx: [2]
 // CHECK: result: sat
+// JSON: "kind":"replay",{{.*}}"assert_ctx":"[2]"
 // JSON: "kind":"replay-original",{{.*}}"assert_ctx":"[2]"
 sea.program @p {
   %z = sea.const 0 : i32

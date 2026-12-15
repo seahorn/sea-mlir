@@ -74,17 +74,18 @@ SEA PATTERNS (reduction-tree applies all; sea-opt / sea-reduce
   erase-dead      op with unused results (nondets, memory updates too)
 Every candidate verifies; no pattern keeps meaning (the test decides).
 
-DRIVER: utils/reduce-test.py (docs/Reducer.md) writes the test and runs
+DRIVER: sea-reduce-test (docs/Reducer.md; utils/reduce-test.py in a source
+checkout) writes the test and runs
 rounds (global patterns, cleanup, reduction-tree) to a fixpoint:
-  utils/reduce-test.py reduce --mode verdict-differs --a=--lower \
+  sea-reduce-test reduce --mode verdict-differs --a=--lower \
       --b="--lower --seam" in.mlir -o small.mlir --log t.log
-  utils/reduce-test.py reduce --mode slow --metric time \
+  sea-reduce-test reduce --mode slow --metric time \
       --a="<args A>" --b="<args B>" --a-over 12 --b-under 10 in.mlir -o s.mlir
   modes: crash (--signal n|any, --match regex), verdict-differs (both
   sat/unsat, different), slow (--metric time|mem|<seam-stats counter>,
   A over a-over, B under b-under; enforced by timeout + RLIMIT_AS),
   result (--result sat|unsat|unknown|none [--status n]). Parse, verify
-  and sea-vc errors are never interesting. utils/reduce-test.py --agent.
+  and sea-vc errors are never interesting. sea-reduce-test --agent.
 
 INTERESTINGNESS TEST (mlir/lib/Reducer/Tester.cpp): run as
   <test> [test-arg...] <candidate.mlir>

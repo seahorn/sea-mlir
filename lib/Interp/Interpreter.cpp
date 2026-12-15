@@ -615,6 +615,13 @@ private:
         result.assertCtx = mergedCtx;
       else
         result.assertCtx.assign(runCtx.begin(), runCtx.end());
+      // an unrolled copy (loop-free, so no run context): the context
+      // sea-unroll gave the assert, on it or on the branch
+      // sea-merge-asserts made of it (kAssertCtxAttr)
+      if (auto c = result.assertOp ? result.assertOp->getAttrOfType<ArrayAttr>(
+                                         kAssertCtxAttr)
+                                   : ArrayAttr())
+        result.assertCtx = ctxEntries(c);
       Value cond;
       if (mergedAssertLoc)
         cond = mergedCond;

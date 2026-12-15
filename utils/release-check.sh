@@ -17,7 +17,8 @@
 # 4. smoke-run the installed tools from outside the source tree: every
 #    tool's --version, no missing shared library (ldd), one sat program
 #    with replay and prints, one unsat program with --seam through the
-#    installed `seam` profile, sea-run, sea-opt and sea-reduce-test;
+#    installed `seam` profile, sea-run, sea-opt, sea-reduce-test, and the
+#    other installed utils/ scripts (--help; a generated lemma module);
 # 5. `bench.py gate smoke --no-record` with the installed sea-vc if a
 #    benchmark checkout is connected (bench/work/, `just bench-connect`);
 #    skipped with a message otherwise.
@@ -91,7 +92,9 @@ cmake --install "$BUILD" --prefix "$PREFIX" > "$WORK/install.log" 2>&1 \
 echo "prefix: $PREFIX"
 (cd "$PREFIX" && find . -type f -not -path './share/doc/sea-mlir/docs/*' | sort | sed 's|^\./|  |')
 BIN="$PREFIX/bin"
-for t in sea-vc sea-run sea-opt sea-reduce sea-seam-export sea-reduce-test; do
+# the utils/ scripts of user workflows (docs/Release.md, "What is installed")
+SCRIPTS=(sea-reduce-test sea-gen-straddle-lemmas sea-fuzz-par sea-fuzz-driver sea-seam-trail)
+for t in sea-vc sea-run sea-opt sea-reduce sea-seam-export "${SCRIPTS[@]}"; do
   [[ -x "$BIN/$t" ]] || fail "install: no $t"
 done
 for t in sea-expr-eval sea-expr-rewriter-test; do
@@ -159,6 +162,17 @@ echo "opt:   lowered $(grep -c . "$WORK/opt.out") lines"
 rc=$?
 [[ $rc -eq 1 ]] || { cat "$WORK/reduce.out"; fail "smoke: sea-reduce-test exit $rc (want 1: interesting)"; }
 echo "reduce-test: interesting (exit 1)"
+
+# every installed script runs on its own (no utils/ sibling), and the
+# lemma generator writes a module that sea-vc proves
+for t in "${SCRIPTS[@]}"; do
+  "$BIN/$t" --help > "$WORK/$t.help" 2>&1 || { cat "$WORK/$t.help"; fail "smoke: $t --help"; }
+done
+"$BIN/sea-gen-straddle-lemmas" --w 3 --load 5 --width 16 > "$WORK/straddle.mlir" \
+  || fail "smoke: sea-gen-straddle-lemmas"
+"$BIN/sea-vc" "$WORK/straddle.mlir" --lower --split-asserts > "$WORK/straddle.out" 2>&1
+expect "$WORK/straddle.out" '^result: unsat$'
+echo "scripts: ${SCRIPTS[*]} (--help); straddle lemmas unsat"
 
 step "bench gate smoke"
 if [[ -d "$SRC/bench/work" ]] && [[ -n "$(ls -A "$SRC/bench/work" 2>/dev/null)" ]]; then

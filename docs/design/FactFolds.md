@@ -11,7 +11,9 @@ states what they share.
 Status: draft. Levels L0 (constant rows), L1, L2 (edge facts, select
 form), L3 (integer equalities) and L4 (edge pruning): implemented; their
 rows follow the passes' design notes. The identity rows of L0 (K7):
-implemented. L5: implemented, off by default.
+implemented. L5: implemented, off by default, on simple bounds of checks;
+L5 on the source table and the range derivations B1-B3: designed, not
+implemented (RangeFold.md, "Facts").
 
 ## Terms
 
@@ -33,7 +35,9 @@ implemented. L5: implemented, off by default.
   rows remove checks they make constant and blocks they make dead, so
   under `--reach` the fact folds do not run (vacuity reports must see
   every site); `--reach-fold-facts` runs them anyway, for performance
-  work, at the cost of those sites.
+  work, at the cost of those sites. sea-range-fold, off by default, runs
+  under `--reach` when `--range-fold` asks for it (open,
+  RangeFold.md, "Open").
 
 A row is *exact* if the program after the rewrite has the same executions,
 with the same values, ending the same way and failing the same assert.
@@ -93,6 +97,18 @@ were:
 - a join entered on one edge that makes the fact and one that does not
   (`test/Transforms/assume-fold.mlir` @join_no_fold).
 
+Consumers. sea-assume-fold and sea-prune-edges substitute at a use U:
+the fact's region must contain U's owner. sea-range-fold folds at the
+candidate's definition P, for every use: the region must contain P. All
+three read the same sources (`collectAssumedValues`, `collectEdgeFacts`,
+`include/sea/Transforms/AssumeFold.h`) and test the region with one
+query, `factHoldsAt(dom, fact, op)`: a check's source properly dominates
+`op`, or an edge fact's block dominates `op`'s block (`op` in a block
+reachable from the entry). A join's fact can rest on a check at the end
+of an edge's source; when that check is an assert, a job that drops the
+assert must keep it as an assume, so `collectEdgeFacts` reports the
+asserts each such fact rests on (RangeFold.md, "The paranoid job").
+
 The lowering is loop-free where these passes run. The arguments above use
 only that a definition dominates its uses, so they hold with loops too,
 but no pass relies on that: `sea-assume-fold` gives a back edge's source
@@ -118,6 +134,39 @@ The derived fact is used at an op in the source's region that uses the
 derived value. The value's definition dominates that op (SSA), and so do
 the definitions the derivation went through, so every equation of the
 derivation holds there.
+
+### Range derivations (L5)
+
+From a fact and the ranges of values at an op P in its region, a range
+that holds every value a value has at P. These are containments, not
+equations: they never rewrite anything themselves; the fold G1 uses
+them, and is exact when the range it gets is one value.
+
+| id | from | derives, at P |
+|---|---|---|
+| B1 | `v = b`, `v : i1` | `v` in `{b}` |
+| B2 | `(icmp pred x, y) = b`; `p = pred` if `b = 1`, its inverse if `b = 0` | `x` in `allowed(p, range(y) at P)`, `y` in `allowed(swap(p), range(x) at P)` |
+| B3 | `ext(z)` in `R`, ext a sext or zext | `z` in `rangeBeforeExt(R)` |
+
+`allowed(p, Y)`, the least unsigned-and-signed range holding every `a`
+with `a p e` for some `e` in `Y`: `eq`: `Y`; `ult` / `ule`: from 0 to
+`umax(Y) - 1` / `umax(Y)`; `ugt` / `uge`: from `umin(Y) + 1` / `umin(Y)`
+to the largest value; the signed ones alike; `ne`: the bound of `ne k` when `Y = {k}`
+(an interval only at an end of a range), else everything (RangeFold.md,
+"Facts", has the table).
+
+Why B2 holds: P is in the fact's region, so `x p y` holds at P in every
+execution that reaches it. `range(y) at P` holds every value of `y` at P
+(by the walk, inductively: transfer functions, B1-B3 of facts whose
+region contains P), so `x` at P is some `a` with `a p e`, `e` in
+`range(y)`: `a` is in `allowed(p, range(y))`. For a constant `y = k` the
+range is `{a | a p k}` itself (an interval for every predicate but an
+inner `ne`), the simple bound of before. B2 needs `y` defined at P: the
+comparisons a source fixes are in the backward cone of its condition
+(D1-D3), so `y`'s definition dominates the source and its region
+(RangeFold.md, "Facts"). The walk reads a cycle of B2 facts once and
+cuts it with a wider range (RangeFold.md, "Cycles"); a wider range is
+never wrong.
 
 D7 is for integers only. `sea.ptr.cmp eq` compares addresses, and two
 pointers with one address can differ in their object; an equal pointer is
@@ -403,11 +452,12 @@ in rounds with L0-L2.
 
 | id | needs | rewrites | result |
 |---|---|---|---|
-| G1 | the range of an icmp, an i1 `and` / `or` / `xor`, or a select's condition, at the op P, is one value; the range uses bounds of assumes that properly dominate P | P (the icmp or i1 op), or the select | `sea.const`, or the arm |
+| G1 | the range of an icmp, an i1 `and` / `or` / `xor`, or a select's condition, at the op P, is one value; the range uses B1-B3 of facts whose region contains P (any source above: assumes, asserts, edges) | P (the icmp or i1 op), or the select | `sea.const`, or the arm |
 
-The fold is at the definition P, for all its uses, so the assumes must
-dominate P, not a use. The range walk reads nsw / nuw flags, which are
-trusted: G1 is exact given the flags, and can be stronger than the VC's
+The fold is at the definition P, for all its uses, so the fact's region
+must contain P, not only a use. (Implemented today: B2 with a constant
+side and B3, from assumes and asserts that properly dominate P.) The
+range walk reads nsw / nuw flags, which are trusted: G1 is exact given the flags, and can be stronger than the VC's
 encoding of the same ops (docs/design/RangeFold.md).
 
 ## Fully simplified at level L

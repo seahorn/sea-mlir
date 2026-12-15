@@ -72,6 +72,10 @@ include it (see [Reporting a bug](#reporting-a-bug)).
   They are not recommended defaults.
 - **The reducer** (`sea-reduce`, `sea-reduce-test`): test-case reduction
   for sea programs ([Reducer.md](Reducer.md)).
+- **Scripts of user workflows**: `sea-gen-straddle-lemmas` (lemma
+  modules), `sea-fuzz-par` and `sea-fuzz-driver` (fuzzing with
+  `sea-run`), `sea-seam-trail` (the SeaM rule trail). The other `utils/`
+  scripts work in a source checkout only.
 - **Machine-readable output**: `--format=jsonl` (`sea-vc`, `sea-run`) and
   `--agent` (a terse guide to each tool; `sea-vc --agent` and
   `sea-run --agent` are maps of workflows and exit codes,
@@ -204,7 +208,7 @@ macOS before 14 were not considered.
 | CMake | 3.31 or later (LLVM's minimum; sea-mlir alone needs 3.20) | |
 | Ninja, a C++17 compiler | tested with clang 18 and lld | |
 | lit, FileCheck | from the LLVM install (`LLVM_INSTALL_UTILS`) or `pip install lit` | tests only |
-| Python 3 (+ PyYAML for `utils/bench.py`) | | tests, `sea-reduce-test`, benchmarks |
+| Python 3 (+ PyYAML for `utils/bench.py`) | | tests, the installed scripts (`sea-reduce-test` and the others of [What is installed](#what-is-installed)), benchmarks |
 
 ### The LLVM pin and version numbers
 
@@ -256,10 +260,12 @@ untested there ([BuildMacOS.md](BuildMacOS.md)).
 - a Release build in `build-rc`, which takes its settings from
   `build-release/CMakeCache.txt` when no `-D` arguments are given;
 - lit;
-- an install to a temporary prefix;
+- an install to a temporary prefix, which must hold every tool and
+  script of [What is installed](#what-is-installed);
 - smoke runs of the installed tools: one sat program with replay and
-  prints, and one unsat program with `--seam` through the installed
-  profile;
+  prints, one unsat program with `--seam` through the installed
+  profile, `sea-reduce-test` on the sat program, and the other installed
+  scripts (`--help`; a straddle lemma module that `sea-vc` proves);
 - `bench.py gate smoke` when a benchmark checkout is connected
   ([Benchmarks.md](Benchmarks.md)).
 
@@ -319,7 +325,11 @@ each on the maintainer's word:
 |---|---|
 | `bin/sea-vc`, `bin/sea-run`, `bin/sea-opt`, `bin/sea-reduce` | the tools |
 | `bin/sea-seam-export` | exports SeaM terms and rule firings for the Lean conformance checks ([SeamExport.md](SeamExport.md)) |
-| `bin/sea-reduce-test` | `utils/reduce-test.py`, the interestingness tests and reduction loop for `sea-reduce`. It finds the tools next to itself. |
+| `bin/sea-reduce-test` | `utils/reduce-test.py`, the interestingness tests and reduction loop for `sea-reduce` ([Reducer.md](Reducer.md)). It finds the tools next to itself. |
+| `bin/sea-gen-straddle-lemmas` | `utils/gen-straddle-lemmas.py`, writes the straddle lemma modules ([Lemmas guide](guide/lemmas.md)) |
+| `bin/sea-fuzz-par` | `utils/fuzz-par.py`, runs several `sea-run --fuzz` processes ([Fuzzing](reference/fuzzing.md)) |
+| `bin/sea-fuzz-driver` | `utils/fuzz-driver.py`, the reference driver of `sea-run --fuzz-serve` ([Fuzzing](reference/fuzzing.md)) |
+| `bin/sea-seam-trail` | `utils/seam-trail.py`, queries the rule trail of `sea-vc --seam-trail` |
 | `share/sea-mlir/profiles/` | the example profiles (`sea-vc --config=seam`) |
 | `share/doc/sea-mlir/` | `README.md`, `CHANGELOG.md`, `docs/` (this file, the design notes); the `DOCS:` line of every `--agent` guide names this directory |
 
@@ -327,15 +337,20 @@ The following are not installed:
 - `sea-expr-eval`, `sea-rewrite-bench` and the `unittests/` drivers: they are test utilities.
 - The C++ libraries and headers: there is no released API.
 - The other `utils/` scripts. They are development tools that work in a
-  source tree: `bench.py` (benchmarks), `query-diff.py`, the fuzzers and
-  oracles (`check-semantics.py`, `fuzz-*.py`), `seam-trail.py` (reads
-  `--seam-trail` output) and `run-seahorn-tests.py`.
+  source checkout: `bench.py` (benchmarks), the comparisons of builds,
+  lowerings and encodings (`query-diff.py`, `encoding-diff.py`,
+  `output-diff.py`, `cover-diff.py`), the fuzzers of sea-mlir itself
+  (`fuzz-vc.py`, `fuzz-seam.py`, `fuzz-place.py`), the oracles and gates
+  (`check-semantics.py`, `check-straddle-lemmas.py`, `arena-certify.py`,
+  `arena-obligations.py`, `derive-*.py`) and `run-seahorn-tests.py`.
 
 ### Runtime requirements
 
 `sea-run`, `sea-opt` and `sea-reduce` need only the C/C++ runtime, zlib
-and zstd. LLVM and MLIR are linked statically. `sea-reduce-test` is a
-Python 3 script (`apt-get install python3`).
+and zstd. LLVM and MLIR are linked statically. `sea-reduce-test`,
+`sea-gen-straddle-lemmas`, `sea-fuzz-par`, `sea-fuzz-driver` and
+`sea-seam-trail` are Python 3 scripts that use the standard library only
+(`apt-get install python3`).
 
 `sea-vc` and `sea-seam-export` (which links the VC library but runs no
 solver) link the solvers as shared libraries:

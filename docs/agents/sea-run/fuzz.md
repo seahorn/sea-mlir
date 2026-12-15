@@ -15,7 +15,7 @@ The details behind the `sea-run --help` category `fuzz` and the workflow topic `
 | corpus files, reproducibility, logs | [Corpus files](../../reference/fuzzing.md#corpus-files), [Reproducibility](../../reference/fuzzing.md#reproducibility), [Logs](../../reference/fuzzing.md#logs) |
 | programs that need addresses or seaimp lowering | [Programs that do not run](../../reference/fuzzing.md#programs-that-do-not-run) |
 | steering a campaign that stalls | [Corpus, strategy, model coverage](steer.md) |
-| several processes | [Several processes](../../reference/fuzzing.md#several-processes) (`utils/fuzz-par.py --agent`) |
+| several processes | [Several processes](../../reference/fuzzing.md#several-processes) (`sea-fuzz-par --agent`) |
 
 <a id="with-sea-vc"></a>WITH SEA-VC. A trial is a run of the interpreter, the semantics sea-vc encodes, so a fuzz failure is a concrete run that replays (`--input-file=<its file>`), with no solver involved; a campaign without failures says nothing about the inputs it did not try. The two tools meet at these points:
 
@@ -23,7 +23,7 @@ The details behind the `sea-run --help` category `fuzz` and the workflow topic `
 - A fuzz failure on a program that sea-vc answered `unsat` contradicts the answer unless the answer rests on something the run goes past: any `assume.*` or `seam.*` premise line sea-vc printed (`--unroll`: `assume.unroll-bound`, the interpreter runs loops without a bound; the canonical list: [Contributor rules](../rules.md)), and the trusted front-end promises (align, inbounds, nusw, nuw: no assume line; this run warns `interp.ptr-index-promise` / `interp.align-promise` where one breaks). Otherwise one of the tools has a bug: reduce it ([Minimizing a problem](../minimizing.md)).
 - `sea-vc --reach=blocks` decides which blocks are reachable; `--fuzz-reachable` reads its output ([Corpus, strategy, model coverage](steer.md)). `sea-vc --reach --reach-corpus=<dir>` runs a fuzz corpus first and queries only the targets it did not reach; `sea-vc --reach-fuzz=<n>` runs fuzz trials itself ([sea-vc: reachability](../sea-vc/reach.md)).
 - A closed gate that no trial passes is a question for sea-vc ([Switching to the solver](../fuzzing.md#switching-to-the-solver)).
-- `utils/fuzz-vc.py`, `utils/fuzz-seam.py` and `utils/fuzz-place.py` are different: they generate programs and fuzz sea-mlir itself (VC against interpreter, SeaM against the plain VC, placement), so their findings are tool bugs ([Contributor gates](../gates.md)).
+- `utils/fuzz-vc.py`, `utils/fuzz-seam.py` and `utils/fuzz-place.py` are different: they generate programs and fuzz sea-mlir itself (VC against interpreter, SeaM against the plain VC, placement), so their findings are tool bugs ([Contributor gates](../gates.md)). They run in a source checkout and are not installed.
 
 ## Commands
 

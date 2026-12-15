@@ -261,8 +261,9 @@ struct SimplifyCondBr : OpRewritePattern<CondBrOp> {
     // reports) go to the new branch
     auto n = dyn_cast<NameLoc>(op.getLoc());
     const bool merged = n && n.getName().getValue() == "sea.assert";
-    // the br is not that assert (kAssertIdAttr, "sea.assert_id", and
-    // kPremiseAttr, "sea.premise", Passes.h)
+    // the br is not that assert (kAssertIdAttr, "sea.assert_id",
+    // kPremiseAttr, "sea.premise", and kAssertCtxAttr, "sea.assert_ctx",
+    // Passes.h)
     const bool dropAssertId =
         merged && matchPattern(op.getCondition(), m_One());
     auto toBr = [&](ValueRange args, Block *dest,
@@ -271,6 +272,7 @@ struct SimplifyCondBr : OpRewritePattern<CondBrOp> {
       if (dropAssertId) {
         marks.erase("sea.assert_id");
         marks.erase("sea.premise");
+        marks.erase("sea.assert_ctx");
       }
       DictionaryAttr kept = marks.getDictionary(op->getContext());
       auto br = rewriter.replaceOpWithNewOp<BrOp>(op, args, dest);
@@ -392,11 +394,17 @@ struct SimplifyBr : OpRewritePattern<BrOp> {
     // then those of ^succ, on ^succ's terminator
     ArrayAttr ids = concatBlockIds(op->getAttrOfType<ArrayAttr>(kBlockIdsAttr),
                                    blockIdsOf(succ));
+    // and this block's loop name (kLoopNameAttr: ^succ, with one
+    // predecessor, heads no loop)
+    Attribute loopName = op->getAttr(kLoopNameAttr);
     rewriter.eraseOp(op);
     rewriter.mergeBlocks(succ, parent, operands);
-    if (ids)
+    if (ids || loopName)
       rewriter.modifyOpInPlace(parent->getTerminator(), [&] {
-        parent->getTerminator()->setAttr(kBlockIdsAttr, ids);
+        if (ids)
+          parent->getTerminator()->setAttr(kBlockIdsAttr, ids);
+        if (loopName)
+          parent->getTerminator()->setAttr(kLoopNameAttr, loopName);
       });
     noteFold("br-merge", loc);
     return success();
@@ -2016,6 +2024,394 @@ static void reachableFrom(Block *from, llvm::SmallPtrSetImpl<Block *> &seen) {
   }
 }
 
+void sea::memConsumerReach(OpOperand &use,
+                           llvm::SmallPtrSetImpl<Block *> &seen) {
+  // a branch consumes the version on the edge that carries it only: reach
+  // from that successor; an update or a nested loop's iter consumes it in
+  // its own block
+  Operation *c = use.getOwner();
+  if (auto br = dyn_cast<BranchOpInterface>(c)) {
+    if (std::optional<BlockArgument> a =
+            br.getSuccessorBlockArgument(use.getOperandNumber()))
+      reachableFrom(a->getOwner(), seen);
+    return;
+  }
+  reachableFrom(c->getBlock(), seen);
+}
+
+bool sea::MemIteration::reaches(Block *from, Block *to) {
+  if (from == to)
+    return true;
+  unsigned limit = topo(to);
+  if (limit < topo(from))
+    return false;
+  if (auto it = reachCache.find({from, to}); it != reachCache.end())
+    return it->second;
+  // a DFS that never passes the target's number: an edge only goes up
+  llvm::SmallPtrSet<Block *, 16> seen;
+  SmallVector<Block *> work{from};
+  bool found = false;
+  while (!work.empty() && !found) {
+    Block *x = work.pop_back_val();
+    if (!seen.insert(x).second)
+      continue;
+    for (Block *s : x->getSuccessors()) {
+      if (!follows(x, s) || topo(s) > limit)
+        continue;
+      if (s == to) {
+        found = true;
+        break;
+      }
+      work.push_back(s);
+    }
+  }
+  reachCache[{from, to}] = found;
+  return found;
+}
+
+std::optional<sea::MemIteration::Nested>
+sea::MemIteration::nestedOf(OpOperand &use) {
+  if (auto it = nestedCache.find(&use); it != nestedCache.end())
+    return it->second;
+  std::optional<Nested> n = nested(use);
+  nestedCache[&use] = n;
+  return n;
+}
+
+SmallVector<BlockArgument, 2> sea::MemIteration::forwardedTo(OpOperand &use) {
+  if (std::optional<Nested> n = nestedOf(use))
+    return n->passes;
+  auto br = dyn_cast<BranchOpInterface>(use.getOwner());
+  if (!br)
+    return {};
+  std::optional<BlockArgument> a =
+      br.getSuccessorBlockArgument(use.getOperandNumber());
+  if (!a || !follows(use.getOwner()->getBlock(), a->getOwner()))
+    return {};
+  return {*a};
+}
+
+sea::MemIteration::Pos sea::MemIteration::posOf(OpOperand &use) {
+  Operation *o = use.getOwner();
+  if (auto br = dyn_cast<BranchOpInterface>(o)) {
+    unsigned n = use.getOperandNumber();
+    for (unsigned i = 0, e = o->getNumSuccessors(); i < e; ++i) {
+      OperandRange fw = br.getSuccessorOperands(i).getForwardedOperands();
+      if (!fw.empty() && n >= fw.getBeginOperandIndex() &&
+          n < fw.getBeginOperandIndex() + fw.size())
+        return {o->getBlock(), o, int(i)};
+    }
+  }
+  return {o->getBlock(), o, -1};
+}
+
+bool sea::MemIteration::le(const Pos &x, const Pos &y) {
+  if (x.succ >= 0) {
+    if (x.op == y.op && x.succ == y.succ)
+      return true;
+    Block *s = x.op->getSuccessor(x.succ);
+    return follows(x.block, s) && reaches(s, y.block);
+  }
+  if (x.block == y.block)
+    return y.succ >= 0 || x.op == y.op || x.op->isBeforeInBlock(y.op);
+  return reaches(x.block, y.block);
+}
+
+// le against a fixed point q with its sets: `xIsQ` says which side q is
+bool sea::MemIteration::le(const Pos &x, const Pos &y, const Around &q,
+                           bool xIsQ) {
+  if (x.op == y.op && x.succ == y.succ)
+    return true;
+  if (xIsQ) { // q <= y
+    if (x.succ < 0 && x.block == y.block)
+      return y.succ >= 0 || x.op->isBeforeInBlock(y.op);
+    return q.after.contains(y.block);
+  }
+  // x <= q
+  if (x.succ >= 0) {
+    Block *s = x.op->getSuccessor(x.succ);
+    return follows(x.block, s) && q.before.contains(s);
+  }
+  if (x.block == y.block)
+    return y.succ >= 0 || x.op->isBeforeInBlock(y.op);
+  return q.before.contains(x.block);
+}
+
+const sea::MemIteration::Around &sea::MemIteration::around(const Pos &q) {
+  std::unique_ptr<Around> &slot = aroundCache[{q.op, q.succ}];
+  if (slot)
+    return *slot;
+  slot = std::make_unique<Around>();
+  // after: from the edge's successor, or from q's block
+  SmallVector<Block *> work;
+  if (q.succ >= 0) {
+    Block *s = q.op->getSuccessor(q.succ);
+    if (follows(q.block, s))
+      work.push_back(s);
+  } else {
+    work.push_back(q.block);
+  }
+  while (!work.empty()) {
+    Block *x = work.pop_back_val();
+    if (!slot->after.insert(x).second)
+      continue;
+    for (Block *s : x->getSuccessors())
+      if (follows(x, s))
+        work.push_back(s);
+  }
+  // before: the blocks that reach q's block (q's block included)
+  work.push_back(q.block);
+  while (!work.empty()) {
+    Block *x = work.pop_back_val();
+    if (!slot->before.insert(x).second)
+      continue;
+    for (Block *p : x->getPredecessors())
+      if (follows(p, x))
+        work.push_back(p);
+  }
+  return *slot;
+}
+
+bool sea::MemIteration::inPlace(OpOperand &use) {
+  Operation *o = use.getOwner();
+  if (std::optional<Nested> n = nestedOf(use))
+    return n->inPlace;
+  return !o->hasTrait<OpTrait::IsTerminator>() && o->hasAttr("inplace");
+}
+
+SmallVector<OpOperand *, 4> sea::MemIteration::consumers(Value v) {
+  SmallVector<OpOperand *, 4> out;
+  for (OpOperand &use : v.getUses())
+    if (isMemConsumer(use) && counts(use))
+      out.push_back(&use);
+  return out;
+}
+
+// `use` is an in-place update (a nested loop that updates in place
+// included), or binds its version to a block argument one of whose
+// consumers leads (on from the edge or the nested loop, every path
+// continues)
+bool sea::MemIteration::leads(OpOperand &use) {
+  if (inPlace(use))
+    return true;
+  return llvm::any_of(forwardedTo(use),
+                      [&](BlockArgument a) { return leadsValue(a); });
+}
+
+bool sea::MemIteration::leadsValue(Value v) {
+  if (auto it = leadCache.find(v); it != leadCache.end())
+    return it->second;
+  // iterative post-order over the forwarding DAG (acyclic body); a value
+  // is marked false while in progress (no cycle reaches it again)
+  struct Frame {
+    Value v;
+    SmallVector<Value, 4> kids;
+    unsigned i = 0;
+    bool r = false;
+  };
+  auto frameOf = [&](Value x) {
+    Frame f{x, {}, 0, false};
+    for (OpOperand *c : consumers(x)) {
+      if (inPlace(*c)) {
+        f.r = true;
+        break;
+      }
+      for (BlockArgument a : forwardedTo(*c))
+        f.kids.push_back(a);
+    }
+    return f;
+  };
+  SmallVector<Frame> stack;
+  leadCache[v] = false;
+  stack.push_back(frameOf(v));
+  while (!stack.empty()) {
+    Frame &f = stack.back();
+    if (f.r || f.i == f.kids.size()) {
+      bool r = f.r;
+      leadCache[f.v] = r;
+      stack.pop_back();
+      if (!stack.empty())
+        stack.back().r |= r;
+      continue;
+    }
+    Value k = f.kids[f.i++];
+    if (auto it = leadCache.find(k); it != leadCache.end()) {
+      f.r |= it->second;
+      continue;
+    }
+    leadCache[k] = false;
+    stack.push_back(frameOf(k));
+  }
+  return leadCache.lookup(v);
+}
+
+sea::MemIteration::Nested sea::MemIteration::nestedLoop(Operation *loop,
+                                                        unsigned iterIndex) {
+  Nested out;
+  auto l = cast<LoopOp>(loop);
+  if (l.getBody().empty() || iterIndex >= l.getIterInit().size())
+    return out;
+  llvm::DenseSet<Value> seen;
+  llvm::SmallPtrSet<Value, 4> passed;
+  SmallVector<Value> work{l.getHead().getArgument(iterIndex)};
+  while (!work.empty()) {
+    Value v = work.pop_back_val();
+    if (!seen.insert(v).second)
+      continue;
+    for (OpOperand &use : v.getUses()) {
+      if (!isMemConsumer(use))
+        continue;
+      Operation *o = use.getOwner();
+      if (auto nx = dyn_cast<LoopNextOp>(o)) {
+        // carried to the next iteration: the head argument at that index
+        if (nx->getParentOp() == loop)
+          work.push_back(l.getHead().getArgument(
+              use.getOperandNumber() - nx.getValues().getBeginOperandIndex()));
+        continue;
+      }
+      if (auto x = dyn_cast<LoopExitOp>(o)) {
+        if (x->getParentOp() != loop)
+          continue;
+        unsigned k =
+            use.getOperandNumber() - x.getValues().getBeginOperandIndex();
+        BlockArgument a = l.getExits()[x.getExit()]->getArgument(k);
+        if (passed.insert(a).second)
+          out.passes.push_back(a);
+        continue;
+      }
+      if (auto inner = dyn_cast<LoopOp>(o)) {
+        // a deeper loop's iter operand: what it does, what it passes
+        unsigned i =
+            use.getOperandNumber() - inner.getIterInit().getBeginOperandIndex();
+        Nested n = nestedLoop(inner, i);
+        out.inPlace |= n.inPlace;
+        for (BlockArgument a : n.passes)
+          work.push_back(a);
+        continue;
+      }
+      if (auto br = dyn_cast<BranchOpInterface>(o)) {
+        if (std::optional<BlockArgument> a =
+                br.getSuccessorBlockArgument(use.getOperandNumber()))
+          work.push_back(*a);
+        continue;
+      }
+      if (!o->hasTrait<OpTrait::IsTerminator>() && o->hasAttr("inplace"))
+        out.inPlace = true;
+    }
+  }
+  return out;
+}
+
+// a consumer at `q` of the version that an edge before `q` bound to `a`:
+// a conflict if a consumer d of `a` (or of an argument it is forwarded to
+// before q) on a path through `q` leads (d after q) or is in place (d
+// before q). Each argument is visited once: the answer for (q, a) does
+// not depend on the path that reached a
+bool sea::MemIteration::conflictAfter(const Pos &q, Value a) {
+  const Around &ar = around(q);
+  llvm::DenseSet<Value> seen;
+  SmallVector<Value> work{a};
+  while (!work.empty()) {
+    Value x = work.pop_back_val();
+    if (!seen.insert(x).second)
+      continue;
+    for (OpOperand *d : consumers(x)) {
+      Pos pd = posOf(*d);
+      if (le(q, pd, ar, true) && leads(*d))
+        return true;
+      if (le(pd, q, ar, false)) {
+        if (inPlace(*d))
+          return true;
+        for (BlockArgument f : forwardedTo(*d))
+          work.push_back(f);
+      }
+    }
+  }
+  return false;
+}
+
+std::optional<sea::MemIteration::Conflict>
+sea::MemIteration::findInPlaceConflict(ArrayRef<Block *> blocks) {
+  auto check = [&](Value v) -> std::optional<Conflict> {
+    if (!isa<MemType>(v.getType()))
+      return std::nullopt;
+    SmallVector<OpOperand *, 4> cs = consumers(v);
+    if (cs.size() < 2)
+      return std::nullopt;
+    // a conflict needs a consumer c2 that leads (in place, or a version it
+    // binds leads), ordered with another consumer: every case below asks
+    // both, and conflictAfter finds a conflict only in a closure that
+    // leads. Cheapest first: a consumer some other one may be ordered
+    // with by the topological numbers alone (no walk), then the lead
+    // (cached; plain-only versions, persistent forks of any size, stop
+    // here), then the order: for many consumers through the leading one's
+    // before / after sets (one walk), else one cached query per pair
+    SmallVector<Pos, 4> ps;
+    for (OpOperand *c : cs)
+      ps.push_back(posOf(*c));
+    // false: x surely runs after y on no path (y's block is numbered
+    // below where x leads, or y is earlier in x's block)
+    auto mayLe = [&](const Pos &x, const Pos &y) {
+      if (x.op == y.op && x.succ == y.succ)
+        return true;
+      if (x.succ < 0 && x.block == y.block)
+        return y.succ >= 0 || x.op->isBeforeInBlock(y.op);
+      Block *from = x.succ >= 0 ? x.op->getSuccessor(x.succ) : x.block;
+      return topo(y.block) >= topo(from);
+    };
+    bool bulk = cs.size() > 8;
+    for (unsigned j = 0; j < cs.size(); ++j) {
+      bool ordered = false;
+      for (unsigned i = 0; i < cs.size() && !ordered; ++i)
+        ordered = i != j && (mayLe(ps[i], ps[j]) || mayLe(ps[j], ps[i]));
+      if (!ordered || !leads(*cs[j]))
+        continue;
+      const Around *ar = bulk ? &around(ps[j]) : nullptr;
+      bool inPl = inPlace(*cs[j]);
+      SmallVector<BlockArgument, 2> fw = forwardedTo(*cs[j]);
+      for (unsigned i = 0; i < cs.size(); ++i) {
+        if (i == j)
+          continue;
+        // c1 = cs[i] at q, c2 = cs[j] (leads): c1 before c2; or c2 before
+        // c1 and c2 in place, or c2's forwarded version conflicts with c1
+        const Pos &q = ps[i];
+        if (!mayLe(q, ps[j]) && !mayLe(ps[j], q))
+          continue;
+        bool qBefore = ar ? le(q, ps[j], *ar, false) : le(q, ps[j]);
+        if (qBefore)
+          return Conflict{cs[j]->getOwner(), cs[i]->getOwner()};
+        bool qAfter = ar ? le(ps[j], q, *ar, true) : le(ps[j], q);
+        if (!qAfter)
+          continue;
+        bool bad = inPl;
+        for (BlockArgument f : fw)
+          bad = bad || conflictAfter(q, f);
+        if (bad)
+          return Conflict{cs[i]->getOwner(), cs[j]->getOwner()};
+      }
+    }
+    return std::nullopt;
+  };
+  for (Block *b : blocks) {
+    for (BlockArgument a : b->getArguments())
+      if (std::optional<Conflict> c = check(a))
+        return c;
+    for (Operation &op : *b)
+      for (Value r : op.getResults())
+        if (std::optional<Conflict> c = check(r))
+          return c;
+  }
+  return std::nullopt;
+}
+
+Operation *sea::MemIteration::earlierConsumer(OpOperand &use) {
+  Pos p = posOf(use);
+  for (OpOperand *c : consumers(use.get()))
+    if (c->getOwner() != use.getOwner() && le(posOf(*c), p))
+      return c->getOwner();
+  return nullptr;
+}
+
 // Why `op` may not be in a summary region (inv, post) of a sea.loop
 // (empty: it may). The rule makes Inv and Post_j pure and unable to fail
 // (docs/design/PureLoops.md, "Formal semantics and summaries"): integer
@@ -2094,6 +2490,105 @@ static void printLoopSummary(OpAsmPrinter &p, Operation *, Region &inv,
     p << " post " << j << " ";
     p.printRegion(r, /*printEntryBlockArgs=*/true);
   }
+}
+
+std::optional<sea::LoopMemoryViolation>
+sea::loopMemoryViolation(Operation *loopOp) {
+  auto loop = cast<LoopOp>(loopOp);
+  // an input is only read
+  for (BlockArgument a : loop.getInArgs())
+    for (OpOperand &use : a.getUses())
+      if (isMemConsumer(use))
+        return LoopMemoryViolation{
+            use.getOwner(),
+            "consumes a memory input (`ins`) of its sea.loop; a memory the "
+            "body updates must be state (`iter`)"};
+  // numbers in topological order (the body is acyclic: the verifier checks
+  // it before; on a cycle the answers are wrong, never endless)
+  Region *body = &loop.getBody();
+  llvm::DenseMap<Block *, unsigned> topoNum;
+  {
+    SmallVector<Block *> post;
+    llvm::SmallPtrSet<Block *, 32> seen;
+    for (Block &root : *body) {
+      if (!seen.insert(&root).second)
+        continue;
+      SmallVector<std::pair<Block *, unsigned>> stack{{&root, 0}};
+      while (!stack.empty()) {
+        auto &[b, i] = stack.back();
+        if (i == b->getNumSuccessors()) {
+          post.push_back(b);
+          stack.pop_back();
+          continue;
+        }
+        Block *s = b->getSuccessor(i++);
+        if (seen.insert(s).second)
+          stack.push_back({s, 0});
+      }
+    }
+    for (auto [i, b] : llvm::enumerate(llvm::reverse(post)))
+      topoNum[b] = i;
+  }
+  // MemIteration keeps function_refs: the callables must outlive `it`
+  auto counts = [&](OpOperand &use) {
+    return use.getOwner()->getBlock()->getParent() == body;
+  };
+  auto topo = [&](Block *b) { return topoNum.lookup(b); };
+  auto follows = [](Block *, Block *) { return true; };
+  auto nested = [](OpOperand &use) -> std::optional<MemIteration::Nested> {
+    auto l = dyn_cast<LoopOp>(use.getOwner());
+    if (!l)
+      return std::nullopt;
+    return MemIteration::nestedLoop(
+        l, use.getOperandNumber() - l.getIterInit().getBeginOperandIndex());
+  };
+  MemIteration it(counts, topo, follows, nested);
+
+  // next / exit pass the last version: no consumer of the operand may run
+  // before them on their path (plain consumers included)
+  for (Block &b : *body) {
+    Operation *t = b.getTerminator();
+    if (!isa<LoopNextOp, LoopExitOp>(t))
+      continue;
+    llvm::SmallPtrSet<Value, 4> seenMem;
+    for (OpOperand &use : t->getOpOperands()) {
+      Value v = use.get();
+      if (!isa<MemType>(v.getType()))
+        continue;
+      if (!seenMem.insert(v).second)
+        return LoopMemoryViolation{t, "passes one memory version twice"};
+      if (Operation *c = it.earlierConsumer(use))
+        return LoopMemoryViolation{
+            t,
+            "passes a memory version that an earlier op consumed (not the "
+            "last version on its path)",
+            c, "consumed here"};
+    }
+  }
+  // in place (Memory.md): a version an `inplace` update consumes has no
+  // other consumer on its path, through block arguments that branches
+  // and nested loops bind to it included
+  SmallVector<Block *> blocks;
+  for (Block &b : *body)
+    blocks.push_back(&b);
+  if (std::optional<MemIteration::Conflict> c =
+          it.findInPlaceConflict(blocks)) {
+    Operation *l = c->later;
+    const char *what =
+        l == c->earlier ? "passes one memory version twice, and a block "
+                          "argument it binds is updated in place"
+        : l->hasTrait<OpTrait::IsTerminator>()
+            ? "passes a memory version that another consumer on its path "
+              "also takes, and one of them updates it in place (Memory.md, "
+              "\"In place\")"
+            : "consumes a memory version that another consumer on its path "
+              "also takes, and one of them updates it in place (Memory.md, "
+              "\"In place\")";
+    if (l == c->earlier)
+      return LoopMemoryViolation{l, what};
+    return LoopMemoryViolation{l, what, c->earlier, "also consumed here"};
+  }
+  return std::nullopt;
 }
 
 LogicalResult LoopOp::verifyRegions() {
@@ -2183,48 +2678,12 @@ LogicalResult LoopOp::verifyRegions() {
     }
   }
 
-  // memory: an input is only read; next / exit pass the last version
-  for (BlockArgument a : getInArgs())
-    for (OpOperand &use : a.getUses())
-      if (isMemConsumer(use))
-        return use.getOwner()->emitOpError(
-            "consumes a memory input (`ins`) of its sea.loop; a memory the "
-            "body updates must be state (`iter`)");
-  for (Block &b : getBody()) {
-    Operation *t = b.getTerminator();
-    if (!isa<LoopNextOp, LoopExitOp>(t))
-      continue;
-    llvm::SmallPtrSet<Value, 4> seenMem;
-    for (Value v : t->getOperands()) {
-      if (!isa<MemType>(v.getType()))
-        continue;
-      if (!seenMem.insert(v).second)
-        return t->emitOpError("passes one memory version twice");
-      for (OpOperand &use : v.getUses()) {
-        Operation *c = use.getOwner();
-        if (c == t || !isMemConsumer(use))
-          continue;
-        // a branch consumes v on the edges that carry it only: reach from
-        // those successors; an update or a nested loop's iter consumes it
-        // in its own block
-        llvm::SmallPtrSet<Block *, 16> seen;
-        if (auto br = dyn_cast<BranchOpInterface>(c)) {
-          for (unsigned i = 0, e = c->getNumSuccessors(); i < e; ++i)
-            if (llvm::is_contained(
-                    br.getSuccessorOperands(i).getForwardedOperands(), v))
-              reachableFrom(c->getSuccessor(i), seen);
-        } else {
-          reachableFrom(c->getBlock(), seen);
-        }
-        if (seen.contains(&b)) {
-          InFlightDiagnostic d =
-              t->emitOpError("passes a memory version that an earlier op "
-                             "consumed (not the last version on its path)");
-          d.attachNote(c->getLoc()) << "consumed here";
-          return d;
-        }
-      }
-    }
+  // memory (sea::loopMemoryViolation)
+  if (std::optional<LoopMemoryViolation> v = loopMemoryViolation(*this)) {
+    InFlightDiagnostic d = v->at->emitOpError(v->message);
+    if (v->note)
+      d.attachNote(v->note->getLoc()) << v->noteText;
+    return d;
   }
   return success();
 }
@@ -2304,6 +2763,10 @@ ArrayAttr blockIdsOf(Block *b) {
 void copyBlockIds(Block *from, Operation *to) {
   if (ArrayAttr ids = blockIdsOf(from))
     to->setAttr(kBlockIdsAttr, ids);
+  if (!from || from->empty() || !from->back().hasTrait<OpTrait::IsTerminator>())
+    return;
+  if (Attribute name = from->getTerminator()->getAttr(kLoopNameAttr))
+    to->setAttr(kLoopNameAttr, name);
 }
 
 ArrayAttr concatBlockIds(ArrayAttr a, ArrayAttr b) {
@@ -2431,6 +2894,23 @@ Operation *negatedSingleUseCompare(XorOp op) {
 
 bool isPrintOp(Operation *op) {
   return isa<PrintOp, PrintMemOp, PrintScopeOp, PrintEndOp>(op);
+}
+
+bool mayPrintStrong(Value v) {
+  SmallVector<Value> work{v};
+  DenseSet<Value> seen{v};
+  while (!work.empty()) {
+    Operation *d = work.pop_back_val().getDefiningOp();
+    if (!d)
+      continue;
+    if (isa<BoxAllOp>(d))
+      return false;
+    if (isa<AndOp, OrOp>(d) && d->getResult(0).getType().isInteger(1))
+      for (Value o : d->getOperands())
+        if (seen.insert(o).second)
+          work.push_back(o);
+  }
+  return true;
 }
 
 Operation *nextNonPrintOp(Operation *op) {
