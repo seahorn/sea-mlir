@@ -177,6 +177,46 @@ bool isObjectOp(Operation *op) {
   return isa<AllocaOp, MallocOp, PtrNondetOp, GlobalOp, SegmentOp>(op);
 }
 
+/// True if a block of `from` reaches `to` through the edges of one
+/// iteration of every loop (no feedback edge: a sea.loop body is acyclic),
+/// reachable blocks only.
+bool reachesInIteration(const Wto &w, ArrayRef<Block *> from, Block *to) {
+  llvm::SmallPtrSet<Block *, 16> seen;
+  SmallVector<Block *> work(from.begin(), from.end());
+  while (!work.empty()) {
+    Block *x = work.pop_back_val();
+    if (!w.contains(x) || !seen.insert(x).second)
+      continue;
+    if (x == to)
+      return true;
+    for (Block *s : x->getSuccessors())
+      if (w.contains(s) && !w.isFeedback(x, s))
+        work.push_back(s);
+  }
+  return false;
+}
+
+/// Where a memory consumer's consumption starts: for a branch, the
+/// successors of the edges that carry the value (not a feedback edge, which
+/// ends the iteration); for another op, its block (in the top region).
+SmallVector<Block *> consumptionStarts(Region &top, const Wto &w,
+                                       OpOperand &use) {
+  SmallVector<Block *> out;
+  Operation *o = use.getOwner();
+  if (auto br = dyn_cast<BranchOpInterface>(o)) {
+    Block *ob = o->getBlock();
+    for (unsigned i = 0, e = o->getNumSuccessors(); i < e; ++i)
+      if (llvm::is_contained(br.getSuccessorOperands(i).getForwardedOperands(),
+                             use.get()) &&
+          !(w.contains(ob) && w.contains(o->getSuccessor(i)) &&
+            w.isFeedback(ob, o->getSuccessor(i))))
+        out.push_back(o->getSuccessor(i));
+  } else {
+    out.push_back(ancestorIn(top, o->getBlock()));
+  }
+  return out;
+}
+
 /// The (successor, argument index) pairs to which a branch forwards the
 /// operand `use`; empty for any other use.
 SmallVector<std::pair<Block *, unsigned>> forwardedTo(OpOperand &use) {
@@ -210,13 +250,16 @@ SmallVector<std::pair<Block *, unsigned>> forwardedTo(OpOperand &use) {
 ///   - loop-closed form: v replaces `a` only if every component that
 ///     contains v's block contains b (an exit block's argument that carries
 ///     a value out of a loop stays);
-///   - memory rules (a sea.loop reads a memory input, never consumes it):
-///     a memory `a` is dropped only if v has no consumer (isMemConsumer)
-///     but the edges into b at a's position, and every consumer of `a` but
-///     those edges is a branch that leaves C*, the outermost component that
-///     contains b and not v's block (where `a` is state and v would be an
-///     input), or there is no C*. So consumptions are those of `a`, at the
-///     same places, and none of v inside a loop it enters as an input.
+///   - memory rules (a sea.loop reads a memory input, never consumes it).
+///     Let C* be the outermost component that contains b and not v's block
+///     (b is its head; `a` is its state and v would be its input). With a
+///     C*, a memory `a` is dropped only if no other consumer
+///     (isMemConsumer) of v, but the edges into b at a's position, is in
+///     C* or reaches b in one iteration (the lifter's own rules for an
+///     input: a consumer on a path that never enters the loop, an error
+///     branch, is fine), and every consumer of `a` but those edges is a
+///     branch that leaves C* (an exit). Without a C*, v has no other
+///     consumer, so consumptions are those of `a`, at the same places.
 /// Repeated to a fixpoint, since a drop can make another argument trivial
 /// (chains of heads, an exit argument of an inner loop). The CFG is
 /// unchanged, so `w` stays the WTO of `top`. Returns the number of
@@ -229,15 +272,33 @@ uint64_t dropTrivialArgs(Region &top, const Wto &w) {
   };
   auto memoryOk = [&](BlockArgument a, Value v, Block *b, Block *d) {
     unsigned i = a.getArgNumber();
-    for (OpOperand &use : v.getUses())
-      if (isMemConsumer(use) && !isSlot(use, b, i))
-        return false;
+    // C*: the outermost component that contains b and not d; b is its
+    // head (an argument of another block of C* gets its values in C*)
     std::optional<unsigned> star;
     for (std::optional<unsigned> c = w.componentOf(b);
          c && !w.componentContains(*c, d); c = w.component(*c).parent)
       star = c;
-    if (!star)
+    if (!star) {
+      // a is no loop's state: v's consumptions must stay those of a
+      for (OpOperand &use : v.getUses())
+        if (isMemConsumer(use) && !isSlot(use, b, i))
+          return false;
       return true;
+    }
+    // v becomes an input of C*: as the lifter's rules, no other consumer
+    // of v in C* or before it on a path into it (in one iteration of the
+    // enclosing loops); dead code is not checked, as there
+    for (OpOperand &use : v.getUses()) {
+      if (!isMemConsumer(use) || isSlot(use, b, i))
+        continue;
+      Block *ob = ancestorIn(top, use.getOwner()->getBlock());
+      if (!ob || !w.contains(ob))
+        continue;
+      if (w.componentContains(*star, ob) ||
+          reachesInIteration(w, consumptionStarts(top, w, use), b))
+        return false;
+    }
+    // a's consumers but its own edges: branches that leave C* (exits)
     for (OpOperand &use : a.getUses()) {
       if (!isMemConsumer(use) || isSlot(use, b, i))
         continue;
@@ -408,39 +469,9 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
   // memory. Reachability without feedback edges (the edges of one
   // iteration of every loop: a sea.loop body is acyclic)
   auto dagReaches = [&](ArrayRef<Block *> from, Block *to) {
-    llvm::SmallPtrSet<Block *, 16> seen;
-    SmallVector<Block *> work(from.begin(), from.end());
-    while (!work.empty()) {
-      Block *x = work.pop_back_val();
-      if (!w.contains(x) || !seen.insert(x).second)
-        continue;
-      if (x == to)
-        return true;
-      for (Block *s : x->getSuccessors())
-        if (w.contains(s) && !w.isFeedback(x, s))
-          work.push_back(s);
-    }
-    return false;
+    return reachesInIteration(w, from, to);
   };
-  // where a consumer's consumption starts: a branch on the edges that
-  // carry the value (not a feedback edge, which ends the iteration), another
-  // op in its block
-  auto starts = [&](OpOperand &use) {
-    SmallVector<Block *> out;
-    Operation *o = use.getOwner();
-    if (auto br = dyn_cast<BranchOpInterface>(o)) {
-      Block *ob = o->getBlock();
-      for (unsigned i = 0, e = o->getNumSuccessors(); i < e; ++i)
-        if (llvm::is_contained(
-                br.getSuccessorOperands(i).getForwardedOperands(), use.get()) &&
-            !(w.contains(ob) && w.contains(o->getSuccessor(i)) &&
-              w.isFeedback(ob, o->getSuccessor(i))))
-          out.push_back(o->getSuccessor(i));
-    } else {
-      out.push_back(blockOf(o));
-    }
-    return out;
-  };
+  auto starts = [&](OpOperand &use) { return consumptionStarts(top, w, use); };
   const char *memWhy = "";
   Operation *memAt = nullptr;
   auto memRefuse = [&](const char *why, Operation *at) {

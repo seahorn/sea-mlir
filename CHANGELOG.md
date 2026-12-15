@@ -6,6 +6,14 @@
 
 Each item is described in full in its entry below.
 
+- `sea-lift-loops` drops trivial head arguments (every incoming value one
+  value or the argument itself), so such an argument becomes an input of
+  the lifted loop: `<h>@<k>` state indices after it shift down, and the
+  parameter order of generated `@<program>.loop.<head>.*` declarations
+  changes (inputs follow the state). Read the head's arguments in the
+  lifted program. The log event `lift.loops` has a new field
+  `trivial-args=<n>`.
+
 - `--check-inb` runs `sea-range-fold` before its split (default on): the
   checks it settles have no `check-inb.part` line, so a job prints fewer
   parts and its part numbers change; a new line `check-inb.range-fold:`
@@ -320,10 +328,12 @@ Each item is described in full in its entry below.
   `sea.pair.disjoint` could fail on a correct loop, which then read an
   arbitrary memory. Exact; loop-closed form is kept (an exit argument
   that carries a value out of its loop stays), and so is a memory
-  argument whose drop would make the loop update or pass on an input
-  memory (the sea.loop memory rules). The log event `lift.loops` has a
-  field `trivial-args=<n>`. Lifted loops of such programs have fewer
-  state components and more inputs.
+  argument whose drop would break the sea.loop memory rules for an input
+  (an update of it in the loop, or before the loop on a path into it; an
+  update on a path that never reaches the loop, such as an error branch,
+  does not keep it). The log event `lift.loops` has a field
+  `trivial-args=<n>`. Lifted loops of such programs have fewer state
+  components and more inputs (see the parser item above).
 - The `sea.loop` verifier now checks Memory.md's in-place rule on the
   body: a version that an `inplace` update consumes has no other consumer
   on its path, block arguments that a branch binds to it included. Before,

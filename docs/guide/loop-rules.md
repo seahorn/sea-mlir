@@ -924,8 +924,9 @@ memory), with a wrong write for each that fails at its assert.
 A rule makes claims about one memory. When the loop writes two memory
 state components, say the tile's marks and a scratch buffer, the rules
 refuse the loop (`summarize.write-memories`) until you name the memory
-the claims are about: append `@<k>`, its state component index, to the
-head id in a rule option:
+the claims are about: append `@<k>`, its state component index (after sea-lift-loops drops
+trivial head arguments; read the head's arguments in the lifted
+program), to the head id in a rule option:
 
 ```console
 $ sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1@1 distinct=1@1 effect=1@1 pair=1@1 strip-markers=true manifest=marks.json' marks.mlir -o marks.s.mlir
@@ -998,9 +999,11 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   unchanged), is an input of the lifted loop: `sea-lift-loops` drops such
   arguments first (`canonicalize` keeps them when the loop reads them).
   Offsets the loop loads from that memory then read the memory before the
-  loop, so a contract on it holds there. One case stays loop state: a
-  memory the loop updates without keeping the result (a `sea.loop` may
-  read an input memory, never update it). The log event `lift.loops`
+  loop, so a contract on it holds there. It stays loop state when, as an
+  input, it would break the rule that a `sea.loop` reads an input memory
+  and never updates it: the loop updates it without keeping the result,
+  or an update of it runs before the loop on a path into it (an update on
+  a path that never reaches the loop, such as an error branch, is fine). The log event `lift.loops`
   counts the dropped arguments (`trivial-args=<n>`).
 - `sea-stamp-block-ids` runs after the lift: the head ids name the
   `sea.loop` ops. Read the id with `--sea-dump-loops=format=wto` on the

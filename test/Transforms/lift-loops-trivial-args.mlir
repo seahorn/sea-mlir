@@ -152,5 +152,73 @@ sea.program @updated {
   sea.halt
 }
 
+// -----
+
+// The threaded memory is also updated on an error path that halts (a
+// consumer of it that never reaches the loop): dropped, an input.
+// CHECK-LABEL: sea.program @error_path
+// CHECK: %[[M0:.*]] = sea.mem.nondet "m"
+// CHECK: sea.loop iter(%{{.*}} : i64) ins({{.*}}%[[M0]]{{.*}})
+// LOG: log: lift.loops lifted=1 refused=0 trivial-args=1
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @error_path {
+  %n = sea.nondet "n" [1] : i64
+  %sz = sea.const 32 : i64
+  %t = sea.alloca %sz align 8 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  %bad = sea.nondet "bad" [4] : i1
+  sea.cond_br %bad, ^err, ^pre
+^err:
+  %me = sea.store %m0[%t], %c0 : !m, i64
+  sea.halt
+^pre:
+  sea.br ^h(%c0, %m0 : i64, !m)
+^h(%i: i64, %m: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^b, ^x
+^b:
+  %p = sea.ptr.add %t, %i : !sea.ptr<64>, i64
+  %v = sea.load %m[%p] : !m -> i64
+  %i1 = sea.add %i, %v : i64
+  sea.br ^h(%i1, %m : i64, !m)
+^x:
+  sea.halt
+}
+
+// -----
+
+// Kept: the threaded memory is updated in place before the loop, on a path
+// into it. As an input it would not be the current version at entry.
+// CHECK-LABEL: sea.program @consumed_before
+// CHECK: sea.loop iter(%{{.*}}, %{{.*}} : i64, !sea.mem<!sea.ptr<64>, i8>)
+// LOG: log: lift.loops lifted=1 refused=0 trivial-args=0
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @consumed_before {
+  %n = sea.nondet "n" [1] : i64
+  %sz = sea.const 32 : i64
+  %t = sea.alloca %sz align 8 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  %c1 = sea.const 1 : i64
+  %bad = sea.nondet "bad" [4] : i1
+  sea.cond_br %bad, ^w, ^pre
+^w:
+  %me = sea.store %m0[%t], %c0 : !m, i64
+  sea.br ^pre
+^pre:
+  sea.br ^h(%c0, %m0 : i64, !m)
+^h(%i: i64, %m: !m):
+  %lt = sea.icmp ult, %i, %n : i64
+  sea.cond_br %lt, ^b, ^x
+^b:
+  %p = sea.ptr.add %t, %i : !sea.ptr<64>, i64
+  %v = sea.load %m[%p] : !m -> i64
+  %i1 = sea.add %i, %c1 : i64
+  sea.br ^h(%i1, %m : i64, !m)
+^x:
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
