@@ -110,7 +110,7 @@ package manifests go in `artifacts/`. A dirty checkout is marked
 `-dirty` in the version string of the built tools. Use a clean, committed checkout for
 artifacts intended for review. The job never publishes them.
 
-Builds run sequentially with eight compile jobs and four regression-test
+Builds run sequentially with eight compile jobs (`--jobs N`, 1 to 64) and four regression-test
 workers. At the `--until` time the driver interrupts the active command and
 stops its own remaining build or smoke containers (exit 124). Rerun the
 command later to reuse Docker's cached layers. The driver works with Docker's

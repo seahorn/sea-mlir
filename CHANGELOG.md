@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
+
+A minor release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.10.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. New for users of 0.10.0:
+stable loop names and `side-prefix` for the side files of
+`sea-summarize-loops`; replay prints of the values the loop obligations
+read; the loop write rules take offsets of any source, one claimed memory
+and an `effect` over stores and memsets, with a mask for tiles with gaps;
+`sea-promote-allocas` and `sea-isolate-allocas`; `--merge-witnesses`;
+the range fold in `--check-inb`; lemmas in the check jobs; unrolled copies
+of an assert told apart; the installed `utils/` scripts. Fixes: trivial
+block arguments before lifting, the `sea.loop` in-place rule, shadow keys
+under `--seam`, a z3 memout thrown into `std::terminate`.
 
 ### Changes that affect parsers of the output
 

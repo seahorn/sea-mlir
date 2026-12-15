@@ -444,5 +444,20 @@ class HomebrewFormulaTests(unittest.TestCase):
             clean.assert_not_called()
 
 
+class JobsTests(unittest.TestCase):
+    def test_jobs_reach_the_build_argument(self):
+        job = release.ReleaseJob.__new__(release.ReleaseJob)
+        job.prefix = "p"
+        job.cpuset = None
+        job.jobs = 16
+        job.run = Mock()
+        job.record = {"images": {}}
+        try:
+            job.build("x", "docker/Dockerfile", "t")
+        except Exception:
+            pass
+        self.assertIn("JOBS=16", job.run.call_args[0][1])
+
+
 if __name__ == "__main__":
     unittest.main()

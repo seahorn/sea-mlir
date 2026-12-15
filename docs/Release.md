@@ -1,23 +1,23 @@
-# sea-mlir 0.10.0
+# sea-mlir 0.11.0
 
 This release freezes the functionality of sea-mlir so that applications can
 build on a fixed version instead of the development branch. It is a
 research prototype. Expect bugs. There is no promise that the text format of
-the dialect or the options stay compatible across releases. 0.10.0 is a
-minor release with the pins of 0.9.x: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0,
+the dialect or the options stay compatible across releases. 0.11.0 is a
+minor release with the pins of 0.10.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0,
 Bitwuzla 0.11.1 and Yices 2.8.0; in the bundle, SeaHorn stays dev18
-`4c54ad2` (sea-dsa `7ac3bc8`). It adds loop summaries as a separate stage
-(an obligation program and a manifest, `sea-summarize-loops
-strip-markers`), generated `inv` / `post` declarations defined by `--link`
-side files of `sea.func` macros, the loop write rules (footprint,
-distinct, effect and pair, on one and two loops, shadow written memories
-included), arbitrary shadow memories, instances of `sea.box.all`
-preconditions (`sea-instantiate-assumes`), lemmas, assert names and
-selection in `--split-asserts`, cover goals with `--reach=<kinds>` and
-`--reach-only`, and a `--mem-limit` that ends at the limit instead of in
-a crash. `--check-inb` and `--split-asserts` make one part at a time.
-Some output formats change; the changelog lists them under "Changes that
-affect parsers of the output"
+`4c54ad2` (sea-dsa `7ac3bc8`). It adds stable loop names and side-file
+prefixes for `sea-summarize-loops`, replay prints of the values the loop
+obligations read, an `effect` rule for tiles with gaps and for any write
+offsets, one claimed memory per loop, `sea-promote-allocas` and
+`sea-isolate-allocas`, `--merge-witnesses`, the range fold in
+`--check-inb` with assert facts, lemmas in the check jobs, a split-asserts
+line for every assert, and the installed `sea-fuzz-par`,
+`sea-fuzz-driver`, `sea-gen-straddle-lemmas` and `sea-seam-trail`
+scripts. `sea-lift-loops` drops trivial block arguments and the
+`sea.loop` verifier checks the in-place rule on the whole body, so some
+loops lift to other states or are refused. Some output formats change;
+the changelog lists them under "Changes that affect parsers of the output"
 ([CHANGELOG.md](../CHANGELOG.md)). Linux (x86-64) is the platform the
 release gates run on. On macOS (arm64), sea-mlir builds from source
 ([BuildMacOS.md](BuildMacOS.md)) and as a Homebrew bottle, whose build runs
@@ -89,9 +89,9 @@ is part of SeaHorn, not of this release.
 
 ## Getting the binaries
 
-0.10.0 publishes the two Linux x86-64 tarballs below (the standalone
+0.11.0 publishes the two Linux x86-64 tarballs below (the standalone
 `sea-mlir` tarball and the bundle with SeaHorn), each with its `.sha256`
-and `.json` manifest, as assets of the GitHub release `v0.10.0`
+and `.json` manifest, as assets of the GitHub release `v0.11.0`
 ([github.com/seahorn/sea-mlir/releases](https://github.com/seahorn/sea-mlir/releases)).
 The Homebrew tap `seahorn/homebrew-seahorn` carries the formulae with
 Linux x86-64 bottles. There is no macOS tarball; macOS (arm64) bottles of
@@ -218,7 +218,7 @@ LLVM 24 on, the major version of sea-mlir is the LLVM major it builds on:
 `v24.0.0` is pinned to `llvmorg-24.1.0`, minor versions add features
 within one LLVM major, and patch versions fix bugs or move to a later
 24.1.x. The text format of the dialect can change with each major. Until
-then, the 0.x releases (this one is 0.10.0) are previews pinned to a commit
+then, the 0.x releases (this one is 0.11.0) are previews pinned to a commit
 of LLVM `main`. Between releases the pin moves to a newer LLVM commit about
 once a month.
 `just llvm-drift` prints the pin's age (with an llvm-project checkout,

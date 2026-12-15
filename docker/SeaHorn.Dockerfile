@@ -48,7 +48,7 @@ FROM seahorn-base AS seahorn-z3
 ARG JOBS=8
 ARG SEAHORN_Z3_REVISION=feda706d0dda2539176246dd221328122c66f77d
 RUN set -eux; \
-    test "$JOBS" -ge 1 && test "$JOBS" -le 8; \
+    test "$JOBS" -ge 1 && test "$JOBS" -le 64; \
     mkdir -p /src/z3 && cd /src/z3; \
     git init -q; \
     git remote add origin https://github.com/Z3Prover/z3.git; \
