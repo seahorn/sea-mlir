@@ -252,7 +252,9 @@ SmallVector<std::pair<Block *, unsigned>> forwardedTo(OpOperand &use) {
 ///     a value out of a loop stays);
 ///   - memory rules (a sea.loop reads a memory input, never consumes it).
 ///     Let C* be the outermost component that contains b and not v's block
-///     (b is its head; `a` is its state and v would be its input). With a
+///     (usually b is its head and `a` its state; when b is an inner head
+///     entered from C*'s body, `a` is state of the inner loop only; v would
+///     be an input of C*). With a
 ///     C*, a memory `a` is dropped only if no other consumer
 ///     (isMemConsumer) of v, but the edges into b at a's position, is in
 ///     C* or reaches b in one iteration (the lifter's own rules for an
@@ -273,7 +275,7 @@ uint64_t dropTrivialArgs(Region &top, const Wto &w) {
   auto memoryOk = [&](BlockArgument a, Value v, Block *b, Block *d) {
     unsigned i = a.getArgNumber();
     // C*: the outermost component that contains b and not d; b is its
-    // head (an argument of another block of C* gets its values in C*)
+    // head or a head nested in it (entered from C*'s body with v)
     std::optional<unsigned> star;
     for (std::optional<unsigned> c = w.componentOf(b);
          c && !w.componentContains(*c, d); c = w.component(*c).parent)

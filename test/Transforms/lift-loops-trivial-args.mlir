@@ -204,7 +204,7 @@ sea.program @consumed_before {
   %bad = sea.nondet "bad" [4] : i1
   sea.cond_br %bad, ^w, ^pre
 ^w:
-  %me = sea.store %m0[%t], %c0 : !m, i64
+  %me = sea.store %m0[%t], %c0 inplace : !m, i64
   sea.br ^pre
 ^pre:
   sea.br ^h(%c0, %m0 : i64, !m)

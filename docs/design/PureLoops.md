@@ -310,12 +310,13 @@ with these choices beyond the steps above:
   whose v is defined in a loop that does not contain the block (the exit
   arguments of loop-closed form), and a memory argument whose drop
   would break the memory rules for an input below (the sea.loop rules
-  forbid consuming an input memory): in the outermost loop where it is
-  state and v would be an input, another consumer of v in that loop or
-  on a path into it (a consumer on a path that never enters the loop,
-  such as an error branch, is fine), or a consumer of the argument
-  itself other than an exit edge (an update of it in the loop). The log event `lift.loops`
-  counts the drops (`trivial-args=<n>`);
+  forbid consuming an input memory): in the outermost loop that
+  contains the block and not v's definition (where v would be an
+  input), another consumer of v in that loop or on a path into it (a
+  consumer on a path that never enters the loop, such as an error
+  branch, is fine), or a consumer of the argument itself other than an
+  exit edge of that loop (an update of it in the loop). The log event
+  `lift.loops` counts the drops (`trivial-args=<n>`);
   `test/Transforms/lift-loops-trivial-args.mlir`.
 - Memory rules on the CFG, with reachability through the edges of one
   iteration (no feedback edge): a memory input (defined outside, used in

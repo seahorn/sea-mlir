@@ -34,7 +34,8 @@
 // head arguments that the lift drops (addTrivialArgs): an i32 one for the
 // input at about half the heads (chains through nested heads), a memory
 // one for the sea-form memory at one outermost head in about half the
-// programs.
+// programs, half of those with an error path that updates the memory in
+// place and halts before the loops.
 //
 // For each program P (sea form, after the lowering above):
 //   - sea::liftLoops(P) succeeds and leaves a verified program; the loops
@@ -51,7 +52,9 @@
 // Coverage that must occur: most loops of reducible programs lifted
 // (at least 80%), nested sea.loops, sea.loops with a memory input and
 // sea.loops with an exit that passes a memory input, trivial head
-// arguments dropped (`trivial-args`), runs
+// arguments dropped (`trivial-args`, `trivial-args-memory`: programs
+// whose threaded memory argument is dropped, some with an error path that
+// consumes the memory), runs
 // that read in a loop at depth 2 and at iteration index 2, assert
 // failures, assume blocks, halts, reached cuts, and refusals for
 // allocation, memory linearity, dead code and irreducibility. Prints the counts
@@ -403,8 +406,14 @@ sea::ProgramOp programOf(ModuleOp m) {
 /// heads, nor at an inner head whose outer head passes it back too; not in
 /// a stale-read program, which consumes %q0 before the loops). The uses of
 /// %in / %q0 in the component take the argument. Exact: each argument is
-/// %in / %q0 on every path. Deterministic in `seed`.
-void addTrivialArgs(sea::ProgramOp p, unsigned seed) {
+/// %in / %q0 on every path. In half the programs with the memory argument,
+/// an error path before the loops consumes %q0 in place and halts (a new
+/// nondet i1 at the end of the entry block chooses it): a consumer that
+/// never reaches the loop, so the argument is still dropped. Deterministic
+/// in `seed`; `memThreaded`: 0 if %q0 was not threaded, 1 if it was, 2 if
+/// with the error path.
+void addTrivialArgs(sea::ProgramOp p, unsigned seed, unsigned &memThreaded) {
+  memThreaded = 0;
   Region &body = p.getBody();
   sea::Wto w(body);
   if (w.isIrreducible() || w.numComponents() == 0)
@@ -451,14 +460,38 @@ void addTrivialArgs(sea::ProgramOp p, unsigned seed) {
   for (unsigned c : comps)
     if (w.component(c).depth == 1)
       outer.push_back(c);
-  if (memArg && !outer.empty() && rng() % 2 == 0)
+  if (memArg && !outer.empty() && rng() % 2 == 0) {
     thread(outer[rng() % outer.size()], q0);
+    memThreaded = 1;
+    if (rng() % 2 == 0) {
+      memThreaded = 2;
+      Block *entry = &body.front();
+      Operation *term = entry->getTerminator();
+      Location loc = term->getLoc();
+      Block *cont = entry->splitBlock(term);
+      OpBuilder b(p.getContext());
+      Block *err = b.createBlock(&body, body.end());
+      auto i64 = b.getI64Type(), i8 = b.getI8Type();
+      Value k = sea::ConstOp::create(b, loc, i64, b.getI64IntegerAttr(2));
+      Value at = sea::AddrFromIntOp::create(
+          b, loc, cast<sea::MemType>(q0.getType()).getIndex(), k);
+      Value val = sea::ConstOp::create(b, loc, i8, b.getIntegerAttr(i8, 9));
+      sea::StoreOp::create(b, loc, q0.getType(), q0, at, val,
+                           /*inplace=*/true, IntegerAttr());
+      sea::HaltOp::create(b, loc);
+      b.setInsertionPointToEnd(entry);
+      Value bit =
+          sea::NondetOp::create(b, loc, b.getI1Type(), b.getStringAttr("err"),
+                                b.getI64IntegerAttr(9), ArrayAttr());
+      sea::CondBrOp::create(b, loc, bit, ValueRange(), ValueRange(), err, cont);
+    }
+  }
 }
 
 /// The text parsed and put in the pass's input form: sea-lower-seaimp,
 /// sea-lcssa; then trivial head arguments (addTrivialArgs).
 OwningOpRef<ModuleOp> prepare(MLIRContext &ctx, const std::string &text,
-                              unsigned seed) {
+                              unsigned seed, unsigned *memThreaded = nullptr) {
   OwningOpRef<ModuleOp> m = parseSourceString<ModuleOp>(text, &ctx);
   if (!m)
     return m;
@@ -466,7 +499,10 @@ OwningOpRef<ModuleOp> prepare(MLIRContext &ctx, const std::string &text,
   pm.nest<sea::ProgramOp>().addPass(sea::createLowerSeaImpPass());
   if (failed(pm.run(*m)) || failed(sea::formLcssa(programOf(*m))))
     return nullptr;
-  addTrivialArgs(programOf(*m), seed);
+  unsigned threaded = 0;
+  addTrivialArgs(programOf(*m), seed, threaded);
+  if (memThreaded)
+    *memThreaded = threaded;
   if (failed(verify(*m)))
     return nullptr;
   return m;
@@ -525,11 +561,12 @@ int main() {
            index2 = 0, reachedCut = 0, nested = 0, memInputs = 0,
            memInputExits = 0, irreducibleProgs = 0;
   uint64_t lifted = 0, reducibleLoops = 0, refusedReducible = 0,
-           trivialArgs = 0;
+           trivialArgs = 0, trivialMem = 0, trivialMemErr = 0;
   std::map<std::string, uint64_t> refused;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     std::string text = Gen(seed).program();
-    OwningOpRef<ModuleOp> orig = prepare(ctx, text, seed);
+    unsigned memThreaded = 0;
+    OwningOpRef<ModuleOp> orig = prepare(ctx, text, seed, &memThreaded);
     CHECK(orig && succeeded(verify(*orig)),
           "seed " << seed << ": the generated program does not lower\n"
                   << text);
@@ -559,6 +596,19 @@ int main() {
     }
     lifted += lc->lifted;
     trivialArgs += lc->trivialArgs;
+    // the threaded memory argument dropped: %q0 is passed on no branch and
+    // is no loop's state
+    if (memThreaded) {
+      bool passed = false;
+      q.walk([&](sea::MemNondetOp nd) {
+        if (nd.getSite() == 7)
+          for (OpOperand &u : nd->getUses())
+            passed |= sea::isMemConsumer(u) &&
+                      isa<sea::LoopOp, BranchOpInterface>(u.getOwner());
+      });
+      trivialMem += !passed;
+      trivialMemErr += !passed && memThreaded == 2;
+    }
     if (!w.isIrreducible())
       refusedReducible += nRefused;
     CHECK(lc->lifted + nRefused == loops,
@@ -632,7 +682,9 @@ int main() {
   llvm::outs() << "programs: " << kPrograms
                << " (irreducible: " << irreducibleProgs << ")\n"
                << "loops-lifted: " << lifted << "\n"
-               << "trivial-args: " << trivialArgs << "\n";
+               << "trivial-args: " << trivialArgs << "\n"
+               << "trivial-args-memory: " << trivialMem
+               << " (with an error path: " << trivialMemErr << ")\n";
   for (const auto &[k, m] : refused)
     llvm::outs() << "loops-refused." << k << ": " << m << "\n";
   llvm::outs() << "loops-reducible: " << reducibleLoops
@@ -649,7 +701,8 @@ int main() {
         "fewer than 80% of the loops of reducible programs lifted");
   CHECK(nested > 0 && memInputs > 0 && memInputExits > 0,
         "coverage of the sea.loop forms");
-  CHECK(trivialArgs > 0, "coverage of trivial head arguments");
+  CHECK(trivialArgs > 0 && trivialMem > 0 && trivialMemErr > 0,
+        "coverage of trivial head arguments");
   CHECK(refused["allocation"] > 0 && refused["irreducible"] > 0 &&
             refused["dead-code"] > 0 && refused["memory-linearity"] > 0,
         "coverage of the refusals");

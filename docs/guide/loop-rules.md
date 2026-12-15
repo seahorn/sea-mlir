@@ -1000,11 +1000,13 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   arguments first (`canonicalize` keeps them when the loop reads them).
   Offsets the loop loads from that memory then read the memory before the
   loop, so a contract on it holds there. It stays loop state when, as an
-  input, it would break the rule that a `sea.loop` reads an input memory
-  and never updates it: the loop updates it without keeping the result,
-  or an update of it runs before the loop on a path into it (an update on
-  a path that never reaches the loop, such as an error branch, is fine). The log event `lift.loops`
-  counts the dropped arguments (`trivial-args=<n>`).
+  input of the outermost loop that contains the head and not the
+  memory's definition, it would break the rule that a `sea.loop` reads
+  an input memory and never updates it: a loop updates it without
+  keeping the result, or an update of it runs before that loop on a path
+  into it (an update on a path that never reaches the loop, such as an
+  error branch, is fine). The log event `lift.loops` counts the dropped
+  arguments (`trivial-args=<n>`).
 - `sea-stamp-block-ids` runs after the lift: the head ids name the
   `sea.loop` ops. Read the id with `--sea-dump-loops=format=wto` on the
   lifted program.
