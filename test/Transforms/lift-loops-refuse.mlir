@@ -258,5 +258,63 @@ sea.program @inplace_then_inner {
   sea.halt
 }
 
+// -----
+
+// An inner loop's exit edge passes the outer state %m (lifted, through a
+// `.w` block that forwards it); its target updates the argument in place,
+// then %m itself.
+// CHECK: that an `inplace` update consumes has another consumer{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inner_exit_forwards {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  %d = sea.nondet "d" [3] : i1
+  %a = sea.const 0 : i64
+  %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  %z0 = sea.const 0 : i64
+  %one = sea.const 1 : i64
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  sea.br ^ih(%z0 : i64)
+^ih(%i: i64):
+  %i1 = sea.add %i, %one : i64
+  sea.cond_br %c, ^ih(%i1 : i64), ^v(%m : !m)
+^v(%y: !m):
+  %y1 = sea.store %y[%p], %v inplace : !m, i8
+  %z = sea.store %m[%p], %v : !m, i8
+  sea.cond_br %d, ^h(%y1 : !m), ^x
+^x:
+  sea.halt
+}
+
+// -----
+
+// An inner loop that updates its head argument in place takes %m, then
+// %m is forwarded to a block that passes it on the feedback edge (the
+// nested loop's iter, on the CFG).
+// CHECK: that an `inplace` update consumes has another consumer{{.*}}[lift.memory-linearity]
+!m = !sea.mem<!sea.addr<64>, i8>
+sea.program @inner_inplace_then_forward {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  %c = sea.nondet "c" [2] : i1
+  %d = sea.nondet "d" [3] : i1
+  %a = sea.const 0 : i64
+  %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+  %v = sea.const 1 : i8
+  sea.br ^h(%m0 : !m)
+^h(%m: !m):
+  sea.br ^ih(%m : !m)
+^ih(%q: !m):
+  %q1 = sea.store %q[%p], %v inplace : !m, i8
+  sea.cond_br %c, ^ih(%q1 : !m), ^o
+^o:
+  sea.br ^f(%m : !m)
+^f(%y: !m):
+  sea.cond_br %d, ^h(%y : !m), ^x
+^x:
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

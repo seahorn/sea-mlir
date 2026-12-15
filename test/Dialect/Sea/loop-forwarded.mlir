@@ -5,7 +5,9 @@
 // update consumes has no other consumer on its path, block arguments that
 // the path's edges bind to it included. Rule L (last version): no consumer
 // of a loop.next / loop.exit operand runs before it on its path. Plain
-// consumers may share a version (a persistent fork).
+// consumers may share a version (a persistent fork). A nested loop's iter
+// operand counts as an in-place update when the nested body updates its
+// head argument (or an argument forwarded from it) in place.
 
 !m = !sea.mem<!sea.addr<64>, i8>
 // Rule I: the path writes %m in place, then forwards %m
@@ -334,6 +336,67 @@ sea.program @fork_ok {
     %m1 = sea.store %m[%p], %v : !m, i8
     %m2 = sea.store %m[%p], %v : !m, i8
     sea.loop.exit 0 (%m2 : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// Rule I: a nested loop takes %m and updates its head argument in place,
+// then a branch forwards %m to the exit (a nested loop's iter is a
+// consumer that updates in place when its body does)
+sea.program @iter_inplace_then_forward {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    // expected-note@+1 {{also consumed here}}
+    sea.loop iter(%m : !m) exits [^x] {
+    ^ih(%q: !m):
+      %a2 = sea.const 0 : i64
+      %p2 = sea.addr.from_int %a2 : i64 to !sea.addr<64>
+      %v2 = sea.const 2 : i8
+      %q1 = sea.store %q[%p2], %v2 inplace : !m, i8
+      sea.loop.exit 0 (%q1 : !m)
+    }
+  ^x(%r1: !m):
+    // expected-error@+1 {{updates it in place}}
+    sea.br ^e(%m : !m)
+  ^e(%y: !m):
+    sea.loop.exit 0 (%y : !m)
+  }
+^done(%r: !m):
+  sea.halt
+}
+
+// -----
+
+!m = !sea.mem<!sea.addr<64>, i8>
+// Rule I: a plain update of %m, then a nested loop on %m whose body updates
+// its head argument in place (as a branch to a block argument would)
+sea.program @plain_then_iter_inplace {
+  %m0 = sea.mem.nondet "m" [1] : !m
+  sea.loop iter(%m0 : !m) exits [^done] {
+  ^h(%m: !m):
+    %a = sea.const 0 : i64
+    %p = sea.addr.from_int %a : i64 to !sea.addr<64>
+    %v = sea.const 1 : i8
+    // expected-note@+1 {{also consumed here}}
+    %m1 = sea.store %m[%p], %v : !m, i8
+    // expected-error@+1 {{updates it in place}}
+    sea.loop iter(%m : !m) exits [^x] {
+    ^ih(%q: !m):
+      %a2 = sea.const 0 : i64
+      %p2 = sea.addr.from_int %a2 : i64 to !sea.addr<64>
+      %v2 = sea.const 2 : i8
+      sea.br ^ib(%q : !m)
+    ^ib(%qb: !m):
+      %q1 = sea.store %qb[%p2], %v2 inplace : !m, i8
+      sea.loop.exit 0 (%q1 : !m)
+    }
+  ^x(%r1: !m):
+    sea.loop.exit 0 (%r1 : !m)
   }
 ^done(%r: !m):
   sea.halt

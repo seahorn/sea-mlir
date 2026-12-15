@@ -226,8 +226,11 @@ Each item is described in full in its entry below.
   only the operands of `loop.next` / `loop.exit` were checked (last
   version), so `sea.memset %m ... inplace` then `cond_br %c, ^e(%m),
   ^e(%m)` (a written memory under its old name), an in-place update of
-  `%m` in a block a branch had passed `%m` into, or a nested loop on `%m`
-  after an in-place update of it verified. Such IR is now refused
+  `%m` in a block a branch had passed `%m` into, a nested loop on `%m`
+  after an in-place update of it, or a nested loop that updates `%m` in
+  place (its head argument) followed by a branch that forwards `%m`,
+  verified. A nested loop's `iter` operand counts as an in-place update
+  when its body updates the head argument in place. Such IR is now refused
   (`... and one of them updates it in place`). Plain consumers may still
   share a version (a persistent fork); the last-version rule of
   `loop.next` / `loop.exit` is unchanged. `sea-lift-loops` refuses a CFG

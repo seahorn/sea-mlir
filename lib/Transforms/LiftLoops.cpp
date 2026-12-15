@@ -75,8 +75,12 @@
 //                   exit or feedback edge was consumed earlier on a path
 //                   of the same iteration, or a version an `inplace`
 //                   update consumes has another consumer on a path of the
-//                   iteration, through forwarded block arguments too (the
-//                   sea.loop verifier's rules, on the CFG);
+//                   iteration, through forwarded block arguments too, an
+//                   edge into an inner head counting as an in-place update
+//                   when the inner loop updates that argument in place and
+//                   an inner loop's exit edge that passes a value of the
+//                   loop as a forwarding branch (the sea.loop verifier's
+//                   rules, on the CFG);
 //   dead-code       an unreachable block uses a value defined in the loop
 //                   (sea-lcssa leaves those uses) or branches into the
 //                   loop at a block other than its head: the moved blocks
@@ -395,21 +399,88 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
   // becomes: the blocks of C outside its inner loops (those become nested
   // sea.loops, whose bodies their own components check), one iteration
   // (no feedback edge), edges that stay in C. An edge into an inner head is
-  // the nested loop's `iter`; an exit or feedback edge passes its values
-  // to loop.exit / loop.next
+  // the nested loop's `iter`: it updates in place when a consumer of the
+  // head's argument, or of an argument forwarded from it inside the inner
+  // loop, does. An exit edge of an inner loop into a block of C that passes
+  // a value of C is a forwarding branch of the body (lifted, it goes
+  // through a `.w` block that passes the value on). An exit or feedback
+  // edge of C passes its values to loop.exit / loop.next
   if (!memAt) {
+    auto level = [&](Block *b) { return inC(b) && w.componentOf(b) == c; };
+    auto innerHead = [&](Block *u, Block *v) -> std::optional<unsigned> {
+      std::optional<unsigned> k = w.componentHeadedBy(v);
+      if (!k || *k == c || !inC(v) || w.componentContains(*k, u))
+        return std::nullopt;
+      return k;
+    };
     MemIteration it(
-        [&](Block *b) { return inC(b) && w.componentOf(b) == c; },
+        [&](OpOperand &use) {
+          Block *ob = use.getOwner()->getBlock();
+          if (!inC(ob))
+            return false;
+          if (w.componentOf(ob) == c)
+            return true;
+          // an inner loop's exit edge into a block of C's own level
+          auto br = dyn_cast<BranchOpInterface>(use.getOwner());
+          if (!br)
+            return false;
+          std::optional<BlockArgument> a =
+              br.getSuccessorBlockArgument(use.getOperandNumber());
+          return a && level(a->getOwner());
+        },
         [&](Block *b) { return w.position(b); },
-        [&](Block *u, Block *v) { return inC(v) && !w.isFeedback(u, v); });
-    SmallVector<Block *> level;
+        [&](Block *u, Block *v) {
+          return inC(u) && inC(v) && !w.isFeedback(u, v);
+        },
+        [&](OpOperand &use) -> std::optional<bool> {
+          auto br = dyn_cast<BranchOpInterface>(use.getOwner());
+          if (!br)
+            return std::nullopt;
+          std::optional<BlockArgument> a =
+              br.getSuccessorBlockArgument(use.getOperandNumber());
+          if (!a)
+            return std::nullopt;
+          std::optional<unsigned> k =
+              innerHead(use.getOwner()->getBlock(), a->getOwner());
+          if (!k)
+            return std::nullopt;
+          // the inner loop's blocks (its own inner loops included)
+          llvm::DenseSet<Value> seen;
+          SmallVector<Value> work{*a};
+          while (!work.empty()) {
+            Value v = work.pop_back_val();
+            if (!seen.insert(v).second)
+              continue;
+            for (OpOperand &u : v.getUses()) {
+              Block *ub = blockOf(u.getOwner());
+              if (!isMemConsumer(u) || !w.contains(ub) ||
+                  !w.componentContains(*k, ub))
+                continue;
+              Operation *o = u.getOwner();
+              if (auto ib = dyn_cast<BranchOpInterface>(o)) {
+                if (std::optional<BlockArgument> t =
+                        ib.getSuccessorBlockArgument(u.getOperandNumber()))
+                  if (w.contains(t->getOwner()) &&
+                      w.componentContains(*k, t->getOwner()))
+                    work.push_back(*t);
+                continue;
+              }
+              if (!o->hasTrait<OpTrait::IsTerminator>() &&
+                  o->hasAttr("inplace"))
+                return true;
+            }
+          }
+          return false;
+        });
+    SmallVector<Block *> lv;
     for (Block *b : blocks)
-      if (w.componentOf(b) == c)
-        level.push_back(b);
-    if (std::optional<MemIteration::Conflict> k = it.findInPlaceConflict(level))
+      if (level(b))
+        lv.push_back(b);
+    if (std::optional<MemIteration::Conflict> k = it.findInPlaceConflict(lv))
       memRefuse("a memory version that an `inplace` update consumes has "
                 "another consumer on a path of the same iteration (also "
-                "through block arguments a branch binds to it)",
+                "through block arguments a branch binds to it, and nested "
+                "loops that update it in place)",
                 k->later);
   }
   if (memAt)

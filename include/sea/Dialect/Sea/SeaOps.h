@@ -17,8 +17,10 @@
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include <memory>
 
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaTypes.h"
@@ -107,24 +109,32 @@ void memConsumerReach(mlir::OpOperand &use,
 
 /// One iteration of a loop body as an acyclic CFG, for the memory rules
 /// of the sea.loop verifier and of sea-lift-loops (which states them on
-/// the CFG before lifting). `level` holds the blocks whose ops count (a
-/// sea.loop body; in a CFG loop, the blocks of the loop that no inner loop
-/// contains); `topo` numbers the blocks the iteration may visit so that
+/// the CFG before lifting). `counts(use)`: the consumer use belongs to the
+/// iteration's own level (a sea.loop body; in a CFG loop, the blocks of
+/// the loop that no inner loop contains, and the exit edges of inner loops
+/// into them); `topo` numbers the blocks the iteration may visit so that
 /// every followed edge u -> v has topo(u) < topo(v); `follows(u, v)`: the
-/// edge stays in the iteration (not a feedback or exit edge). Reachability
-/// is a DFS bounded by the target's number, cached.
+/// edge stays in the iteration (not a feedback or exit edge); `nested(use)`:
+/// for a use that starts a nested loop (a sea.loop's `iter` operand, an
+/// edge into an inner CFG loop's head), whether the nested loop updates
+/// that version in place (its head argument or an alias of it has an
+/// `inplace` consumer); none for any other use. Reachability is a DFS
+/// bounded by the target's number, cached; every traversal is iterative.
 class MemIteration {
 public:
-  MemIteration(llvm::function_ref<bool(mlir::Block *)> level,
-               llvm::function_ref<unsigned(mlir::Block *)> topo,
-               llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows)
-      : level(level), topo(topo), follows(follows) {}
+  MemIteration(
+      llvm::function_ref<bool(mlir::OpOperand &)> counts,
+      llvm::function_ref<unsigned(mlir::Block *)> topo,
+      llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows,
+      llvm::function_ref<std::optional<bool>(mlir::OpOperand &)> nested)
+      : counts(counts), topo(topo), follows(follows), nested(nested) {}
 
   /// A conflict of the in-place rule (Memory.md, "In place"): `later` and
   /// `earlier` consume one version, or one and an alias of it (a block
   /// argument that an edge of the path bound to it), on one path, and one
   /// of them, or a consumer its version is forwarded to on that path,
-  /// updates it `inplace`. Two plain consumers are a persistent fork.
+  /// updates it `inplace` (a nested loop whose body does counts as one).
+  /// Two plain consumers are a persistent fork.
   struct Conflict {
     mlir::Operation *later = nullptr;
     mlir::Operation *earlier = nullptr;
@@ -133,12 +143,17 @@ public:
   /// arguments and op results), or none.
   std::optional<Conflict>
   findInPlaceConflict(llvm::ArrayRef<mlir::Block *> blocks);
-  /// A consumer of the operand `use` of a loop.next / loop.exit (or of a
-  /// branch on an edge that ends the iteration) that may run before it on
-  /// its path: the version passed is not the last one. Null when none.
+  /// A consumer of the operand `use` of a loop.next / loop.exit that may
+  /// run before it on its path: the version passed is not the last one.
+  /// Null when none.
   mlir::Operation *earlierConsumer(mlir::OpOperand &use);
   /// True if `to` is reachable from `from` (inclusive) along followed edges.
   bool reaches(mlir::Block *from, mlir::Block *to);
+  /// Whether a version that `arg` names is updated in place by a consumer
+  /// of `arg` or of a block argument forwarded from it, following every
+  /// use (a sea.loop body is isolated: its uses are its own): the `nested`
+  /// test of the sea.loop verifier for an `iter` operand.
+  static bool leadsInRegion(mlir::Value arg);
 
 private:
   /// Where a consumer use takes the version: an op in its block, or a
@@ -148,9 +163,15 @@ private:
     mlir::Operation *op;
     int succ;
   };
+  /// The blocks before (reaching) and after (reached from) a point.
+  struct Around {
+    llvm::DenseSet<mlir::Block *> before, after;
+  };
   Pos posOf(mlir::OpOperand &use);
   /// x may run before y (or they are one point) on some path
   bool le(const Pos &x, const Pos &y);
+  bool le(const Pos &x, const Pos &y, const Around &q, bool xIsQ);
+  const Around &around(const Pos &q);
   /// the block argument a followed edge binds `use` to, if any
   std::optional<mlir::BlockArgument> forwardedTo(mlir::OpOperand &use);
   bool inPlace(mlir::OpOperand &use);
@@ -159,11 +180,14 @@ private:
   bool conflictAfter(const Pos &q, mlir::Value a);
   llvm::SmallVector<mlir::OpOperand *, 4> consumers(mlir::Value v);
 
-  llvm::function_ref<bool(mlir::Block *)> level;
+  llvm::function_ref<bool(mlir::OpOperand &)> counts;
   llvm::function_ref<unsigned(mlir::Block *)> topo;
   llvm::function_ref<bool(mlir::Block *, mlir::Block *)> follows;
+  llvm::function_ref<std::optional<bool>(mlir::OpOperand &)> nested;
   llvm::DenseMap<std::pair<mlir::Block *, mlir::Block *>, bool> reachCache;
   llvm::DenseMap<mlir::Value, bool> leadCache;
+  llvm::DenseMap<std::pair<mlir::Operation *, int>, std::unique_ptr<Around>>
+      aroundCache;
 };
 /// The first sea.loop in `root` (docs/design/PureLoops.md), or null.
 mlir::Operation *findLoopOp(mlir::Operation *root);

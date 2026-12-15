@@ -144,8 +144,12 @@ The values a loop takes and returns are its *state*.
   So `sea.memset %m ... inplace` then `cond_br %c, ^e(%m), ^e(%m)` does
   not verify, nor `cond_br %c, ^j(%m), ^j(%m)` then an in-place update of
   `%m` in `^j`, nor `sea.br ^e(%m, %m)` when one of the two arguments is
-  updated in place. Two plain updates of one version are a persistent
-  fork and verify. `sea::MemIteration` (SeaOps.h) checks it, and
+  updated in place. A nested loop's `iter` operand is treated like a
+  branch to a block argument: it counts as an in-place update when the
+  nested body updates its head argument, or an argument forwarded from
+  it, in place (so a nested loop that writes `%m` in place, then `sea.br
+  ^e(%m)`, does not verify; the inner loop's exits are new versions). Two
+  plain updates of one version are a persistent fork and verify. `sea::MemIteration` (SeaOps.h) checks it, and
   sea-lift-loops runs it on the CFG. A memory input (`ins`) has no consumer in the
   body, and no version is both state and input of one loop. Reads of an earlier
   version are where sea-run and the formal semantics diverge: sea-run
@@ -297,8 +301,12 @@ with these choices beyond the steps above:
   through a new body block, the CFG check is the guard. The in-place rule
   runs on the blocks of the loop outside its inner loops, with the
   verifier's code (`sea::MemIteration`): an edge into an inner head is
-  the nested loop's `iter`, an exit or feedback edge passes its values to
-  `loop.exit` / `loop.next`.
+  the nested loop's `iter` (an in-place update when a consumer of the
+  head's argument, or of an argument forwarded from it inside the inner
+  loop, is one); an exit edge of an inner loop into such a block that
+  passes a value of the loop is a forwarding branch of the body (lifted,
+  it is the `.w` block's branch); an exit or feedback edge of the loop
+  passes its values to `loop.exit` / `loop.next`.
 - An exit edge that passes a memory input goes to a new block outside
   the body (`<id>.w<k>`), which passes the input itself; the body passes
   only the values it defines (a `loop.exit` of an input would consume
