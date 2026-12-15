@@ -122,7 +122,8 @@ An oracle checks meaning against an independent reference. Today:
 - `Transforms/loop-effect-random.test` + `unittests/LoopEffect`: Lemma E
   of the loop write rule effect (docs/design/LoopWriteRules.md, section
   4.2) on sampled runs: on random loops whose straight-line body writes
-  one tile per iteration with constant-length memsets in a random order,
+  one tile per iteration, one block at a time in a random order (memsets
+  of a constant or an input length, integer stores of i8 to i64),
   and rule functions (lo, len, value, count; some mutated), for each run
   of the original on which the instrumented program (effect,
   instrument-only) halts, the summarized program on the inputs of D6
@@ -130,7 +131,8 @@ An oracle checks meaning against an independent reference. Today:
   loop: the effect's sea.box.set is the loop's exit memory. On loops
   without mutation every obligation holds; each obligation (within,
   value, tile, count) fails on some run (a wrong value in iteration 1
-  only, which a value assert of the wrong tile lets through).
+  only, which a value assert of the wrong tile lets through; a write one
+  byte short of its block).
 
 - `Transforms/loop-pair-random.test` + `unittests/LoopPair`: the loop
   write rule pair of one loop (docs/design/LoopWriteRules.md, section 4.3)
@@ -163,14 +165,16 @@ An oracle checks meaning against an independent reference. Today:
   loop write rule effect over two loops, `effect=<h1>+<h2>` (Theorem E-k),
   on sampled runs of random programs whose two loops write interleaved
   tiles over one byte memory (round r: the first loop's tile, the
-  second's right after it), with rule functions (tile.lo, tile.len, rank,
+  second's right after it), one block at a time (memsets of a constant or
+  an input length, integer stores of i8 to i64), with rule functions (tile.lo, tile.len, rank,
   trips per loop, one value; some mutated): for each run of the original
   on which the instrumented program (instrument-only) halts, the
   summarized program on the inputs of D6 halts with the original's prints
   of every byte of the object after the second loop: the sea.box.set is
   the memory after both loops. On programs without mutation every
   obligation holds; each obligation fails on some run, and with adjacent
-  or trips failing the box.set differs from the memory after the loops.
+  or trips failing the box.set differs from the memory after the loops
+  (also a write of the second loop one byte short of its block, at value).
 
 - `Transforms/lift-loops-random.test` + `unittests/LiftLoops`:
   sea-lift-loops on random seaimp programs over random CFGs (nested loops,

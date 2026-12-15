@@ -8,9 +8,11 @@
 // (docs/design/LoopWriteRules.md, section 4.2, "Several loops"), on
 // sampled runs. For a random program P with two loops over one
 // pointer-indexed byte memory, L1 then L2 (L2's initial memory is L1's
-// exit memory), whose straight-line bodies write interleaved tiles with
-// memsets of constant length, out of order (round r: L1's tile at S * r,
-// L2's right after it, the next round's L1 tile after that), random rule
+// exit memory), whose straight-line bodies write interleaved tiles, one
+// block at a time out of order, each block by a memset of constant
+// length, a memset whose length is a loop input, or an integer store of
+// the block's bytes (i8 to i64, the value replicated) (round r: L1's tile at S
+// * r, L2's right after it, the next round's L1 tile after that), random rule
 // functions (tile.lo / tile.len / rank / trips per loop, one value), and
 // for a run R of P on inputs I:
 //
@@ -33,9 +35,11 @@
 // L2's iteration 1, L1's rank starting at 1, L2's rank stepping by 2, L2
 // running one more iteration, L1's trip count off by one, a loop running
 // one iteration fewer than its trip count says, a byte between L2's tile
-// and L1's next one). Coverage that
-// must occur: runs whose obligations hold with at least two rounds and
-// with an offset-dependent value, a failure of each obligation, and runs
+// and L1's next one, an L2 write one byte short of its block). Coverage
+// that must occur: runs whose obligations hold with at least two rounds,
+// with an offset-dependent value, over a store and over a memset of an
+// input length; a failure of each obligation, a short write that fails
+// value with the box.set differing from the memory after L2; and runs
 // where adjacent or trips fails and the box.set (S with the rule's asserts
 // erased) differs from the memory after L2 (those obligations are
 // load-bearing). The rank mutations here are caught by rank.init /
@@ -101,7 +105,8 @@ enum Mutation {
   Trips,
   Count,
   Short,
-  Gap
+  Gap,
+  ShortWrite
 };
 
 const char *mutationName(Mutation m) {
@@ -126,17 +131,37 @@ const char *mutationName(Mutation m) {
     return "short";
   case Gap:
     return "gap";
+  case ShortWrite:
+    return "short-write";
   }
   return "?";
 }
 
+uint64_t mix(uint64_t h) {
+  h ^= h >> 31;
+  h *= 0xD6E8FEB86659FD93ull;
+  return h ^ (h >> 32);
+}
+
+/// How a block is written.
+enum Write { MemsetConst, MemsetInput, Store };
+
 /// A random pair of loops: L1's tile of K1 blocks of B1 bytes at S * i,
 /// L2's of K2 blocks of B2 bytes at S * j + L1, S = L1 + L2; the value of
 /// byte e is V, or V + ((e udiv G) & 1) when `alt` (then B1 = B2 = G).
+/// The lengths B1, B2 are also the loops' inputs %l1, %l2 (an input
+/// length for a memset).
 struct Effect2Gen {
   std::mt19937_64 rng;
-  explicit Effect2Gen(uint64_t seed) : rng(seed * 6364136223846793005ull + 7) {}
+  /// the kinds of the writes, the wide blocks and the short write: a
+  /// stream of their own
+  std::mt19937_64 wrng;
+  explicit Effect2Gen(uint64_t seed)
+      : rng(seed * 6364136223846793005ull + 7), wrng(mix(seed) + 11) {}
   int pick(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
+  int wpick(int lo, int hi) { return lo + int(wrng() % unsigned(hi - lo + 1)); }
+  /// writes of the program by kind
+  unsigned stores = 0, inputLengths = 0;
 
   int G = 1, B1 = 1, K1 = 1, L1 = 1, B2 = 1, K2 = 1, L2 = 1, S = 2, V = 1;
   bool alt = false;
@@ -155,8 +180,13 @@ struct Effect2Gen {
       order[j] = j;
     std::shuffle(order.begin(), order.end(), rng);
     int victim = pick(0, K - 1);
+    std::string lin = pfx == "x" ? "%l1_" : "%l2_";
     std::string s = "    %" + pfx + "len = sea.const " + std::to_string(B) +
-                    " : i64\n    %" + pfx + "c1 = sea.const 1 : i32\n";
+                    " : i64\n    %" + pfx + "c1 = sea.const 1 : i32\n" +
+                    "    %" + pfx + "lshort = sea.const " +
+                    std::to_string(B - 1) + " : i64\n    %" + pfx +
+                    "one64 = sea.const 1 : i64\n    %" + pfx +
+                    "lishort = sea.sub " + lin + ", %" + pfx + "one64 : i64\n";
     mem = "%m";
     for (int q = 0; q < K; ++q) {
       int j = order[q];
@@ -191,8 +221,36 @@ struct Effect2Gen {
         v = "%r" + id;
       if (v.empty())
         v = "%v" + id;
-      s += "    %w" + id + " = sea.memset " + mem + "[%p" + id + "], " + v +
-           ", %" + pfx + "len inplace : !m\n";
+      bool shortWrite = mutated && mut == ShortWrite && j == victim;
+      Write kind = Write(wpick(0, 2));
+      if (kind == Store) {
+        // the B bytes of the block, each v: zext(v) * 0x0101...01, one
+        // byte short with the mutation
+        int bytes = shortWrite ? B - 1 : B;
+        std::string ty = "i" + std::to_string(8 * bytes);
+        uint64_t ones = 0;
+        for (int q2 = 0; q2 < bytes; ++q2)
+          ones |= uint64_t(1) << (8 * q2);
+        std::string sv = v;
+        if (bytes > 1) {
+          sv = "%sv" + id;
+          s += "    %se" + id + " = sea.zext " + v + " : i8 to " + ty +
+               "\n    %sk" + id + " = sea.const " + std::to_string(ones) +
+               " : " + ty + "\n    " + sv + " = sea.mul %se" + id + ", %sk" +
+               id + " : " + ty + "\n";
+        }
+        s += "    %w" + id + " = sea.store " + mem + "[%p" + id + "], " + sv +
+             " inplace : !m, " + ty + "\n";
+        ++stores;
+      } else {
+        bool input = kind == MemsetInput;
+        inputLengths += input;
+        std::string len =
+            input ? (shortWrite ? "%" + pfx + "lishort" : lin)
+                  : (shortWrite ? "%" + pfx + "lshort" : "%" + pfx + "len");
+        s += "    %w" + id + " = sea.memset " + mem + "[%p" + id + "], " + v +
+             ", " + len + " inplace : !m\n";
+      }
       mem = "%w" + id;
     }
     return s;
@@ -213,8 +271,11 @@ struct Effect2Gen {
              " = sea.add " + iv + ", %" + pfx + "h1 : i32\n";
     }
     return "  sea.loop iter(%z, " + init +
-           " : i32, !m) ins(%n, %a : i32, !sea.ptr<64>) exits [" + exitBlk +
-           "] {\n  ^h(" + iv + ": i32, %m: !m, %n_: i32, %b: !sea.ptr<64>):\n" +
+           " : i32, !m) ins(%n, %l1, %l2, %a : i32, i64, i64, !sea.ptr<64>) "
+           "exits [" +
+           exitBlk + "] {\n  ^h(" + iv +
+           ": i32, %m: !m, %n_: i32, %l1_: i64, %l2_: i64, %b: "
+           "!sea.ptr<64>):\n" +
            head + "    %lt = sea.icmp " + cmp + ", " + test +
            ", %n_ : i32\n"
            "    sea.cond_br %lt, ^body, ^o\n"
@@ -227,7 +288,8 @@ struct Effect2Gen {
            iv +
            ", %m : i32, !m)\n"
            "  } inv {\n"
-           "  ^bb0(%si: i32, %sm: !m, %sn: i32, %sb: !sea.ptr<64>):\n"
+           "  ^bb0(%si: i32, %sm: !m, %sn: i32, %sl1: i64, %sl2: i64, %sb: "
+           "!sea.ptr<64>):\n"
            "    %ok = sea.const 1 : i1\n"
            "    sea.yield %ok\n"
            "  }\n";
@@ -241,12 +303,21 @@ struct Effect2Gen {
     K1 = pick(1, 2);
     B2 = alt ? G : pick(1, 3);
     K2 = pick(1, 2);
+    // a quarter of the programs without an offset-dependent value: blocks
+    // of 8 bytes (i64 stores), one per tile, so the tiles stay in the
+    // object
+    if (!alt && wpick(0, 3) == 0) {
+      B1 = B2 = 8;
+      K1 = K2 = 1;
+    }
     L1 = B1 * K1;
     L2 = B2 * K2;
     V = pick(1, 9);
     int r = pick(0, 15);
     mut = r < 6 ? None : Mutation(r - 5 > Gap ? Gap : r - 5);
     shortSecond = pick(0, 1);
+    if (mut == None && B2 >= 2 && wpick(0, 4) == 0)
+      mut = ShortWrite;
     // Shift: L2's tiles start one byte late (its tile functions follow)
     // Gap: L1's next tile one byte after L2's (both follow the stride)
     S = L1 + L2 + (mut == Shift || mut == Gap ? 1 : 0);
@@ -258,7 +329,10 @@ struct Effect2Gen {
                     "  %a = sea.alloca %sz align 1 [2] : i64 -> "
                     "!sea.ptr<64>\n"
                     "  %m0 = sea.mem.nondet \"m\" [3] : !m\n"
-                    "  %z = sea.const 0 : i32\n";
+                    "  %z = sea.const 0 : i32\n"
+                    "  %l1 = sea.const " +
+                    std::to_string(B1) + " : i64\n  %l2 = sea.const " +
+                    std::to_string(B2) + " : i64\n";
     s += loop("%m0", "ult", "^mid", "%i", "x", B1, K1, 0, false,
               mut == Short && !shortSecond);
     s += "^mid(%ri: i32, %mm: !m):\n";
@@ -286,14 +360,14 @@ struct Effect2Gen {
       return "  " + v + " = sea.const " + std::to_string(x) + " : i64\n";
     };
     auto lo = [&](const std::string &name, int d) {
-      return fn(name, "%r: i64, %n: i32", "i64",
+      return fn(name, "%r: i64, %n: i32, %l1: i64, %l2: i64", "i64",
                 c64("%s", S) + c64("%d", d) +
                     "  %x = sea.mul %r, %s : i64\n"
                     "  %y = sea.add %x, %d : i64\n"
                     "  sea.return %y : i64\n");
     };
     auto len = [&](const std::string &name, int l) {
-      return fn(name, "%r: i64, %n: i32", "i64",
+      return fn(name, "%r: i64, %n: i32, %l1: i64, %l2: i64", "i64",
                 c64("%l", l) + "  sea.return %l : i64\n");
     };
     // rank: the counter (+ 1, or * 2, with the mutations)
@@ -305,10 +379,11 @@ struct Effect2Gen {
         b += "  %u = sea.add %w, %w : i64\n";
       else
         b += c64("%o", 0) + "  %u = sea.add %w, %o : i64\n";
-      return fn(name, "%i: i32, %n: i32", "i64", b + "  sea.return %u : i64\n");
+      return fn(name, "%i: i32, %n: i32, %l1: i64, %l2: i64", "i64",
+                b + "  sea.return %u : i64\n");
     };
     auto trips = [&](const std::string &name, int extra) {
-      return fn(name, "%n: i32, %i: i32", "i64",
+      return fn(name, "%n: i32, %l1: i64, %l2: i64, %i: i32", "i64",
                 "  %w = sea.zext %i : i32 to i64\n" + c64("%o", extra) +
                     "  %u = sea.add %w, %o : i64\n  sea.return %u : i64\n");
     };
@@ -329,16 +404,11 @@ struct Effect2Gen {
     else
       v += "  %r = sea.add %vv, %vv : i8\n  %r2 = sea.sub %r, %vv : i8\n";
     v += alt ? "  sea.return %r : i8\n" : "  sea.return %r2 : i8\n";
-    s += fn("e.loop.1.effect.value", "%e: i64, %n: i32", "i8", v);
+    s += fn("e.loop.1.effect.value", "%e: i64, %n: i32, %l1: i64, %l2: i64",
+            "i8", v);
     return s;
   }
 };
-
-uint64_t mix(uint64_t h) {
-  h ^= h >> 31;
-  h *= 0xD6E8FEB86659FD93ull;
-  return h ^ (h >> 32);
-}
 
 /// The inputs: n and the initial memory's cells from the seed; for S, the
 /// fresh state of each loop (D6), by the nondet op.
@@ -476,6 +546,9 @@ int main() {
   const unsigned kPrograms = 200, kInputs = 4;
   unsigned runs = 0, held = 0, heldLong = 0, heldAlt = 0, differs = 0;
   unsigned shadowHeld = 0;
+  // runs whose obligations hold with two or more rounds over a store or a
+  // memset of an input length; short writes broken at value and differing
+  unsigned heldStore = 0, heldInput = 0, shortWriteDiffers = 0;
   std::map<std::string, unsigned> broken, brokenDiffers;
   std::map<std::string, unsigned> mutations;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
@@ -561,6 +634,8 @@ int main() {
         shadowHeld += shadow && a.last[0]->getZExtValue() >= 2;
         heldLong += a.last[0]->getZExtValue() >= 2;
         heldAlt += g.alt && a.last[0]->getZExtValue() >= 1;
+        heldStore += g.stores && a.last[0]->getZExtValue() >= 2;
+        heldInput += g.inputLengths && a.last[0]->getZExtValue() >= 2;
         CHECK(b.prints == a.prints, "seed " << seed << " input " << in
                                             << ": P' differs from P\n--- P\n"
                                             << a.show() << "--- P'\n"
@@ -588,6 +663,8 @@ int main() {
       if (d.status != "halted" || d.prints != a.prints) {
         ++differs;
         ++brokenDiffers[b.assertName];
+        shortWriteDiffers +=
+            g.mut == ShortWrite && b.assertName == "sea.loop.value";
       }
     }
   }
@@ -607,10 +684,14 @@ int main() {
             broken["sea.loop.adjacent"] > 0 &&
             broken["sea.loop.rank.init"] > 0 &&
             broken["sea.loop.rank.step"] > 0 && broken["sea.loop.trips"] > 0 &&
-            shadowHeld > 0,
+            shadowHeld > 0 && heldStore > 0 && heldInput > 0 &&
+            shortWriteDiffers > 0,
         "coverage");
   llvm::outs() << "shadow: held with two or more iterations: " << shadowHeld
-               << "\n";
+               << "\nheld with two or more rounds over a store: " << heldStore
+               << ", over a memset of an input length: " << heldInput
+               << "\nshort write broken at value and differs: "
+               << shortWriteDiffers << "\n";
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

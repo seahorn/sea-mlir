@@ -862,10 +862,14 @@ a memory, so no memory of a run holds a pointer piece (`Mem.NoPtr`: the
 root and the summary's fresh memory are `sea.mem.nondet`,
 `noPtr_ofByte`), and the updates effect takes, integer stores and
 memsets of any length, keep a memory without pieces
-(`noPtr_run'_store`, `noPtr_run'_memset`). So the invariant may carry
-`NoPtr (mem s)`, the memory at `loop.next` has no piece, and
+(`noPtr_run'_store`, `noPtr_run'_memset`). The proof applies
 `tile_effect_noPtr` (sea-bed, `SeaBed.Shallow.LoopWrite`: `tile_effect`
-with `hclean` replaced by `NoPtr (mem s')`) applies. The writes need not
+with `hclean` replaced by `NoPtr (mem s')`) with the invariant `inv s ∧
+NoPtr (mem s)`: its init by the program-wide fact above, its step and
+`hnoptr` by `noPtr_run'_store` / `noPtr_run'_memset` over the body's
+updates of the claimed memory. Hypothesis (argued here, not proved in
+sea-bed): the program-wide induction (no pointer store, so every memory
+of a run has no piece) and the composition over a body run. The writes need not
 cover the tile: a tile cell the iteration leaves alone keeps its bits,
 which the value assert reads, and its piece, which is none. The
 obligation program needs no assert for it.
@@ -919,7 +923,8 @@ text above:
   the word at each offset) or a `sea.memset` of any length, constant or
   not (`summarize.effect-write-op` otherwise: a store of a pointer, a
   memmove, memhavoc, fill or box.set; a memmove copies its source's
-  pointer pieces, the others have no use yet), every exit passing the
+  cells, and the source's `NoPtr` is not part of the invariant `inv ∧
+  NoPtr (mem s)`; the others have no use yet), every exit passing the
   written memory (`summarize.effect-exit-memory`, also for a loop that
   writes none, which has no box.set to give). A write shorter than its
   tile leaves tile bytes the value assert reads from the arbitrary

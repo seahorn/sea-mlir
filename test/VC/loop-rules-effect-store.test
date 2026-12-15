@@ -12,7 +12,8 @@
 // obligation: a store one byte short of the tile (also over a shadow
 // memory), a memset one byte short, and a loop one iteration short
 // (value, value, count); the value function read big-endian (value); an
-// i64 store into the 4-byte tile (within).
+// i64 store into the 4-byte tile and a memset one byte long (within); a
+// memset of l bytes or none (value).
 // RUN: rm -rf %t && split-file --leading-lines %s %t
 // DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
 // DEFINE: %{vc} = sea-vc --lower --seam
@@ -94,6 +95,12 @@
 // RUN: %{vc} --ackermannize=off --check-inb --link=%t/defs-span.mlir --program=span %t/obl-span.mlir | FileCheck %s --check-prefix=PROVED
 // RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/sps.json' %t/spanshort.mlir -o %t/obl-spanshort.mlir
 // RUN: %{vc} --link=%t/defs-span.mlir --program=span %t/obl-spanshort.mlir | FileCheck %s --check-prefix=VALUE
+// One byte long (l + 1 bytes): sea.loop.within fails. A memset that
+// writes l bytes or none (a nondet of the body): sea.loop.value fails.
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/spl.json' %t/spanlong.mlir -o %t/obl-spanlong.mlir
+// RUN: %{vc} --link=%t/defs-span.mlir --program=span %t/obl-spanlong.mlir | FileCheck %s --check-prefix=WITHIN
+// RUN: %{rules}='generate=inv effect=1 strip-markers=true manifest=%t/spz.json' %t/spanzero.mlir -o %t/obl-spanzero.mlir
+// RUN: %{vc} --link=%t/defs-span.mlir --program=span %t/obl-spanzero.mlir | FileCheck %s --check-prefix=VALUE
 
 //--- words.mlir
 !m = !sea.mem<!sea.ptr<64>, i8>
@@ -385,6 +392,85 @@ sea.program @span {
     %v = sea.const 7 : i8
     %dec = sea.const 1 : i64
     %ls = sea.sub %l_, %dec : i64
+    %m1 = sea.memset %m[%p], %v, %ls inplace : !m
+    %one = sea.const 1 : i64
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- spanlong.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @span {
+  %n = sea.nondet "n" [1] : i64
+  %l = sea.nondet "l" [2] : i64
+  %k = sea.const 16 : i64
+  %c1 = sea.const 1 : i64
+  %c4 = sea.const 4 : i64
+  %nk = sea.icmp ule, %n, %k : i64
+  %l1 = sea.icmp uge, %l, %c1 : i64
+  %l4 = sea.icmp ule, %l, %c4 : i64
+  %ll = sea.and %l1, %l4 : i1
+  %ok = sea.and %nk, %ll : i1
+  sea.assume %ok
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [3] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %l, %a : i64, i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %l_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %o = sea.mul %i, %l_ : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %v = sea.const 7 : i8
+    %dec = sea.const 1 : i64
+    %ls = sea.add %l_, %dec : i64
+    %m1 = sea.memset %m[%p], %v, %ls inplace : !m
+    %one = sea.const 1 : i64
+    %i1 = sea.add %i, %one : i64
+    sea.loop.next %i1, %m1 : i64, !m
+  ^out:
+    sea.loop.exit 0 (%i, %m : i64, !m)
+  }
+^done(%if: i64, %mf: !m):
+  sea.halt
+}
+
+//--- spanzero.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.program @span {
+  %n = sea.nondet "n" [1] : i64
+  %l = sea.nondet "l" [2] : i64
+  %k = sea.const 16 : i64
+  %c1 = sea.const 1 : i64
+  %c4 = sea.const 4 : i64
+  %nk = sea.icmp ule, %n, %k : i64
+  %l1 = sea.icmp uge, %l, %c1 : i64
+  %l4 = sea.icmp ule, %l, %c4 : i64
+  %ll = sea.and %l1, %l4 : i1
+  %ok = sea.and %nk, %ll : i1
+  sea.assume %ok
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 1 [3] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [4] : !m
+  %c0 = sea.const 0 : i64
+  sea.loop iter(%c0, %m0 : i64, !m) ins(%n, %l, %a : i64, i64, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %m: !m, %n_: i64, %l_: i64, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %o = sea.mul %i, %l_ : i64
+    %p = sea.ptr.add %a_, %o : !sea.ptr<64>, i64
+    %v = sea.const 7 : i8
+    %zz = sea.nondet "z" [9] : i1
+    %c0b = sea.const 0 : i64
+    %ls = sea.select %zz, %l_, %c0b : i64
     %m1 = sea.memset %m[%p], %v, %ls inplace : !m
     %one = sea.const 1 : i64
     %i1 = sea.add %i, %one : i64
