@@ -381,8 +381,9 @@ Each item is described in full in its entry below.
   `summarize.effect-write-op`: memmove, memhavoc, `sea.mem.fill`,
   `sea.box.set` and pointer stores (the message names what is taken).
   The rule's `hclean` premise rests on sea-bed's `tile_effect_noPtr`:
-  with no pointer store in the program no memory holds a pointer piece,
-  and integer stores and memsets keep it so
+  with no pointer store in the program no memory a run reaches holds a
+  pointer piece (sea-bed's `Prog.reaches_noPtr`; its instantiation with
+  the loop's body is argued)
   (docs/design/LoopWriteRules.md, section 4.2; docs/guide/loop-rules.md,
   "effect, one loop").
 - New loop write rule `effect-mask=<h>[@k]` (one loop): the effect of a
@@ -410,6 +411,14 @@ Each item is described in full in its entry below.
   program (lift, rules, instances, the four sea-vc runs, `--split-asserts`
   on sat, `pair=<h>` alone for write-once controls), run by
   test/Docs/loop-rules.test.
+- docs/design/LoopWriteRules.md, section 4.2: the D8 argument behind the
+  effect rule's `hclean` cites sea-bed's deep-embedding theorems
+  (`Prog.reaches_noPtr`, `Prog.loopBody_step`, `Prog.loop_head_noPtr`),
+  which prove that a program without a pointer store keeps every memory
+  a run reaches free of pointer pieces; D8's refusal and sea-bed's
+  `Prog.noPtrOps` are the same condition. Still argued: the
+  instantiation of `tile_effect_noPtr` with a deep loop body, and that
+  D8 implies `noPtrOps` on the imported program.
 
 ### Fixes
 

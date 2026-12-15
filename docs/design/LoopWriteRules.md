@@ -860,19 +860,62 @@ every state with `inv` and every view, by `HavocsFromPost` (the fresh
 state, the fresh memory and the iteration's inputs reach every such state
 and view). `hclean` (the tile written at next holds no pointer pieces)
 follows from the D8 condition of summaries (PureLoops.md, "Summaries:
-first slice"): the pass refuses a program that may store a pointer into
-a memory, so no memory of a run holds a pointer piece (`Mem.NoPtr`: the
-root and the summary's fresh memory are `sea.mem.nondet`,
-`noPtr_ofByte`), and the updates effect takes, integer stores and
-memsets of any length, keep a memory without pieces
-(`noPtr_run'_store`, `noPtr_run'_memset`). The proof applies
-`tile_effect_noPtr` (sea-bed, `SeaBed.Shallow.LoopWrite`: `tile_effect`
-with `hclean` replaced by `NoPtr (mem s')`) with the invariant `inv s ∧
-NoPtr (mem s)`: its init by the program-wide fact above, its step and
-`hnoptr` by `noPtr_run'_store` / `noPtr_run'_memset` over the body's
-updates of the claimed memory. Hypothesis (argued here, not proved in
-sea-bed): the program-wide induction (no pointer store, so every memory
-of a run has no piece) and the composition over a body run. The writes need not
+first slice"): the pass refuses a program that has a `sea.store` of a
+non-integer value anywhere, box and loop bodies included. sea-bed proves
+the program-wide fact in its deep embedding (`SeaBed.Deep.NoPtr`, links
+in 5.3):
+
+    theorem Prog.reaches_noPtr {p : Prog} (h : p.noPtrOps = true)
+        {lf : Nat} {o : Oracle} {t : ObjTable} {env : Env}
+        (hr : p.Reaches lf p.blocks.size .top 0 p.env0 o t env) :
+        ∀ m, .mem m ∈ env → m.NoPtr
+
+`Prog.noPtrOps` says that no block and no box body has a `sea.store` of a
+pointer or a memory constant (`Instr.putsPtr`); every other op is
+allowed, pointer loads, comparisons and conversions included.
+`Prog.Reaches` is every environment a run reaches: after each prefix of
+a block's ops, in each loop body at each iteration, in each box body at
+each trip. `Val.mem` is the data byte memory; the other memories
+(`Val.kmem`: shadow, keyed) take integer stores only. The per-op
+obligations cover every op but the pointer store, so all ops of the
+body keep a memory without pieces, not only the updates the effect rule
+takes; the fresh memories are `sea.mem.nondet` (`noPtr_ofByte`).
+
+D8 and `noPtrOps` are the same condition, not a stronger one: sea-bed's
+checker decodes a `sea.store` into the data byte memory as `storePtr`
+when its value is a `!sea.ptr<64>` and as an integer store when it is
+an integer (any other value type is refused), and it makes integer
+constants only. So a program that D8 accepts and the checker takes has
+`noPtrOps = true`. D8 refuses more only where the checker refuses too.
+
+The body of a loop of a deep program is `Prog.loopBody p lf fuel ss xs
+es head`, a shallow body `Kinds.T xs → Kinds.T ss → Sea (LoopStep ..)`
+(`SeaBed.Deep.Invariant`; `Prog.loopBody_eq_denote`: the denotation's
+body), and the loop runs as `Sea.loop lf (p.loopBody ..) x s0`, the form
+Lemma E is stated over. `Prog.loopBody_step` with the property
+`MemNoPtr` says that an iteration from a state and inputs whose memories
+have no piece ends, at `next`, in a state whose memories have none;
+`Prog.loop_head_noPtr`, `Prog.loop_exit_noPtr` and
+`Prog.loopBody_reaches_noPtr` state it per loop under `p.noPtrOpsOn bs`
+(the body's blocks `bs` have no such op and continue only among
+themselves), whatever the rest of the program stores.
+
+The proof applies `tile_effect_noPtr` (sea-bed,
+`SeaBed.Shallow.LoopWrite`: `tile_effect` with `hclean` replaced by
+`NoPtr (mem s')`) with `body := p.loopBody ..` and the invariant `inv s
+∧ Kinds.All MemNoPtr ss s`: its init by `Prog.reaches_noPtr` at the
+block that enters the loop (`s0` and `x` are read from an environment
+the run reaches), its step and `hnoptr` by `Prog.loopBody_step`.
+Hypothesis (argued here, not proved in sea-bed), narrowed to the glue:
+(a) no sea-bed theorem instantiates `tile_effect_noPtr` with a deep loop
+body; the steps of this paragraph, reading `s0` and `x` from the reached
+environment (`Kinds.ofVals_all`) and projecting the claimed memory out
+of `Kinds.All MemNoPtr ss s` (it is one value of `Kinds.toVals ss s`),
+are argued, each from a proved lemma; (b) D8 implies `p.noPtrOps = true`
+is argued from the checker's decoding above, not checked on the
+imported program. As for every sea-bed result, the deep embedding is
+the program's meaning by the comparison with sea-run (docs/trust/formal.md).
+The writes need not
 cover the tile: a tile cell the iteration leaves alone keeps its bits,
 which the value assert reads, and its piece, which is none. The
 obligation program needs no assert for it.
@@ -972,8 +1015,9 @@ text above:
   assert (its second conjunct the no-wrap premise); `hexit`, the count
   assert and `summarize.effect-exit-writes`; `hclean`, through
   `tile_effect_noPtr`, the summary refusal `summarize.mem-pointer-pieces`
-  (no pointer store in the program, so no memory holds pointer pieces)
-  with the updates restricted to integer stores and memsets
+  (no pointer store in the program, so no memory holds pointer pieces:
+  `Prog.reaches_noPtr`, `Prog.loopBody_step`; their instantiation with
+  the loop's body argued, Lemma E above) with the updates restricted to integer stores and memsets
   (`summarize.effect-write-op`; `noPtr_run'_store`,
   `noPtr_run'_memset`); other memory components are part of Lemma E's `S` and `E`,
   unconstrained (section 3, "The claimed memory"). Theorem
@@ -1991,8 +2035,13 @@ conditions 2 and 3 below cannot be dropped. The free-memory premise
 These proofs are in sea-bed:
 [`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean)
 and
-[`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean),
-described in the manual section
+[`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean);
+the program-wide fact behind `hclean` (no pointer store, so no memory a
+run reaches holds a pointer piece) in
+[`SeaBed/Deep/NoPtr.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Deep/NoPtr.lean),
+an instance of the invariant of
+[`SeaBed/Deep/Invariant.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Deep/Invariant.lean);
+the first two are described in the manual section
 ["Loops that write memory"](https://seahorn.github.io/sea-bed/) of the
 Shallow chapter.
 Still pending: that a `sea.box.all` whose body loads is `AllCells` over
@@ -2631,6 +2680,15 @@ Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
   `SeaBed.Tests.LoopWriteMask`): `MaskTile`, `MaskShadowTile`,
   `maskedValue` and `masked_tile_effect`, `masked_tile_effect_noPtr`,
   `masked_tile_effect_shadow` (Lemma E-m, section 4.2, "Masked tiles").
+- in `SeaBed.Deep.NoPtr`, over the deep embedding (tests in
+  `SeaBed.Tests.DeepInvariant`): `Prog.reaches_noPtr` (a program
+  without a pointer store, `Prog.noPtrOps`, has no pointer piece in any
+  memory a run reaches), `Prog.loop_head_noPtr`, `Prog.loop_exit_noPtr`
+  and `Prog.loopBody_reaches_noPtr` (the same per loop body,
+  `Prog.noPtrOpsOn`), instances of `Prog.reaches_all`,
+  `Prog.loopBody_step` and `Prog.loop_all` (`SeaBed.Deep.Invariant`).
+  They discharge `hclean` with D8 (section 4.2); the instantiation of
+  `tile_effect_noPtr` with a deep loop body is argued, not stated.
 
 The iteration index. `Sea.loop` gives a body no iteration index:
 iteration n runs under the context `[.iter n]`, which only the oracle
