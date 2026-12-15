@@ -87,6 +87,11 @@ Each item is described in full in its entry below.
   has `masked: true`, its functions the roles `effect.mask` and
   `effect.gap`, and its asserts the roles `mask` and `gap` (the gap
   assert, after the loop, with its `exit`).
+- `sea-summarize-loops`: an assert the pass adds (summary obligations and
+  loop write rules) for an op located by a name without a file position
+  (`loc("w0")`) is located `w0:0:0`: the manifest's entry has `at:
+  "w0:0:0"` (had no `at`), and sea-vc prints `at=w0:0:0` for it (was the
+  position of the assert in sea-vc's input).
 
 ### Changes
 
@@ -334,6 +339,12 @@ Each item is described in full in its entry below.
   does not keep it). The log event `lift.loops` has a field
   `trivial-args=<n>`. Lifted loops of such programs have fewer state
   components and more inputs (see the parser item above).
+- `sea-summarize-loops`: the rule asserts of writes located by distinct
+  names without a file position (`loc("store.h0.p0")`) had one manifest
+  key, `- name=sea.loop.within`, and warned
+  `summarize.manifest-ambiguous`; each now has the position
+  `<name>:0:0`, which the manifest and sea-vc report alike
+  (docs/design/LoopWriteRules.md, section 6).
 - The `sea.loop` verifier now checks Memory.md's in-place rule on the
   body: a version that an `inplace` update consumes has no other consumer
   on its path, block arguments that a branch binds to it included. Before,

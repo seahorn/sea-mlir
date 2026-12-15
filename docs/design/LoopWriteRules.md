@@ -2461,6 +2461,13 @@ Manifest additions (version 2; readers of version 1 fields unchanged):
   (instrument-only), `pair`, `cells.init`, `cells.step`, `cells.exit`,
   `instances.domain`, `instances.witness`, next to `init`, `step`, `exit`,
   `body`;
+- assert locations: as for the summaries (PureLoops.md), each rule assert
+  is located at its write or step, named by the rule (`at_name`
+  `sea.loop.within`, ...). A write whose location is a name without a
+  file position (`loc("store.h0.p0")`) gives its asserts the position
+  `store.h0.p0:0:0` (`at`; sea-vc reports the same), so the asserts of
+  writes with distinct names are distinct; writes that share a name and
+  have no position stay ambiguous (`summarize.manifest-ambiguous`);
 - per exit of an effect loop: `effect_value`, the index of the exit value
   the box.set replaces (it gets no fresh site);
 - per pair program: `kind: pair`, `loops: [{program, head}]`,

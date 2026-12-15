@@ -392,8 +392,8 @@ unsigned threadWriteOnce(LoopOp loop, ArrayRef<LoopPairUpdate> updates,
         Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, x, z8);
         YieldOp::create(b, ul, e);
       }
-      auto a = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopOnceName), ul), box.getResult());
+      auto a = AssertOp::create(b, obligationLoc(kLoopOnceName, ul),
+                                box.getResult());
       out.assertRoles[a] = "once";
       ++asserts;
       w = MemSetOp::create(b, ul, memTy, w, up.ptr, one8, l, b.getUnitAttr(),
@@ -667,8 +667,7 @@ Operation *buildEffectGap(OpBuilder &b, Location loc,
     Value eq = ICmpOp::create(b, loc, ICmpPredicate::eq, x, gv);
     YieldOp::create(b, loc, OrOp::create(b, loc, m, eq));
   }
-  return AssertOp::create(b, NameLoc::get(b.getStringAttr(kLoopGapName), loc),
-                          box.getResult());
+  return AssertOp::create(b, obligationLoc(kLoopGapName, loc), box.getResult());
 }
 
 LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
@@ -938,8 +937,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       Value l = ins.length(u, ul);
       Value ok = withinTest(b, ul, o, l, lo, len, shadow,
                             headBlk.getArgument(nIter + writes->base), u.ptr);
-      auto a = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopWithinName), ul), ok);
+      auto a = AssertOp::create(b, obligationLoc(kLoopWithinName, ul), ok);
       out.assertRoles[a] = "within";
       withinAsserts.push_back(a);
       ++asserts;
@@ -978,9 +976,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
           Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, x, z8);
           YieldOp::create(b, ul, e);
         }
-        auto a = AssertOp::create(
-            b, NameLoc::get(b.getStringAttr(kLoopDistinctName), ul),
-            box.getResult());
+        auto a = AssertOp::create(b, obligationLoc(kLoopDistinctName, ul),
+                                  box.getResult());
         out.assertRoles[a] = "distinct";
         ++asserts;
         ghost = MemSetOp::create(b, ul, memTy, ghost, u.ptr, one8, l,
@@ -1056,9 +1053,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
           Value e = AddOp::create(b, ul, o, tv, UnitAttr());
           YieldOp::create(b, ul, callOffsetFn(b, ul, maskName, i1, e, insInts));
         }
-        auto ma = AssertOp::create(
-            b, NameLoc::get(b.getStringAttr(kLoopMaskName), ul),
-            box.getResult());
+        auto ma = AssertOp::create(b, obligationLoc(kLoopMaskName, ul),
+                                   box.getResult());
         out.assertRoles[ma] = "mask";
         ++asserts;
       }
@@ -1076,9 +1072,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
         // a shadow memory: the tile's keys stay below offset 2^64, first
         // (the value assert reads the tile through ptr.add, which wraps)
         if (shadow) {
-          auto na = AssertOp::create(
-              b, NameLoc::get(b.getStringAttr(kLoopNoWrapName), tl),
-              tileNoWrap(b, tl, bArg, lo, len));
+          auto na = AssertOp::create(b, obligationLoc(kLoopNoWrapName, tl),
+                                     tileNoWrap(b, tl, bArg, lo, len));
           out.assertRoles[na] = "nowrap";
           ++asserts;
           ++want;
@@ -1108,9 +1103,8 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
           }
           YieldOp::create(b, tl, eq);
         }
-        auto va = AssertOp::create(
-            b, NameLoc::get(b.getStringAttr(kLoopValueName), tl),
-            box.getResult());
+        auto va = AssertOp::create(b, obligationLoc(kLoopValueName, tl),
+                                   box.getResult());
         out.assertRoles[va] = "value";
         // tile: the next tile starts where this one ends, without wrap
         SmallVector<Value> nextArgs = integersOf(next.getValues());
@@ -1120,8 +1114,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
         Value adj = ICmpOp::create(b, tl, ICmpPredicate::eq, lo1, end);
         Value nw = ICmpOp::create(b, tl, ICmpPredicate::uge, end, lo);
         Value ok = AndOp::create(b, tl, adj, nw);
-        auto ta = AssertOp::create(
-            b, NameLoc::get(b.getStringAttr(kLoopTileName), tl), ok);
+        auto ta = AssertOp::create(b, obligationLoc(kLoopTileName, tl), ok);
         out.assertRoles[ta] = "tile";
         asserts += 2;
         want += 2;
@@ -1132,8 +1125,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       llvm::append_range(cargs, integersOf(exit.getValues()));
       Value cnt = ins.call(tl, countNames[exit.getExit()], cargs);
       Value ok = ICmpOp::create(b, tl, ICmpPredicate::eq, cnt, lo);
-      auto ca = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopCountName), tl), ok);
+      auto ca = AssertOp::create(b, obligationLoc(kLoopCountName, tl), ok);
       out.assertRoles[ca] = "count";
       ++asserts;
       ++want;
@@ -1186,8 +1178,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program, LoopOp loop,
       llvm::append_range(nextArgs, insInts);
       Value rank1 = ins.call(tl, rankName, nextArgs);
       Value lt = ICmpOp::create(b, tl, ICmpPredicate::ult, rank, rank1);
-      auto ra = AssertOp::create(
-          b, NameLoc::get(b.getStringAttr(kLoopRankName), tl), lt);
+      auto ra = AssertOp::create(b, obligationLoc(kLoopRankName, tl), lt);
       out.assertRoles[ra] = "rank";
       ++asserts;
       ++want;
@@ -1581,9 +1572,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
   auto c64 = [&](Location loc, uint64_t v) {
     return ConstOp::create(b, loc, i64, IntegerAttr::get(i64, v)).getResult();
   };
-  auto named = [&](StringRef n, Location loc) {
-    return NameLoc::get(b.getStringAttr(n), loc);
-  };
+  auto named = [&](StringRef n, Location loc) { return obligationLoc(n, loc); };
   // the manifest's arguments of a value list
   auto argsJson = [&](StringRef from, ValueRange vs) {
     json::Array a;
@@ -2110,9 +2099,8 @@ FailureOr<ProgramOp> buildPairProgram(ModuleOp module, ProgramOp program,
       Value e = ICmpOp::create(b, ul, ICmpPredicate::eq, v, z8);
       YieldOp::create(b, ul, e);
     }
-    auto a = AssertOp::create(
-        b, NameLoc::get(b.getStringAttr(kPairDisjointName), ul),
-        box.getResult());
+    auto a = AssertOp::create(b, obligationLoc(kPairDisjointName, ul),
+                              box.getResult());
     info.disjoint.push_back(a);
   }
   for (auto [blk, t] : terminatorsOf(L2, bmap)) {

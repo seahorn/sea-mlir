@@ -335,7 +335,7 @@ private:
     return NondetOp::create(b, loc, t, b.getStringAttr(name), site, star);
   }
   Location named(StringRef what, Location loc) {
-    return NameLoc::get(b.getStringAttr(what), loc);
+    return obligationLoc(what, loc);
   }
 
   ProgramOp program;
@@ -1371,6 +1371,25 @@ void setBytecodeOutputQuery(std::function<bool()> query) {
 
 bool bytecodeOutputRequested() {
   return bytecodeOutputQuery() && bytecodeOutputQuery()();
+}
+
+/// `loc` with the unknown location at the bottom of its chain of names
+/// replaced by `<innermost name>:0:0` (obligationLoc); else `loc`.
+static Location withNamePosition(Location loc) {
+  auto n = dyn_cast<NameLoc>(loc);
+  if (!n)
+    return loc;
+  Location child = n.getChildLoc();
+  if (isa<UnknownLoc>(child))
+    child = FileLineColLoc::get(n.getName(), 0, 0);
+  else
+    child = withNamePosition(child);
+  return child == n.getChildLoc() ? loc : NameLoc::get(n.getName(), child);
+}
+
+Location obligationLoc(StringRef name, Location src) {
+  return NameLoc::get(StringAttr::get(src.getContext(), name),
+                      withNamePosition(src));
 }
 
 void addManifestLocFields(json::Object &o, Location loc) {

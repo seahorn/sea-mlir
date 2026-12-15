@@ -154,6 +154,17 @@ void setBytecodeOutputQuery(std::function<bool()> query);
 /// with --mlir-print-debuginfo.
 bool bytecodeOutputRequested();
 
+/// The location of an assert a loop pass adds for the op at `src`:
+/// `NameLoc(name, src)`, where a `src` whose names end in the unknown
+/// location (loc("w0"), loc("a"("w0"))) gets the position `w0:0:0`, its
+/// innermost name as the file and no line. sea-vc gives such a location
+/// the position of its op in sea-vc's input (parseInputFile), which a
+/// manifest written by the pass cannot know; with a position of its own,
+/// the manifest's `at` and sea-vc's record name the assert alike, and the
+/// asserts of writes with distinct names are distinct
+/// (docs/design/LoopWriteRules.md, section 6). Any other `src` is kept.
+mlir::Location obligationLoc(llvm::StringRef name, mlir::Location src);
+
 /// The location fields of a manifest entry for `loc`, as sea-vc's jsonl
 /// names an assert-op: `at`, `at_inlined`, `at_name`, each only when
 /// present (the summary and the instances manifests).

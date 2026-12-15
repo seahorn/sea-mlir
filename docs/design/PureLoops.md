@@ -1092,9 +1092,14 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
   the program is the program's own. Each is named by its location, in
   the fields of sea-vc's jsonl `assert-op` record (`op`, `op_inlined`,
   `op_name`), here `at`, `at_inlined`, `at_name`; the text report's
-  `assert-op: <at> [inlined-at=..] [name=<at_name>]` matches it. Two
-  asserts of a program at one location make the match ambiguous: warning
-  `summarize.manifest-ambiguous`, naming the location.
+  `assert-op: <at> [inlined-at=..] [name=<at_name>]` matches it. An
+  assert the pass adds (a role other than `body`) for an op whose
+  location is a name without a file position (`loc("w0")`) is located
+  `w0:0:0`, the name as the file and no line: sea-vc gives a location
+  without a position the position of its op in sea-vc's own input, which
+  the manifest cannot know, so the pass gives it one that both name
+  alike. Two asserts of a program at one location make the match
+  ambiguous: warning `summarize.manifest-ambiguous`, naming the location.
 - `stripped`: whether the markers were dropped.
 
 Sites are site numbers, stable within the obligation program (VC name
