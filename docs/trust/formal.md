@@ -49,7 +49,9 @@ sea-bed also proves rules of the loop write design
 exit of a loop that writes tiles, the pairwise disjointness of the updates
 of an iteration, and the universal assumptions at instances. The theorems
 are in
-[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean)
+[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean),
+[`SeaBed/Shallow/LoopWriteMask.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMask.lean)
+(the memory at the exit, `tile_effect`)
 and
 [`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean);
 the sea-bed manual describes them in

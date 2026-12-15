@@ -795,7 +795,9 @@ exit has one, else the iteration's). A memory exit value is never havocked
 for an effect loop.
 
 **Lemma E (the memory at the exit).** Proved in sea-bed, `tile_effect`
-(module `SeaBed.Shallow.LoopWrite`), with exactly these premises. Premises (sea-bed form):
+(module `SeaBed.Shallow.LoopWriteMask`, the masked form
+`masked_tile_effect` with a mask that selects every offset), with
+exactly these premises. Premises (sea-bed form):
 
     hinit   : inv x s0
     hind    : ∀ v t s s' t', inv x s → (body x s).run' v t = .ok (.next s', t') → inv x s'
@@ -901,7 +903,7 @@ have no piece ends, at `next`, in a state whose memories have none;
 themselves), whatever the rest of the program stores.
 
 The proof applies `tile_effect_noPtr` (sea-bed,
-`SeaBed.Shallow.LoopWrite`: `tile_effect` with `hclean` replaced by
+`SeaBed.Shallow.LoopWriteMask`: `tile_effect` with `hclean` replaced by
 `NoPtr (mem s')`) with `body := p.loopBody ..` and the invariant `inv s
 ∧ Kinds.All MemNoPtr ss s`: its init by `Prog.reaches_noPtr` at the
 block that enters the loop (`s0` and `x` are read from an environment
@@ -1007,7 +1009,7 @@ text above:
   conjunct is a premise of `tile_effect`. Incomplete for such loops, not
   unsound;
 - which premise of `tile_effect` (proved in sea-bed,
-  `SeaBed.Shallow.LoopWrite`, links in 5.3) each part discharges: `hinit` and the
+  `SeaBed.Shallow.LoopWriteMask`, links in 5.3) each part discharges: `hinit` and the
   "next keeps inv" half of `hind`, the summary's init and step asserts;
   `hwithin`, the within asserts, with `Frame`'s marks kept because a
   tracked update is refused (`summarize.write-op`,
@@ -1755,7 +1757,8 @@ below states its shadow form and the theorem behind it.
 
 The theorems of the shadow forms are proved in
 [sea-bed](https://github.com/seahorn/sea-bed) (namespace
-`SeaBed.LoopWrite`, files `SeaBed/Shallow/LoopWriteShadow.lean` and
+`SeaBed.LoopWrite`, files `SeaBed/Shallow/LoopWriteShadow.lean`,
+`SeaBed/Shallow/LoopWriteMask.lean` (`tile_effect_shadow`) and
 `SeaBed/Shallow/LoopWriteMulti.lean`):
 
 - `tile_effect_shadow`: Lemma E over a shadow memory (`ShadowTile`, the
@@ -2033,7 +2036,9 @@ conditions 2 and 3 below cannot be dropped. The free-memory premise
   (`loadView_of_noPtr`); elsewhere the load view serves.
 
 These proofs are in sea-bed:
-[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean)
+[`SeaBed/Shallow/LoopWrite.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWrite.lean),
+[`SeaBed/Shallow/LoopWriteMask.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMask.lean)
+(Lemma E, `tile_effect`, and its forms)
 and
 [`SeaBed/Shallow/LoopWriteMulti.lean`](https://github.com/seahorn/sea-bed/blob/main/SeaBed/Shallow/LoopWriteMulti.lean);
 the program-wide fact behind `hclean` (no pointer store, so no memory a
@@ -2660,9 +2665,8 @@ Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
 `SeaBed.Shallow.LoopWriteMulti` (standard axioms only, tests in
 `SeaBed.Tests.LoopWrite` and `SeaBed.Tests.LoopWriteMulti`; links in 5.3):
 
-- `Tile`, `Frame`, `setRun_tile_step` (a tile adjacent to the written
-  prefix extends it) and `tile_effect` (Lemma E, section 4.2), stated over
-  `Sea.loop` directly;
+- `Tile` and `Frame`; Lemma E (`tile_effect`, section 4.2), stated over
+  `Sea.loop` directly, is in `SeaBed.Shallow.LoopWriteMask` (below);
 - `loop_effect` (the disjointness form of the effect, Q6), with
   `summary_unique`, and `storeLoop_eq_boxSet` (an untracked byte-store
   loop is the untracked `Sea.boxSet`, at most 2^20 in-bound cells);
@@ -2679,7 +2683,9 @@ Proved, in sea-bed's modules `SeaBed.Shallow.LoopWrite` and
 - in `SeaBed.Shallow.LoopWriteMask` (tests in
   `SeaBed.Tests.LoopWriteMask`): `MaskTile`, `MaskShadowTile`,
   `maskedValue` and `masked_tile_effect`, `masked_tile_effect_noPtr`,
-  `masked_tile_effect_shadow` (Lemma E-m, section 4.2, "Masked tiles").
+  `masked_tile_effect_shadow` (Lemma E-m, section 4.2, "Masked tiles"),
+  and as their instances with a mask that selects every offset
+  `tile_effect` (Lemma E), `tile_effect_noPtr` and `tile_effect_shadow`.
 - in `SeaBed.Deep.NoPtr`, over the deep embedding (tests in
   `SeaBed.Tests.DeepInvariant`): `Prog.reaches_noPtr` (a program
   without a pointer store, `Prog.noPtrOps`, has no pointer piece in any

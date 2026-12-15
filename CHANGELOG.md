@@ -419,6 +419,12 @@ Each item is described in full in its entry below.
   `Prog.noPtrOps` are the same condition. Still argued: the
   instantiation of `tile_effect_noPtr` with a deep loop body, and that
   D8 implies `noPtrOps` on the imported program.
+- docs/design/LoopWriteRules.md, docs/trust/formal.md: sea-bed now
+  proves `tile_effect`, `tile_effect_noPtr` and `tile_effect_shadow` in
+  `SeaBed.Shallow.LoopWriteMask`, as the masked forms with a mask that
+  selects every offset (names and statements unchanged); the docs name
+  that module and link its file. `setRun_tile_step` is gone from
+  sea-bed and from the list of proved theorems.
 
 ### Fixes
 
