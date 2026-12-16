@@ -54,7 +54,7 @@ void bitwuzla_solver_impl::assert_fp_bits() {
 
 bool bitwuzla_solver_impl::fp_bits_asserted(Expr root, fp_memo_t &memo) const {
   // post order over the DAG: a node's answer once its kids have theirs
-  std::vector<std::pair<const ENode *, bool>> stack{{root.get(), false}};
+  std::vector<std::pair<Expr, bool>> stack{{root, false}};
   while (!stack.empty()) {
     auto [n, expanded] = stack.back();
     if (memo.count(n)) {
@@ -64,22 +64,22 @@ bool bitwuzla_solver_impl::fp_bits_asserted(Expr root, fp_memo_t &memo) const {
     if (!expanded) {
       stack.back().second = true;
       for (const ENode *a : llvm::make_range(n->args_begin(), n->args_end()))
-        if (!memo.count(a))
-          stack.push_back({a, false});
+        if (!memo.count(Expr(const_cast<ENode *>(a))))
+          stack.push_back({Expr(const_cast<ENode *>(a)), false});
       continue;
     }
     stack.pop_back();
     bool ok = true;
     for (const ENode *a : llvm::make_range(n->args_begin(), n->args_end()))
-      ok = ok && memo.lookup(a);
+      ok = ok && memo.at(Expr(const_cast<ENode *>(a)));
     if (ok && isOpX<FP_TO_BITS>(n)) {
-      auto it = d_fpBits.byNode.find(Expr(const_cast<ENode *>(n)));
+      auto it = d_fpBits.byNode.find(n);
       ok = it != d_fpBits.byNode.end() && it->second < d_fpLevel.size() &&
            d_fpLevel[it->second] >= 0;
     }
     memo[n] = ok;
   }
-  return memo.lookup(root.get());
+  return memo.at(root);
 }
 
 bitwuzla_solver_impl::bitwuzla_solver_impl(ExprFactory &efac, const char *logic,

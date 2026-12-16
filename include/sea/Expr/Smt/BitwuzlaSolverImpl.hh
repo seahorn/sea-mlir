@@ -125,8 +125,9 @@ public:
   expr::Expr inline_defs(expr::Expr e);
 
   /// memo of fp_bits_asserted: node -> it holds no FP_TO_BITS without an
-  /// asserted side constraint
-  using fp_memo_t = llvm::DenseMap<const expr::ENode *, bool>;
+  /// asserted side constraint (keyed by Expr: holds the node alive, so its
+  /// address is not reused while the memo lives)
+  using fp_memo_t = std::unordered_map<expr::Expr, bool>;
   /// true iff every FP_TO_BITS node of \p e has its side constraint
   /// asserted in the current context: only then does the model fix the
   /// value of \p e (a fresh bit-vector without its constraint is free).
