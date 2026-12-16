@@ -89,6 +89,20 @@ sea.program @loop_ins {
 
 // -----
 
+sea.program @loop_result {
+  %c0 = sea.const 0 : i32
+  // expected-error@+1 {{(loop.float-value)}}
+  sea.loop iter(%c0 : i32) exits [^done] {
+  ^head(%s: i32):
+    %f = sea.nondet "f" [1] : f32
+    sea.loop.exit 0 (%f : f32)
+  }
+^done(%r: f32):
+  sea.halt
+}
+
+// -----
+
 // expected-error@+1 {{(func.float-value)}}
 sea.func @arg(%x: f32) -> i1 {
   %t = sea.const 1 : i1

@@ -2744,6 +2744,14 @@ LogicalResult LoopOp::verify() {
              << v.getType()
              << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
                 "(loop.float-value)";
+  // the results: the arguments of the exit blocks
+  for (Block *exit : getExits())
+    for (BlockArgument a : exit->getArguments())
+      if (isSeaFloat(a.getType()))
+        return emitOpError("float-typed result ")
+               << a.getType()
+               << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
+                  "(loop.float-value)";
   // one memory version is not both state and input (in place, the input
   // would see the state's updates)
   llvm::SmallPtrSet<Value, 4> state;
