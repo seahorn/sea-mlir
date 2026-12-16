@@ -2141,6 +2141,14 @@ def main():
         help="also check Expr -> Bitwuzla (needs --sea-expr-eval built with Bitwuzla)",
     )
     ap.add_argument(
+        "--bitwuzla-fp-stride",
+        type=int,
+        default=1,
+        help="under --bitwuzla, run every Nth Expr line with FP nodes through "
+        "Bitwuzla (default 1: all; the reduced run of check-sea). z3 and the "
+        "bit-vector lines are not thinned",
+    )
+    ap.add_argument(
         "--arena",
         action="store_true",
         help="also check Expr -> the arena backend (the arena rewrite, then z3)",
@@ -2282,6 +2290,17 @@ def main():
                     for i, c in enumerate(cases)
                     if c[5] and (isinstance(c[5], str) or solver in c[5][0])
                 ]
+                if solver == "bitwuzla" and args.bitwuzla_fp_stride > 1:
+                    # the FP lines (tuples) thinned to every Nth of them
+                    fp = 0
+                    kept = []
+                    for i in expr_cases:
+                        if not isinstance(cases[i][5], str):
+                            fp += 1
+                            if (fp - 1) % args.bitwuzla_fp_stride:
+                                continue
+                        kept.append(i)
+                    expr_cases = kept
                 # in chunks: one process solves its lines as one query, and
                 # Bitwuzla's fresh bits of each FP result cost about 200 KB
                 vals = []

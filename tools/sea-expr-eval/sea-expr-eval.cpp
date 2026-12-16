@@ -95,8 +95,9 @@ INPUT (one term per line, unsigned decimal values):
   cmp <=|distinct|bvult|...> <w> <a> <b>     (prints 0 or 1)
   zext|sext <w> <w2> <a>    trunc <w> <w2> <a>    ite <w> <c> <a> <b>
   the sea.fp encodings (z3 and Bitwuzla for the FP nodes, Bitwuzla f32 /
-  f16 only; fpcmp / fpclass are bit-vector logic): fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv,
-  fpfromint, fptoint, fpcmp <outcomes> <fmt> <a> <b>,
+  f16 only; fpcmp / fpclass are bit-vector logic):
+  fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv, fpfromint, fptoint,
+  fpcmp <outcomes> <fmt> <a> <b>,
   fpclass <mask> <fmt> <a>  (see the source header)
 
 OUTPUT: one unsigned decimal value per input line, in order (stdout).
