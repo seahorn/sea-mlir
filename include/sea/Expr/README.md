@@ -82,6 +82,11 @@ for what differs from the branch and from z3. Tested by
 terms, `ExprOpPtr.hh`, docs/design/PtrSegment.md; their erased twins
 `obj.<name>` as aliases) with allocation order, size and kind; filled by `SeaOpSem` (`--seam`), read
 by the rewriter's rules.
+`ExprOpFp.hh`: the floating-point family `FpOp` (sorts, rounding modes,
+`fp.to_fp` of bits, `fp.to_ieee_bv`, arithmetic, conversions, compares
+for the conversion bounds) and `op::fp`, the builders of the sea.fp
+encodings over bit-vectors; marshalled to z3 only
+(docs/design/FloatingPoint.md, 7.3).
 `SeaMRules.hh`: the SeaM rewrite rules (pointer normalization, object-aware
 compare, read over store / ite, ite and Boolean rules) as one config
 (`SeaMRewriteConfig`) and the per-VC driver `SeaMRewriter` (cache +

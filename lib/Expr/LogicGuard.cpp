@@ -20,8 +20,8 @@ std::optional<LogicTheories> parseLogic(llvm::StringRef name,
   LogicTheories t;
   t.name = name.str();
   if (name == "ALL") {
-    t.quantifiers = t.arrays = t.uf = t.bv = t.ints = t.reals = t.nonlinear =
-        true;
+    t.quantifiers = t.arrays = t.uf = t.bv = t.fp = t.ints = t.reals =
+        t.nonlinear = true;
     return t;
   }
   llvm::StringRef r = name;
@@ -33,6 +33,8 @@ std::optional<LogicTheories> parseLogic(llvm::StringRef name,
     t.uf = any = true;
   if (r.consume_front("BV"))
     t.bv = any = true;
+  if (r.consume_front("FP"))
+    t.fp = any = true;
   if (r == "IDL" || r == "RDL") {
     why = "difference logic (" + r.str() +
           ") is not checked by the logic guard (it does not check the "
@@ -44,7 +46,7 @@ std::optional<LogicTheories> parseLogic(llvm::StringRef name,
       t.nonlinear = true;
     else if (!r.consume_front("L")) {
       why = "not a logic the logic guard has a table for (ALL, or [QF_]"
-            "[A|AX][UF][BV][LIA|LRA|LIRA|NIA|NRA|NIRA])";
+            "[A|AX][UF][BV][FP][LIA|LRA|LIRA|NIA|NRA|NIRA])";
       return std::nullopt;
     }
     if (r == "IA")
@@ -55,14 +57,14 @@ std::optional<LogicTheories> parseLogic(llvm::StringRef name,
       t.ints = t.reals = true;
     else {
       why = "not a logic the logic guard has a table for (ALL, or [QF_]"
-            "[A|AX][UF][BV][LIA|LRA|LIRA|NIA|NRA|NIRA])";
+            "[A|AX][UF][BV][FP][LIA|LRA|LIRA|NIA|NRA|NIRA])";
       return std::nullopt;
     }
     any = true;
   }
   if (!any) {
-    why = "names no theory (ALL, or [QF_][A|AX][UF][BV][LIA|LRA|LIRA|NIA|NRA|"
-          "NIRA])";
+    why = "names no theory (ALL, or [QF_][A|AX][UF][BV][FP][LIA|LRA|LIRA|NIA|"
+          "NRA|NIRA])";
     return std::nullopt;
   }
   return t;
@@ -203,6 +205,15 @@ std::string LogicScan::check(const Expr &root) {
       // extract: its bounds are terminals of the operator, not terms
       if (isOpX<BEXTRACT>(e))
         from = to - 1;
+      break;
+    case OpFamilyId::FpOp:
+      // FP sorts, rounding modes and operators (ExprOpFp.hh); the FP sort's
+      // arguments are terminals, not terms
+      require(L.fp, [&] {
+        return std::string("a floating-point term (" + op.name() + ")");
+      });
+      if (isOpX<FP_TY>(e))
+        to = 0;
       break;
     case OpFamilyId::BindOp:
       if (isOpX<BIND>(e)) {

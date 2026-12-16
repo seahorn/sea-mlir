@@ -21,6 +21,11 @@
 ///   quantifier (forall, exists)  z3 and Bitwuzla, not Yices. No portable
 ///       form.
 ///   array-map, array-default, as-array  z3 only. No portable form.
+///   fp.to_ieee_bv  z3 only (an extension of SMT-LIB's FloatingPoint
+///       theory: the bits of a value, unspecified for a NaN; the VC reads
+///       it under `not fp.isNaN`, docs/design/FloatingPoint.md 7.3). No
+///       portable form (Bitwuzla, which lacks it, would take a fresh
+///       bit-vector b with `to_fp b = r`; FloatingPoint.md 7.3).
 ///
 /// A query without a logic: Yices reads nothing (no bit-vector sort). Both
 /// dialects declare one (smt2Header): z3 sets up for ALL as for no logic.

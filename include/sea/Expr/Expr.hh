@@ -51,6 +51,7 @@
 #include "sea/Expr/ExprOpVariant.hh"
 
 #include "sea/Expr/ExprOpBv.hh"
+#include "sea/Expr/ExprOpFp.hh"
 #include "sea/Expr/ExprOpPtr.hh"
 
 #include "sea/Expr/ExprOpMisc.hh"

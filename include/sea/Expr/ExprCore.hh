@@ -87,6 +87,7 @@ enum class OpFamilyId {
   GateOp,
   MutModelOp,
   PtrOp,
+  FpOp,
 };
 
 /// \brief An operator labeling a node of an expression tree

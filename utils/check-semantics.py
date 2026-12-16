@@ -58,6 +58,11 @@ rounded once to f32 through ctypes, exact for add / sub / mul since
 53 >= 2 * 24 + 2; fmaf of the C library; Python's compares) for the f32
 cases under to_nearest_even; a NaN result is compared by NaN-ness only
 (the host's NaN bits follow the host, not the environment).
+With --sea-expr-eval, every sea.fp case is also the VC's encoding of the op
+over bits (ExprOpFp.hh, op::fp; stage S4) built as an Expr and solved: the
+arithmetic ops and the conversions (FP nodes) with z3 only, the compares
+and classes (bit-vector logic, no FP node) with every solver; a compare's
+line gives its predicate's outcome set from this file's own table.
 The conversions (FloatingPoint.md, 5.2, 7.3; stage S2): `sea.fp.convert`
 between every pair of distinct formats, `sea.fp.from_si` / `from_ui` from
 integers of widths 1..128, `sea.fp.to_si` / `to_ui` to widths 1..65 (with
@@ -536,6 +541,29 @@ FP_CMPS = {
     "uno": "(or (fp.isNaN A) (fp.isNaN B))",
     "true": "true",
 }
+# the outcome set of each predicate, for sea-expr-eval's fpcmp line: bit 0
+# less, 1 equal, 2 greater, 3 unordered (FloatingPoint.md, 5.2)
+FP_CMP_OUTCOMES = {
+    "false": 0,
+    "oeq": 2,
+    "ogt": 4,
+    "oge": 6,
+    "olt": 1,
+    "ole": 3,
+    "one": 5,
+    "ord": 7,
+    "ueq": 10,
+    "ugt": 12,
+    "uge": 14,
+    "ult": 9,
+    "ule": 11,
+    "une": 13,
+    "uno": 8,
+    "true": 15,
+}
+# the solvers of an Expr line with FP nodes (z3 only, FloatingPoint.md 7.3);
+# compares and classes are bit-vector logic, every solver
+FP_EXPR_SOLVERS = ("z3",)
 # the classes of llvm.is.fpclass, bit i = FP_CLASSES[i]; Q is the quiet bit
 FP_CLASSES = (
     ("snan", "(and (fp.isNaN A) (= Q #b0))"),
@@ -641,7 +669,7 @@ def fp_mask_text(mask):
 
 
 def build_fp_cases(rng, nrandom):
-    """The sea.fp cases: (op, width, [(bits, type)], template, smt, None)."""
+    """The sea.fp cases: (op, width, [(bits, type)], template, smt, expr_line)."""
     cases = []
     for ft, e, p in FP_FORMATS:
         w = e + p
@@ -665,7 +693,7 @@ def build_fp_cases(rng, nrandom):
                             [(a, ft), (b, ft)],
                             f"{mode} {{0}}, {{1}} : {ft}",
                             fp_bits_ref(r, e, p),
-                            None,
+                            (FP_EXPR_SOLVERS, f"fpbin {smt} {ft} {rm} {a} {b}"),
                         )
                     )
             triples = [tuple(rng.choice(edges) for _ in range(3)) for _ in range(40)]
@@ -687,7 +715,7 @@ def build_fp_cases(rng, nrandom):
                         [(a, ft), (b, ft), (c, ft)],
                         f"{mode} {{0}}, {{1}}, {{2}} : {ft}",
                         fp_bits_ref(r, e, p),
-                        None,
+                        (FP_EXPR_SOLVERS, f"fpfma {ft} {rm} {a} {b} {c}"),
                     )
                 )
         for pred, smt in FP_CMPS.items():
@@ -704,7 +732,7 @@ def build_fp_cases(rng, nrandom):
                         [(a, ft), (b, ft)],
                         f"{pred}, {{0}}, {{1}} : {ft}",
                         f"(ite {cond} #b1 #b0)",
-                        None,
+                        f"fpcmp {FP_CMP_OUTCOMES[pred]} {ft} {a} {b}",
                     )
                 )
         masks = [1 << i for i in range(10)] + list(FP_UNIONS.values())
@@ -717,7 +745,7 @@ def build_fp_cases(rng, nrandom):
                         [(a, ft)],
                         f"{{0}} [{fp_mask_text(mask)}] : {ft}",
                         fp_class_ref(a, mask, e, p),
-                        None,
+                        f"fpclass {mask} {ft} {a}",
                     )
                 )
     return cases
@@ -822,7 +850,7 @@ def fp_saturated_ref(case):
 
 def build_fp_conv_cases(rng, nrandom):
     """The conversion cases: (op, result width, [(bits, type or width)],
-    template, smt, None). Edge values of each format and integer width,
+    template, smt, expr_line). Edge values of each format and integer width,
     the values just below, at and above each integer bound and each
     format's overflow and ties, half-way values, random values; every
     rounding mode on the bound, tie and half-way values."""
@@ -869,7 +897,7 @@ def build_fp_conv_cases(rng, nrandom):
                             [(a, src)],
                             f"{mode} {{0}} : {src} to {dst}",
                             fp_bits_ref(r, e2, p2),
-                            None,
+                            (FP_EXPR_SOLVERS, f"fpconv {rm} {src} {dst} {a}"),
                         )
                     )
     # from_si / from_ui: every width, each format's ties and overflow
@@ -911,7 +939,11 @@ def build_fp_conv_cases(rng, nrandom):
                                 [(a, w)],
                                 f"{mode} {{0}} : i{w} to {ft}",
                                 fp_bits_ref(f"({conv} {rm} {bv(a, w)})", e, p),
-                                None,
+                                (
+                                    FP_EXPR_SOLVERS,
+                                    f"fpfromint {'s' if signed else 'u'} {rm} "
+                                    f"{w} {ft} {a}",
+                                ),
                             )
                         )
     # to_si / to_ui: every width, the values around each bound, half-way
@@ -942,7 +974,11 @@ def build_fp_conv_cases(rng, nrandom):
                                 [(a, ft)],
                                 f"{mode} {{0}}{sat} : {ft} to i{w}",
                                 fp_to_int_ref(name, a, rm, e, p, w),
-                                None,
+                                (
+                                    FP_EXPR_SOLVERS,
+                                    f"fptoint {'s' if name == 'sea.fp.to_si' else 'u'}"
+                                    f" {rm} {ft} {w} {a}",
+                                ),
                             )
                         )
     return cases

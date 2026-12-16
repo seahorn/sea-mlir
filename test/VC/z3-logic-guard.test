@@ -56,8 +56,13 @@
 // a name the guard has no table for is refused before any solving
 // RUN: not sea-vc %t/array.mlir --lower --z3-logic=QF_IDL 2>&1 | FileCheck %s --check-prefix=IDL
 // IDL: --z3-logic: unknown logic 'QF_IDL': difference logic
+// RUN: not sea-vc %t/array.mlir --lower --z3-logic=QF_S 2>&1 | FileCheck %s --check-prefix=STR
+// STR: --z3-logic: unknown logic 'QF_S': not a logic the logic guard has a table for
+//
+// QF_FP has floating point but no bit-vectors: the first bit-vector term is
+// refused (a sea.fp program needs a logic with both, QF_BVFP)
 // RUN: not sea-vc %t/array.mlir --lower --z3-logic=QF_FP 2>&1 | FileCheck %s --check-prefix=FP
-// FP: --z3-logic: unknown logic 'QF_FP': not a logic the logic guard has a table for
+// FP: Error: {{.*}}logic QF_FP{{.*}}bit-vector{{.*}}[vc.z3-logic-mismatch]
 //
 // Quantifiers, Int / Real terms and nonlinear arithmetic: no sea-vc query
 // has them; the unit test covers them (test/Tools/solver-factory.test).

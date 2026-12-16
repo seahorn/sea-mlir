@@ -74,6 +74,8 @@ private:
         RETURN(sort::realTy(m_efac));
       case Z3_BV_SORT:
       case Z3_ARRAY_SORT:
+      case Z3_FLOATING_POINT_SORT:
+      case Z3_ROUNDING_MODE_SORT:
         // needs caching, handled below
         break;
       default:
@@ -131,6 +133,12 @@ private:
         res = bv::bvnum(expr::mpz_class(snum), Z3_get_bv_sort_size(ctx, sort),
                         m_efac);
         break;
+      case Z3_ROUNDING_MODE_SORT:
+        // the five rounding modes (ExprOpFp.hh)
+        res = roundingMode(ctx, z);
+        if (!res)
+          z3ReportUnsupported("numeral " + z.to_string());
+        break;
       default:
         z3ReportUnsupported("numeral " + z.to_string());
       }
@@ -145,6 +153,16 @@ private:
       switch (Z3_get_sort_kind(ctx, sort)) {
       case Z3_BV_SORT:
         res = bv::bvsort(Z3_get_bv_sort_size(ctx, sort), m_efac);
+        assert(shouldCache(z));
+        m_cache.insert({z, res});
+        RETURN(res);
+      case Z3_FLOATING_POINT_SORT:
+        res = fpSort(ctx, sort);
+        assert(shouldCache(z));
+        m_cache.insert({z, res});
+        RETURN(res);
+      case Z3_ROUNDING_MODE_SORT:
+        res = mk<FP_RM_TY>(m_efac);
         assert(shouldCache(z));
         m_cache.insert({z, res});
         RETURN(res);
@@ -212,6 +230,33 @@ private:
     }
     default:
       return false;
+    }
+  }
+
+  /// FP_TY(e, p) of a z3 FP sort (p counts the implicit bit, as z3's sbits)
+  Expr fpSort(z3::context &ctx, Z3_sort sort) {
+    return op::fp::sort(op::fp::Format{Z3_fpa_get_ebits(ctx, sort),
+                                       Z3_fpa_get_sbits(ctx, sort)},
+                        m_efac);
+  }
+
+  /// the rounding-mode constant of z3's \p z, else null
+  Expr roundingMode(z3::context &ctx, const z3::ast &z) {
+    if (!Z3_is_app(ctx, z))
+      return Expr();
+    switch (Z3_get_decl_kind(ctx, Z3_get_app_decl(ctx, Z3_to_app(ctx, z)))) {
+    case Z3_OP_FPA_RM_NEAREST_TIES_TO_EVEN:
+      return mk<FP_RNE>(m_efac);
+    case Z3_OP_FPA_RM_NEAREST_TIES_TO_AWAY:
+      return mk<FP_RNA>(m_efac);
+    case Z3_OP_FPA_RM_TOWARD_POSITIVE:
+      return mk<FP_RTP>(m_efac);
+    case Z3_OP_FPA_RM_TOWARD_NEGATIVE:
+      return mk<FP_RTN>(m_efac);
+    case Z3_OP_FPA_RM_TOWARD_ZERO:
+      return mk<FP_RTZ>(m_efac);
+    default:
+      return Expr();
     }
   }
 
@@ -712,6 +757,64 @@ private:
         res = dkind == Z3_OP_EXT_ROTATE_LEFT
                   ? mk<BOR>(mk<BSHL>(x, s), mk<BLSHR>(x, back))
                   : mk<BOR>(mk<BLSHR>(x, s), mk<BSHL>(x, back));
+        break;
+      }
+      // the FP operators the z3 marshal makes (ExprOpFp.hh); the sort of
+      // a conversion's result from z's sort
+      case Z3_OP_FPA_TO_FP: {
+        Z3_sort rs = Z3_get_sort(ctx, z);
+        if (arity == 1) {
+          res = mk<FP_FROM_BITS>(*kids_it, fpSort(ctx, rs));
+          break;
+        }
+        Z3_sort as = Z3_get_sort(ctx, Z3_get_app_arg(ctx, app, 1));
+        auto as_kind = Z3_get_sort_kind(ctx, as);
+        if (arity == 2 && as_kind == Z3_FLOATING_POINT_SORT)
+          res = mk<FP_CONVERT>(kids_it[0], kids_it[1], fpSort(ctx, rs));
+        else if (arity == 2 && as_kind == Z3_BV_SORT)
+          res = mk<FP_FROM_SBV>(kids_it[0], kids_it[1], fpSort(ctx, rs));
+        else
+          z3ReportUnsupported("to_fp form " + z.to_string());
+        break;
+      }
+      case Z3_OP_FPA_TO_FP_UNSIGNED:
+        res = mk<FP_FROM_UBV>(kids_it[0], kids_it[1],
+                              fpSort(ctx, Z3_get_sort(ctx, z)));
+        break;
+      case Z3_OP_FPA_TO_IEEE_BV:
+        res = mk<FP_TO_BITS>(*kids_it);
+        break;
+      case Z3_OP_FPA_ADD:
+        res = mknary<FP_ADD>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_FPA_SUB:
+        res = mknary<FP_SUB>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_FPA_MUL:
+        res = mknary<FP_MUL>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_FPA_FMA:
+        res = mknary<FP_FMA>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_FPA_LE:
+        res = mknary<FP_LEQ>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_FPA_GE:
+        res = mknary<FP_GEQ>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_FPA_IS_NAN:
+        res = mk<FP_IS_NAN>(*kids_it);
+        break;
+      case Z3_OP_FPA_ROUND_TO_INTEGRAL:
+        res = mknary<FP_RTI>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_FPA_TO_SBV:
+      case Z3_OP_FPA_TO_UBV: {
+        Expr bs =
+            bv::bvsort(Z3_get_bv_sort_size(ctx, Z3_get_sort(ctx, z)), m_efac);
+        res = dkind == Z3_OP_FPA_TO_SBV
+                  ? mk<FP_TO_SBV>(kids_it[0], kids_it[1], bs)
+                  : mk<FP_TO_UBV>(kids_it[0], kids_it[1], bs);
         break;
       }
       case Z3_OP_REPEAT: {
