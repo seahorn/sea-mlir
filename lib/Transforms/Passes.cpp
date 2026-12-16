@@ -458,7 +458,7 @@ LogicalResult refuseFloatValues(Operation *root, StringRef kind,
   root->walk<WalkOrder::PreOrder>([&](Operation *op) {
     auto hit = [&](TypeRange types) {
       for (Type t : types)
-        if (isSeaFloat(t)) {
+        if (containsSeaFloat(t)) {
           found = t;
           return true;
         }

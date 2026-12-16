@@ -29,8 +29,12 @@ namespace sea {
 /// f32, f16 or bf16: the float types sea values may have (D2).
 bool isSeaFloat(mlir::Type t);
 
-/// True if \p op has a float-typed operand, result or block argument of one
-/// of its regions.
+/// True if \p t is a float or a struct with a float leaf (nested structs
+/// included).
+bool containsSeaFloat(mlir::Type t);
+
+/// True if \p op has an operand, result or block argument of one of its
+/// regions that is a float or a struct with a float leaf.
 bool hasFloatValue(mlir::Operation *op);
 
 /// The module attribute holding the FP environment.

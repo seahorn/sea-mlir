@@ -408,14 +408,14 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
   for (Block *b : blocks) {
     Refusal r;
     for (BlockArgument a : b->getArguments())
-      if (isSeaFloat(a.getType()))
+      if (containsSeaFloat(a.getType()))
         return {"float-value",
                 "a float-typed block argument in the loop: sea.loop does "
                 "not take floats yet (docs/design/FloatingPoint.md, 7.1)",
                 b->empty() ? b->getTerminator() : &b->front()};
     b->walk([&](Operation *op) {
-      if (llvm::any_of(op->getOperandTypes(), isSeaFloat) ||
-          llvm::any_of(op->getResultTypes(), isSeaFloat)) {
+      if (llvm::any_of(op->getOperandTypes(), containsSeaFloat) ||
+          llvm::any_of(op->getResultTypes(), containsSeaFloat)) {
         r = {"float-value",
              "a float-typed value in the loop: sea.loop does not take "
              "floats yet (docs/design/FloatingPoint.md, 7.1)",

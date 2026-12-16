@@ -89,6 +89,19 @@ sea.program @loop_result {
 
 // -----
 
+sea.program @loop_struct_state {
+  %st = sea.struct.nondet "s" [0] : !sea.struct<f32, i8>
+  // expected-error@+1 {{(loop.float-value)}}
+  sea.loop iter(%st : !sea.struct<f32, i8>) exits [^done] {
+  ^head(%s: !sea.struct<f32, i8>):
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+
+// -----
+
 sea.func @id(%x: i32) -> i32 {
   sea.return %x : i32
 }

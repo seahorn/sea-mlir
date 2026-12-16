@@ -2794,7 +2794,7 @@ LogicalResult LoopOp::verify() {
   // floats in the state and inputs: not audited (the passes over sea.loop,
   // docs/design/FloatingPoint.md, 7.1 item 2)
   for (Value v : getOperands())
-    if (isSeaFloat(v.getType()))
+    if (containsSeaFloat(v.getType()))
       return emitOpError("float-typed state or input ")
              << v.getType()
              << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
@@ -2802,7 +2802,7 @@ LogicalResult LoopOp::verify() {
   // the results: the arguments of the exit blocks
   for (Block *exit : getExits())
     for (BlockArgument a : exit->getArguments())
-      if (isSeaFloat(a.getType()))
+      if (containsSeaFloat(a.getType()))
         return emitOpError("float-typed result ")
                << a.getType()
                << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "

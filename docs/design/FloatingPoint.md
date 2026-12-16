@@ -783,9 +783,11 @@ the first VC stage refuses them.
 - `loop.float-value` and `lift.float-value` stay: the `sea.loop` passes
   are not audited (7.1 item 2). The summary regions of a `sea.loop` (`inv`,
   `post`) follow the `sea.func` body rule (`sea::macroBodyRefusal`), so
-  they admit float values computed from the integer state; sea-run
-  evaluates them, and sea-summarize-loops refuses the program
-  (`summarize.float-value`).
+  they admit float values computed from the integer state; sea-run ignores
+  them, as every summary, and sea-summarize-loops refuses the program
+  (`summarize.float-value`). A struct with a float leaf counts as a float
+  value in these refusals (`containsSeaFloat`): sea-run, sea-lift-loops and
+  the `sea.loop` verifier refuse it as they refuse a float.
 - `link.fp-env-mismatch` is read strictly (section 6): a side file with
   an environment the main module lacks is refused even without FP ops, and
   a side file with FP ops must state the main module's environment.

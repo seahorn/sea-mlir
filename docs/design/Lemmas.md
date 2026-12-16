@@ -56,7 +56,7 @@ sea.program @main {
 ```
 
 - `sea.lemma @name`: a module-level symbol with three regions. The entry
-  block of each region has the lemma's arguments (the same signless integer
+  block of each region has the lemma's arguments (the same signless integer or float
   types in every region; none is allowed). No results.
 - `requires` and `ensures`: one block of pure integer ops (the rule of a
   `sea.func` body: no effect, no control flow, no `nsw` / `nuw`; macro calls
@@ -298,19 +298,22 @@ manifest's `discharge.under`. The program's own run (`sea-vc --lower`, or
 discharges it. A false lemma can make such a job unsat wrongly; that run
 then fails the lemma's obligation.
 
-No circularity. The obligations are integer code only: requires,
+No circularity. The obligations are integer or float code only: requires,
 ensures and body admit only effect-free ops over signless integers and
 floats (the
 rule of a `sea.func` body, `sea::macroBodyRefusal`: no load, store,
 pointer, address or struct op, no `nsw` / `nuw`), asserts, applications
-and branches; the arguments are integers (`lemma.signature`). An
+and branches; the arguments are integers or floats (`lemma.signature`). An
 obligation has no memory access, alignment promise, GEP or wrap promise,
 so no premise these jobs discharge (A-INB and the SeaM premises it
 implies, A-ALIGN, the GEP promises) is used to prove it: under
 `--split-asserts` an obligation's part is the branch alone, a query
 without a memory or pointer term; in the one merged query its failure
 condition has none either, so no rule that rests on a premise rewrites
-it. The obligations' proofs do not rest on the jobs' answers.
+it. The obligations' proofs do not rest on the jobs' answers. From the VC
+encoding of `sea.fp` ops on, a float lemma obligation rests on the FP
+over-definitions, counted as `assume.fp-nan-bits` and
+`assume.fp-to-int-in-range`.
 
 Why the implication and not `assert R(t); assume E(t)`: the jobs drop the
 program's asserts, so the requires check would go and `assume E(t)` would
@@ -434,7 +437,7 @@ Verifier errors name their kind:
 
 ## Limits
 
-- Pure integer lemmas only: no memory, pointers or structs as arguments, no
+- Pure integer or float lemmas only: no memory, pointers or structs as arguments, no
   results. A lemma about a memory would need a frame rule; none is built
   until there is a use.
 - Facts that depend on constants stay specialized. The motivating fact,

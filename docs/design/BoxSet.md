@@ -53,7 +53,7 @@ assumption without a quantifier.
 - `stride` is a constant power of two in index units, default 1, printed
   only when not 1. Keys between strided cells are not written.
 - The body is one block with one i64 argument `%t`, the cell number
-  0 .. n - 1 (not the address). It holds pure integer ops over `%t` and
+  0 .. n - 1 (not the address). It holds pure integer or float ops over `%t` and
   values defined outside, and yields one value of the memory's cell type.
   `sea.yield` prints its type unless it is i1.
 - `inplace` and `tracked` are those of the other memory updates.
@@ -143,7 +143,7 @@ The points below are decided here.
 | `box-set.layout` | op verifier | a word layout (aligned / unaligned) |
 | `box-set.stride` | op verifier | a stride that is not a power of two, or above 2^w |
 | `box-set.value-type` | op verifier | a yield of another type than the cell type |
-| `box-set.body` | op verifier | a body op that is not a pure integer op: loads, pointer / address / key / struct ops, nondets and other effects, nested regions, nsw / nuw |
+| `box-set.body` | op verifier | a body op that is not a pure integer or float op: loads, pointer / address / key / struct ops, nondets and other effects, nested regions, nsw / nuw |
 | `box-set.stride-layout` | sea-verify-shadow (and the interpreter) | a stride above 1 on a data memory of the exact layout |
 | `vc.box-set-symbolic` | sea-expand-box-set | a count that is not a constant, outside `--mem=lambda`; under `--seam` a set mgen does not take (the message names why: a keyed memory that is not a shadow memory, a data memory with an index of fewer than 64 bits; and what is accepted: `--mem=lambda` for any set; under `--seam` a shadow memory, rooted at `sea.mem.const ... shadow` or `sea.mem.nondet ... shadow`, or a data memory of the exact layout (not keyed) with an index of at least 64 bits) |
 | `vc.box-set-large` | sea-expand-box-set | more than 2^16 cells to expand (memset's VC bound; above 1024 the warning `vc.box-set-expanded-large`) |

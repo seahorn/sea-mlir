@@ -417,5 +417,23 @@ sea.program @float_value {
   sea.halt
 }
 
+// -----
+
+// A struct with a float leaf carried by the loop.
+// CHECK: [lift.float-value]
+sea.program @float_struct {
+  %c = sea.nondet "c" [1] : i1
+  %s = sea.struct.nondet "s" [2] : !sea.struct<f32, i8>
+  %t = sea.struct.nondet "t" [3] : !sea.struct<f32, i8>
+  sea.br ^h(%s : !sea.struct<f32, i8>)
+^h(%x: !sea.struct<f32, i8>):
+  sea.cond_br %c, ^b, ^x
+^b:
+  sea.br ^h(%t : !sea.struct<f32, i8>)
+^x:
+  sea.print "x" %x : !sea.struct<f32, i8>
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
