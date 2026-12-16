@@ -49,6 +49,11 @@ llvm::APInt canonicalNaNBits(const llvm::fltSemantics &sem);
 /// its saturated values are no over-definition (5.2, D10).
 bool isSaturatingFpToInt(mlir::Operation *op);
 
+/// True if the VC encodes \p op with FP terms (FloatingPoint.md, 7.3): the
+/// arithmetic ops and the conversions. sea.fp.cmp, sea.fp.class and
+/// sea.bitcast are bit-vector logic: no FP term, every backend.
+bool encodesFpTerms(mlir::Operation *op);
+
 /// The class list of sea.fp.class: `[nan, inf]`, names of the single
 /// classes and the unions (nan, inf, normal, subnormal, zero, finite).
 /// The printer writes each union whose classes are all in the mask (finite

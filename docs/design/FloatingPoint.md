@@ -2,8 +2,7 @@
 
 Status: S1a implemented (float types in moves, `sea.bitcast`, `sea.fp_env`,
 prints and inputs, the refusals); S1b implemented (`sea.fp.add` / `sub` /
-`mul` / `fma` / `cmp` / `class` in sea-run and the folders; sea-vc refuses
-them, `vc.unsupported-op`, until S4); S2 implemented (`sea.fp.convert`,
+`mul` / `fma` / `cmp` / `class` in sea-run and the folders); S2 implemented (`sea.fp.convert`,
 `from_si` / `from_ui`, `to_si` / `to_ui` with `saturating` in sea-run and
 the folders, the warning `interp.fp-to-int-saturated`, the runs' counts
 `assume.fp-nan-bits: uses=<n>` and `assume.fp-to-int-in-range: uses=<n>`);
@@ -12,7 +11,10 @@ variables, float arguments and values in `sea.func` / `sea.call`,
 `sea.lemma` / `sea.apply` and the `sea.box.*` bodies, `sea-link`
 environments, the `lib/Transforms` audit and the
 `<pass>.float-value` refusal of the passes not audited; `sea.loop` state
-stays refused; deviations in 10.1); S4 and later not. An experiment: the first stages aim at a usable sea-run
+stays refused; deviations in 10.1); S4 implemented (sea-vc encodes every
+`sea.fp` op with z3's FP theory, the compares and classes over bits for
+every solver; refusals and deviations in 7.3, "As implemented"); S5 and
+later not. An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
 or rests on a named assumption whose discharge job is designed later.
@@ -644,8 +646,7 @@ payload. An identity folder would need a z3 proof per environment (O12).
   checker, printers); the refusal keeps FP nodes out of all but the z3
   marshaller and the type checker. Programs whose float ops are only
   compares, classes, bitcasts, selects and sign-bit ops have no FP node and
-  are not refused. Until S4 every FP op is the existing
-  `vc.unsupported-op` refusal (`lib/VC/OpSem.cpp:1166`).
+  are not refused.
 - `--z3-logic` with a logic without FP (QF_BV, QF_ABV) and FP nodes:
   `vc.fp-logic`.
 - Replay: the model's bit-vector values go to the interpreter as today, and
@@ -659,6 +660,46 @@ payload. An identity folder would need a z3 proof per environment (O12).
 - An optimization, not in the first stages: `FP_FROM_BITS` of an op's
   result bits is the op's FP term `r` itself (the canonical NaN maps back to
   NaN), so chains of FP ops need no round trip through bits.
+
+### As implemented (S4)
+
+- The nodes are an operator family of their own, `FpOp`
+  (`include/sea/Expr/ExprOpFp.hh`), with the type-checker rules and the
+  builders of the encodings in `op::fp` (`fromBits`, `resultBits`,
+  `binary`, `fma`, `convert`, `fromInt`, `toInt`, `cmpBits`, `classBits`).
+  `FP_TY` and `FP_RM_TY` are the two sorts; the five rounding modes are
+  nodes. `SeaOpSem::fpOpTerm` (`lib/VC/OpSem.cpp`), not `intOpTerm`, holds
+  the cases; `exec` asks it after `intOpTerm`.
+- The refusals run in sea-vc after the BMC-form check, on the first op
+  that needs FP terms (`sea::encodesFpTerms`, `FpOps.h`): `vc.fp-solver`
+  names the backend or `--terms`. Bitwuzla is refused too until S5 (its
+  marshaller has no FP nodes).
+- `--z3-logic`'s grammar gains `FP` after `BV` (`QF_BVFP`, `QF_ABVFP`,
+  `QF_FP`); `LogicGuard` checks FP nodes against it, so a logic without FP
+  is refused before encoding (`vc.fp-logic`) and checked again per term.
+- The SMT-LIB dump reads the query back through `ZToExpr`, which now
+  takes FP and rounding-mode sorts, the rounding-mode numerals and the FP
+  applications of the nodes above.
+- sea-expr-eval reads FP lines (`fpbin`, `fpfma`, `fpconv`, `fpfromint`,
+  `fptoint`, `fpcmp`, `fpclass`); a term with an FP node under another
+  solver is an error. check-semantics.py runs the arithmetic and
+  conversion cases there with z3 only, the compares and classes with every
+  solver. The compare's outcome set comes from the dialect
+  (`sea::fcmpOutcomeSet`), so the VC and APFloat share one table.
+- `fp.env:` is printed by sea-vc as a stat line when the VC has an op of
+  the `sea.fp` family (sea-run prints a record of its own kind).
+- The to_si / to_ui formulas were checked before coding against APFloat:
+  a real-valued z3 specification of saturation for f16 and bf16 at widths
+  1 and 8 (every mode, signed and unsigned; wider widths time out there),
+  and exhaustively, every f16 and bf16 bit pattern and every mode, z3's
+  answer through sea-expr-eval against sea-run's, at the (format, width,
+  signedness) of the tests and the edges: f16 to_si i1 / i8 / i32 / i64,
+  f16 to_ui i8 / i16, bf16 to_si i8 / i32, bf16 to_ui i1 / i8 / i64; no
+  mismatch. f32 is covered by check-semantics.py's random
+  and edge cases at widths 1 to 65. `fp.lt` in the low test gives 0 for
+  f16 -inf to i32, where APFloat gives MIN, as predicted above.
+- Lemma bodies (`sea.lemma`, `lemma.float-value`) and the other refusals
+  of S1a stay as they are: the VC tests are straight-line programs.
 
 ## 8. Every hard case
 

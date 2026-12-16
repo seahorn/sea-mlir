@@ -8,13 +8,15 @@
 // RUN: sea-run %t/main.mlir --program=apply --input=0=0x7FC00001 | FileCheck %s --check-prefix=HALT
 // RUN: sea-run %t/fp.mlir --input=0=0x3FC00000 | FileCheck %s --check-prefix=HALT
 // RUN: sea-run %t/fp.mlir --input=0=0x7F800000 | FileCheck %s --check-prefix=VIOLATED
-// RUN: not sea-vc %t/fp.mlir --lower 2>&1 | FileCheck %s --check-prefix=VC-FP
+// RUN: sea-vc %t/fp.mlir --lower | FileCheck %s --check-prefix=VC-FP
+// RUN: sea-vc %t/fp.mlir --lower --split-asserts | FileCheck %s --check-prefix=VC-FP-SPLIT
+// RUN: sea-vc %t/normal.mlir --lower | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %t/normal.mlir --lower --split-asserts | FileCheck %s --check-prefix=SPLIT-UNSAT
 
 // sea.func and sea.lemma over floats (docs/design/FloatingPoint.md, 5.1):
 // float arguments, results and body values are their bits; a call is
 // inlined as any other, a lemma's obligation takes a float nondet per
-// float argument. sea.fp ops in a body run in sea-run; the VC refuses them
-// until it encodes them (vc.unsupported-op).
+// float argument. sea.fp ops in a body run in sea-run and in the VC.
 
 // @twice(1.5) = 3.0
 // CALL: print: y = 3 : f32 (0x40400000)
@@ -28,7 +30,20 @@
 // UNSAT: result: unsat
 // HALT: status: halted
 // VIOLATED: status: lemma-violated
-// VC-FP: is an op the VC does not encode {{.*}}[vc.unsupported-op]
+// @apply_fp: the VC finds a nondet x outside the requires (the apply's
+// assert), and the obligation of @grows fails only at x = +inf (0x7F800000).
+// VC-FP: replay: assert-op: {{.*}} name=apply.grows.0.requires
+// VC-FP: result: sat
+// VC-FP-SPLIT: split-asserts.part: 1 {{.*}} name=lemma.grows.ensures {{.*}} result=sat
+// VC-FP-SPLIT-NEXT: nondet: {{.*}}
+// VC-FP-SPLIT-NEXT: nondet: site=1 callee=lemma.grows.arg0 width=32 value=2139095040 part=1
+// VC-FP-SPLIT: split-asserts.part: 0 {{.*}} name=apply.grows.0.requires {{.*}} result=sat
+// VC-FP-SPLIT: result: sat
+// @apply_normal: the lemma over positive normals holds and its application
+// proves the program's assert; with --split-asserts, the obligation's part
+// is solved (an FP query) and unsat.
+// SPLIT-UNSAT: split-asserts.part: 0 {{.*}} name=lemma.grows_normal.ensures {{.*}} result=unsat
+// SPLIT-UNSAT: result: unsat
 
 //--- main.mlir
 
@@ -120,6 +135,43 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
   sea.program @apply_fp {
     %x = sea.nondet "x" [0] : f32
     sea.apply @grows(%x : f32)
+    sea.halt
+  }
+}
+
+//--- normal.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.func @twice(%x: f32) -> f32 {
+    %y = sea.fp.add to_nearest_even %x, %x : f32
+    sea.return %y : f32
+  }
+
+  // the same over positive normals only: x + x rounds to a value above x
+  // (2x, or +inf past the largest normal)
+  sea.lemma @grows_normal requires {
+  ^bb0(%x: f32):
+    %pos = sea.fp.class %x [pnormal] : f32
+    sea.yield %pos
+  } body {
+  ^bb0(%x: f32):
+    sea.lemma.end
+  } ensures {
+  ^bb0(%x: f32):
+    %y = sea.call @twice(%x) : (f32) -> f32
+    %ok = sea.fp.cmp ogt, %y, %x : f32
+    sea.yield %ok
+  }
+
+  // the application proves the assert (the VC's own x + x is the lemma's)
+  sea.program @apply_normal {
+    %x = sea.nondet "x" [0] : f32
+    %pos = sea.fp.class %x [pnormal] : f32
+    sea.assume %pos
+    sea.apply @grows_normal(%x : f32)
+    %y = sea.call @twice(%x) : (f32) -> f32
+    %ok = sea.fp.cmp ogt, %y, %x : f32
+    sea.assert %ok
     sea.halt
   }
 }

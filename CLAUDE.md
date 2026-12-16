@@ -377,8 +377,15 @@ rules in docs/agents/rules.md, "IR handles").
   (`lib/Dialect/Sea/FpSemantics.cpp`); every NaN result is canonical;
   float to int saturates (NaN to 0), and without `saturating` sea-run warns
   `interp.fp-to-int-saturated`; runs count `assume.fp-nan-bits` /
-  `assume.fp-to-int-in-range` uses; sea-vc refuses them
-  (`vc.unsupported-op`) until S4.
+  `assume.fp-to-int-in-range` uses. sea-vc encodes the arithmetic and
+  conversions with z3's FP theory (Expr `FpOp` nodes,
+  `include/sea/Expr/ExprOpFp.hh`; every float result
+  `ite(isNaN r, canonical NaN, to_ieee_bv r)`, values stay bit-vectors) and
+  the compares and classes over bits (every solver); other backends and
+  `--terms` refuse FP terms (`vc.fp-solver`), as do `--seam` / `--simplify`
+  (`vc.fp-rewrite`) and a `--z3-logic` without FP (`vc.fp-logic`); the VC
+  lines `assume.fp-nan-bits: vc ops=<n>` / `assume.fp-to-int-in-range: vc
+  ops=<n>`.
 - Addresses are pointers in the VC: the Expr sort `ptr(w)`, with explicit
   constructors (PTR_INDEX, PTR_FROM_BITS, PTR_FROM_INT) and observations
   (ADDR, PTR_TO_INT, PTR_TO_BITS, PTR_DIFF, PTR_EQ), erased to `bv(w)` at

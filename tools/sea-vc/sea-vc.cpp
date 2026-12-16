@@ -14,6 +14,7 @@
 #include "EqAudit.h"
 #include "MemWatch.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
@@ -4845,6 +4846,60 @@ int main(int argc, char **argv) {
   }
   if (failed(sea::verifyBmcForm(program)))
     return 1;
+  // FP terms (docs/design/FloatingPoint.md, 7.3): the arithmetic ops and the
+  // conversions of the sea.fp family are FP nodes, which only the z3
+  // marshaller and the type checker know; compares, classes and bitcasts are
+  // bit-vector logic and run everywhere. Refused before encoding.
+  {
+    Operation *fpOp = nullptr;
+    program.walk([&](Operation *op) {
+      if (!fpOp && sea::encodesFpTerms(op))
+        fpOp = op;
+    });
+    if (fpOp) {
+      std::string name = fpOp->getName().getStringRef().str();
+      if (terms || backend != Backend::Z3) {
+        std::string who = terms                       ? "--terms"
+                          : backend == Backend::Yices ? "--solver=yices"
+                          : backend == Backend::Arena ? "--solver=arena"
+                                                      : "--solver=bitwuzla";
+        sea::diag::error(
+            "vc.fp-solver",
+            name + " is encoded with floating-point terms, which " + who +
+                " does not take: only z3 encodes them (sea.fp.cmp, "
+                "sea.fp.class and sea.bitcast need none; "
+                "docs/design/FloatingPoint.md, D19)",
+            fpOp->getLoc());
+        return 1;
+      }
+      if (seam || simplifyOpt) {
+        sea::diag::error(
+            "vc.fp-rewrite",
+            name + " is encoded with floating-point terms: --seam / "
+                   "--simplify do not take them yet (the rewriter is not "
+                   "shown to keep them opaque; docs/design/FloatingPoint.md, "
+                   "O17)",
+            fpOp->getLoc());
+        return 1;
+      }
+      std::string why;
+      if (!z3Logic.empty()) {
+        std::optional<sea::solver::LogicTheories> L =
+            sea::solver::parseLogic(z3Logic, why);
+        if (L && !L->fp) {
+          sea::diag::error("vc.fp-logic",
+                           name +
+                               " is encoded with floating-point terms: "
+                               "--z3-logic=" +
+                               z3Logic +
+                               " has no FP theory (ALL, or a logic naming "
+                               "FP: QF_FP, QF_BVFP, QF_ABVFP)",
+                           fpOp->getLoc());
+          return 1;
+        }
+      }
+    }
+  }
   // block ids (--reach, or an R_T that carries them): a reachable block
   // without them is a pass that lost them; its guard gets no Skolem hint
   {
@@ -7691,6 +7746,23 @@ int main(int argc, char **argv) {
                        llvm::StringRef(pairIterationProgram));
         vcAssumes.site(Name::PairIteration, "asserts", pairIterationAsserts);
       }
+      // the FP environment's over-definitions (FloatingPoint.md, 7.3): the
+      // encoded ops whose result can be a NaN rest on its NaN bits, the
+      // float-to-int conversions without `saturating` on their input being
+      // in range (counts only: the discharge jobs are open, O16, O6)
+      if (sem.fpNanOps())
+        vcAssumes.site(Name::FpNanBits, "ops", sem.fpNanOps());
+      if (sem.fpToIntOps())
+        vcAssumes.site(Name::FpToIntInRange, "ops", sem.fpToIntOps());
+      // the environment the answer holds under, once the VC encodes an op
+      // of the sea.fp family
+      if (sem.fpOps())
+        if (std::optional<sea::FpEnv> env = sea::fpEnvOf(program))
+          r.line("fp.env")
+              .kv("nan", env->nan)
+              .kv("denormal", env->denormal)
+              .kv("fp_to_int", env->fpToInt)
+              .brunch(sea::stats::Brunch::Off);
       vcAssumes.report(r);
       if (sem.seam()) {
         // whether the premises are on, always visible: the accesses they

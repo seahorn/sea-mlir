@@ -109,6 +109,11 @@ LogicalResult FpConvertOp::verify() {
   return success();
 }
 
+bool encodesFpTerms(Operation *op) {
+  return isa<FpAddOp, FpSubOp, FpMulOp, FpFmaOp, FpConvertOp, FpFromSIOp,
+             FpFromUIOp, FpToSIOp, FpToUIOp>(op);
+}
+
 bool isSaturatingFpToInt(Operation *op) {
   if (auto o = dyn_cast<FpToSIOp>(op))
     return o.getSaturating();

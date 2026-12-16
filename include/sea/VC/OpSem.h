@@ -139,6 +139,15 @@ public:
   /// addr.from_int sites encoded as PTR_FROM_INT: a pointer with no
   /// provenance (D17, no reprovenance), opaque to the object rules.
   unsigned ptrFromIntOpaque() const { return numPtrFromInt; }
+  /// The sea.fp ops encoded (docs/design/FloatingPoint.md, 7.3): those
+  /// whose result can be a NaN (add, sub, mul, fma, convert), each resting
+  /// on the environment's NaN bits (`assume.fp-nan-bits: vc ops=<n>`); the
+  /// to_si / to_ui without `saturating`, each resting on the input being in
+  /// range (`assume.fp-to-int-in-range: vc ops=<n>`); and every op of the
+  /// sea.fp family (the `fp.env:` line).
+  unsigned fpNanOps() const { return numFpNanOps; }
+  unsigned fpToIntOps() const { return numFpToIntOps; }
+  unsigned fpOps() const { return numFpOps; }
   /// PtrSort S6 (rev 5 2.4): the pointer companion, opaque mode with SeaM
   /// (sea-vc --ptr-companion). Beside each pointer-indexed memory value M
   /// an Expr-only memory M.ptr : array(ptr(w), ptr(w)) holds the pointer of
@@ -518,6 +527,10 @@ private:
   bool seamMode;
   bool addressMode = false;
   unsigned numPtrFromInt = 0;
+  unsigned numFpNanOps = 0, numFpToIntOps = 0, numFpOps = 0;
+  /// the term of a sea.fp op over its operands' bits (null for another op)
+  expr::Expr fpOpTerm(mlir::Operation &op,
+                      const std::function<expr::Expr(unsigned)> &in);
   /// the pointer companion (S6; see ptrCompanion)
   bool ptrCompanionOn = false;
   bool ptrIntAssume = false, ptrIntCheck = false;
