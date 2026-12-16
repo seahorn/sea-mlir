@@ -7,6 +7,9 @@
 // RUN: sea-vc %s --program=to_si_sat | FileCheck %s
 // RUN: sea-vc %s --program=to_ui_neg | FileCheck %s
 // RUN: sea-vc %s --program=cmp_class | FileCheck %s
+// RUN: sea-vc %s --program=nan_add_f32 | FileCheck %s
+// RUN: sea-vc %s --program=nan_convert_f16 | FileCheck %s
+// RUN: sea-vc %s --program=nan_add_bf16 | FileCheck %s
 // One small lemma per sea.fp op (docs/design/FloatingPoint.md, 9): a
 // true IEEE fact, its query unsat under z3. Float results are compared as
 // bits, so a NaN result is the environment's canonical one on both sides.
@@ -142,6 +145,44 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
     %any = sea.fp.class %b [nan, inf, finite] : bf16
     %c12 = sea.and %c1, %c2 : i1
     %ok = sea.and %c12, %any : i1
+    sea.assert %ok
+    sea.halt
+  }
+  // a NaN result has the canonical bits, whatever the model picks for the
+  // inputs (each NaN input, and inf - inf): sat without the ite of the
+  // encoding, which leaves fp.to_ieee_bv of a NaN unspecified
+  sea.program @nan_add_f32 {
+    %x = sea.nondet "x" [0] : f32
+    %y = sea.nondet "y" [1] : f32
+    %r = sea.fp.add to_nearest_even %x, %y : f32
+    %nan = sea.fp.class %r [snan, qnan] : f32
+    sea.assume %nan
+    %rb = sea.bitcast %r : f32 to i32
+    %c = sea.const 0x7FC00000 : i32
+    %ok = sea.icmp eq, %rb, %c : i32
+    sea.assert %ok
+    sea.halt
+  }
+  sea.program @nan_convert_f16 {
+    %x = sea.nondet "x" [0] : f32
+    %r = sea.fp.convert to_nearest_even %x : f32 to f16
+    %nan = sea.fp.class %r [snan, qnan] : f16
+    sea.assume %nan
+    %rb = sea.bitcast %r : f16 to i16
+    %c = sea.const 0x7E00 : i16
+    %ok = sea.icmp eq, %rb, %c : i16
+    sea.assert %ok
+    sea.halt
+  }
+  sea.program @nan_add_bf16 {
+    %x = sea.nondet "x" [0] : bf16
+    %y = sea.nondet "y" [1] : bf16
+    %r = sea.fp.add to_nearest_even %x, %y : bf16
+    %nan = sea.fp.class %r [snan, qnan] : bf16
+    sea.assume %nan
+    %rb = sea.bitcast %r : bf16 to i16
+    %c = sea.const 0x7FC0 : i16
+    %ok = sea.icmp eq, %rb, %c : i16
     sea.assert %ok
     sea.halt
   }

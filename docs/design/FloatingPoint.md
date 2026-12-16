@@ -655,8 +655,9 @@ payload. An identity folder would need a z3 proof per environment (O12).
   encoding (exit 2).
 - Scope ("small lemmas"): sea-vc promises nothing about solving time. FP
   terms bit-blast to large circuits (an f32 fma most of all). No job is
-  refused for size; jobs that do not look at values (`--check-inb`,
-  `--check-align`, `--reach`) work on programs with FP ops like any other.
+  refused for size; jobs that do not look at values (`--check-align`,
+  `--reach`) work on programs with FP ops like any other. `--check-inb`
+  needs `--seam`, which refuses FP terms until O17 ("As implemented").
 - An optimization, not in the first stages: `FP_FROM_BITS` of an op's
   result bits is the op's FP term `r` itself (the canonical NaN maps back to
   NaN), so chains of FP ops need no round trip through bits.
@@ -684,8 +685,10 @@ payload. An identity folder would need a z3 proof per environment (O12).
   `fptoint`, `fpcmp`, `fpclass`); a term with an FP node under another
   solver is an error. check-semantics.py runs the arithmetic and
   conversion cases there with z3 only, the compares and classes with every
-  solver. The compare's outcome set comes from the dialect
-  (`sea::fcmpOutcomeSet`), so the VC and APFloat share one table.
+  solver. The VC and APFloat take the compare's outcome set from the
+  dialect (`sea::fcmpOutcomeSet`), one table; the script's `fpcmp` lines
+  use its own table, `FP_CMP_OUTCOMES`, so that oracle is independent of
+  it.
 - `fp.env:` is printed by sea-vc as a stat line when the VC has an op of
   the `sea.fp` family (sea-run prints a record of its own kind).
 - The to_si / to_ui formulas were checked before coding against APFloat:
@@ -698,8 +701,17 @@ payload. An identity folder would need a z3 proof per environment (O12).
   mismatch. f32 is covered by check-semantics.py's random
   and edge cases at widths 1 to 65. `fp.lt` in the low test gives 0 for
   f16 -inf to i32, where APFloat gives MIN, as predicted above.
-- Lemma bodies (`sea.lemma`, `lemma.float-value`) and the other refusals
-  of S1a stay as they are: the VC tests are straight-line programs.
+- Since S3, lemmas and macros take float arguments and values; their
+  `sea.fp` ops are encoded like any other (`test/Transforms/float/
+  func-lemma.mlir`: a lemma whose obligation fails only at +inf, one over
+  positive normals proved, also with `--split-asserts`).
+- `--check-inb` is not available with FP arithmetic or conversions until
+  O17: it runs with `--seam`, so a part whose slice keeps an FP term is
+  refused, `vc.fp-rewrite` (or `vc.fp-solver` under the parts' default
+  solver, Yices), the part's `result=error`, and the run's result is
+  unknown. Parts without one run, so programs whose float ops are only
+  compares, classes and bitcasts (or whose FP ops do not reach an access)
+  are checked as before (`test/VC/fp-env-jobs.mlir`).
 - Model read-back: when a model leaves the inputs of an FP op free, z3's
   evaluation of its term without completion is partial and holds FP forms
   that `ZToExpr` does not read back (the fp numerals of a float constant
@@ -960,7 +972,7 @@ sea-mlir:
 - `include/sea/Dialect/Sea/Semantics.h`, `lib/Dialect/Sea/Semantics.cpp:111`
   (`evalPureOp`), `:113` (its `ConstOp` case),
   `lib/Dialect/Sea/SeaOps.cpp:1220` (`foldByEval`).
-- `lib/VC/OpSem.cpp:783` (`intOpTerm`), `:1166` (`vc.unsupported-op`).
+- `SeaOpSem::fpOpTerm` (`lib/VC/OpSem.cpp`).
 - `lib/Expr/ZToExprNoRec.cpp:184` (the only FP mention in Expr today).
 - `lib/Expr/Smt2Dialect.cpp:46` (z3-only constructs of SMT-LIB dumps).
 - `include/sea/Support/Assume.h` (the ledger of `assume.*` lines).
