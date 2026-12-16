@@ -628,11 +628,8 @@ def build_fp_cases(rng, nrandom):
             return fp_random(rng, e, p)
 
         for mode, rm in FP_MODES.items():
-            # every edge pair under RNE, a sample under the other modes
-            if mode == "to_nearest_even":
-                pairs = list(pairs_all)
-            else:
-                pairs = rng.sample(pairs_all, 60)
+            # every edge pair under every mode
+            pairs = list(pairs_all)
             pairs += [(rnd(), rnd()) for _ in range(2 * nrandom)]
             for name, smt in FP_ARITH.items():
                 for a, b in pairs:
@@ -648,6 +645,11 @@ def build_fp_cases(rng, nrandom):
                         )
                     )
             triples = [tuple(rng.choice(edges) for _ in range(3)) for _ in range(40)]
+            # x * 1 - x: pins the sign of an exact-zero fma under each mode
+            one = ((1 << (e - 1)) - 1) << (p - 1)
+            sign = 1 << (w - 1)
+            exp_mask = ((1 << e) - 1) << (p - 1)
+            triples += [(x, one, x ^ sign) for x in edges if x & exp_mask != exp_mask]
             triples += [(rnd(), rnd(), rnd()) for _ in range(2 * nrandom)]
             for a, b, c in triples:
                 r = (
@@ -666,6 +668,8 @@ def build_fp_cases(rng, nrandom):
                 )
         for pred, smt in FP_CMPS.items():
             pairs = rng.sample(pairs_all, 40)
+            sign = 1 << (w - 1)
+            pairs += [(a, a) for a in edges] + [(0, sign), (sign, 0)]
             pairs += [(rnd(), rnd()) for _ in range(nrandom)]
             for a, b in pairs:
                 cond = smt.replace("A", fp_term(a, e, p)).replace("B", fp_term(b, e, p))
