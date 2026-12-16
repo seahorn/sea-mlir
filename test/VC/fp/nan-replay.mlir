@@ -1,5 +1,7 @@
 // RUN: sea-vc %s --program=nan 2>&1 | FileCheck %s --check-prefix=NAN
 // RUN: sea-vc %s --program=sat 2>&1 | FileCheck %s --check-prefix=SAT
+// RUN: %if bitwuzla %{ sea-vc %s --program=nan --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=NAN %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=sat --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=SAT %}
 // Models whose run produces a NaN or saturates a conversion
 // (docs/design/FloatingPoint.md, 7.3): the VC's result bits are the
 // environment's canonical NaN and the saturated bound, and the replay

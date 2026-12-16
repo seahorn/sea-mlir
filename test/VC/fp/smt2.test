@@ -14,6 +14,20 @@ RUN: %z3 %t.sat.smt2 | FileCheck %s --check-prefix=UNSAT
 RUN: sea-vc %S/ledger.mlir --program=ops --smt2 --smt2-dialect=portable > %t.p.smt2 2> %t.p.err
 RUN: FileCheck %s --check-prefix=PHEAD < %t.p.smt2
 RUN: FileCheck %s --check-prefix=WARN < %t.p.err
+Under --solver=bitwuzla the query is Bitwuzla's own print: each result's
+bits a fresh constant fp.bits!<n> with its side constraint asserted
+(to_fp of the bits = the FP term; MarshalBitwuzla.hh, bz_fp_bits), no
+fp.to_ieee_bv; Bitwuzla and z3 read it and give the in-process answer.
+
+RUN: %if bitwuzla %{ sea-vc %S/lemmas.mlir --program=add_mul --solver=bitwuzla --smt2 > %t.bz.smt2 2>/dev/null %}
+RUN: %if bitwuzla %{ FileCheck %s --check-prefix=BZ < %t.bz.smt2 %}
+RUN: %if bitwuzla %{ %z3 %t.bz.smt2 | FileCheck %s --check-prefix=UNSAT %}
+RUN: %if bitwuzla-bin %{ %bitwuzla %t.bz.smt2 | FileCheck %s --check-prefix=UNSAT %}
+BZ-NOT: fp.to_ieee_bv
+BZ: (declare-const fp.bits!0 (_ BitVec 16))
+BZ: (assert (= ((_ to_fp 5 11) fp.bits!0)
+BZ: (check-sat)
+
 HEAD: ; sea.smt2-dialect z3
 HEAD-NEXT: ; sea.smt2-nonportable fp.to_ieee_bv: read by z3 only; no portable form
 HEAD-NEXT: (set-logic ALL)

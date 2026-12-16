@@ -10,8 +10,22 @@
 // RUN: sea-vc %s --program=nan_add_f32 | FileCheck %s
 // RUN: sea-vc %s --program=nan_convert_f16 | FileCheck %s
 // RUN: sea-vc %s --program=nan_add_bf16 | FileCheck %s
+// RUN: sea-vc %s --program=from_to_ui_f16 | FileCheck %s
+// The same lemmas under Bitwuzla, f32 and f16 (bf16 is refused there:
+// bitwuzla-bf16.mlir).
+// RUN: %if bitwuzla %{ sea-vc %s --program=add_mul --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=sub --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=fma --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=convert --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=from_to_si --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=from_to_ui_f16 --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=to_si_sat --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=to_ui_neg --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=nan_add_f32 --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=nan_convert_f16 --solver=bitwuzla | FileCheck %s %}
 // One small lemma per sea.fp op (docs/design/FloatingPoint.md, 9): a
-// true IEEE fact, its query unsat under z3. Float results are compared as
+// true IEEE fact, its query unsat under z3 (and Bitwuzla, whose fresh bits
+// of each result need their side constraint for unsat). Float results are compared as
 // bits, so a NaN result is the environment's canonical one on both sides.
 // CHECK: result: unsat
 
@@ -87,6 +101,16 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
     %f = sea.fp.from_ui toward_zero %i : i8 to bf16
     %j = sea.fp.to_ui toward_zero %f : bf16 to i8
     %ok = sea.icmp ule, %j, %i : i8
+    sea.assert %ok
+    sea.halt
+  }
+  // u8 -> f16 is exact (11 bits of precision), so back toward zero it is
+  // the input
+  sea.program @from_to_ui_f16 {
+    %i = sea.nondet "i" [0] : i8
+    %f = sea.fp.from_ui upward %i : i8 to f16
+    %j = sea.fp.to_ui toward_zero %f : f16 to i8
+    %ok = sea.icmp eq, %i, %j : i8
     sea.assert %ok
     sea.halt
   }

@@ -13,6 +13,10 @@
 // RUN: FileCheck %s --check-prefix=LAMBDA < %t.stored
 // RUN: sea-vc %s --program=stored --lower --mem=lambda --lambda-final-simplify 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --program=stored --lower 2>&1 | FileCheck %s --check-prefix=SAT
+// RUN: %if bitwuzla %{ sea-vc %s --program=arith --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=SAT %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=arith --reach --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=REACH %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=conv --reach --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=REACH %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=stored --lower --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=SAT %}
 
 // A sat answer whose model leaves the inputs of an FP op free: z3's
 // evaluation of the op's term is partial and holds FP forms (an fp numeral
@@ -21,7 +25,10 @@
 // --reach count it as a don't-care, never read it back (docs/design/
 // FloatingPoint.md, 7.3). Under --mem=lambda, z3's simplification of a
 // written value whose result has an FP subterm keeps the value as written
-// (lambda.simplify.fp-kept).
+// (lambda.simplify.fp-kept). Under Bitwuzla, whose model completes every
+// input, the result bits of an op the query does not contain are fresh
+// bits without their side constraint: free in the model, a don't-care too
+// (MarshalBitwuzla.hh, bz_fp_bits).
 // SAT-NOT: Error
 // SAT: replay: assert-failed
 // SAT: validate: checked={{[0-9]+}} mismatches=0 dontcare={{[1-9][0-9]*}}

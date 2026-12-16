@@ -94,8 +94,8 @@ INPUT (one term per line, unsigned decimal values):
   bin <bvadd|bvsub|...|bvashr> <w> <a> <b>
   cmp <=|distinct|bvult|...> <w> <a> <b>     (prints 0 or 1)
   zext|sext <w> <w2> <a>    trunc <w> <w2> <a>    ite <w> <c> <a> <b>
-  the sea.fp encodings (z3 only for the FP nodes; fpcmp / fpclass are
-  bit-vector logic): fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv,
+  the sea.fp encodings (z3 and Bitwuzla for the FP nodes, Bitwuzla f32 /
+  f16 only; fpcmp / fpclass are bit-vector logic): fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv,
   fpfromint, fptoint, fpcmp <outcomes> <fmt> <a> <b>,
   fpclass <mask> <fmt> <a>  (see the source header)
 
@@ -332,11 +332,14 @@ int main(int argc, char **argv) {
     Expr x = bv::bvConst(
         mkTerm<std::string>("x" + std::to_string(vars.size()), efac), width);
     vars.push_back(x);
-    // FP nodes: z3 only (the other backends do not marshal them; sea-vc
-    // refuses them before encoding, vc.fp-solver)
-    if (backend != Backend::Z3 && fp::hasFpNode(t))
+    // FP nodes: z3 and Bitwuzla (the other backends do not marshal them;
+    // sea-vc refuses them before encoding, vc.fp-solver). Bitwuzla refuses
+    // an experimental format (bf16) when it encodes the line, below.
+    if (backend != Backend::Z3 && backend != Backend::Bitwuzla &&
+        fp::hasFpNode(t))
       return fail("line " + Twine(it.line_number()) +
-                  " has FP terms: only --solver=z3 encodes them");
+                  " has FP terms: only --solver=z3 and --solver=bitwuzla "
+                  "encode them");
     if (!solver->add(mk<EQ>(x, t)))
       return fail("the solver cannot encode line " + Twine(it.line_number()));
   }

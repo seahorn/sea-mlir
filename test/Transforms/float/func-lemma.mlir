@@ -12,6 +12,12 @@
 // RUN: sea-vc %t/fp.mlir --lower --split-asserts | FileCheck %s --check-prefix=VC-FP-SPLIT
 // RUN: sea-vc %t/normal.mlir --lower | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %t/normal.mlir --lower --split-asserts | FileCheck %s --check-prefix=SPLIT-UNSAT
+// The lemma obligations under Bitwuzla (f32: its FP terms, each result's
+// fresh bits with their side constraint in every part):
+// RUN: %if bitwuzla %{ sea-vc %t/fp.mlir --lower --solver=bitwuzla | FileCheck %s --check-prefix=VC-FP-ANY %}
+// RUN: %if bitwuzla %{ sea-vc %t/fp.mlir --lower --split-asserts --solver=bitwuzla | FileCheck %s --check-prefix=VC-FP-SPLIT %}
+// RUN: %if bitwuzla %{ sea-vc %t/normal.mlir --lower --solver=bitwuzla | FileCheck %s --check-prefix=UNSAT %}
+// RUN: %if bitwuzla %{ sea-vc %t/normal.mlir --lower --split-asserts --solver=bitwuzla | FileCheck %s --check-prefix=SPLIT-UNSAT %}
 
 // sea.func and sea.lemma over floats (docs/design/FloatingPoint.md, 5.1):
 // float arguments, results and body values are their bits; a call is
@@ -34,6 +40,10 @@
 // assert), and the obligation of @grows fails only at x = +inf (0x7F800000).
 // VC-FP: replay: assert-op: {{.*}} name=apply.grows.0.requires
 // VC-FP: result: sat
+// Either failing assert may come first (Bitwuzla's model takes the lemma's):
+// VC-FP-ANY: replay: assert-op: {{.*}} name={{apply.grows.0.requires|lemma.grows.ensures}}
+// VC-FP-ANY: validate: checked={{[1-9][0-9]*}} mismatches=0
+// VC-FP-ANY: result: sat
 // VC-FP-SPLIT: split-asserts.part: 1 {{.*}} name=lemma.grows.ensures {{.*}} result=sat
 // VC-FP-SPLIT-NEXT: nondet: {{.*}}
 // VC-FP-SPLIT-NEXT: nondet: site=1 callee=lemma.grows.arg0 width=32 value=2139095040 part=1
