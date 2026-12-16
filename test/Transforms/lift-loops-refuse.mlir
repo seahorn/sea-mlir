@@ -401,9 +401,6 @@ sea.program @inner_swaps_states {
   sea.halt
 }
 
-// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-
 // -----
 
 // A float carried by the loop: sea.loop does not take floats yet.
@@ -419,3 +416,6 @@ sea.program @float_value {
 ^x:
   sea.halt
 }
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
