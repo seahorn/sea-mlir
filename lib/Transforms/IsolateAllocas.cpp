@@ -77,6 +77,8 @@ static std::string objectName(AllocaOp a) {
 
 FailureOr<IsolateCounts>
 isolateAllocas(ProgramOp program, const IsolateOptions &opts, bool report) {
+  if (failed(refuseFloatValues(program, "isolate", "sea-isolate-allocas")))
+    return failure();
   IsolateCounts counts;
   SmallVector<AllocaOp> allocas;
   program.walk([&](AllocaOp a) { allocas.push_back(a); });

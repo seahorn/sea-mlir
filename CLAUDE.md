@@ -41,7 +41,7 @@ rules in docs/agents/rules.md, "IR handles").
 - `include/sea/Dialect/SeaImp/`, `lib/Dialect/SeaImp/` — `seaimp`, the
   imperative layer over sea: variables (`seaimp.var` / `get` / `set`),
   lowered to SSA values by `sea-lower-seaimp` (MLIR Mem2Reg; first in the
-  VC lowering; a read before any set = `sea.nondet "<name>" [<site>]` for integers,
+  VC lowering; a read before any set = `sea.nondet "<name>" [<site>]` for integers and floats,
   `sea.ptr.null` for pointers, `sea.mem.nondet` for memories, or
   `sea.mem.const %v` for `seaimp.var "m" init %v`). A memory
   variable is a region, reached only through region ops (no get / set of
@@ -104,7 +104,7 @@ rules in docs/agents/rules.md, "IR handles").
   cells is error `vc.mem-fill-large`, above 1024 a warning
   `vc.mem-fill-expanded-large`, as box.set; docs/design/MemFill.md),
   `sea-expand-box-set` (`sea.box.set`, cell p + stride*t := f(t) for
-  t < min(n, 2^(w-a)), a pure integer body -> one store per cell, the
+  t < min(n, 2^(w-a)), a pure integer (or float) body -> one store per cell, the
   body cloned at each t, for a constant count of at most 2^16 cells
   (memset's bound, `vc.box-set-large`); a symbolic count it does not
   keep is an error, `vc.box-set-symbolic`; `keep` (sea-vc --mem=lambda) keeps every
@@ -362,11 +362,15 @@ rules in docs/agents/rules.md, "IR handles").
   the bits of their IEEE encoding: APInt in sea-run, a bit-vector of the
   width in the VC; moved by sea.const / nondet / select / block arguments,
   `sea.bitcast` to and from the integer of their width; the module
-  attribute `sea.fp_env` fixes the engine choices. The verifiers of struct
-  leaves, seaimp variables, sea.loop state / ins, sea.func, sea.lemma and
-  box bodies refuse them (`<op>.float-value`); sea-lift-loops does not
-  lift loops carrying them; other lib/Transforms passes are not audited
-  yet (docs/design/FloatingPoint.md, S3).
+  attribute `sea.fp_env` fixes the engine choices. Struct leaves, seaimp
+  variables (a read before a set is a float nondet), sea.func / sea.lemma
+  arguments and bodies and box bodies take them; sea.loop state / ins /
+  results refuse them (`loop.float-value`), sea-lift-loops does not lift
+  loops carrying them; the VC lowering is audited for them, and the
+  passes outside it that are not refuse them at their start
+  (`<pass>.float-value`, `refuseFloatValues`, lib/Transforms/PassUtils.h;
+  docs/design/FloatingPoint.md, 7.1 item 8); sea-link requires a side
+  file's `sea.fp_env` to be the module's (`link.fp-env-mismatch`).
   `sea.fp.add` / `sub` / `mul` / `fma` / `cmp` / `class` and the
   conversions `sea.fp.convert` / `from_si` / `from_ui` / `to_si` / `to_ui`
   are computed in sea-run and the folders with APFloat
@@ -409,8 +413,8 @@ rules in docs/agents/rules.md, "IR handles").
   interpreter disagree = a bug).
 - Structs (`!sea.struct<...>`) are register-only aggregates (LLVM's
   first-class structs and arrays); no undef: `sea.struct.nondet` is the
-  explicit nondet initialization (one bit-vector of the integer leaves, low
-  bits first; pointer leaves null). The VC needs them scalarized.
+  explicit nondet initialization (one bit-vector of the integer, float and
+  address leaves, low bits first; pointer leaves null). The VC needs them scalarized.
 - Memory: read `docs/design/Memory.md` and `docs/design/Memory-Step2.md`.
   Mem-SSA chains (memory is a value); `inplace` on updates; the interpreter
   executes in place only; the VC uses the array encoding (load/store;

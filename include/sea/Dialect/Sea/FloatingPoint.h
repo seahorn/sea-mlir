@@ -15,6 +15,7 @@
 #ifndef SEA_DIALECT_SEA_FLOATINGPOINT_H
 #define SEA_DIALECT_SEA_FLOATINGPOINT_H
 
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Types.h"
 #include "llvm/ADT/APFloat.h"
@@ -29,7 +30,7 @@ namespace sea {
 bool isSeaFloat(mlir::Type t);
 
 /// True if \p op has a float-typed operand, result or block argument of one
-/// of its regions (for the verifiers that refuse floats until audited).
+/// of its regions.
 bool hasFloatValue(mlir::Operation *op);
 
 /// The module attribute holding the FP environment.
@@ -46,6 +47,12 @@ struct FpEnv {
 /// The environment of \p op's enclosing module (\p op itself if it is a
 /// module), or none: no module (a detached op) or no `sea.fp_env`.
 std::optional<FpEnv> fpEnvOf(mlir::Operation *op);
+
+/// Copies the `sea.fp_env` of \p from's enclosing module (\p from itself
+/// if it is a module), if any, onto module \p to: for the tools that move a
+/// program into a module of its own (a job's part, a cut query), whose FP
+/// ops need the environment they were written under.
+void copyFpEnv(mlir::Operation *from, mlir::ModuleOp to);
 
 /// The verifier of the `sea.fp_env` attribute on \p op: a module, a
 /// dictionary of the three keys with string values. Errors: fp.env-key (an

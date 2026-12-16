@@ -97,6 +97,16 @@ std::optional<FpEnv> fpEnvOf(Operation *op) {
   return FpEnv{get("nan"), get("denormal"), get("fp_to_int")};
 }
 
+void copyFpEnv(Operation *from, ModuleOp to) {
+  auto module = dyn_cast<ModuleOp>(from);
+  if (!module)
+    module = from->getParentOfType<ModuleOp>();
+  if (!module)
+    return;
+  if (Attribute env = module->getAttr(kFpEnvAttrName))
+    to->setAttr(kFpEnvAttrName, env);
+}
+
 LogicalResult verifyFpEnvPresent(Operation *op) {
   auto module = op->getParentOfType<ModuleOp>();
   if (module && module->hasAttr(kFpEnvAttrName))

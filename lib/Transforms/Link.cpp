@@ -13,7 +13,14 @@
 //     of its name, in the module or a side file, is erased (the definition
 //     stays where it is); two declarations of one name become one (the
 //     first); nothing else changes. linkFiles verifies the result.
+//   FP environment (docs/design/FloatingPoint.md, section 6): the module
+//     keeps its own `sea.fp_env`. A side file's environment must be the
+//     module's: a side file with an environment the module does not have
+//     (another one, or one where the module has none), or with an op that
+//     depends on the environment (the sea.fp ops) but no environment of
+//     its own, is refused.
 //   Errors: link.side-op (a side file's top-level op other than sea.func),
+//     link.fp-env-mismatch (the FP environment rule above),
 //     link.symbol-clash (a symbol defined twice), link.signature-mismatch
 //     (a declaration and a definition, or two declarations, of one name
 //     with different signatures); parse and verifier
@@ -23,6 +30,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Transforms/Link.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Interp/Interpreter.h"
 #include "sea/Interp/ParseInput.h"
@@ -56,6 +64,46 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
     }
   if (!ok)
     return failure();
+  // the FP environment: the module's; a side file states the same one or,
+  // without FP ops, none
+  Attribute env = dst->getAttr(kFpEnvAttrName);
+  Attribute sideEnv = (*side)->getAttr(kFpEnvAttrName);
+  auto envText = [](Attribute a) {
+    if (!a)
+      return std::string("none");
+    std::string t;
+    llvm::raw_string_ostream os(t);
+    a.print(os);
+    return t;
+  };
+  if (sideEnv && sideEnv != env) {
+    diag::error("link.fp-env-mismatch",
+                "side file '" + file + "' has the FP environment " +
+                    envText(sideEnv) + ", the module " + envText(env) +
+                    " (a side file states the module's sea.fp_env or none; "
+                    "docs/design/FloatingPoint.md, section 6)",
+                side->getLoc());
+    return failure();
+  }
+  if (!sideEnv) {
+    Operation *fp = nullptr;
+    side->walk([&](Operation *op) {
+      if (!dependsOnFpEnv(op))
+        return WalkResult::advance();
+      fp = op;
+      return WalkResult::interrupt();
+    });
+    if (fp) {
+      diag::error(
+          "link.fp-env-mismatch",
+          "'" + fp->getName().getStringRef() + "' in side file '" + file +
+              "' depends on the FP environment, and the side "
+              "file has no sea.fp_env (the module's: " +
+              envText(env) + "; docs/design/FloatingPoint.md, section 6)",
+          fp->getLoc());
+      return failure();
+    }
+  }
   // the symbols defined so far: the module's (programs included), then
   // the side file's own, in order
   llvm::StringMap<Operation *> defined;

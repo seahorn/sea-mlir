@@ -13,6 +13,7 @@
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "MemWatch.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
@@ -3872,6 +3873,7 @@ int main(int argc, char **argv) {
         }
     } else if (unrollCheckCuts) {
       cutModule = ModuleOp::create(module->getLoc());
+      sea::copyFpEnv(*module, *cutModule);
       for (auto p : module->getOps<sea::ProgramOp>())
         if (programName.empty() || p.getSymName() == programName) {
           cutModule->push_back(p->clone());
@@ -4607,6 +4609,7 @@ int main(int argc, char **argv) {
     if (unrollCheckCuts && checkInb) {
       jo.cutQuery = [&](sea::ProgramOp p) -> LogicalResult {
         OwningOpRef<ModuleOp> q = ModuleOp::create(p.getLoc());
+        sea::copyFpEnv(p, *q);
         q->push_back(p->clone());
         for (auto c : q->getOps<sea::ProgramOp>()) {
           FailureOr<SmallVector<sea::UnrollCut>> cs = sea::makeCutQuery(c);

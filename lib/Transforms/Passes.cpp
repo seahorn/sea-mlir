@@ -151,10 +151,28 @@
 // Each pass states its contract (accepted input, postcondition, errors) at
 // the top of its file.
 //
+// Float values (f32, f16, bf16; docs/design/FloatingPoint.md, 7.1 item 8):
+// every pass of this lowering, and the passes sea-vc runs around it, is
+// audited for them. Floats are bits; they appear only as operands of moves
+// (select, branches, struct leaves, seaimp get / set, prints, calls,
+// sea.bitcast) and of the sea.fp ops, never of a memory, pointer or
+// integer-arithmetic op (ODS types). The passes that clone or move values
+// keep their types; the range analyses see a float as unknown (no
+// InferIntRangeInterface, and an integer op's operands are integers); the
+// folds read IntegerAttr constants only, and the sea.fp folders are the
+// dialect's (FloatingPoint.md, 7.2). The passes outside the lowering that
+// are not audited refuse a float value at their start, refuseFloatValues
+// (PassUtils.h): sea-promote-allocas, sea-isolate-allocas,
+// sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes,
+// sea-test-loop-writes; sea-lift-loops leaves a loop carrying a float as
+// CFG (lift.float-value), and sea.loop refuses float state, inputs and
+// results in its verifier (loop.float-value).
+//
 //===----------------------------------------------------------------------===//
 
 #include "sea/Transforms/Passes.h"
 #include "PassUtils.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/AssumeFold.h"
@@ -430,6 +448,41 @@ LogicalResult postconditionFailed(StringRef pass, const Twine &what,
                                   Operation *at) {
   diag::error((pass + ".postcondition").str(),
               "internal error: " + pass + " left " + what, at->getLoc());
+  return failure();
+}
+
+LogicalResult refuseFloatValues(Operation *root, StringRef kind,
+                                StringRef pass) {
+  Operation *at = nullptr;
+  Type found;
+  root->walk<WalkOrder::PreOrder>([&](Operation *op) {
+    auto hit = [&](TypeRange types) {
+      for (Type t : types)
+        if (isSeaFloat(t)) {
+          found = t;
+          return true;
+        }
+      return false;
+    };
+    bool h = hit(op->getOperandTypes()) || hit(op->getResultTypes());
+    for (Region &r : op->getRegions())
+      for (Block &b : r)
+        h = h || hit(b.getArgumentTypes());
+    if (!h)
+      return WalkResult::advance();
+    at = op;
+    return WalkResult::interrupt();
+  });
+  if (!at)
+    return success();
+  std::string t;
+  llvm::raw_string_ostream os(t);
+  found.print(os);
+  diag::error((kind + ".float-value").str(),
+              pass + " is not audited for floating point: a value of type " +
+                  t + " in '" + at->getName().getStringRef() +
+                  "' (docs/design/FloatingPoint.md, 7.1)",
+              at->getLoc());
   return failure();
 }
 
