@@ -775,6 +775,34 @@ the first VC stage refuses them.
   rewriter, tested), the arena backend and `--terms`.
 - O18 `fp-bitwuzla-bf16`: bf16 under Bitwuzla once its FP formats beyond
   Float16 / Float32 / Float64 / Float128 leave the experimental option.
+- O19 `lemma-engine`: an engine chosen per `sea.lemma`. Today a lemma
+  carries only `z3_params`; the command line's solver proves every lemma,
+  and the params apply only to its parts under `--split-asserts`
+  (`lemma.z3-params-unused`, `lemma.z3-params-ignored`). Bitwuzla is
+  expected to be stronger than z3 on FP, but supports fewer formats (no
+  bf16, O18). With an engine per lemma, an FP fact is packaged as a lemma
+  over bit-vector arguments whose body bitcasts them and applies `sea.fp`
+  ops, and its parts run under Bitwuzla while the program's own queries
+  run under z3. Sketch: an optional `engine` (`z3`, `bitwuzla`, `yices`,
+  later `lean`, O20) with engine parameters in place of `z3_params`; under
+  `--split-asserts` each part already runs as its own process, so the job
+  starts that part's engine. An engine that is not built in, or one that
+  refuses the lemma's content (bf16 under Bitwuzla), is a refusal of the
+  lemma, not a fallback. Lifting `lemma.float-value` for ops in a lemma body
+  (arguments stay bit-vectors) comes with S4 (z3) and S5 (Bitwuzla).
+- O20 `lemma-lean`: Lean as a lemma engine, for custom arithmetic lemmas
+  that no solver proves. First cut: a shallow embedding. sea-vc emits a
+  Lean file with the lemma's statement (its `requires` implies its
+  `ensures`, over `BitVec` arguments) as a generated theorem. A proof
+  written on the side is compiled with it; a successful build whose
+  theorem uses only the standard axioms (no `sorry`) answers `unsat` for
+  the lemma's parts, and anything else answers `unknown`. Open: the
+  embedding is trusted, so it must follow the sea semantics; later it can
+  be checked against the sea-bed model (O13) or replaced by a deep
+  embedding there. Also open: where the side proofs live, how they are
+  found, the Lean and Mathlib versions pinned, and the build cost per
+  lemma. This one is not FP-specific; it gets its own design doc when it
+  starts.
 
 ## 12. Sources
 
