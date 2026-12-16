@@ -127,8 +127,9 @@ The points below are decided here.
    store or a fill (the assumption ptr-meta-intact covers a pointer loaded
    from such a cell).
 3. f is evaluated once per written cell; the body must be total, by the
-   rule of the sea.loop summary regions: integer ops only, no loads, no
-   pointers, no effects, no nsw / nuw. The dead ite branch of an encoding
+   rule of the sea.loop summary regions: integer ops only (and float ops:
+   floats are bits, docs/design/FloatingPoint.md; the `sea.fp` ops are
+   total), no loads, no pointers, no effects, no nsw / nuw. The dead ite branch of an encoding
    evaluates the body at an index outside the run; that is harmless only
    because every body op is total.
 4. The clamp as above, with k wrapping modulo 2^w.
@@ -461,7 +462,7 @@ an mgen of another base (it is a barrier).
 ## Pass audit
 
 sea.box.set is the first region op that survives the lowering (under
-`--mem=lambda`, and under `--seam` for the sets mgen takes). Its body holds integer ops only, so the pointer and
+`--mem=lambda`, and under `--seam` for the sets mgen takes). Its body holds integer (and float) ops only, so the pointer and
 memory passes need not look inside; what matters is every pass that lists
 memory updates or walks ops. Status of each pass:
 

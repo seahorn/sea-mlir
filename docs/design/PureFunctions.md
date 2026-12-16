@@ -185,9 +185,10 @@ to results of any integer type and to calls):
 
 - the body is one block ending in `sea.return` with the result types;
 - every op is a sea op without regions, successors, effects or `nsw` /
-  `nuw`, with integer operands and results only (so it cannot fail);
-  `sea.call` is admitted;
-- arguments and results are integers (`iN`), at least one result.
+  `nuw`, with integer or float operands and results only (so it cannot
+  fail: the `sea.fp` ops are total); `sea.call` is admitted;
+- arguments and results are integers (`iN`) or floats (`f32`, `f16`,
+  `bf16`: their bits, docs/design/FloatingPoint.md), at least one result.
 
 What this refuses, and why: nondet (a site would need a name per call and
 per context, and replay names would change), assume / assert (a function

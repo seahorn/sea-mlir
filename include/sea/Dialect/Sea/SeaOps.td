@@ -37,10 +37,8 @@ def Sea_Struct : Type<CPred<"::llvm::isa<::sea::StructType>($_self)">,
                       "struct", "::sea::StructType">;
 // A value that fits in a register: bit-vector, address or pointer.
 def Sea_BVOrAddr : AnyTypeOf<[Sea_BV, Sea_Addr, Sea_Ptr]>;
-// A register value, structs included.
-def Sea_RegValue : AnyTypeOf<[Sea_BV, Sea_Addr, Sea_Ptr, Sea_Struct]>;
-// A register value or a float: what sea.select moves and sea.print shows.
-// Struct leaves stay Sea_RegValue (float leaves: FloatingPoint.md, S3).
+// A register value, structs included: what sea.select moves, sea.print
+// shows and a struct holds as a field.
 def Sea_MoveValue : AnyTypeOf<[Sea_BV, Sea_Float, Sea_Addr, Sea_Ptr,
                                Sea_Struct]>;
 // What indexes a memory.
@@ -672,7 +670,7 @@ def Sea_StructCreateOp : Sea_Op<"struct.create", [Pure]> {
     %s = sea.struct.create %a, %b : i16, i32 -> !sea.struct<i16, i32>
     ```
   }];
-  let arguments = (ins Variadic<Sea_RegValue>:$fields);
+  let arguments = (ins Variadic<Sea_MoveValue>:$fields);
   let results = (outs Sea_Struct:$result);
   let assemblyFormat = [{
     $fields attr-dict `:` qualified(type($fields)) `->` qualified(type($result))
@@ -686,8 +684,9 @@ def Sea_StructNondetOp : Sea_Op<"struct.nondet",
   let description = [{
     The explicit nondet initialization of a struct (LLVM's `insertvalue
     undef, ...` idiom maps here: sea has no undef). Its value is one
-    nondeterministic bit-vector, the concatenation of the struct's integer
-    and address leaves in leaf order (the first leaf in the low bits); its
+    nondeterministic bit-vector, the concatenation of the struct's integer,
+    float (their bits) and address leaves in leaf order (the first leaf in
+    the low bits); its
     pointer leaves are null (no nondet pointers before placement). `site`
     names that bit-vector as for `sea.nondet`: the replay input `site=v` and
     the VC constant `nd.<site>`.
@@ -705,7 +704,7 @@ def Sea_StructNondetOp : Sea_Op<"struct.nondet",
       "qualified(type($result))";
   let extraClassDeclaration = [{
     /// Width of the nondet bit-vector: the sum of the widths of the
-    /// integer and address leaves (0 if there are none).
+    /// integer, float and address leaves (0 if there are none).
     unsigned getBitsWidth();
   }];
 }
@@ -719,7 +718,7 @@ def Sea_StructExtractOp : Sea_Op<"struct.extract", [Pure]> {
   }];
   let arguments = (ins Sea_Struct:$input,
                    ConfinedAttr<I64Attr, [IntNonNegative]>:$index);
-  let results = (outs Sea_RegValue:$result);
+  let results = (outs Sea_MoveValue:$result);
   let assemblyFormat = [{
     $input `[` $index `]` attr-dict `:` qualified(type($input)) `->`
     qualified(type($result))
@@ -735,7 +734,7 @@ def Sea_StructInsertOp : Sea_Op<"struct.insert", [Pure,
     %t = sea.struct.insert %v, %s[1] : i32 into !sea.struct<i16, i32>
     ```
   }];
-  let arguments = (ins Sea_RegValue:$value, Sea_Struct:$input,
+  let arguments = (ins Sea_MoveValue:$value, Sea_Struct:$input,
                    ConfinedAttr<I64Attr, [IntNonNegative]>:$index);
   let results = (outs Sea_Struct:$result);
   let assemblyFormat = [{
@@ -1638,9 +1637,10 @@ def Sea_YieldOp : Sea_Op<"yield", [Pure, Terminator,
 
 def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterface,
                                  SymbolVisibility]> {
-  let summary = "A macro: a named expression over integer arguments";
+  let summary = "A macro: a named expression over integer or float arguments";
   let description = [{
-    A pure function of integers, called with `sea.call`. The first version
+    A pure function of integers and floats (f32, f16, bf16: their bits,
+    docs/design/FloatingPoint.md), called with `sea.call`. The first version
     is a macro facility (docs/design/PureFunctions.md): every call means
     the body with the arguments substituted.
 
@@ -1653,10 +1653,11 @@ def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterf
     }
     ```
 
-    Verifier: arguments and results are signless integers, at least one result;
-    the body is one block ending in `sea.return`; every other op is a sea
-    op without regions, successors or memory effects, with integer
-    operands and results only and no `nsw` / `nuw` promise (so a call
+    Verifier: arguments and results are signless integers or floats, at
+    least one result; the body is one block ending in `sea.return`; every
+    other op is a sea op without regions, successors or memory effects,
+    with integer or float operands and results only and no `nsw` / `nuw`
+    promise (so a call
     cannot fail): no nondet, assume, assert, memory, pointer or print op,
     no control flow (`sea.select` is the only conditional). A body may
     call other macros (`sea.call`); a recursive call, direct or through
@@ -1694,7 +1695,7 @@ def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterf
 def Sea_ReturnOp : Sea_Op<"return", [Pure, HasParent<"FuncOp">, ReturnLike,
                                      Terminator]> {
   let summary = "The values of a sea.func";
-  let arguments = (ins Variadic<Sea_BV>:$values);
+  let arguments = (ins Variadic<Sea_Value>:$values);
   let assemblyFormat = "($values^ `:` type($values))? attr-dict";
   let hasVerifier = 1;
 }
@@ -1714,10 +1715,10 @@ def Sea_CallOp : Sea_Op<"call", [Pure, CallOpInterface,
     ```
   }];
   let arguments = (ins FlatSymbolRefAttr:$callee,
-                   Variadic<Sea_BV>:$operands,
+                   Variadic<Sea_Value>:$operands,
                    OptionalAttr<DictArrayAttr>:$arg_attrs,
                    OptionalAttr<DictArrayAttr>:$res_attrs);
-  let results = (outs Variadic<Sea_BV>);
+  let results = (outs Variadic<Sea_Value>);
   let assemblyFormat = [{
     $callee `(` $operands `)` prop-dict attr-dict `:`
     functional-type($operands, results)
@@ -1743,13 +1744,14 @@ def Sea_CallOp : Sea_Op<"call", [Pure, CallOpInterface,
 
 def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
                                    SymbolVisibility, Symbol]> {
-  let summary = "A lemma: a fact over integer arguments and its proof";
+  let summary = "A lemma: a fact over integer or float arguments and its "
+                "proof";
   let description = [{
     Three regions, each with the lemma's arguments as the arguments of its
-    entry block (the same signless integer types in each): `requires`
-    (R) and `ensures` (E), one block of pure integer ops ending in
-    `sea.yield` of an i1 (the rule of a `sea.func` body), and `body` (B),
-    a loop-free CFG of pure integer ops, guiding `sea.assert`s,
+    entry block (the same signless integer or float types in each):
+    `requires` (R) and `ensures` (E), one block of pure integer or float
+    ops ending in `sea.yield` of an i1 (the rule of a `sea.func` body), and
+    `body` (B), a loop-free CFG of pure integer or float ops, guiding `sea.assert`s,
     `sea.apply` of other lemmas, `sea.br` / `sea.cond_br` and
     `sea.lemma.end` at the end of each proof path.
 
@@ -1824,7 +1826,7 @@ def Sea_ApplyOp : Sea_Op<"apply",
     sea.apply @shift3(%tau, %c4 : i16, i16)
     ```
   }];
-  let arguments = (ins FlatSymbolRefAttr:$lemma, Variadic<Sea_BV>:$args);
+  let arguments = (ins FlatSymbolRefAttr:$lemma, Variadic<Sea_Value>:$args);
   let assemblyFormat = [{
     $lemma `(` ($args^ `:` type($args))? `)` attr-dict
   }];

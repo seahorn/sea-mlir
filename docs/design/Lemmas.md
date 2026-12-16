@@ -14,7 +14,8 @@ proof at 64 bits, not run by the suite:
 `test/VC/Inputs/lemma-straddle-64.mlir`; its generated form per (w, L),
 `utils/gen-straddle-lemmas.py` (`test/VC/straddle-lemmas.test`).
 
-Status: implemented (first cut). Pure lemmas over integers only.
+Status: implemented (first cut). Pure lemmas over integers and floats
+(`f32`, `f16`, `bf16`: their bits, docs/design/FloatingPoint.md) only.
 
 ## Why
 
@@ -298,7 +299,8 @@ discharges it. A false lemma can make such a job unsat wrongly; that run
 then fails the lemma's obligation.
 
 No circularity. The obligations are integer code only: requires,
-ensures and body admit only effect-free ops over signless integers (the
+ensures and body admit only effect-free ops over signless integers and
+floats (the
 rule of a `sea.func` body, `sea::macroBodyRefusal`: no load, store,
 pointer, address or struct op, no `nsw` / `nuw`), asserts, applications
 and branches; the arguments are integers (`lemma.signature`). An
@@ -400,7 +402,7 @@ its `lemma.L` input selects the branch.
 
 Verifier errors name their kind:
 
-- `lemma.signature`: an argument that is not a signless integer, or regions
+- `lemma.signature`: an argument that is not a signless integer or a float, or regions
   whose arguments differ.
 - `lemma.region`: requires / ensures not one block ending in `sea.yield`
   of an i1; a body block not ending in `sea.br`, `sea.cond_br` or

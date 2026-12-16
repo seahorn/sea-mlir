@@ -20,13 +20,17 @@
 //     leaves are appended to the block's arguments in argument order, and
 //     each branch appends the leaves of its struct operands in the same
 //     order. sea.struct.nondet keeps its site: one sea.nondet of all its
-//     integer / address leaves (low bits first), pointer leaves null.
+//     integer / float / address leaves (low bits first; a float leaf is
+//     the sea.bitcast of its bits), pointer leaves null.
+//   Float leaves (f32, f16, bf16) are moved like integer ones: their
+//     values are bits (docs/design/FloatingPoint.md, 5.1).
 //   Errors: scalarize.struct-use (another op uses a struct),
 //     scalarize.unreachable (struct values in an unreachable block).
 //
 //===----------------------------------------------------------------------===//
 
 #include "PassUtils.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
@@ -140,6 +144,8 @@ void ScalarizeStructsPass::runOnOperation() {
                                      b.getI64IntegerAttr(at));
             if (isa<AddrType>(t))
               leaf = AddrFromIntOp::create(b, loc, t, leaf);
+            else if (isSeaFloat(t))
+              leaf = BitcastOp::create(b, loc, t, leaf);
             at += w;
           }
           leaves[sn.getResult()].push_back(leaf);

@@ -602,11 +602,12 @@ operation ::= `seaimp.var` $name (` ` `[` $site^ `]`)? (`init` $init^)? (`shadow
 
 A variable holding one value of type `T`, read and written whole. A
 read before any write gives the variable's initial value: integers
-start nondet, named by `name` and `site` (`sea.nondet "<name>" [<site>]`);
+and floats (f32, f16, bf16) start nondet, named by `name` and `site`
+(`sea.nondet "<name>" [<site>]`);
 memories (regions) start with nondet contents
 (`sea.mem.nondet "<name>" [<site>]`); pointers start null
 (`sea.ptr.null`); structs are `sea.struct.nondet` (one bit-vector of
-the integer and address leaves, pointer leaves null).
+the integer, float and address leaves, pointer leaves null).
 Programs are expected to set a variable before they get it; a pointer
 read before it is set is not given a meaning beyond null. Every read
 before a write sees the same value. `site` is unique with

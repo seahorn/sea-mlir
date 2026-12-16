@@ -17,6 +17,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Dialect/SeaImp/SeaImpOps.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 
 #include "mlir/IR/Builders.h"
@@ -120,7 +121,7 @@ Value VarOp::getDefaultValue(const MemorySlot &slot, OpBuilder &builder) {
     c.setShadow(getShadow());
     return c;
   }
-  if (isa<IntegerType>(t))
+  if (isa<IntegerType>(t) || sea::isSeaFloat(t))
     return sea::NondetOp::create(builder, loc, t, getNameAttr(), getSiteAttr(),
                                  /*ctx=*/mlir::ArrayAttr());
   if (isa<sea::StructType>(t))

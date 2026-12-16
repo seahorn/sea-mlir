@@ -452,7 +452,7 @@ Interfaces: `SymbolUserOpInterface`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `args` | variadic of signless integer |
+| `args` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -802,13 +802,13 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `operands` | variadic of signless integer |
+| `operands` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| &laquo;unnamed&raquo; | variadic of signless integer |
+| &laquo;unnamed&raquo; | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1678,9 +1678,10 @@ Effects: `MemoryEffects::Effect{}`
 
 ### `sea.func` (::sea::FuncOp)
 
-_A macro: a named expression over integer arguments_
+_A macro: a named expression over integer or float arguments_
 
-A pure function of integers, called with `sea.call`. The first version
+A pure function of integers and floats (f32, f16, bf16: their bits,
+docs/design/FloatingPoint.md), called with `sea.call`. The first version
 is a macro facility (docs/design/PureFunctions.md): every call means
 the body with the arguments substituted.
 
@@ -1693,10 +1694,11 @@ sea.func @in_range(%i: i32, %lo: i32, %hi: i32) -> i1 {
 }
 ```
 
-Verifier: arguments and results are signless integers, at least one result;
-the body is one block ending in `sea.return`; every other op is a sea
-op without regions, successors or memory effects, with integer
-operands and results only and no `nsw` / `nuw` promise (so a call
+Verifier: arguments and results are signless integers or floats, at
+least one result; the body is one block ending in `sea.return`; every
+other op is a sea op without regions, successors or memory effects,
+with integer or float operands and results only and no `nsw` / `nuw`
+promise (so a call
 cannot fail): no nondet, assume, assert, memory, pointer or print op,
 no control flow (`sea.select` is the only conditional). A body may
 call other macros (`sea.call`); a recursive call, direct or through
@@ -1856,7 +1858,7 @@ Effects: `MemoryEffects::Effect{}`
 
 ### `sea.lemma` (::sea::LemmaOp)
 
-_A lemma: a fact over integer arguments and its proof_
+_A lemma: a fact over integer or float arguments and its proof_
 
 Syntax:
 
@@ -1867,10 +1869,10 @@ operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`z3_params` $z3_params^
 ```
 
 Three regions, each with the lemma's arguments as the arguments of its
-entry block (the same signless integer types in each): `requires`
-(R) and `ensures` (E), one block of pure integer ops ending in
-`sea.yield` of an i1 (the rule of a `sea.func` body), and `body` (B),
-a loop-free CFG of pure integer ops, guiding `sea.assert`s,
+entry block (the same signless integer or float types in each):
+`requires` (R) and `ensures` (E), one block of pure integer or float
+ops ending in `sea.yield` of an i1 (the rule of a `sea.func` body), and
+`body` (B), a loop-free CFG of pure integer or float ops, guiding `sea.assert`s,
 `sea.apply` of other lemmas, `sea.br` / `sea.cond_br` and
 `sea.lemma.end` at the end of each proof path.
 
@@ -3415,7 +3417,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `values` | variadic of signless integer |
+| `values` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -3975,7 +3977,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `fields` | variadic of signless integer or address or pointer or struct |
+| `fields` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 #### Results:
 
@@ -4023,7 +4025,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer or address or pointer or struct |
+| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 
 
@@ -4059,7 +4061,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `value` | signless integer or address or pointer or struct |
+| `value` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 | `input` | struct |
 
 #### Results:
@@ -4082,8 +4084,9 @@ operation ::= `sea.struct.nondet` $callee ` ` `[` $site `]` `` custom<SiteContex
 
 The explicit nondet initialization of a struct (LLVM's `insertvalue
 undef, ...` idiom maps here: sea has no undef). Its value is one
-nondeterministic bit-vector, the concatenation of the struct's integer
-and address leaves in leaf order (the first leaf in the low bits); its
+nondeterministic bit-vector, the concatenation of the struct's integer,
+float (their bits) and address leaves in leaf order (the first leaf in
+the low bits); its
 pointer leaves are null (no nondet pointers before placement). `site`
 names that bit-vector as for `sea.nondet`: the replay input `site=v` and
 the VC constant `nd.<site>`.
@@ -4701,7 +4704,7 @@ Syntax:
 
 LLVM's first-class aggregates (structs and arrays as values: insertvalue,
 extractvalue, aggregate phis and selects). Fields are bit-vectors,
-addresses, pointers or structs; at least one. A struct has no memory
+floats (f32, f16, bf16), addresses, pointers or structs; at least one. A struct has no memory
 layout: it lives in registers only (`sea-scalarize-structs` replaces it
 by its fields).
 ```mlir
