@@ -791,7 +791,10 @@ the first VC stage refuses them.
   lemma, not a fallback. Lifting `lemma.float-value` for ops in a lemma body
   (arguments stay bit-vectors) comes with S4 (z3) and S5 (Bitwuzla).
 - O20 `lemma-lean`: Lean as a lemma engine, for custom arithmetic lemmas
-  that no solver proves. First cut: a shallow embedding. sea-vc emits a
+  that no solver proves: nonlinear integer and bit-vector facts (products,
+  division and remainder bounds), not FP. Lean has no mature IEEE 754
+  library, so FP lemmas stay with the solvers (O19). First cut: a shallow
+  embedding. sea-vc emits a
   Lean file with the lemma's statement (its `requires` implies its
   `ensures`, over `BitVec` arguments) as a generated theorem. A proof
   written on the side is compiled with it; a successful build whose
@@ -802,7 +805,12 @@ the first VC stage refuses them.
   embedding there. Also open: where the side proofs live, how they are
   found, the Lean and Mathlib versions pinned, and the build cost per
   lemma. This one is not FP-specific; it gets its own design doc when it
-  starts.
+  starts. O19 and O20 both assume lemmas proved as jobs of their own,
+  outside one sea-vc run: a separate tool that splits programs into
+  obligations (per lemma, then per assertion), keeps them by content hash
+  with a manifest, runs a strategy per leaf and checks that every leaf is
+  closed. An engine per lemma becomes a strategy per leaf there; that tool
+  has its own design doc.
 
 ## 12. Sources
 
