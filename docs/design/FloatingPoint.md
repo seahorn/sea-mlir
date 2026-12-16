@@ -238,8 +238,8 @@ where engines (CPUs, accelerators, compilers, solvers) differ:
 - All three over-define: every NaN result is the format's canonical quiet
   NaN; subnormals are IEEE; float to integer saturates (NaN to 0). Where an
   over-definition is narrower than LLVM, the VC counts the ops that rest on
-  it in the assumption ledger (`assume.fp-nan-bits: ops=<n>`,
-  `assume.fp-to-int-in-range: ops=<n>`), and sea-run warns when a run
+  it in the assumption ledger (`assume.fp-nan-bits: vc ops=<n>`,
+  `assume.fp-to-int-in-range: vc ops=<n>`), and sea-run warns when a run
   saturates an over-defined conversion (`interp.fp-to-int-saturated`).
   The discharge jobs come later (open items).
 - sea-run computes with `llvm::APFloat`, then applies the environment
@@ -276,8 +276,8 @@ differs.
 | D7 | Classify | three ops (isnan, isinf, issubnormal); one op with a class mask | **one op `sea.fp.class` with a mask**, the 10 classes of `llvm.is.fpclass` | none | one op, one table, and every class test is bit-vector logic on the exponent and significand fields (no FP theory, exact in every solver). Covers Req3 and also `math.isfinite` / `isnormal` and `llvm.is.fpclass` 1:1 | `llvm.is.fpclass` bit order (`LangRef.md`, is.fpclass); `math.isnan` / `isinf` / `isfinite` / `isnormal` map to masks |
 | D8 | FP to FP conversion | one op for every pair; arith's three (extf, truncf, convertf) | **one op `sea.fp.convert`**, rounding mode always required | none | the formats are three; one op with a required mode is the smallest surface. Widening (f16 or bf16 to f32) is exact and ignores the mode | `arith.extf` / `truncf` / `convertf` (`ArithOps.td:1483`, `:1623`, `:1658`) |
 | D9 | Int to FP | signed and unsigned ops with a required mode | **`sea.fp.from_si` / `from_ui`**, mode required; the result is the one rounding of the integer to the target format | engine-specific path to bf16 (2.6 item 9): the exporter writes what the engine does (`from_si` to f32, then `convert` to bf16, for an engine that goes through f32) | integer to FP never fails (overflow gives inf or the largest finite, by the mode). A direct op is the IEEE definition; the two-step path is expressible with the ops already there | `arith.sitofp` / `uitofp` (no mode attribute; sea requires one), `llvm.experimental.constrained.sitofp` |
-| D10 | FP to int, value out of range or NaN | refuse; abort; over-define (saturate, NaN to 0); over-define (x86 indefinite); assume in range and leave the value free | **over-define: saturate, NaN to 0** (`fp_to_int = saturate`); a unit attribute `saturating` marks a source that saturates by definition (`llvm.fptosi.sat`); without it (plain `fptosi`) sea-run warns `interp.fp-to-int-saturated` and the VC counts `assume.fp-to-int-in-range: ops=<n>` | over-define, counted as an assumption for plain conversions | APFloat's `convertToInteger` already saturates (NaN to 0, `APFloat.cpp:3101`); in SMT it is an `ite` around `fp.to_sbv` (section 7.3). A free value would need a fresh value per op in the VC; saturation is total and simpler. The values of both forms are identical; the attribute decides only the warning and the count | `arith.fptosi` / `fptoui` (poison out of range, the folder refuses `opInvalidOp`, `ArithOps.cpp:2403`), `llvm.fptosi.sat` (the same values as sea) |
-| D11 | NaN results | over-define one canonical pattern per format; propagate payloads (x86, APFloat); nondeterministic (LLVM); refuse | **over-define: canonical** (`nan = canonical`): sign 0, quiet bit 1, payload 0; the VC counts the ops that can produce a NaN, `assume.fp-nan-bits: ops=<n>` | over-define, counted | easy in both engines: APFloat result, then replace any NaN by the pattern; in SMT, `ite(fp.isNaN r, pattern, fp.to_ieee_bv r)` is exact. It matches RISC-V and Arm default-NaN mode, not x86. Propagation is expressible over bits too, but per-engine rules (which operand, quieting, sNaN priority) are work for later (O3). LLVM's nondeterminism would need fresh values per op | arith / LLVM: nondeterministic sign and payload; sea picks LLVM's "preferred NaN" case, one of the outcomes LLVM allows |
+| D10 | FP to int, value out of range or NaN | refuse; abort; over-define (saturate, NaN to 0); over-define (x86 indefinite); assume in range and leave the value free | **over-define: saturate, NaN to 0** (`fp_to_int = saturate`); a unit attribute `saturating` marks a source that saturates by definition (`llvm.fptosi.sat`); without it (plain `fptosi`) sea-run warns `interp.fp-to-int-saturated` and the VC counts `assume.fp-to-int-in-range: vc ops=<n>` | over-define, counted as an assumption for plain conversions | APFloat's `convertToInteger` already saturates (NaN to 0, `APFloat.cpp:3101`); in SMT it is an `ite` around `fp.to_sbv` (section 7.3). A free value would need a fresh value per op in the VC; saturation is total and simpler. The values of both forms are identical; the attribute decides only the warning and the count | `arith.fptosi` / `fptoui` (poison out of range, the folder refuses `opInvalidOp`, `ArithOps.cpp:2403`), `llvm.fptosi.sat` (the same values as sea) |
+| D11 | NaN results | over-define one canonical pattern per format; propagate payloads (x86, APFloat); nondeterministic (LLVM); refuse | **over-define: canonical** (`nan = canonical`): sign 0, quiet bit 1, payload 0; the VC counts the ops that can produce a NaN, `assume.fp-nan-bits: vc ops=<n>` | over-define, counted | easy in both engines: APFloat result, then replace any NaN by the pattern; in SMT, `ite(fp.isNaN r, pattern, fp.to_ieee_bv r)` is exact. It matches RISC-V and Arm default-NaN mode, not x86. Propagation is expressible over bits too, but per-engine rules (which operand, quieting, sNaN priority) are work for later (O3). LLVM's nondeterminism would need fresh values per op | arith / LLVM: nondeterministic sign and payload; sea picks LLVM's "preferred NaN" case, one of the outcomes LLVM allows |
 | D12 | Signalling NaN inputs | quiet them; treat like quiet NaNs; refuse | **no distinction** in arithmetic (the result is canonical either way); `sea.fp.class` tells them apart | over-define | follows from D11 | LLVM: ops may treat sNaN as qNaN |
 | D13 | Subnormals | IEEE; FTZ / DAZ values; assume none occur | **IEEE** (`denormal = ieee`); FTZ / DAZ refused | refuse now; assume later | IEEE subnormals are native in APFloat and SMT FP. FTZ needs a tininess choice and has no SMT primitive. A later value `denormal = assume-none` computes as IEEE and rests on "no subnormal input or tiny result" (`assume.fp-no-subnormal`), which makes a verdict hold for every denormal mode; sea-run checks it per op (O4) | LLVM `denormal_fpenv` (`ieee`, `preservesign`, `positivezero`, `dynamic`); sea reuses the names when it adds them |
 | D14 | Exceptions, flags, traps | model flags; ignore | **ignored**: no flag state, no traps; ops are pure | over-define | Req8; LLVM's default environment hides them too | constrained intrinsics' `fpExceptionBehavior`: the exporter accepts `ignore` and refuses `strict` / `maytrap` (O8) |
@@ -573,9 +573,9 @@ payload. An identity folder would need a z3 proof per environment (O12).
   (format, w, signedness) in the tests before coding (`CLAUDE.md`: derive
   semantics with z3).
 - The ledger (`include/sea/Support/Assume.h`) gains two names, counts
-  only: `fp-nan-bits` (`assume.fp-nan-bits: ops=<n>`, the VC's ops whose
+  only: `fp-nan-bits` (`assume.fp-nan-bits: vc ops=<n>`, the VC's ops whose
   result can be a NaN: add, sub, mul, fma, convert) and
-  `fp-to-int-in-range` (`assume.fp-to-int-in-range: ops=<n>`, the VC's
+  `fp-to-int-in-range` (`assume.fp-to-int-in-range: vc ops=<n>`, the VC's
   `to_si` / `to_ui` without `saturating`); runs report `uses=<n>` (NaN
   results produced, conversions saturated). The discharge jobs are open
   (O6, O16). Both names are counted by runs (S2: every NaN result of
@@ -740,7 +740,7 @@ the first VC stage refuses them.
   (APFloat implements one rule; Berkeley SoftFloat's specialization
   directories implement several, not verified).
 - O4 `fp-no-subnormal`: `denormal = assume-none`: compute as IEEE, report
-  `assume.fp-no-subnormal: ops=<n>` (VC) / `uses=<n>` (runs), and have
+  `assume.fp-no-subnormal: vc ops=<n>` (VC) / `uses=<n>` (runs), and have
   sea-run warn on a violating op: an input subnormal, a subnormal result, a
   result of magnitude equal to the smallest normal, or a zero result with
   APFloat status inexact (together these catch every exact result that is
