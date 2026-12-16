@@ -24,6 +24,13 @@
 //              argument): unsat_core on a solver built without it, which
 //              must fail with bitwuzla.unsat-core (a fatal error: its own
 //              process)
+//  bitwuzla fp the fresh-bits form of FP_TO_BITS (MarshalBitwuzla.hh,
+//              bz_fp_bits): its side constraint holds in every context a
+//              check sees: in a pushed frame, at the base after a pop that
+//              dropped the frame it was first asserted in, after reset,
+//              under assumptions; a model reads an asserted one back and
+//              leaves one it never constrained unevaluated (NONDET with
+//              completion); bf16 is refused (bitwuzla.encode)
 //  z3 logic    the logic guard (sea/Expr/Smt/LogicGuard.h): which names
 //              parse; a z3 solver made for a logic refuses (add false,
 //              <prefix>z3-logic-mismatch) an array term, a function symbol,
@@ -385,6 +392,75 @@ void testBitwuzlaCores(Terms &T) {
   llvm::outs() << "bitwuzla cores: ok\n";
 }
 
+/// FP_TO_BITS under Bitwuzla: fresh bits b with `to_fp(b) = r` asserted
+/// wherever a check reads b. Over x = 1.0, the bits of x + 1.0 are 2.0, so
+/// `bits != 2.0` is unsat exactly when the side constraint holds.
+void testBitwuzlaFp(Terms &T) {
+  if (!sea::solver::available(Backend::Bitwuzla)) {
+    llvm::outs() << "bitwuzla fp: ok\n";
+    return;
+  }
+  fp::Format f32{8, 24};
+  Expr x = T.var("fx", 32), one = T.num(0x3f800000, 32),
+       two = T.num(0x40000000, 32);
+  auto bitsOf = [&](fp::Rm m) {
+    return mk<FP_TO_BITS>(mk<FP_ADD>(fp::rm(m, T.efac), fp::fromBits(x, f32),
+                                     fp::fromBits(one, f32)));
+  };
+  Expr isOne = mk<EQ>(x, one);
+  Expr rne = bitsOf(fp::Rm::RNE), rtz = bitsOf(fp::Rm::RTZ),
+       rtp = bitsOf(fp::Rm::RTP);
+  {
+    auto s = sea::solver::makeSolver(T.efac, Backend::Bitwuzla);
+    if (!s)
+      return;
+    s->push();
+    CHECK(s->add(mk<AND>(isOne, mk<NEQ>(rne, two))), "bitwuzla fp add");
+    CHECK(s->check() == SolverResult::UNSAT, "bitwuzla fp: in a frame");
+    s->pop();
+    // -- the frame that first asserted the constraint is gone; the term is
+    // -- still the cache's
+    CHECK(s->add(isOne) && s->add(mk<NEQ>(rne, two)), "bitwuzla fp add 2");
+    CHECK(s->check() == SolverResult::UNSAT, "bitwuzla fp: after pop");
+    s->reset();
+    CHECK(s->add(isOne) && s->add(mk<NEQ>(rne, two)), "bitwuzla fp add 3");
+    CHECK(s->check() == SolverResult::UNSAT, "bitwuzla fp: after reset");
+    s->reset();
+    CHECK(s->add(isOne), "bitwuzla fp add 4");
+    ExprVector lits{mk<NEQ>(rtz, two)};
+    CHECK(s->check_with_assumptions(llvm::make_range(
+              lits.cbegin(), lits.cend())) == SolverResult::UNSAT,
+          "bitwuzla fp: assumption");
+  }
+  {
+    // -- model read-back: an asserted FP_TO_BITS is fixed; one the check
+    // -- never saw is not (its fresh bits would be free)
+    auto s = sea::solver::makeSolver(T.efac, Backend::Bitwuzla);
+    Expr y = T.var("fy", 32);
+    CHECK(s->add(isOne) && s->add(mk<EQ>(y, rne)), "bitwuzla fp add 5");
+    CHECK(s->check() == SolverResult::SAT, "bitwuzla fp: sat");
+    auto m = s->get_model();
+    CHECK(m->eval(y, true) == two, "bitwuzla fp: y read back");
+    CHECK(m->eval(rne, true) == two, "bitwuzla fp: asserted bits read back");
+    CHECK(m->eval(rtp, false) == rtp, "bitwuzla fp: unconstrained unevaluated");
+    CHECK(isOpX<NONDET>(m->eval(rtp, true)),
+          "bitwuzla fp: unconstrained, completed: nondet");
+    CHECK(isOpX<NONDET>(m->eval(fp::fromBits(y, f32), true)),
+          "bitwuzla fp: an FP value is not read back");
+  }
+  {
+    fp::Format bf16{8, 8};
+    auto s = sea::solver::makeSolver(T.efac, Backend::Bitwuzla);
+    Expr z = T.var("fz", 16);
+    unsigned before = sea::diag::count("bitwuzla.encode");
+    CHECK(!s->add(mk<FP_IS_NAN>(fp::fromBits(z, bf16))),
+          "bitwuzla fp: bf16 refused");
+    CHECK(sea::diag::count("bitwuzla.encode") == before + 1,
+          "bitwuzla fp: bf16 error");
+  }
+  llvm::outs() << "bitwuzla fp: ok\n";
+}
+
 /// unsat_core on a Bitwuzla solver built without the core option: does not
 /// return
 int bitwuzlaCoreWithoutOption(Terms &T) {
@@ -656,6 +732,7 @@ int main(int argc, char **argv) {
   testOptional(T, Backend::Yices);
   testOptional(T, Backend::Bitwuzla);
   testBitwuzlaCores(T);
+  testBitwuzlaFp(T);
   testArena(T);
   testNaryBv(T);
   testDeep(T);

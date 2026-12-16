@@ -8,6 +8,8 @@
 #include "sea/Expr/Smt/MarshalBitwuzla.hh"
 #include "sea/Expr/Smt/Solver.hh"
 
+#include "llvm/ADT/DenseMap.h"
+
 #include <bitwuzla/cpp/bitwuzla.h>
 
 #include <map>
@@ -58,8 +60,22 @@ private:
   /// a push saves the set for pop to restore
   expr::ExprSet d_live;
   std::vector<expr::ExprSet> d_liveScopes;
+  /// the fresh-bits form of FP_TO_BITS (bz_fp_bits): every side constraint
+  /// the cache's terms need, and per constraint the push level it is
+  /// asserted at, or -1 (not asserted: new, popped or reset). Before each
+  /// check every one is asserted (assert_fp_bits), so a check never sees an
+  /// FP_TO_BITS bit-vector without its constraint, in whatever context
+  /// (push / pop, reset, assumptions) its term was first encoded.
+  bz_fp_bits d_fpBits;
+  std::vector<int> d_fpLevel;
+  int d_level = 0;
+  /// a pop or reset un-asserted some of d_fpLevel since assert_fp_bits
+  bool d_fpLost = false;
 
   void new_instance();
+  /// assert every side constraint of d_fpBits not asserted in the current
+  /// context, at the current level
+  void assert_fp_bits();
   SolverResult convert(bitwuzla::Result res);
   /// a sat answer stands only if the inlined joins were exact (else unknown)
   SolverResult validate(SolverResult res);
@@ -107,6 +123,15 @@ public:
   /// \p e with the inlined array definitions substituted (what the solver
   /// knows an inlined constant as): apply before evaluating in the model
   expr::Expr inline_defs(expr::Expr e);
+
+  /// memo of fp_bits_asserted: node -> it holds no FP_TO_BITS without an
+  /// asserted side constraint
+  using fp_memo_t = llvm::DenseMap<const expr::ENode *, bool>;
+  /// true iff every FP_TO_BITS node of \p e has its side constraint
+  /// asserted in the current context: only then does the model fix the
+  /// value of \p e (a fresh bit-vector without its constraint is free).
+  /// \p memo is valid while the context is (one model).
+  bool fp_bits_asserted(expr::Expr e, fp_memo_t &memo) const;
 
   const expr::ExprMap &array_defs() const { return d_defs.defs; }
   const expr::ExprSet &live_consts() const { return d_live; }

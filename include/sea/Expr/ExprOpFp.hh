@@ -45,9 +45,12 @@
     FP_RTI(rm, x)                               FP_TY(e, p)
         (fp.roundToIntegral)
 
-  Only the z3 backend marshals these nodes (ExprToZ.def). sea-vc refuses
-  them before encoding for every other backend, the arena rewriter and
-  --terms (vc.fp-solver), and under --seam / --simplify (vc.fp-rewrite).
+  The z3 backend (ExprToZ.def) and the Bitwuzla backend (MarshalBitwuzla.cpp:
+  FP_TO_BITS as fresh bits with a side constraint, bz_fp_bits; formats
+  Float16 / 32 / 64 / 128 only, so no bf16) marshal these nodes. sea-vc
+  refuses them before encoding for Yices, the arena rewriter and --terms,
+  and bf16 ones for Bitwuzla (vc.fp-solver), and under --seam / --simplify
+  (vc.fp-rewrite).
 
   The encodings of the sea.fp ops over bits are the functions of namespace
   op::fp below, shared by the VC (SeaOpSem) and tools/sea-expr-eval (so

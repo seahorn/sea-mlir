@@ -32,6 +32,54 @@ void bitwuzla_solver_impl::new_instance() {
     options.set(kv.first, kv.second);
   d_unsatCores = options.get(bitwuzla::Option::PRODUCE_UNSAT_ASSUMPTIONS);
   d_bzla = std::make_unique<bitwuzla::Bitwuzla>(d_tm, options);
+  // -- a new instance has no assertion
+  d_level = 0;
+  d_fpLevel.assign(d_fpBits.defs.size(), -1);
+  d_fpLost = true;
+}
+
+void bitwuzla_solver_impl::assert_fp_bits() {
+  // -- without a pop or reset since the last call, only the new ones
+  size_t from = d_fpLost ? 0 : d_fpLevel.size();
+  d_fpLevel.resize(d_fpBits.defs.size(), -1);
+  // -- (an exception below leaves d_fpLost set: the next call scans all)
+  d_fpLost = true;
+  for (size_t i = from; i < d_fpLevel.size(); ++i)
+    if (d_fpLevel[i] < 0) {
+      d_bzla->assert_formula(d_fpBits.defs[i].def);
+      d_fpLevel[i] = d_level;
+    }
+  d_fpLost = false;
+}
+
+bool bitwuzla_solver_impl::fp_bits_asserted(Expr root, fp_memo_t &memo) const {
+  // post order over the DAG: a node's answer once its kids have theirs
+  std::vector<std::pair<const ENode *, bool>> stack{{root.get(), false}};
+  while (!stack.empty()) {
+    auto [n, expanded] = stack.back();
+    if (memo.count(n)) {
+      stack.pop_back();
+      continue;
+    }
+    if (!expanded) {
+      stack.back().second = true;
+      for (const ENode *a : llvm::make_range(n->args_begin(), n->args_end()))
+        if (!memo.count(a))
+          stack.push_back({a, false});
+      continue;
+    }
+    stack.pop_back();
+    bool ok = true;
+    for (const ENode *a : llvm::make_range(n->args_begin(), n->args_end()))
+      ok = ok && memo.lookup(a);
+    if (ok && isOpX<FP_TO_BITS>(n)) {
+      auto it = d_fpBits.byNode.find(Expr(const_cast<ENode *>(n)));
+      ok = it != d_fpBits.byNode.end() && it->second < d_fpLevel.size() &&
+           d_fpLevel[it->second] >= 0;
+    }
+    memo[n] = ok;
+  }
+  return memo.lookup(root.get());
 }
 
 bitwuzla_solver_impl::bitwuzla_solver_impl(ExprFactory &efac, const char *logic,
@@ -58,7 +106,10 @@ bool bitwuzla_solver_impl::add(Expr exp) {
   ConstArrayDefs defs = d_defs;
   try {
     exp = defs.add(exp);
-    d_bzla->assert_formula(marshal_bitwuzla::encode_term(exp, d_tm, d_cache));
+    d_bzla->assert_formula(
+        marshal_bitwuzla::encode_term(exp, d_tm, d_cache, &d_fpBits));
+    // -- the side constraints of the formula's FP_TO_BITS (bz_fp_bits)
+    assert_fp_bits();
     d_defs = std::move(defs);
     expr::filter(
         exp,
@@ -89,7 +140,12 @@ SolverResult bitwuzla_solver_impl::convert(bitwuzla::Result res) {
 SolverResult bitwuzla_solver_impl::validate(SolverResult res) {
   if (res != SolverResult::SAT || d_defs.joins.empty())
     return res;
+  fp_memo_t memo;
   bool exact = d_defs.joinsExclusive([&](Expr g) {
+    // -- a guard with fresh FP bits the check did not constrain has no
+    // -- value in the model: counted as taken (at worst unknown)
+    if (!fp_bits_asserted(g, memo))
+      return true;
     return d_bzla->get_value(marshal_bitwuzla::encode_term(g, d_tm, d_cache))
         .is_true();
   });
@@ -105,6 +161,7 @@ SolverResult bitwuzla_solver_impl::validate(SolverResult res) {
 SolverResult bitwuzla_solver_impl::check() {
   d_last_assumptions.clear();
   try {
+    assert_fp_bits();
     return validate(convert(d_bzla->check_sat()));
   } catch (const std::exception &ex) {
     diag::error("bitwuzla.check", ex.what());
@@ -118,11 +175,14 @@ bitwuzla_solver_impl::check_with_assumptions(const expr_const_it_range &lits) {
   try {
     std::vector<bitwuzla::Term> assumptions;
     for (auto lit : lits) {
-      bitwuzla::Term t =
-          marshal_bitwuzla::encode_term(inline_defs(lit), d_tm, d_cache);
+      bitwuzla::Term t = marshal_bitwuzla::encode_term(inline_defs(lit), d_tm,
+                                                       d_cache, &d_fpBits);
       d_last_assumptions.insert({t, lit});
       assumptions.push_back(t);
     }
+    // -- side constraints are asserted, not assumed: each is satisfiable
+    // -- whatever the rest (bz_fp_bits), so the core stays the assumptions'
+    assert_fp_bits();
     return validate(convert(d_bzla->check_sat(assumptions)));
   } catch (const std::exception &ex) {
     diag::error("bitwuzla.check", ex.what());
@@ -158,11 +218,21 @@ void bitwuzla_solver_impl::push() {
   d_defScopes.push_back(d_defs);
   d_liveScopes.push_back(d_live);
   d_bzla->push(1);
+  ++d_level;
 }
 
 /** Pop a context */
 void bitwuzla_solver_impl::pop() {
   d_bzla->pop(1);
+  if (d_level > 0)
+    --d_level;
+  // -- the side constraints asserted in the popped context are gone; the
+  // -- next check asserts them again (their terms stay in the cache)
+  for (int &l : d_fpLevel)
+    if (l > d_level) {
+      l = -1;
+      d_fpLost = true;
+    }
   if (!d_defScopes.empty()) {
     d_defs = std::move(d_defScopes.back());
     d_defScopes.pop_back();

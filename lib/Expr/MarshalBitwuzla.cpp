@@ -6,6 +6,7 @@
 #include "sea/Expr/Smt/MarshalBitwuzla.hh"
 #include "sea/Expr/ExprInterp.hh"
 #include "sea/Expr/ExprOpBinder.hh"
+#include "sea/Expr/ExprOpFp.hh"
 
 #include "llvm/Support/raw_ostream.h"
 
@@ -55,7 +56,28 @@ std::string marshal_bitwuzla::name_of(Expr e) {
   return sname;
 }
 
+/// Bitwuzla's FP formats without its experimental build option --fpexp
+/// (0.11.1: Float16, Float32, Float64, Float128; FloatingPoint.md, O18)
+static Sort fpSort(Expr e, TermManager &tm) {
+  op::fp::Format f = op::fp::formatOf(e);
+  bool standard = (f.e == 5 && f.p == 11) || (f.e == 8 && f.p == 24) ||
+                  (f.e == 11 && f.p == 53) || (f.e == 15 && f.p == 113);
+  if (!standard) {
+    std::string name = f.e == 8 && f.p == 8 ? "bf16 " : "";
+    unsupported(name + "(_ FloatingPoint " + std::to_string(f.e) + " " +
+                std::to_string(f.p) +
+                ") is an experimental format in Bitwuzla: it needs a "
+                "Bitwuzla built with --fpexp (Float16, Float32, Float64 and "
+                "Float128 do not; docs/design/FloatingPoint.md, O18)");
+  }
+  return tm.mk_fp_sort(f.e, f.p);
+}
+
 Sort marshal_bitwuzla::encode_type(Expr e, TermManager &tm) {
+  if (isOpX<FP_TY>(e))
+    return fpSort(e, tm);
+  if (isOpX<FP_RM_TY>(e))
+    return tm.mk_rm_sort();
   if (isOpX<BOOL_TY>(e))
     return tm.mk_bool_sort();
   if (isOpX<BVSORT>(e))
@@ -76,6 +98,11 @@ Expr marshal_bitwuzla::decode_type(const Sort &sort, ExprFactory &efac) {
   if (sort.is_array())
     return sort::arrayTy(decode_type(sort.array_index(), efac),
                          decode_type(sort.array_element(), efac));
+  if (sort.is_fp())
+    return op::fp::sort(
+        {unsigned(sort.fp_exp_size()), unsigned(sort.fp_sig_size())}, efac);
+  if (sort.is_rm())
+    return mk<FP_RM_TY>(efac);
   unsupported("unhandled Bitwuzla sort: " + sort.str());
 }
 
@@ -117,6 +144,13 @@ void kidsOf(Expr e, std::vector<Expr> &kids) {
     return;
   if (isOpX<CONST_ARRAY>(e))
     kids.push_back(e->right());
+  else if (isOpX<FP_TY>(e) || isOpX<FP_RM_TY>(e))
+    return; // a sort (reported by encode_node in term position)
+  else if (isOpX<FP_FROM_BITS>(e))
+    kids.push_back(e->arg(0)); // the second argument is the target sort
+  else if (isOpX<FP_CONVERT>(e) || isOpX<FP_FROM_SBV>(e) ||
+           isOpX<FP_FROM_UBV>(e) || isOpX<FP_TO_SBV>(e) || isOpX<FP_TO_UBV>(e))
+    kids.insert(kids.end(), {e->arg(0), e->arg(1)}); // the third is a sort
   else if (isOpX<BEXTRACT>(e))
     kids.push_back(bv::earg(e));
   else if (isOpX<BSEXT>(e) || isOpX<BZEXT>(e))
@@ -126,7 +160,7 @@ void kidsOf(Expr e, std::vector<Expr> &kids) {
 }
 
 /// the encoding of \p e, whose kids (see kidsOf) are in the cache
-Term encode_node(Expr e, TermManager &tm, bzcache_t &cache);
+Term encode_node(Expr e, TermManager &tm, bzcache_t &cache, bz_fp_bits *fpBits);
 
 Term encoded(Expr e, TermManager &tm, bzcache_t &cache) {
   if (isOpX<TRUE>(e))
@@ -139,7 +173,8 @@ Term encoded(Expr e, TermManager &tm, bzcache_t &cache) {
 }
 } // namespace
 
-Term marshal_bitwuzla::encode_term(Expr e, TermManager &tm, bzcache_t &cache) {
+Term marshal_bitwuzla::encode_term(Expr e, TermManager &tm, bzcache_t &cache,
+                                   bz_fp_bits *fpBits) {
   assert(e);
   // -- explicit stack: a chain of stores can be thousands deep
   std::vector<Expr> todo{e}, kids;
@@ -159,15 +194,92 @@ Term marshal_bitwuzla::encode_term(Expr e, TermManager &tm, bzcache_t &cache) {
       continue;
     todo.pop_back();
     // -- cache the result for unmarshaling
-    cache[x] = encode_node(x, tm, cache);
+    cache[x] = encode_node(x, tm, cache, fpBits);
   }
   return encoded(e, tm, cache);
 }
 
 namespace {
-Term encode_node(Expr e, TermManager &tm, bzcache_t &cache) {
+/// The FP nodes (ExprOpFp.hh), whose kids (kidsOf) are in the cache.
+/// FP_TO_BITS gets the fresh-bits form (bz_fp_bits).
+Term encode_fp(Expr e, TermManager &tm, bzcache_t &cache, bz_fp_bits *fpBits) {
+  using bitwuzla::RoundingMode;
+  auto arg = [&](unsigned i) { return encoded(e->arg(i), tm, cache); };
+  // the indices (e, p) of a to_fp: the format of sort argument \p i
+  auto fmt = [&](unsigned i) -> std::vector<uint64_t> {
+    fpSort(e->arg(i), tm); // refuses an experimental format
+    op::fp::Format f = op::fp::formatOf(e->arg(i));
+    return {f.e, f.p};
+  };
+  switch (llvm::cast<FpOp>(e->op()).m_kind) {
+  case FpOpKind::FP_TY:
+  case FpOpKind::FP_RM_TY:
+    unsupported(e, "a sort in term position");
+  case FpOpKind::FP_RNE:
+    return tm.mk_rm_value(RoundingMode::RNE);
+  case FpOpKind::FP_RNA:
+    return tm.mk_rm_value(RoundingMode::RNA);
+  case FpOpKind::FP_RTP:
+    return tm.mk_rm_value(RoundingMode::RTP);
+  case FpOpKind::FP_RTN:
+    return tm.mk_rm_value(RoundingMode::RTN);
+  case FpOpKind::FP_RTZ:
+    return tm.mk_rm_value(RoundingMode::RTZ);
+  case FpOpKind::FP_FROM_BITS:
+    return tm.mk_term(Kind::FP_TO_FP_FROM_BV, {arg(0)}, fmt(1));
+  case FpOpKind::FP_TO_BITS: {
+    if (!fpBits)
+      unsupported(e, "FP_TO_BITS outside a solver's assertions (its fresh "
+                     "bits have no side constraint)");
+    Term r = arg(0);
+    Sort s = r.sort();
+    uint64_t ee = s.fp_exp_size(), pp = s.fp_sig_size();
+    Term b = tm.mk_const(tm.mk_bv_sort(ee + pp),
+                         "fp.bits!" + std::to_string(fpBits->defs.size()));
+    Term def = tm.mk_term(
+        Kind::EQUAL, {tm.mk_term(Kind::FP_TO_FP_FROM_BV, {b}, {ee, pp}), r});
+    fpBits->byNode[e] = fpBits->defs.size();
+    fpBits->defs.push_back({e, b, def});
+    return b;
+  }
+  case FpOpKind::FP_ADD:
+    return tm.mk_term(Kind::FP_ADD, {arg(0), arg(1), arg(2)});
+  case FpOpKind::FP_SUB:
+    return tm.mk_term(Kind::FP_SUB, {arg(0), arg(1), arg(2)});
+  case FpOpKind::FP_MUL:
+    return tm.mk_term(Kind::FP_MUL, {arg(0), arg(1), arg(2)});
+  case FpOpKind::FP_FMA:
+    return tm.mk_term(Kind::FP_FMA, {arg(0), arg(1), arg(2), arg(3)});
+  case FpOpKind::FP_LEQ:
+    return tm.mk_term(Kind::FP_LEQ, {arg(0), arg(1)});
+  case FpOpKind::FP_GEQ:
+    return tm.mk_term(Kind::FP_GEQ, {arg(0), arg(1)});
+  case FpOpKind::FP_IS_NAN:
+    return tm.mk_term(Kind::FP_IS_NAN, {arg(0)});
+  case FpOpKind::FP_CONVERT:
+    return tm.mk_term(Kind::FP_TO_FP_FROM_FP, {arg(0), arg(1)}, fmt(2));
+  case FpOpKind::FP_FROM_SBV:
+    return tm.mk_term(Kind::FP_TO_FP_FROM_SBV, {arg(0), arg(1)}, fmt(2));
+  case FpOpKind::FP_FROM_UBV:
+    return tm.mk_term(Kind::FP_TO_FP_FROM_UBV, {arg(0), arg(1)}, fmt(2));
+  case FpOpKind::FP_TO_SBV:
+    return tm.mk_term(Kind::FP_TO_SBV, {arg(0), arg(1)},
+                      {uint64_t(bv::width(e->arg(2)))});
+  case FpOpKind::FP_TO_UBV:
+    return tm.mk_term(Kind::FP_TO_UBV, {arg(0), arg(1)},
+                      {uint64_t(bv::width(e->arg(2)))});
+  case FpOpKind::FP_RTI:
+    return tm.mk_term(Kind::FP_RTI, {arg(0), arg(1)});
+  }
+  unsupported(e, "unhandled FP node");
+}
+
+Term encode_node(Expr e, TermManager &tm, bzcache_t &cache,
+                 bz_fp_bits *fpBits) {
   Term res;
-  if (bind::isBVar(e)) {
+  if (op::fp::isFpNode(e)) {
+    res = encode_fp(e, tm, cache, fpBits);
+  } else if (bind::isBVar(e)) {
     unsupported(e, "bound variable outside of a binder");
   } else if (isOpX<UINT>(e) || isOpX<MPQ>(e) || isOpX<MPZ>(e)) {
     unsupported(e, "integer and real numerals are not supported in Bitwuzla");
@@ -403,6 +515,9 @@ Expr marshal_bitwuzla::eval(Expr expr, ExprFactory &efac, TermManager &tm,
   }
 
   Term t = encode_term(expr, tm, cache);
+  // FP values are not read back (FloatingPoint.md, 7.3, "As implemented")
+  if (t.sort().is_fp() || t.sort().is_rm())
+    return complete ? mk<NONDET>(efac) : expr;
   return decode_value(bzla.get_value(t), efac);
 }
 
