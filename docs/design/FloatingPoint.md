@@ -13,8 +13,9 @@ environments, the `lib/Transforms` audit and the
 `<pass>.float-value` refusal of the passes not audited; `sea.loop` state
 stays refused; deviations in 10.1); S4 implemented (sea-vc encodes every
 `sea.fp` op with z3's FP theory, the compares and classes over bits for
-every solver; refusals and deviations in 7.3, "As implemented"); S5 and
-later not. An experiment: the first stages aim at a usable sea-run
+every solver; refusals and deviations in 7.3, "As implemented"); S5
+implemented (sea-vc with Bitwuzla on f32 and f16 FP terms, bf16 refused;
+7.3, "As implemented (S5)"); S6 and later not. An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
 or rests on a named assumption whose discharge job is designed later.
@@ -673,8 +674,8 @@ payload. An identity folder would need a z3 proof per environment (O12).
   the cases; `exec` asks it after `intOpTerm`.
 - The refusals run in sea-vc after the BMC-form check, on the first op
   that needs FP terms (`sea::encodesFpTerms`, `FpOps.h`): `vc.fp-solver`
-  names the backend or `--terms`. Bitwuzla is refused too until S5 (its
-  marshaller has no FP nodes).
+  names the backend or `--terms`. Bitwuzla was refused too until S5 (its
+  marshaller had no FP nodes); since S5 only its bf16 nodes are.
 - `--z3-logic`'s grammar gains `FP` after `BV` (`QF_BVFP`, `QF_ABVFP`,
   `QF_FP`); `LogicGuard` checks FP nodes against it, so a logic without FP
   is refused before encoding (`vc.fp-logic`) and checked again per term.
@@ -730,6 +731,67 @@ payload. An identity folder would need a z3 proof per environment (O12).
   `lambda.simplify.fp-kept` (distinct terms; `--stats`). A memory that
   holds a float result has an FP subterm in every later version, so its
   later writes go unsimplified: exact, possibly slower.
+
+### As implemented (S5)
+
+- `marshal_bitwuzla` (`lib/Expr/MarshalBitwuzla.cpp`) maps the `FpOp`
+  nodes to Bitwuzla's FP kinds as `ExprToZ.def` does to z3's: the sorts
+  `FP_TY` / `FP_RM_TY`, the rounding-mode values, `to_fp` from bits
+  (`FP_TO_FP_FROM_BV`), from a float (`FP_TO_FP_FROM_FP`), from signed and
+  unsigned bit-vectors, `fp.to_sbv` / `fp.to_ubv`, `fp.roundToIntegral`,
+  add / sub / mul / fma, `fp.leq` / `fp.geq` / `fp.isNaN`. The sort
+  arguments of the nodes are indices there, not terms.
+- `FP_TO_BITS(r)` is a fresh bit-vector constant `fp.bits!<n>` with the
+  side constraint `to_fp(b) = r` (`bz_fp_bits`, `MarshalBitwuzla.hh`).
+  The constraint is a definition: for every value of the other symbols
+  some `b` satisfies it (the argument of 7.3), so it may be asserted in any
+  context without changing an answer about them. Where it is attached:
+  the solver (`bitwuzla_solver_impl`) keeps every constraint the
+  marshaller made, with the push level it is asserted at, and before each
+  check (`check`, `check_with_assumptions`, and after each `add`) asserts
+  every one that is not asserted in the current context. A `pop` returns
+  the constraints of the popped frame to not asserted, `reset` all of them;
+  the terms stay in the cache, so a later formula that reuses one gets its
+  constraint again at the next check. So every check sees the constraint
+  of every `b` its formulas and assumptions read, whatever context first
+  encoded the term. The VC's own contexts (split parts, Ackermann
+  relaxation, `--reach` queries, lemma obligations, which are branches of
+  the one program) are Expr terms given to that solver, so they need
+  nothing of their own; jobs that run parts as processes of their own
+  (`--split-asserts`, `--check-inb`) build their own solver. Constraints
+  are asserted, not assumed: an unsat core stays a subset of the
+  assumptions (`test/Tools/solver-factory.test`, "bitwuzla fp": in a
+  frame, after the pop of the frame that first asserted it, after reset,
+  under assumptions).
+- The `--smt2` dump under `--solver=bitwuzla` is Bitwuzla's print of the
+  asserted formulas: the fresh constants are declared and their
+  constraints asserted, so the file is self-contained (z3 and the
+  Bitwuzla binary read it; no `fp.to_ieee_bv`).
+- Model read-back: a model value is read only if every `FP_TO_BITS` in the
+  term has its constraint asserted in the checked context
+  (`bitwuzla_solver_impl::fp_bits_asserted`, memoized per model); else the
+  fresh bits are free in the model and the term is returned unevaluated
+  (`NONDET` with completion), as z3's model returns a term it does not fix.
+  Replay and `--reach` count such a value as a don't-care: the result bits
+  of an op the query does not contain (`test/VC/fp/free-replay.mlir`). A
+  term of FP or rounding-mode sort is never read back (the same answer).
+  Bitwuzla completes every input, so values the query contains are read
+  back and compared (`dontcare=0` in `nan-replay.mlir`).
+- bf16 (`(_ FloatingPoint 8 8)`): Bitwuzla 0.11.1 refuses it unless built
+  with `--fpexp` (checked: `mk_fp_sort(8, 8)` throws, naming the option).
+  sea-vc refuses a program with an op encoded with FP terms whose operand
+  or result is bf16 under `--solver=bitwuzla` (`vc.fp-solver`, naming bf16
+  and `--fpexp`); compares, classes and bitcasts of bf16 run. The
+  marshaller refuses every format outside Float16 / 32 / 64 / 128 too
+  (`bitwuzla.encode`), which is what sea-expr-eval reports for a bf16 line.
+- check-semantics.py `--sea-expr-eval --bitwuzla` solves the arithmetic
+  and conversion lines with Bitwuzla when none of their formats is bf16;
+  the references are unchanged (z3's simplification, the design's
+  formulas, the host).
+- Deviation: nothing in this stage measures Bitwuzla against z3 on the
+  VC's FP lemmas (D19 cites two queries); the `ite` of `resultBits` and
+  the fresh bits are what each check bit-blasts, one `to_fp` per result
+  more than z3's `fp.to_ieee_bv`. Not measured.
 
 ## 8. Every hard case
 
@@ -829,7 +891,7 @@ there yet.
 | S2 | the conversions (`convert`, `from_si`, `from_ui`, `to_si`, `to_ui` with `saturating`), the saturation warning, run counts of the ledger names, their tests and check-semantics.py cases | 2 |
 | S3 (implemented) | typed SSA breadth: struct leaves and sea-scalarize-structs, seaimp float variables, `sea-link` environments, the `lib/Transforms` audit for the VC lowering with the `<pass>.float-value` helper for the rest | 3 to 5 |
 | S4 | sea-vc with z3: sort mapping, `ExprOpFp.hh`, type checker, z3 marshalling, `intOpTerm` cases, cmp / class over bits, the ledger lines, `vc.fp-solver` / `vc.fp-logic` / `vc.fp-rewrite`, the SMT-LIB dump entry, `--sea-expr-eval` in check-semantics.py, VC lemma and replay tests | 5 |
-| S5 | Bitwuzla (fresh-bits form, bf16 refused), its check-semantics.py run | 1.5 |
+| S5 (implemented) | Bitwuzla (fresh-bits form, bf16 refused), its check-semantics.py run | 1.5 |
 | S6 | the exhaustive f16 / bf16 gate job and the compare proofs; agent guide and output docs for `fp.env:`, the warning and the ledger lines | 1 |
 | S7 | exporter mapping in SeaHorn (a separate repository and PR): the ops of 5.3, `sea.fp_env`, the refusals of section 8 | 2 to 3 (not verified: the exporter's source was not read) |
 

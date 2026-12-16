@@ -381,14 +381,19 @@ rules in docs/agents/rules.md, "IR handles").
   conversions with z3's FP theory (Expr `FpOp` nodes,
   `include/sea/Expr/ExprOpFp.hh`; every float result
   `ite(isNaN r, canonical NaN, to_ieee_bv r)`, values stay bit-vectors) and
-  the compares and classes over bits (every solver); other backends and
-  `--terms` refuse FP terms (`vc.fp-solver`), as do `--seam` / `--simplify`
+  the compares and classes over bits (every solver); Bitwuzla encodes the FP terms
+  too for f32 and f16 (`FP_TO_BITS` as fresh bits with the asserted side
+  constraint `to_fp(b) = r`, `bz_fp_bits`, `MarshalBitwuzla.hh`; bf16 is
+  refused there, `vc.fp-solver`, Bitwuzla needs `--fpexp`); Yices, the
+  arena and `--terms` refuse FP terms (`vc.fp-solver`), as do `--seam` / `--simplify`
   (`vc.fp-rewrite`; so `--check-inb` parts with FP terms too) and a
   `--z3-logic` without FP (`vc.fp-logic`); the VC
   lines `assume.fp-nan-bits: vc ops=<n>` / `assume.fp-to-int-in-range: vc
   ops=<n>`. A z3 model value or simplification with an FP subterm is never
   read back (`z3HasFpTerm`, `Z3.hh`): replay / --reach take it as a
-  don't-care, z3 simplification keeps the term (`lambda.simplify.fp-kept`).
+  don't-care, z3 simplification keeps the term (`lambda.simplify.fp-kept`);
+  a Bitwuzla model value is read only if each of its fresh bits had its
+  constraint in the check (`fp_bits_asserted`), else a don't-care too.
 - Addresses are pointers in the VC: the Expr sort `ptr(w)`, with explicit
   constructors (PTR_INDEX, PTR_FROM_BITS, PTR_FROM_INT) and observations
   (ADDR, PTR_TO_INT, PTR_TO_BITS, PTR_DIFF, PTR_EQ), erased to `bv(w)` at
