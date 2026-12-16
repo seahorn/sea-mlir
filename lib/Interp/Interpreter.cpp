@@ -2490,19 +2490,27 @@ std::optional<APInt> Interpreter::evalValue(Operation &op,
     ++result.fpNanBitsUses;
   if (r->saturated && !isSaturatingFpToInt(&op)) {
     ++result.fpToIntInRangeUses;
-    Value in = op.getOperand(0);
-    std::string what;
-    llvm::raw_string_ostream os(what);
-    os << op.getName() << " of " << floatValueText(in.getType(), operands[0])
-       << " : " << in.getType() << " gives ";
-    r->bits.print(os, /*isSigned=*/isa<FpToSIOp>(op));
-    diag::warn("interp.fp-to-int-saturated",
-               what + ": NaN or out of range, poison in LLVM; the environment "
-                      "saturates (fp_to_int = saturate, NaN to 0), an "
-                      "over-definition counted in assume.fp-to-int-in-range "
-                      "(`saturating` marks a source that saturates by "
-                      "definition)",
-               op.getLoc());
+    // The detailed text is built for the first warning only; later ones are
+    // counted, and shown only with --log=warn.interp.fp-to-int-saturated:2.
+    if (diag::count("interp.fp-to-int-saturated") == 0) {
+      Value in = op.getOperand(0);
+      std::string what;
+      llvm::raw_string_ostream os(what);
+      os << op.getName() << " of " << floatValueText(in.getType(), operands[0])
+         << " : " << in.getType() << " gives ";
+      r->bits.print(os, /*isSigned=*/isa<FpToSIOp>(op));
+      diag::warn("interp.fp-to-int-saturated",
+                 what + ": NaN or out of range, poison in LLVM; the "
+                        "environment saturates (fp_to_int = saturate, NaN to "
+                        "0), an over-definition counted in "
+                        "assume.fp-to-int-in-range (`saturating` marks a "
+                        "source that saturates by definition)",
+                 op.getLoc());
+    } else {
+      diag::warn("interp.fp-to-int-saturated",
+                 "a float-to-int conversion saturated (NaN or out of range)",
+                 op.getLoc());
+    }
   }
   return r->bits;
 }

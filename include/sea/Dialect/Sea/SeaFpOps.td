@@ -4,9 +4,10 @@
 //===- SeaFpOps.td - sea floating-point operations --------*- tablegen -*-===//
 //
 // The sea.fp ops (docs/design/FloatingPoint.md, 5.2): arithmetic with a
-// required rounding mode, compare and classify, and the conversions (S2). Values are the bits of
-// their IEEE encoding (D18); every op depends on the FP environment
-// (sea.fp_env on the module, FpEnvDependent). Included by SeaOps.td.
+// required rounding mode, compare and classify, and the conversions (S2).
+// Values are the bits of their IEEE encoding (D18); every op depends on the FP
+// environment (sea.fp_env on the module, FpEnvDependent). Included by
+// SeaOps.td.
 //
 //===----------------------------------------------------------------------===//
 

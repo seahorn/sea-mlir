@@ -741,7 +741,7 @@ reach.summary: targets=2 reached=1 not-reached=1 by-seed=0 by-trial=1 witnesses=
 |---|---|
 | `reach: <id> reached\|not-reached op=<op> [by=seed:<file>\|trial:<n>\|run] [witness=<file>] at=<where>` | one per target, in program order; `by`: the first run that reached it, a `--corpus` file, a trial (1-based, seed runs counted), or `run` for a plain run |
 | `reach.summary: targets=<n> reached=<n> not-reached=<n> [by-seed=<n> by-trial=<n> witnesses=<n>]` | the totals (`by-*` and `witnesses` with `--fuzz`) |
-| `assume.addr0-is-null: uses=<n>`, `assume.memhavoc-null-noop: uses=<n>` | the deciding runs' uses of the assumptions (each run once) |
+| `assume.addr0-is-null: uses=<n>`, `assume.memhavoc-null-noop: uses=<n>`, `assume.fp-nan-bits: uses=<n>`, `assume.fp-to-int-in-range: uses=<n>` | the deciding runs' uses of the assumptions (each run once) |
 
 A plain run (no `--fuzz`) also prints, before `status:`, a line per
 `sea.cover` it reached with its condition 1, in the order of the first
@@ -961,6 +961,7 @@ All fields are optional. As in `--fuzz`, a site has one value per run.
 | `input` | every value the run read, in corpus syntax: written one per line, they are a corpus file that `sea-run --input-file` replays (with `--defer-memory-errors` for a `memory-error`) |
 | `reads` | with `trace_sites`: each read in order, `{"site", ["addr",] "width", "value", "origin"}`, origin `input`, `zero` or `random` |
 | `steps` | operations executed |
+| `addr0_is_null`, `memhavoc_null_noop`, `fp_nan_bits`, `fp_to_int_in_range` | the run's uses of the ledger's run-counted names (`assume.addr0-is-null`, `assume.memhavoc-null-noop`, `assume.fp-nan-bits`, `assume.fp-to-int-in-range`) |
 | `text` | the status lines a plain run prints |
 
 A bad request gets `{"kind":"error","request":<n>,"error":"<why>"}` and

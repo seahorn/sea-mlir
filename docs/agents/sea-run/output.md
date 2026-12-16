@@ -105,7 +105,7 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                                     canonical NaN; LLVM leaves them open)
   assume.fp-to-int-in-range: uses=<n>   (n > 0: sea.fp.to_si / to_ui
                                     without `saturating` given a NaN or a
-                                    value out of range, poison in LLVM,
+                                    value out of range (poison in LLVM),
                                     which saturated; warning
                                     interp.fp-to-int-saturated)
 Values print as unsigned decimal. assume-blocked means the run is
