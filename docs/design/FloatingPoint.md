@@ -700,6 +700,22 @@ payload. An identity folder would need a z3 proof per environment (O12).
   f16 -inf to i32, where APFloat gives MIN, as predicted above.
 - Lemma bodies (`sea.lemma`, `lemma.float-value`) and the other refusals
   of S1a stay as they are: the VC tests are straight-line programs.
+- Model read-back: when a model leaves the inputs of an FP op free, z3's
+  evaluation of its term without completion is partial and holds FP forms
+  that `ZToExpr` does not read back (the fp numerals of a float constant
+  or of the to_si / to_ui bounds, ...). `ZModel::eval`
+  (`include/sea/Expr/Smt/Z3.hh`) then returns the term unevaluated
+  (`z3HasFpTerm`): replay and `--reach` count it as a don't-care, as any
+  value the model leaves free; with completion it returns no value. A
+  ground FP term evaluates to a numeral inside the bit-vector or Boolean
+  around it, so a value the model fixes is still read back and compared
+  (`test/VC/fp/free-replay.mlir`). z3 simplification (`--mem=lambda`'s
+  per-write simplifier, the default `--lambda-simplify=z3`, and
+  `--lambda-final-simplify`) keeps a term whose simplified form has an FP
+  subterm as it was; the per-write ones are counted,
+  `lambda.simplify.fp-kept` (distinct terms; `--stats`). A memory that
+  holds a float result has an FP subterm in every later version, so its
+  later writes go unsimplified: exact, possibly slower.
 
 ## 8. Every hard case
 

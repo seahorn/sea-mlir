@@ -385,7 +385,9 @@ rules in docs/agents/rules.md, "IR handles").
   `--terms` refuse FP terms (`vc.fp-solver`), as do `--seam` / `--simplify`
   (`vc.fp-rewrite`) and a `--z3-logic` without FP (`vc.fp-logic`); the VC
   lines `assume.fp-nan-bits: vc ops=<n>` / `assume.fp-to-int-in-range: vc
-  ops=<n>`.
+  ops=<n>`. A z3 model value or simplification with an FP subterm is never
+  read back (`z3HasFpTerm`, `Z3.hh`): replay / --reach take it as a
+  don't-care, z3 simplification keeps the term (`lambda.simplify.fp-kept`).
 - Addresses are pointers in the VC: the Expr sort `ptr(w)`, with explicit
   constructors (PTR_INDEX, PTR_FROM_BITS, PTR_FROM_INT) and observations
   (ADDR, PTR_TO_INT, PTR_TO_BITS, PTR_DIFF, PTR_EQ), erased to `bv(w)` at

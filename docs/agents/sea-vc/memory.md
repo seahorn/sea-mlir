@@ -28,7 +28,7 @@ The details behind the `sea-vc --help` category `memory` and the workflow topics
                                  #   query). z3 only (byte and widened memories), ite
                                  #   joins; no assumption. Lines:
                                  #   lambda.writes / lambda.simplify.memory /
-                                 #   .scalar / .skipped: <n>,
+                                 #   .scalar / .skipped / .fp-kept: <n>,
                                  #   lambda.simplify-time,
                                  #   lambda.final-simplify-time: <s>
   sea-vc p.mlir --ptr-mode=opaque     # the pointer model (default auto:

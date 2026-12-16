@@ -184,7 +184,9 @@ SeaHorn itself on the same jobs (sea.yaml) as the reference.
   block arguments); sea-vc sets it to ZSimplifier (one EZ3 and cache per
   VC, `:rewriter.flat false`) on every k-th write, then `coerceMemory` for
   memory registers. Counters `lambda.writes`, `lambda.simplify.memory` /
-  `.scalar` / `.skipped`, `lambda.simplify-time`;
+  `.scalar` / `.skipped` / `.fp-kept` (a simplified form with an FP
+  subterm, which the read-back does not take: the term kept as written;
+  FloatingPoint.md, 7.3), `lambda.simplify-time`;
   `--lambda-final-simplify` (z3_simplify of the query, own context).
 - Refusals: with `--seam` / `--simplify`, `--vc-join=eq`
   (`vc.lambda-join`), a non-z3 solver (`vc.lambda-unsupported`), a word

@@ -5757,12 +5757,15 @@ int main(int argc, char **argv) {
       sea::Timer simplify{"lambda.simplify"},
           finalSimplify{"lambda.final-simplify"};
       /// `<prefix>writes`, the simplifications by kind, their time; with
-      /// \p final also the time of the final simplification
-      void report(sea::stats::Report &r, StringRef prefix, bool final) const {
+      /// \p final also the time of the final simplification; \p fpKept:
+      /// the simplifications whose result had an FP subterm (kept as written)
+      void report(sea::stats::Report &r, StringRef prefix, bool final,
+                  uint64_t fpKept) const {
         r.line((prefix + "writes").str()).value(writes);
         r.line((prefix + "simplify.memory").str()).value(memory);
         r.line((prefix + "simplify.scalar").str()).value(scalar);
         r.line((prefix + "simplify.skipped").str()).value(skipped);
+        r.line((prefix + "simplify.fp-kept").str()).value(fpKept);
         r.line((prefix + "simplify-time").str()).seconds(simplify.seconds());
         if (final)
           r.line((prefix + "final-simplify-time").str())
@@ -7494,7 +7497,8 @@ int main(int argc, char **argv) {
     auto seamReport = [&](sea::stats::Report &r) {
       r.line("vc-time").seconds(vcSeconds);
       if (lambdaMem)
-        lstats.report(r, "lambda.", lambdaFinalSimplify);
+        lstats.report(r, "lambda.", lambdaFinalSimplify,
+                      lsimp ? lsimp->fpKept() : 0);
       if (words)
         words->report(r, "words.");
       // --vc-fold-top-eqs: whether the fold ran (and why not)
