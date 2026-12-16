@@ -6,12 +6,12 @@
 // computes the same (validate: mismatches=0).
 // NAN: replay: assert-failed
 // NAN: print: s = nan : f32 (0x7fc00000)
-// NAN: validate: checked={{[1-9][0-9]*}} mismatches=0
+// NAN: validate: checked={{[1-9][0-9]*}} mismatches=0 dontcare=0
 // NAN: result: sat
 // SAT: interp.fp-to-int-saturated
 // SAT: replay: assert-failed
 // SAT: print: r = 127
-// SAT: validate: checked={{[1-9][0-9]*}} mismatches=0
+// SAT: validate: checked={{[1-9][0-9]*}} mismatches=0 dontcare=0
 // SAT: result: sat
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",

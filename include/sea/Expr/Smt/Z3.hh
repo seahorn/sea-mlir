@@ -549,10 +549,11 @@ public:
       // z3's copy (which may not map back to this Expr)
       if (Z3_is_eq_ast(ctx, raw_val, ast))
         return e;
-      // FP forms (z3HasFpTerm): a ground FP term evaluates to a numeral
-      // inside its bit-vector or Boolean context, so a value with an FP
-      // subterm is a partial evaluation: without completion the model does
-      // not fix it (unevaluated, as above); with completion, no value
+      // FP forms (z3HasFpTerm): for the FP ops of ExprOpFp.hh, a ground FP
+      // term evaluates to a numeral inside its bit-vector or Boolean
+      // context, so a value with an FP subterm is a partial evaluation:
+      // without completion the model does not fix it (unevaluated, as
+      // above); with completion, no value
       if (!Z3_is_numeral_ast(ctx, raw_val) && !isAsArray(val)) {
         ast_flag_map memo;
         if (z3HasFpTerm(val, memo))

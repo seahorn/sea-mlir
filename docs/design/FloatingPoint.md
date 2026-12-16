@@ -718,10 +718,12 @@ payload. An identity folder would need a z3 proof per environment (O12).
   or of the to_si / to_ui bounds, ...). `ZModel::eval`
   (`include/sea/Expr/Smt/Z3.hh`) then returns the term unevaluated
   (`z3HasFpTerm`): replay and `--reach` count it as a don't-care, as any
-  value the model leaves free; with completion it returns no value. A
-  ground FP term evaluates to a numeral inside the bit-vector or Boolean
-  around it, so a value the model fixes is still read back and compared
-  (`test/VC/fp/free-replay.mlir`). z3 simplification (`--mem=lambda`'s
+  value the model leaves free; with completion it returns no value. For
+  the FP ops the VC encodes, a ground FP term evaluates to a numeral
+  inside the bit-vector or Boolean around it (z3 leaves, for example,
+  `fp.min` / `fp.max` of +0 and -0 unevaluated; the encoding does not use
+  them), so a value the model fixes is still read back and compared
+  (`test/VC/fp/free-replay.mlir`, `nan-replay.mlir`: `dontcare=0`). z3 simplification (`--mem=lambda`'s
   per-write simplifier, the default `--lambda-simplify=z3`, and
   `--lambda-final-simplify`) keeps a term whose simplified form has an FP
   subterm as it was; the per-write ones are counted,
