@@ -31,6 +31,8 @@ constexpr Info kInfo[kNames] = {
     {"unroll-bound", false},
     {"lemma-obligations", false},
     {"pair-iteration", false},
+    {"fp-nan-bits", true},
+    {"fp-to-int-in-range", true},
 };
 } // namespace
 

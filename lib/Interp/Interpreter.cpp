@@ -4,6 +4,7 @@
 //===- Interpreter.cpp - concrete interpreter for sea programs --*- C++ -*-===//
 
 #include "sea/Interp/Interpreter.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Interp/ParseInput.h"
@@ -912,6 +913,13 @@ private:
   /// One op of a sea.box.all or sea.box.set body (the ops their verifiers
   /// admit).
   LogicalResult execBodyOp(Operation &op, std::string &error);
+  /// The value of a pure op, evalPureOp's; for an op that depends on the
+  /// FP environment (docs/design/FloatingPoint.md, 6, 7.2) also the run's
+  /// `fp.env:` line, the uses of the named assumptions it over-defines
+  /// (fp-nan-bits: a NaN result; fp-to-int-in-range: a saturated
+  /// conversion without `saturating`) and the warning
+  /// interp.fp-to-int-saturated.
+  std::optional<APInt> evalValue(Operation &op, ArrayRef<APInt> operands);
   /// One op of a region body (sea.box.all, sea.box.set, sea.func): a
   /// sea.call, or execBodyOp. On failure as execBoxAll.
   LogicalResult execNestedOp(Operation &op, std::string &error, Operation *&at,
@@ -2448,7 +2456,7 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
     return success();
   }
   SmallVector<APInt> operands = valuesOf(op.getOperands());
-  std::optional<APInt> v = evalPureOp(&op, operands);
+  std::optional<APInt> v = evalValue(op, operands);
   if (std::optional<StringRef> broken = brokenWrapPromise(&op, operands))
     diag::warn("interp.wrap-promise",
                op.getName().getStringRef() + " " + *broken +
@@ -2465,6 +2473,38 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
     propagateProv(op, operands);
   propagatePoison(op);
   return success();
+}
+
+std::optional<APInt> Interpreter::evalValue(Operation &op,
+                                            ArrayRef<APInt> operands) {
+  if (!dependsOnFpEnv(&op))
+    return evalPureOp(&op, operands);
+  if (!result.fpEnv)
+    if (std::optional<FpEnv> env = fpEnvOf(&op))
+      result.fpEnv = env->text();
+  // evalPureOp's value of a sea.fp op, with its flags
+  std::optional<FpResult> r = evalFpOp(&op, operands);
+  if (!r)
+    return std::nullopt;
+  if (r->nan)
+    ++result.fpNanBitsUses;
+  if (r->saturated && !isSaturatingFpToInt(&op)) {
+    ++result.fpToIntInRangeUses;
+    Value in = op.getOperand(0);
+    std::string what;
+    llvm::raw_string_ostream os(what);
+    os << op.getName() << " of " << floatValueText(in.getType(), operands[0])
+       << " : " << in.getType() << " gives ";
+    r->bits.print(os, /*isSigned=*/isa<FpToSIOp>(op));
+    diag::warn("interp.fp-to-int-saturated",
+               what + ": NaN or out of range, poison in LLVM; the environment "
+                      "saturates (fp_to_int = saturate, NaN to 0), an "
+                      "over-definition counted in assume.fp-to-int-in-range "
+                      "(`saturating` marks a source that saturates by "
+                      "definition)",
+               op.getLoc());
+  }
+  return r->bits;
 }
 
 LogicalResult Interpreter::execNestedOp(Operation &op, std::string &error,
@@ -3002,10 +3042,7 @@ RunResult Interpreter::run() {
         else if (auto cmp = dyn_cast<AddrCmpOp>(op))
           options.onCmp(op, cmp.getPredicate(), operands[0], operands[1]);
       }
-      if (!result.fpEnv && dependsOnFpEnv(&op))
-        if (std::optional<FpEnv> env = fpEnvOf(&op))
-          result.fpEnv = env->text();
-      std::optional<APInt> v = evalPureOp(&op, operands);
+      std::optional<APInt> v = evalValue(op, operands);
       if (std::optional<StringRef> broken = brokenWrapPromise(&op, operands))
         diag::warn("interp.wrap-promise",
                    op.getName().getStringRef() + " " + *broken +

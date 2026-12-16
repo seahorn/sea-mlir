@@ -5,6 +5,7 @@
 
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/BlockOrder.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
@@ -1270,19 +1271,26 @@ OpFoldResult BitcastOp::fold(FoldAdaptor a) {
 /// foldByEval on constant operands, but not on an op without an
 /// environment (detached: fpEnvOf gives none) and never to a NaN result
 /// (the op stays, so a later `nan` value and the VC's count of
-/// assume.fp-nan-bits still see it). No identity folders (O12).
+/// assume.fp-nan-bits still see it). A float-to-int conversion that
+/// saturates (a NaN or a value out of range) folds only when the op is
+/// `saturating`: otherwise the op stays, so sea-run still warns
+/// interp.fp-to-int-saturated and counts assume.fp-to-int-in-range, as a
+/// fold that would break an nsw promise is refused. No identity folders
+/// (O12).
 static OpFoldResult foldFpByEval(Operation *op, ArrayRef<Attribute> operands) {
   if (!fpEnvOf(op))
     return {};
   SmallVector<APInt> vals;
   for (Attribute a : operands) {
-    auto f = dyn_cast_if_present<FloatAttr>(a);
-    if (!f)
+    if (auto f = dyn_cast_if_present<FloatAttr>(a))
+      vals.push_back(f.getValue().bitcastToAPInt());
+    else if (auto i = dyn_cast_if_present<IntegerAttr>(a)) // from_si / from_ui
+      vals.push_back(i.getValue());
+    else
       return {};
-    vals.push_back(f.getValue().bitcastToAPInt());
   }
   std::optional<FpResult> r = evalFpOp(op, vals);
-  if (!r || r->nan)
+  if (!r || r->nan || (r->saturated && !isSaturatingFpToInt(op)))
     return {};
   return foldByEval(op, operands);
 }
@@ -1297,6 +1305,21 @@ OpFoldResult FpMulOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
 OpFoldResult FpFmaOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpConvertOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpFromSIOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpFromUIOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpToSIOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpToUIOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
 OpFoldResult FpCmpOp::fold(FoldAdaptor a) {

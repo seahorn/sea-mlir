@@ -44,6 +44,11 @@ uint32_t fpClassOf(const llvm::APFloat &x);
 /// quiet bit 1, payload 0): f32 0x7FC00000, f16 0x7E00, bf16 0x7FC0.
 llvm::APInt canonicalNaNBits(const llvm::fltSemantics &sem);
 
+/// True if \p op is a sea.fp.to_si / to_ui with the unit attribute
+/// `saturating` (a source that saturates by definition, llvm.fptosi.sat):
+/// its saturated values are no over-definition (5.2, D10).
+bool isSaturatingFpToInt(mlir::Operation *op);
+
 /// The class list of sea.fp.class: `[nan, inf]`, names of the single
 /// classes and the unions (nan, inf, normal, subnormal, zero, finite).
 /// The printer writes each union whose classes are all in the mask (finite

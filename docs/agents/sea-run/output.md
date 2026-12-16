@@ -100,6 +100,14 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                                     open semantics decision;
                                     --memhavoc-null=error: a memory-safety
                                     error)
+  assume.fp-nan-bits: uses=<n>      (n > 0: sea.fp ops with a NaN result,
+                                    whose bits are the environment's
+                                    canonical NaN; LLVM leaves them open)
+  assume.fp-to-int-in-range: uses=<n>   (n > 0: sea.fp.to_si / to_ui
+                                    without `saturating` given a NaN or a
+                                    value out of range, poison in LLVM,
+                                    which saturated; warning
+                                    interp.fp-to-int-saturated)
 Values print as unsigned decimal. assume-blocked means the run is
 infeasible (not a bug); assert-failed means the run reached a failing
 sea.assert (a bug if the inputs are feasible).

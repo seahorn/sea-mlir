@@ -1385,6 +1385,8 @@ LogicalResult Fuzzer::trial(Entry preset,
     h.input = assignmentsOf(source.used);
     h.addr0IsNullUses = r.addr0IsNullUses;
     h.memhavocNullNoopUses = r.memhavocNullNoopUses;
+    h.fpNanBitsUses = r.fpNanBitsUses;
+    h.fpToIntInRangeUses = r.fpToIntInRangeUses;
   }
   ++report.statusCount[static_cast<unsigned>(r.status)];
   report.assumptions.useRun(r);

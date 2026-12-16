@@ -1,0 +1,152 @@
+// DEFINE: %{in} = 0=0x4F32D05E,1=0x7FC00001,2=0xFC00,3=1077936129,4=0x40200000,5=0xC0200000,6=0x477FF000,7=0xBF19999A
+// RUN: rm -rf %t && split-file %s %t
+// RUN: sea-run %t/conv.mlir --input=%{in} > %t/out.txt 2> %t/err.txt
+// RUN: FileCheck %s < %t/out.txt
+// RUN: FileCheck %s --check-prefix=WARN < %t/err.txt
+// RUN: sea-run %t/conv.mlir --input=%{in} --format=jsonl 2>/dev/null | FileCheck %s --check-prefix=JSON
+// RUN: sea-run %t/sat.mlir --input=0=0x4F32D05E,1=0x7FC00001 > %t/sat.txt 2>&1
+// RUN: FileCheck %s --check-prefix=SAT < %t/sat.txt
+// RUN: sea-run %t/inrange.mlir --input=0=0x40200000 > %t/inrange.txt 2>&1
+// RUN: FileCheck %s --check-prefix=INRANGE < %t/inrange.txt
+//
+// The conversions in sea-run (docs/design/FloatingPoint.md, 5.2, 7.2, 7.3):
+// APFloat under the op's mode. Float to int saturates (fp_to_int =
+// saturate: NaN 0, else the nearest bound); without `saturating` each
+// saturated conversion warns interp.fp-to-int-saturated and counts in
+// assume.fp-to-int-in-range: uses=<n>; with it, neither. Every NaN result
+// is canonical and counts in assume.fp-nan-bits: uses=<n>. Integer to bf16
+// rounds once. Operands are nondets (inputs), so no folder runs first.
+// Values derived with z3 5.5.0.
+//
+// CHECK: fp.env: nan=canonical denormal=ieee fp_to_int=saturate
+// 3e9 to i32: the maximum; NaN to i8: 0; -inf (f16) to i32: the minimum
+// CHECK-DAG: print: big = 2147483647 : ui32
+// CHECK-DAG: print: big.sat = 2147483647 : ui32
+// CHECK-DAG: print: nan.u8 = 0 : ui8
+// CHECK-DAG: print: ninf = 2147483648 : ui32
+// CHECK-DAG: print: nan.f16 = nan : f16 (0x7e00)
+// 2^30 + 2^22 + 1 to bf16: once 0x4e81, through f32 0x4e80
+// CHECK-DAG: print: direct = {{.*}} : bf16 (0x4e81)
+// CHECK-DAG: print: via.f32 = {{.*}} : bf16 (0x4e80)
+// 2.5 and -2.5 to i8 under the five modes
+// CHECK-DAG: print: p.rne = 2 : ui8
+// CHECK-DAG: print: p.away = 3 : ui8
+// CHECK-DAG: print: p.up = 3 : ui8
+// CHECK-DAG: print: p.down = 2 : ui8
+// CHECK-DAG: print: p.zero = 2 : ui8
+// CHECK-DAG: print: n.rne = 254 : ui8
+// CHECK-DAG: print: n.away = 253 : ui8
+// CHECK-DAG: print: n.up = 254 : ui8
+// CHECK-DAG: print: n.down = 253 : ui8
+// CHECK-DAG: print: n.zero = 254 : ui8
+// f32 65520 to f16: +inf to nearest, 65504 toward zero
+// CHECK-DAG: print: h.rne = inf : f16 (0x7c00)
+// CHECK-DAG: print: h.zero = 65504 : f16 (0x7bff)
+// -0.6 to nearest is -1: below the unsigned range, 0
+// CHECK-DAG: print: neg.u8 = 0 : ui8
+// CHECK: status: halted
+// four saturated conversions without `saturating`, one NaN result
+// CHECK-DAG: assume.fp-nan-bits: uses=1
+// CHECK-DAG: assume.fp-to-int-in-range: uses=4
+//
+// WARN: sea.fp.to_si of {{.*}} gives 2147483647: NaN or out of range{{.*}}[interp.fp-to-int-saturated]
+//
+// JSON-DAG: "kind":"stat","key":"assume.fp-nan-bits"{{.*}}"uses":1
+// JSON-DAG: "kind":"stat","key":"assume.fp-to-int-in-range"{{.*}}"uses":4
+//
+// SAT-NOT: interp.fp-to-int-saturated
+// SAT-NOT: assume.fp-to-int-in-range
+// SAT: print: big = 2147483647 : ui32
+// SAT: print: nan = 0 : ui64
+// SAT-NOT: interp.fp-to-int-saturated
+// SAT-NOT: assume.fp-to-int-in-range
+//
+// INRANGE: fp.env:
+// INRANGE-NOT: interp.fp-to-int-saturated
+// INRANGE-NOT: assume.fp-
+// INRANGE: print: x = 3 : ui32
+// INRANGE-NOT: interp.fp-to-int-saturated
+// INRANGE-NOT: assume.fp-
+
+//--- conv.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @conv {
+    %big = sea.nondet "nd" [0] : f32
+    %nan = sea.nondet "nd" [1] : f32
+    %ninf = sea.nondet "nd" [2] : f16
+    %n = sea.nondet "nd" [3] : i32
+    %p = sea.nondet "nd" [4] : f32
+    %m = sea.nondet "nd" [5] : f32
+    %h = sea.nondet "nd" [6] : f32
+    %neg = sea.nondet "nd" [7] : f32
+    %b0 = sea.fp.to_si toward_zero %big : f32 to i32
+    %b1 = sea.fp.to_si toward_zero %big saturating : f32 to i32
+    %b2 = sea.fp.to_ui toward_zero %nan : f32 to i8
+    %b3 = sea.fp.to_si toward_zero %ninf : f16 to i32
+    %b4 = sea.fp.convert to_nearest_even %nan : f32 to f16
+    sea.print "big" %b0 : i32
+    sea.print "big.sat" %b1 : i32
+    sea.print "nan.u8" %b2 : i8
+    sea.print "ninf" %b3 : i32
+    sea.print "nan.f16" %b4 : f16
+    %d = sea.fp.from_si to_nearest_even %n : i32 to bf16
+    %f = sea.fp.from_si to_nearest_even %n : i32 to f32
+    %t = sea.fp.convert to_nearest_even %f : f32 to bf16
+    sea.print "direct" %d : bf16
+    sea.print "via.f32" %t : bf16
+    %p0 = sea.fp.to_si to_nearest_even %p : f32 to i8
+    %p1 = sea.fp.to_si to_nearest_away %p : f32 to i8
+    %p2 = sea.fp.to_si upward %p : f32 to i8
+    %p3 = sea.fp.to_si downward %p : f32 to i8
+    %p4 = sea.fp.to_si toward_zero %p : f32 to i8
+    sea.print "p.rne" %p0 : i8
+    sea.print "p.away" %p1 : i8
+    sea.print "p.up" %p2 : i8
+    sea.print "p.down" %p3 : i8
+    sea.print "p.zero" %p4 : i8
+    %m0 = sea.fp.to_si to_nearest_even %m : f32 to i8
+    %m1 = sea.fp.to_si to_nearest_away %m : f32 to i8
+    %m2 = sea.fp.to_si upward %m : f32 to i8
+    %m3 = sea.fp.to_si downward %m : f32 to i8
+    %m4 = sea.fp.to_si toward_zero %m : f32 to i8
+    sea.print "n.rne" %m0 : i8
+    sea.print "n.away" %m1 : i8
+    sea.print "n.up" %m2 : i8
+    sea.print "n.down" %m3 : i8
+    sea.print "n.zero" %m4 : i8
+    %h0 = sea.fp.convert to_nearest_even %h : f32 to f16
+    %h1 = sea.fp.convert toward_zero %h : f32 to f16
+    sea.print "h.rne" %h0 : f16
+    sea.print "h.zero" %h1 : f16
+    %u = sea.fp.to_ui to_nearest_even %neg : f32 to i8
+    sea.print "neg.u8" %u : i8
+    sea.halt
+  }
+}
+//--- sat.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @sat {
+    %big = sea.nondet "nd" [0] : f32
+    %nan = sea.nondet "nd" [1] : f32
+    %b = sea.fp.to_si toward_zero %big saturating : f32 to i32
+    %n = sea.fp.to_ui upward %nan saturating : f32 to i64
+    sea.print "big" %b : i32
+    sea.print "nan" %n : i64
+    sea.halt
+  }
+}
+//--- inrange.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @inrange {
+    %x = sea.nondet "nd" [0] : f32
+    %i = sea.fp.to_si upward %x : f32 to i32
+    sea.print "x" %i : i32
+    sea.halt
+  }
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

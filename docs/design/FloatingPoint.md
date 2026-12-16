@@ -3,11 +3,14 @@
 Status: S1a implemented (float types in moves, `sea.bitcast`, `sea.fp_env`,
 prints and inputs, the refusals); S1b implemented (`sea.fp.add` / `sub` /
 `mul` / `fma` / `cmp` / `class` in sea-run and the folders; sea-vc refuses
-them, `vc.unsupported-op`, until S4); S2 and later not. An experiment: the
-first stages aim at a usable sea-run on f32, f16 and bf16 in the fewest
-days, in a form that later stages extend without rework. Every hard case
-refuses, aborts, is over-defined, or rests on a named assumption whose
-discharge job is designed later.
+them, `vc.unsupported-op`, until S4); S2 implemented (`sea.fp.convert`,
+`from_si` / `from_ui`, `to_si` / `to_ui` with `saturating` in sea-run and
+the folders, the warning `interp.fp-to-int-saturated`, the runs' counts
+`assume.fp-nan-bits: uses=<n>` and `assume.fp-to-int-in-range: uses=<n>`);
+S3 and later not. An experiment: the first stages aim at a usable sea-run
+on f32, f16 and bf16 in the fewest days, in a form that later stages
+extend without rework. Every hard case refuses, aborts, is over-defined,
+or rests on a named assumption whose discharge job is designed later.
 
 ## Why
 
@@ -575,7 +578,13 @@ payload. An identity folder would need a z3 proof per environment (O12).
   `fp-to-int-in-range` (`assume.fp-to-int-in-range: ops=<n>`, the VC's
   `to_si` / `to_ui` without `saturating`); runs report `uses=<n>` (NaN
   results produced, conversions saturated). The discharge jobs are open
-  (O6, O16).
+  (O6, O16). Both names are counted by runs (S2: every NaN result of
+  add, sub, mul, fma and convert; every to_si / to_ui without
+  `saturating` whose APFloat status is invalid: a NaN, an infinity, or
+  `t` out of the range, `t <= -1` for to_ui), so the ledger marks their
+  VC lines with its state word `vc` (`assume.fp-nan-bits: vc ops=<n>`),
+  as it does for addr0-is-null, and lists them in the runs' corpus
+  headers and `fuzz.assumptions:` line.
 - Marshalling: `ExprToZ.def` maps the nodes to z3's FP API; `FP_TO_BITS`
   is `Z3_mk_fpa_to_ieee_bv`, always under the `ite` above (its NaN bits are
   unspecified, 2.2). The SMT-LIB dump marks `fp.to_ieee_bv` as a z3-only

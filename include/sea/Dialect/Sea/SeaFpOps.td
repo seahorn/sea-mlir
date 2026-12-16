@@ -4,7 +4,7 @@
 //===- SeaFpOps.td - sea floating-point operations --------*- tablegen -*-===//
 //
 // The sea.fp ops (docs/design/FloatingPoint.md, 5.2): arithmetic with a
-// required rounding mode, compare and classify. Values are the bits of
+// required rounding mode, compare and classify, and the conversions (S2). Values are the bits of
 // their IEEE encoding (D18); every op depends on the FP environment
 // (sea.fp_env on the module, FpEnvDependent). Included by SeaOps.td.
 //
@@ -145,5 +145,97 @@ def Sea_FpClassOp : Sea_FpOp<"class"> {
   let hasVerifier = 1;
   let hasFolder = 1;
 }
+
+//===----------------------------------------------------------------------===//
+// Conversions (docs/design/FloatingPoint.md, 5.2, D8 - D10; stage S2)
+//===----------------------------------------------------------------------===//
+
+def Sea_FpConvertOp : Sea_FpOp<"convert"> {
+  let summary = "Conversion between two float formats, rounded by the mode";
+  let description = [{
+    `R(F_src(input))` in the result's format: the input's value correctly
+    rounded once by the required mode (D8; one op for every pair of
+    distinct formats, arith's extf / truncf / convertf). Widening (f16 or
+    bf16 to f32) is exact and the mode changes nothing. A NaN input gives
+    the environment's NaN (`nan = canonical`), whatever its payload; the
+    op does not fold to a NaN (7.2). Converting a format to itself is a
+    verifier error.
+
+    ```mlir
+    %h = sea.fp.convert to_nearest_even %x : f32 to f16
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat =
+      "$roundingmode $input attr-dict `:` type($input) `to` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+// from_si / from_ui: R(input as a signed / unsigned integer), D9.
+class Sea_FpFromIntOp<string mnemonic, string how> : Sea_FpOp<mnemonic> {
+  let summary = "Integer, read as " # how # ", to float, rounded by the mode";
+  let description = [{
+    The integer operand, read as }] # how # [{, correctly rounded once
+    to the result's format by the required mode (D9): a large integer
+    rounds, possibly to an infinity or to the largest finite value, by the
+    mode; the mode changes nothing when the value is exact. Integer to
+    bf16 rounds once, directly; an engine that goes through f32 is written
+    as a conversion to f32 followed by sea.fp.convert (two roundings,
+    docs/design/FloatingPoint.md, 2.6 item 9). Never a NaN; folds
+    constants.
+
+    ```mlir
+    %y = sea.fp.}] # mnemonic # [{ to_nearest_even %i : i64 to f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode, Sea_BV:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat =
+      "$roundingmode $input attr-dict `:` type($input) `to` type($result)";
+  let hasFolder = 1;
+}
+
+def Sea_FpFromSIOp : Sea_FpFromIntOp<"from_si", "a signed integer">;
+def Sea_FpFromUIOp : Sea_FpFromIntOp<"from_ui", "an unsigned integer">;
+
+// to_si / to_ui: t = roundToIntegral(F(input), rm), then the range rule of
+// fp_to_int = saturate (5.2, D10).
+class Sea_FpToIntOp<string mnemonic, string how, string llvm> :
+    Sea_FpOp<mnemonic> {
+  let summary = "Float to " # how # " integer, rounded by the mode";
+  let description = [{
+    `t = roundToIntegral(F(input), rm)`, the input rounded to an integral
+    value by the required mode (LLVM's }] # llvm # [{ is `toward_zero`),
+    as }] # how # [{ integer of the result's width. Out of range, the
+    environment's rule (`fp_to_int = saturate`): NaN gives 0, `t` below
+    the range its minimum, above it its maximum (infinities included).
+
+    The unit attribute `saturating` marks a source that saturates by
+    definition (`llvm.}] # llvm # [{.sat`); it changes no value. Without
+    it (a plain }] # llvm # [{, poison out of range in LLVM) a saturated
+    conversion is an over-definition: sea-run warns
+    `interp.fp-to-int-saturated` and counts it in
+    `assume.fp-to-int-in-range: uses=<n>`, and the folder does not fold it
+    (docs/design/FloatingPoint.md, 5.2, 7.2, D10).
+
+    ```mlir
+    %k = sea.fp.}] # mnemonic # [{ toward_zero %x : f32 to i32
+    %q = sea.fp.}] # mnemonic # [{ toward_zero %x saturating : f32 to i32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input, UnitAttr:$saturating);
+  let results = (outs Sea_BV:$result);
+  let assemblyFormat =
+      "$roundingmode $input (`saturating` $saturating^)? attr-dict `:` "
+      "type($input) `to` type($result)";
+  let hasFolder = 1;
+}
+
+def Sea_FpToSIOp : Sea_FpToIntOp<"to_si", "a signed", "fptosi">;
+def Sea_FpToUIOp : Sea_FpToIntOp<"to_ui", "an unsigned", "fptoui">;
 
 #endif // SEA_FP_OPS

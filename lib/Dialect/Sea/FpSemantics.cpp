@@ -5,7 +5,8 @@
 //
 // evalFpOp (docs/design/FloatingPoint.md, 7.2): APFloat on the operands'
 // bits under the op's rounding mode, then the environment (a NaN result is
-// the format's canonical NaN), then the bits. Part of the golden semantics
+// the format's canonical NaN; a float-to-int conversion out of range or of
+// a NaN saturates), then the bits. Part of the golden semantics
 // of Semantics.h: evalPureOp calls it, and through evalPureOp the
 // interpreter and the folders. Checked against z3 and host f32 arithmetic
 // by utils/check-semantics.py.
@@ -16,6 +17,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
@@ -135,6 +137,28 @@ std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
     APFloat::opStatus st = fn(r, arg(1), toAPFloat(o.getRoundingmode()));
     return rounded(r, st);
   };
+  // R(input as an integer): one rounding, directly to the result's format
+  // (integer to bf16 is not computed through f32: 2.6 item 9); never a NaN
+  auto fromInt = [&](auto o, bool isSigned) {
+    APFloat r(semOf(o.getResult()));
+    APFloat::opStatus st =
+        r.convertFromAPInt(v[0], isSigned, toAPFloat(o.getRoundingmode()));
+    return rounded(r, st);
+  };
+  // t = roundToIntegral(F(input), rm) as an integer of the result's width;
+  // APFloat reports opInvalidOp for a NaN, an infinity and a t out of the
+  // range, and writes the saturated value (NaN 0, else the nearest bound:
+  // APFloat.cpp, IEEEFloat::convertToInteger), the value of
+  // fp_to_int = saturate (5.2, D10)
+  auto toInt = [&](auto o, bool isSigned) {
+    llvm::APSInt t(o.getType().getIntOrFloatBitWidth(), !isSigned);
+    bool isExact = false;
+    APFloat::opStatus st =
+        arg(0).convertToInteger(t, toAPFloat(o.getRoundingmode()), &isExact);
+    FpResult r{APInt(t), st};
+    r.saturated = st & APFloat::opInvalidOp;
+    return r;
+  };
   using RM = llvm::RoundingMode;
   return llvm::TypeSwitch<Operation *, std::optional<FpResult>>(op)
       .Case([&](FpAddOp o) {
@@ -157,6 +181,18 @@ std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
             r.fusedMultiplyAdd(arg(1), arg(2), toAPFloat(o.getRoundingmode()));
         return rounded(r, st);
       })
+      // the conversions (S2)
+      .Case([&](FpConvertOp o) {
+        APFloat r = arg(0);
+        bool losesInfo = false;
+        APFloat::opStatus st = r.convert(
+            semOf(o.getResult()), toAPFloat(o.getRoundingmode()), &losesInfo);
+        return rounded(r, st);
+      })
+      .Case([&](FpFromSIOp o) { return fromInt(o, /*isSigned=*/true); })
+      .Case([&](FpFromUIOp o) { return fromInt(o, /*isSigned=*/false); })
+      .Case([&](FpToSIOp o) { return toInt(o, /*isSigned=*/true); })
+      .Case([&](FpToUIOp o) { return toInt(o, /*isSigned=*/false); })
       .Case([&](FpCmpOp o) {
         bool holds =
             outcomeSet(o.getPredicate()) & outcomeBit(arg(0).compare(arg(1)));

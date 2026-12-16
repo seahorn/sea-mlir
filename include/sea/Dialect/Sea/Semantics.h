@@ -54,16 +54,22 @@ std::optional<llvm::APInt> evalPureOp(mlir::Operation *op,
                                       llvm::ArrayRef<llvm::APInt> operands);
 
 /// The value of a sea.fp op (docs/design/FloatingPoint.md, 7.2): its bits,
-/// and for an op that rounds (add, sub, mul, fma) APFloat's status and
-/// whether the result is a NaN (before the environment replaced it by the
-/// canonical pattern). Computed with APFloat on the operands' bits, under
-/// the op's rounding mode; a NaN result is the canonical NaN of the format
-/// (`nan = canonical`, the one value a verified `sea.fp_env` has). The
-/// folders read `nan` (no fold to a NaN); evalPureOp returns `bits`.
+/// and for an op that rounds (add, sub, mul, fma, the conversions)
+/// APFloat's status, whether the result is a NaN (before the environment
+/// replaced it by the canonical pattern) and, for to_si / to_ui, whether
+/// the conversion saturated (a NaN or an integral value out of the range:
+/// APFloat's opInvalidOp). Computed with APFloat on the operands' bits,
+/// under the op's rounding mode; a NaN result is the canonical NaN of the
+/// format (`nan = canonical`), a saturated conversion gives 0 for a NaN
+/// and else the nearest bound (`fp_to_int = saturate`), the values a
+/// verified `sea.fp_env` has. The folders read `nan` (no fold to a NaN) and
+/// `saturated` (no fold unless the op is `saturating`), the interpreter
+/// both (its warning and the ledger's uses); evalPureOp returns `bits`.
 struct FpResult {
   llvm::APInt bits;
   llvm::APFloat::opStatus status = llvm::APFloat::opOK;
   bool nan = false;
+  bool saturated = false;
 };
 /// std::nullopt if `op` is not a sea.fp op.
 std::optional<FpResult> evalFpOp(mlir::Operation *op,
