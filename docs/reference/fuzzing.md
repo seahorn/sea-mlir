@@ -673,7 +673,7 @@ fuzz.blocked: 30 op=sea.assume at=p.mlir:5:3 sites=0 cond=(eq s0 1234)
 | `fuzz.status: halted=.. assert-failed=.. assume-blocked=.. step-limit=.. error=.. [lemma-violated=..] [memory-error=..]` | runs per status (`lemma-violated` when there are any, `memory-error` with `--defer-memory-errors`) |
 | `fuzz.deferred: <runs> memory-error=.. assume-blocked=.. step-limit=.. error=..` | `--defer-memory-errors`: the runs that went past a violation, by how they ended |
 | `fuzz.blocked-before-assert-false: <runs> assumes=<n> deferred=<n>` | when the program has an assume directly followed by `assert false`: the runs blocked at such an assume, the number of them, and of the runs those that went past a deferred memory-safety violation first (`--defer-memory-errors`) ([SeaHorn's export form](#seahorns-export-form)); these runs are also counted as `assume-blocked` |
-| `fuzz.assumptions: addr0-is-null=<uses> addr0-is-null-runs=<n> memhavoc-null-noop=<uses> memhavoc-null-noop-runs=<n>` | when any is > 0: what the trials rested on, the uses and the runs of the assumption `addr0-is-null` (address 0 is the null pointer) and of the open decision memhavoc(null) = no-op; a failure file carries the same in a `# assume:` header line |
+| `fuzz.assumptions: addr0-is-null=<uses> addr0-is-null-runs=<n> memhavoc-null-noop=<uses> memhavoc-null-noop-runs=<n> fp-nan-bits=<uses> fp-nan-bits-runs=<n> fp-to-int-in-range=<uses> fp-to-int-in-range-runs=<n>` | when any is > 0: what the trials rested on, the uses and the runs of the assumption `addr0-is-null` (address 0 is the null pointer), of the open decision memhavoc(null) = no-op, and of the FP environment's over-definitions (NaN results with canonical bits, saturated float-to-int conversions without `saturating`, [floating point](../design/FloatingPoint.md)); a failure file carries the same in a `# assume:` header line |
 | `fuzz.coverage: blocks=<n> blocks-total=<n> edges=<n> assumes=<n> assumes-total=<n> paths=<n> [paths-capped=<cap>]` | blocks entered, edges taken (the entry counts as one), `sea.assume` ops passed at least once, distinct paths ([Coverage](#coverage)) |
 | `fuzz.corpus: <entries> seeds=<files> skipped-lines=<n> files=<n> dictionary=<n> keep=<reasons> kept-blocks=<n> kept-cmp=<n> kept-frontier=<n> [max=<n>] dropped=<n>` | corpus entries at the end, seed files read, lines of saved runs that are not inputs, files written, dictionary size; the keep rule, the trials kept per first reason, the bound and the kept trials it dropped ([Corpus feedback](#corpus-feedback)) |
 | `fuzz.sync: imported=<n> kept=<n> skipped=<n> polls=<n> dirs=<n> missing=<n> period=<s>` | `--fuzz-sync`: the peers' files run, kept, skipped ([Corpus sync](#corpus-sync)) |
@@ -741,7 +741,7 @@ reach.summary: targets=2 reached=1 not-reached=1 by-seed=0 by-trial=1 witnesses=
 |---|---|
 | `reach: <id> reached\|not-reached op=<op> [by=seed:<file>\|trial:<n>\|run] [witness=<file>] at=<where>` | one per target, in program order; `by`: the first run that reached it, a `--corpus` file, a trial (1-based, seed runs counted), or `run` for a plain run |
 | `reach.summary: targets=<n> reached=<n> not-reached=<n> [by-seed=<n> by-trial=<n> witnesses=<n>]` | the totals (`by-*` and `witnesses` with `--fuzz`) |
-| `assume.addr0-is-null: uses=<n>`, `assume.memhavoc-null-noop: uses=<n>` | the deciding runs' uses of the assumptions (each run once) |
+| `assume.addr0-is-null: uses=<n>`, `assume.memhavoc-null-noop: uses=<n>`, `assume.fp-nan-bits: uses=<n>`, `assume.fp-to-int-in-range: uses=<n>` | the deciding runs' uses of the assumptions (each run once) |
 
 A plain run (no `--fuzz`) also prints, before `status:`, a line per
 `sea.cover` it reached with its condition 1, in the order of the first
@@ -961,6 +961,7 @@ All fields are optional. As in `--fuzz`, a site has one value per run.
 | `input` | every value the run read, in corpus syntax: written one per line, they are a corpus file that `sea-run --input-file` replays (with `--defer-memory-errors` for a `memory-error`) |
 | `reads` | with `trace_sites`: each read in order, `{"site", ["addr",] "width", "value", "origin"}`, origin `input`, `zero` or `random` |
 | `steps` | operations executed |
+| `addr0_is_null`, `memhavoc_null_noop`, `fp_nan_bits`, `fp_to_int_in_range` | the run's uses of the ledger's run-counted names (`assume.addr0-is-null`, `assume.memhavoc-null-noop`, `assume.fp-nan-bits`, `assume.fp-to-int-in-range`) |
 | `text` | the status lines a plain run prints |
 
 A bad request gets `{"kind":"error","request":<n>,"error":"<why>"}` and

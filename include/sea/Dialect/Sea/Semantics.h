@@ -16,6 +16,7 @@
 
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 
 #include <optional>
@@ -36,6 +37,11 @@ llvm::APInt bvShl(const llvm::APInt &x, const llvm::APInt &y);
 llvm::APInt bvLShr(const llvm::APInt &x, const llvm::APInt &y);
 llvm::APInt bvAShr(const llvm::APInt &x, const llvm::APInt &y);
 
+class ConstOp;
+/// The value of a `sea.const`: its integer, or the bits of its float
+/// (FloatAttr, docs/design/FloatingPoint.md, 5.1).
+llvm::APInt constBits(ConstOp c);
+
 /// Evaluates a pure value op (`sea.const`, bit-vector ops, `sea.icmp`,
 /// `sea.select`, casts, address ops, intrinsics) on concrete operands.
 /// Returns std::nullopt if `op` is not one of them. Control ops compute no
@@ -46,6 +52,28 @@ llvm::APInt bvAShr(const llvm::APInt &x, const llvm::APInt &y);
 /// inline-loops-random.test).
 std::optional<llvm::APInt> evalPureOp(mlir::Operation *op,
                                       llvm::ArrayRef<llvm::APInt> operands);
+
+/// The value of a sea.fp op (docs/design/FloatingPoint.md, 7.2): its bits,
+/// and for an op that rounds (add, sub, mul, fma, the conversions)
+/// APFloat's status, whether the result is a NaN (before the environment
+/// replaced it by the canonical pattern) and, for to_si / to_ui, whether
+/// the conversion saturated (a NaN or an integral value out of the range:
+/// APFloat's opInvalidOp). Computed with APFloat on the operands' bits,
+/// under the op's rounding mode; a NaN result is the canonical NaN of the
+/// format (`nan = canonical`), a saturated conversion gives 0 for a NaN
+/// and else the nearest bound (`fp_to_int = saturate`), the values a
+/// verified `sea.fp_env` has. The folders read `nan` (no fold to a NaN) and
+/// `saturated` (no fold unless the op is `saturating`), the interpreter
+/// both (its warning and the ledger's uses); evalPureOp returns `bits`.
+struct FpResult {
+  llvm::APInt bits;
+  llvm::APFloat::opStatus status = llvm::APFloat::opOK;
+  bool nan = false;
+  bool saturated = false;
+};
+/// std::nullopt if `op` is not a sea.fp op.
+std::optional<FpResult> evalFpOp(mlir::Operation *op,
+                                 llvm::ArrayRef<llvm::APInt> operands);
 
 /// The no-wrap promise (`nsw` / `nuw`) of add / sub / mul / shl, or the
 /// `nsw` of abs (the input is not the minimal signed value), that the

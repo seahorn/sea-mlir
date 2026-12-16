@@ -142,9 +142,11 @@ public:
                                       std::string &origin) override;
 
 private:
+  /// \p floatType: the type of a float nondet (its input is the bits).
   mlir::FailureOr<llvm::APInt> bySite(uint64_t site, SiteCtx ctx,
                                       unsigned width, std::string &origin,
-                                      std::string &error);
+                                      std::string &error,
+                                      mlir::Type floatType = {});
   mlir::FailureOr<llvm::APInt> missingValue(unsigned width,
                                             const std::string &what,
                                             std::string &origin,
@@ -280,6 +282,10 @@ struct RunResult {
   std::string message;
   llvm::SmallVector<NondetRead> reads;
   llvm::SmallVector<CellRead> cellReads;
+  /// The FP environment the run computed under (FpEnv::text), set when it
+  /// executed an op whose value depends on it (FpEnvDependent;
+  /// docs/design/FloatingPoint.md, section 6): the `fp.env:` line.
+  std::optional<std::string> fpEnv;
   uint64_t steps = 0;
   /// Where the run failed, in source terms (`assert-at`). For a failing
   /// assert whose condition is computed (not a constant, not a block
@@ -363,6 +369,15 @@ struct RunResult {
   /// The memhavocs of null the run executed as no-ops
   /// (RunOptions::memhavocNullNoop).
   uint64_t memhavocNullNoopUses = 0;
+  /// The sea.fp ops the run executed with a NaN result, whose bits are the
+  /// environment's (`nan = canonical`; the named assumption fp-nan-bits,
+  /// docs/design/FloatingPoint.md, 7.3).
+  uint64_t fpNanBitsUses = 0;
+  /// The sea.fp.to_si / to_ui without `saturating` the run executed on a
+  /// NaN or a value out of range, which saturated (`fp_to_int = saturate`;
+  /// the named assumption fp-to-int-in-range; warning
+  /// interp.fp-to-int-saturated).
+  uint64_t fpToIntInRangeUses = 0;
   /// Accesses of pointer-indexed shadow memories (sea.mem.const ... shadow)
   /// with a cell outside its object (null, freed, out of bounds): not
   /// errors (docs/design/ShadowMemories.md), counted (sea-run prints
@@ -576,6 +591,14 @@ struct RunOptions {
 /// Renders an integer in a print format (auto, u, s, x, b, c, bits), with
 /// its MLIR type suffix: `5 : ui32`, `-1 : si32`, `0xff : i8`.
 std::string formatPrintInt(const llvm::APInt &v, llvm::StringRef fmt);
+
+/// Renders the bits of a float of type `t` (f32, f16, bf16): its value
+/// and its bits, `1.5 : f32 (0x3fc00000)`, `nan : f32 (0x7fc00001)`
+/// (docs/design/FloatingPoint.md, 5.1).
+std::string formatPrintFloat(mlir::Type t, const llvm::APInt &bits);
+/// Its jsonl fields: type, fmt (auto), value (the rendering, a string),
+/// bits (hex).
+out::Fields printFloatFields(mlir::Type t, const llvm::APInt &bits);
 
 /// The pointer token of offset `off` in `o`: `&heap.3[8]`, `&stack.5[16]
 /// end`, `&stack.5[-4] oob`, `null`, `&null[8]`, `&func.foo`, `... freed`.

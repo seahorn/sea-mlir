@@ -6,10 +6,14 @@ YICES: checked {{[0-9]+}} cases, {{[0-9]+}} results from 5 implementations (sea-
 YICES-NEXT: checked {{[0-9]+}} more folds (flagged constants, identities), 0 mismatches
 YICES-NEXT: checked {{[0-9]+}} load folds (constant memories), 0 mismatches
 YICES-NEXT: checked {{[0-9]+}} box.set reads (sea-run, expanded, lambda), 0 mismatches
+YICES-NEXT: checked {{[1-9][0-9]*}} sea.fp cases against host f32 arithmetic, 0 mismatches
+YICES-NEXT: checked {{[1-9][0-9]*}} sea.fp conversions against the host (f32, f16), 0 mismatches
 NOYICES: checked {{[0-9]+}} cases, {{[0-9]+}} results from 4 implementations (sea-run, expanded, folded, expr-z3), 0 mismatches
 NOYICES-NEXT: checked {{[0-9]+}} more folds (flagged constants, identities), 0 mismatches
 NOYICES-NEXT: checked {{[0-9]+}} load folds (constant memories), 0 mismatches
 NOYICES-NEXT: checked {{[0-9]+}} box.set reads (sea-run, expanded, lambda), 0 mismatches
+NOYICES-NEXT: checked {{[1-9][0-9]*}} sea.fp cases against host f32 arithmetic, 0 mismatches
+NOYICES-NEXT: checked {{[1-9][0-9]*}} sea.fp conversions against the host (f32, f16), 0 mismatches
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

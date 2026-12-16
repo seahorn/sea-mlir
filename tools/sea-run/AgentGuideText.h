@@ -342,6 +342,9 @@ READ:
   assume.addr0-is-null: uses=<n>        steps that rested on address 0 = null
   assume.memhavoc-null-noop: uses=<n>   memhavocs of null run as no-ops (an
                                         open semantics decision)
+  assume.fp-nan-bits: uses=<n>          NaN results given the canonical bits
+  assume.fp-to-int-in-range: uses=<n>   conversions without `saturating` that
+                                        saturated
   interp.shadow-outside: <n>            shadow accesses outside their object
                                         (no error)
   warning interp.load-earlier-version   a load of an earlier memory version
@@ -414,6 +417,7 @@ SESSION:
 LINES (text, stable order -> jsonl kind):
   program: @<name>                                    program
   nondet: / memread:                                  nondet / memread
+  fp.env: nan=<v> denormal=<v> fp_to_int=<v>          fp.env
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*
   cover: <where> hits=<n>  (a sea.cover reached with 1)  cover

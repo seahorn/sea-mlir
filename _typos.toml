@@ -28,6 +28,7 @@ pn = "pn"       # a pointer named p_n
 fpt = "fpt"     # fat pointer type (utils/fuzz-seam.py)
 als = "als"     # array_list_swap (test file names)
 som = "som"     # z3's sum-of-monomials simplifier option (docs/design/SumNames.md)
+olt = "olt"     # ordered less-than, an fcmp / arith.cmpf predicate (docs/design/FloatingPoint.md)
 ine = "ine"     # Int not-equal instruction of the arena rule machine (Machine.hh)
 anull = "anull" # the A-NULL case of a test (inb-premise-counted.test)
 

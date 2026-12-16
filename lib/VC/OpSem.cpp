@@ -4,6 +4,7 @@
 //===- OpSem.cpp - symbolic execution of sea programs -----------*- C++ -*-===//
 
 #include "sea/VC/OpSem.h"
+#include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Expr/ArithShape.hh"
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/ExprOverflow.hh"
@@ -783,9 +784,9 @@ void SeaOpSem::addShadowRoot(Expr start) {
 Expr SeaOpSem::intOpTerm(Operation &op,
                          const std::function<Expr(unsigned)> &in) {
   return llvm::TypeSwitch<Operation *, Expr>(&op)
-      .Case([&](ConstOp c) {
-        return bvnum(cast<IntegerAttr>(c.getValue()).getValue());
-      })
+      // a float constant is its bits (docs/design/FloatingPoint.md, 7.3)
+      .Case([&](ConstOp c) { return bvnum(constBits(c)); })
+      .Case([&](BitcastOp) { return in(0); })
       .Case([&](AddOp) { return mk<BADD>(in(0), in(1)); })
       .Case([&](SubOp) { return mk<BSUB>(in(0), in(1)); })
       .Case([&](MulOp) { return mk<BMUL>(in(0), in(1)); })

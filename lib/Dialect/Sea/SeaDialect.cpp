@@ -4,6 +4,7 @@
 //===- SeaDialect.cpp - sea dialect -----------------------------*- C++ -*-===//
 
 #include "sea/Dialect/Sea/SeaDialect.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/SeaTypes.h"
 
@@ -81,12 +82,18 @@ LogicalResult StructType::verify(function_ref<InFlightDiagnostic()> emitError,
                                  ArrayRef<Type> fields) {
   if (fields.empty())
     return emitError() << "a struct needs at least one field";
-  for (Type f : fields)
+  for (Type f : fields) {
+    if (isSeaFloat(f))
+      return emitError() << "float struct fields are not supported yet, got "
+                         << f
+                         << " (docs/design/FloatingPoint.md, S3) "
+                            "(struct.float-value)";
     if (!isa<IntegerType, AddrType, PtrType, StructType>(f) ||
         (isa<IntegerType>(f) && !cast<IntegerType>(f).isSignless()))
       return emitError() << "struct fields must be signless integers, "
                             "addresses, pointers or structs, got "
                          << f;
+  }
   return success();
 }
 
@@ -123,6 +130,14 @@ unsigned MemType::getUnitCopies() const {
 
 unsigned MemType::getCellUnits() const {
   return isWordLayout() ? getCell().getWidth() / 8 : 1;
+}
+
+LogicalResult SeaDialect::verifyOperationAttribute(Operation *op,
+                                                   NamedAttribute a) {
+  // other sea.* attributes are markers that their passes check
+  if (a.getName() == kFpEnvAttrName)
+    return verifyFpEnvAttr(op, a.getValue());
+  return success();
 }
 
 unsigned sea::bitWidthOf(Type t) {

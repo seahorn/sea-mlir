@@ -121,6 +121,7 @@ placement, each object also shows its address (`base=`).
 | `0xff : i8` | hexadecimal |
 | `0xffffffffffffffff : i64 (-1)` | `auto` on a large value: hexadecimal, with the signed value when it is small and negative |
 | `true` | an `i1` (a JSON boolean in `--format=jsonl`) |
+| `1.5 : f32 (0x3fc00000)` | a float (`f32`, `f16`, `bf16`): the value, then all bits in hexadecimal; `-0`, `inf`, `-inf`, `nan`, `snan` (signalling) by name, a NaN's payload in the bits only ([floating point](../design/FloatingPoint.md)) |
 | `(default)` after a value | read from bytes the model leaves unconstrained |
 
 ## Pointers

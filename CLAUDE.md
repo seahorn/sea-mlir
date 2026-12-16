@@ -358,6 +358,23 @@ rules in docs/agents/rules.md, "IR handles").
 
 - Values are builtin signless `iN` bit-vectors. `i1` is a bv1; the VC
   encoding decides Bool vs `(_ BitVec 1)`.
+- Float values (`f32`, `f16`, `bf16`; docs/design/FloatingPoint.md) are
+  the bits of their IEEE encoding: APInt in sea-run, a bit-vector of the
+  width in the VC; moved by sea.const / nondet / select / block arguments,
+  `sea.bitcast` to and from the integer of their width; the module
+  attribute `sea.fp_env` fixes the engine choices. The verifiers of struct
+  leaves, seaimp variables, sea.loop state / ins, sea.func, sea.lemma and
+  box bodies refuse them (`<op>.float-value`); sea-lift-loops does not
+  lift loops carrying them; other lib/Transforms passes are not audited
+  yet (docs/design/FloatingPoint.md, S3).
+  `sea.fp.add` / `sub` / `mul` / `fma` / `cmp` / `class` and the
+  conversions `sea.fp.convert` / `from_si` / `from_ui` / `to_si` / `to_ui`
+  are computed in sea-run and the folders with APFloat
+  (`lib/Dialect/Sea/FpSemantics.cpp`); every NaN result is canonical;
+  float to int saturates (NaN to 0), and without `saturating` sea-run warns
+  `interp.fp-to-int-saturated`; runs count `assume.fp-nan-bits` /
+  `assume.fp-to-int-in-range` uses; sea-vc refuses them
+  (`vc.unsupported-op`) until S4.
 - Addresses are pointers in the VC: the Expr sort `ptr(w)`, with explicit
   constructors (PTR_INDEX, PTR_FROM_BITS, PTR_FROM_INT) and observations
   (ADDR, PTR_TO_INT, PTR_TO_BITS, PTR_DIFF, PTR_EQ), erased to `bv(w)` at

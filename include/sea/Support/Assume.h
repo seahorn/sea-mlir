@@ -56,6 +56,17 @@
 //                                iteration program, asserts= how many,
 //                                kPairIterationAttr; discharged by that
 //                                program's own run)
+//            fp-nan-bits         the bits of a NaN result of a sea.fp op
+//                                are the environment's (`nan =
+//                                canonical`), where LLVM leaves sign and
+//                                payload open (runs: the NaN results;
+//                                docs/design/FloatingPoint.md, 7.3, O16)
+//            fp-to-int-in-range  a sea.fp.to_si / to_ui without
+//                                `saturating` is not given a NaN or a
+//                                value out of range (poison in LLVM), whose
+//                                value the environment over-defines by
+//                                saturation (runs: the saturated
+//                                conversions; FloatingPoint.md, D10, O6)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -66,13 +77,15 @@
 //                assume.<name>:[ vc] <field>=<n>...  (any site() call)
 //                assume.<name>: uses=<n>             (n > 0)
 //              the state word `vc` marks the VC line of the names runs
-//              also count (addr0-is-null, memhavoc-null-noop). The lines'
+//              also count (addr0-is-null, memhavoc-null-noop, fp-nan-bits,
+//              fp-to-int-in-range). The lines'
 //              BRUNCH_STAT form is Parts (`assume.<name>-<field> <n>`,
 //              `assume.<name> vc`, `assume.<name>-uses <n>`) unless the
 //              report's rule is Off.
 //            runFields(os, runs)   the run names' counts as one k=v list,
 //                                  `addr0-is-null=<n>[ addr0-is-null-runs=
-//                                  <r>] memhavoc-null-noop=...` (corpus
+//                                  <r>] memhavoc-null-noop=... fp-nan-bits=
+//                                  ... fp-to-int-in-range=...` (corpus
 //                                  headers, fuzz.assumptions)
 //
 // The premises of --seam (A-SEP, A-NULL, A-NOWRAP: docs/design/SeaM.md,
@@ -118,8 +131,10 @@ enum class Name : unsigned {
   UnrollBound,
   LemmaObligations,
   PairIteration,
+  FpNanBits,
+  FpToIntInRange,
 };
-constexpr unsigned kNames = 14;
+constexpr unsigned kNames = 16;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);
@@ -132,11 +147,14 @@ public:
   /// \p n steps of a run rested on \p a (summed; n > 0 counts one run).
   void use(Name a, uint64_t n);
   /// The uses of a run result (Interpreter's RunResult, a ReachHit: any
-  /// type with addr0IsNullUses and memhavocNullNoopUses).
+  /// type with addr0IsNullUses, memhavocNullNoopUses, fpNanBitsUses and
+  /// fpToIntInRangeUses).
   template <typename RunT>
   void useRun(const RunT &r) {
     use(Name::Addr0IsNull, r.addr0IsNullUses);
     use(Name::MemhavocNullNoop, r.memhavocNullNoopUses);
+    use(Name::FpNanBits, r.fpNanBitsUses);
+    use(Name::FpToIntInRange, r.fpToIntInRangeUses);
   }
   /// A fact of the VC: `<field>=<n>` on the VC line of \p a.
   void site(Name a, llvm::StringRef field, uint64_t n);

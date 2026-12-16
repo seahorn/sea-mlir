@@ -373,6 +373,7 @@ void testAssume() {
   // a replay's uses: only the used ones; Parts keys; nothing under Off
   struct Run {
     uint64_t addr0IsNullUses, memhavocNullNoopUses;
+    uint64_t fpNanBitsUses = 0, fpToIntInRangeUses = 0;
   };
   Ledger used;
   used.useRun(Run{5, 0});
@@ -381,25 +382,34 @@ void testAssume() {
   CHECK(u.brunch == "BRUNCH_STAT assume.addr0-is-null-uses 5\n", u.brunch);
   Rendered off = render(Brunch::Off, [&](Report &rep) { used.report(rep); });
   CHECK(off.text == u.text && off.brunch.empty(), off.brunch);
-  CHECK(Ledger().runFields(false) == "addr0-is-null=0 memhavoc-null-noop=0",
+  CHECK(Ledger().runFields(false) == "addr0-is-null=0 memhavoc-null-noop=0 "
+                                     "fp-nan-bits=0 fp-to-int-in-range=0",
         "runFields of nothing");
   CHECK(!Ledger().anyUse() && used.anyUse(), "anyUse");
   // sums: uses add, a run with uses counts once per name
   Ledger all;
   all.useRun(Run{2, 1});
   all.useRun(Run{0, 4});
+  all.useRun(Run{0, 0, 3, 1});
   all.add(used);
   CHECK(all.uses(Name::Addr0IsNull) == 7 && all.runs(Name::Addr0IsNull) == 2,
         "addr0 sums");
   CHECK(all.uses(Name::MemhavocNullNoop) == 5 &&
             all.runs(Name::MemhavocNullNoop) == 2,
         "memhavoc sums");
+  CHECK(all.uses(Name::FpNanBits) == 3 && all.runs(Name::FpNanBits) == 1 &&
+            all.uses(Name::FpToIntInRange) == 1,
+        "fp sums");
   CHECK(all.runFields(true) == "addr0-is-null=7 addr0-is-null-runs=2 "
-                               "memhavoc-null-noop=5 memhavoc-null-noop-runs=2",
+                               "memhavoc-null-noop=5 memhavoc-null-noop-runs=2 "
+                               "fp-nan-bits=3 fp-nan-bits-runs=1 "
+                               "fp-to-int-in-range=1 fp-to-int-in-range-runs=1",
         all.runFields(true));
   Rendered a = render(Brunch::Off, [&](Report &rep) { all.report(rep); });
   CHECK(a.text == "assume.addr0-is-null: uses=7\n"
-                  "assume.memhavoc-null-noop: uses=5\n",
+                  "assume.memhavoc-null-noop: uses=5\n"
+                  "assume.fp-nan-bits: uses=3\n"
+                  "assume.fp-to-int-in-range: uses=1\n",
         a.text);
   llvm::outs() << "assume: ok\n";
 }
