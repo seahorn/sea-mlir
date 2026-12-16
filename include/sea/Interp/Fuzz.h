@@ -456,8 +456,10 @@ struct ReachHit {
   std::string seed;
   /// the values the run read (a corpus file of them replays it)
   std::vector<Assignment> input;
-  /// the run's uses of addr0-is-null and of memhavoc(null) = no-op
+  /// the run's uses of addr0-is-null, of memhavoc(null) = no-op and of the
+  /// FP over-definitions (fp-nan-bits, fp-to-int-in-range)
   uint64_t addr0IsNullUses = 0, memhavocNullNoopUses = 0;
+  uint64_t fpNanBitsUses = 0, fpToIntInRangeUses = 0;
 };
 
 /// The trials that failed at one op (a failing assert, a reached memory-safety

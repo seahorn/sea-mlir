@@ -31,7 +31,12 @@ An oracle checks meaning against an independent reference. Today:
   class; f32, f16, bf16; docs/design/FloatingPoint.md, 9) against z3's FP
   theory with canonical NaN results, an arithmetic NaN result never
   folding, and the f32 cases under to_nearest_even also against host f32
-  arithmetic.
+  arithmetic; the conversions (convert, from_si / from_ui, to_si / to_ui
+  with and without saturating; values around every integer bound, format
+  overflow and tie) against z3, to_si / to_ui against the design's
+  saturation formula, a convert with a NaN result and a saturating
+  conversion without `saturating` never folding, and the f32 / f16 cases
+  the host computes exactly against the host.
 - `Transforms/bool-normal-forms-exhaustive.test` +
   `utils/check-bool-normal-forms.py`: the i1 normal forms
   (docs/design/FactFolds.md, K8) that are not folds to a constant or the

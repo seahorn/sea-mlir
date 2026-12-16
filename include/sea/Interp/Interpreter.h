@@ -369,6 +369,15 @@ struct RunResult {
   /// The memhavocs of null the run executed as no-ops
   /// (RunOptions::memhavocNullNoop).
   uint64_t memhavocNullNoopUses = 0;
+  /// The sea.fp ops the run executed with a NaN result, whose bits are the
+  /// environment's (`nan = canonical`; the named assumption fp-nan-bits,
+  /// docs/design/FloatingPoint.md, 7.3).
+  uint64_t fpNanBitsUses = 0;
+  /// The sea.fp.to_si / to_ui without `saturating` the run executed on a
+  /// NaN or a value out of range, which saturated (`fp_to_int = saturate`;
+  /// the named assumption fp-to-int-in-range; warning
+  /// interp.fp-to-int-saturated).
+  uint64_t fpToIntInRangeUses = 0;
   /// Accesses of pointer-indexed shadow memories (sea.mem.const ... shadow)
   /// with a cell outside its object (null, freed, out of bounds): not
   /// errors (docs/design/ShadowMemories.md), counted (sea-run prints

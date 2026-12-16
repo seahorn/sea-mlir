@@ -102,4 +102,19 @@ LogicalResult FpClassOp::verify() {
   return success();
 }
 
+LogicalResult FpConvertOp::verify() {
+  if (getInput().getType() == getType())
+    return emitOpError("converts ")
+           << getType() << " to itself (a conversion is between two formats)";
+  return success();
+}
+
+bool isSaturatingFpToInt(Operation *op) {
+  if (auto o = dyn_cast<FpToSIOp>(op))
+    return o.getSaturating();
+  if (auto o = dyn_cast<FpToUIOp>(op))
+    return o.getSaturating();
+  return false;
+}
+
 } // namespace sea

@@ -1400,7 +1400,9 @@ static int runServe(sea::ProgramOp program) {
       rec.set("id", formatv("{0}", *id).str());
     rec.add(st.fields);
     rec.num("addr0_is_null", r.addr0IsNullUses)
-        .num("memhavoc_null_noop", r.memhavocNullNoopUses);
+        .num("memhavoc_null_noop", r.memhavocNullNoopUses)
+        .num("fp_nan_bits", r.fpNanBitsUses)
+        .num("fp_to_int_in_range", r.fpToIntInRangeUses);
     if (res->blocked) {
       std::string at = sea::formatLoc(r.at->getLoc());
       rec.num("blocked", *res->blocked)
@@ -1815,6 +1817,8 @@ int main(int argc, char **argv) {
       if (h.trial) {
         h.addr0IsNullUses = r.addr0IsNullUses;
         h.memhavocNullNoopUses = r.memhavocNullNoopUses;
+        h.fpNanBitsUses = r.fpNanBitsUses;
+        h.fpToIntInRangeUses = r.fpToIntInRangeUses;
       }
     if (int rc = emitReach(out, targets, hits, /*plain=*/true))
       return rc;
