@@ -237,6 +237,7 @@ abstract pointer, which has no bits).
 
 - alias propagation for weak names (ctac);
 - taint: mark register values derived from default inputs;
-- float formats (f32 / bf16) and shaped arrays; strings; fixed point;
+- shaped arrays; strings; fixed point (float values print since
+  FloatingPoint.md S1a: the value and the bits);
 - a layout table for structs in memory, if producers emit many;
 - front ends (SeaHorn exporter, sea_printf, cvlr `CVT_calltrace_*`).

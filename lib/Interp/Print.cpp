@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Interp/Interpreter.h"
 
 #include "llvm/ADT/StringExtras.h"
@@ -178,6 +179,38 @@ out::Fields printIntFields(const APInt &v, StringRef fmt) {
   return {{"type", out::jstr("i" + std::to_string(v.getBitWidth()))},
           {"fmt", out::jstr(fmt)},
           {"value", asBool ? out::jbool(v.isOne()) : out::jint(v, fmt == "s")}};
+}
+
+static std::string typeName(Type t) {
+  std::string s;
+  llvm::raw_string_ostream os(s);
+  t.print(os);
+  return s;
+}
+
+/// The bits of a float in hex, all digits of the format (`0x00000001`).
+static std::string floatBits(const APInt &bits) {
+  std::string h =
+      llvm::toString(bits, 16, /*Signed=*/false,
+                     /*formatAsCLiteral=*/false, /*UpperCase=*/false);
+  unsigned digits = (bits.getBitWidth() + 3) / 4;
+  if (h.size() < digits)
+    h.insert(0, digits - h.size(), '0');
+  return "0x" + h;
+}
+
+std::string formatPrintFloat(Type t, const APInt &bits) {
+  // the value and the bits: a NaN's payload shows in the bits only
+  // (docs/design/FloatingPoint.md, 5.1)
+  return floatValueText(t, bits) + " : " + typeName(t) + " (" +
+         floatBits(bits) + ")";
+}
+
+out::Fields printFloatFields(Type t, const APInt &bits) {
+  return {{"type", out::jstr(typeName(t))},
+          {"fmt", out::jstr("auto")},
+          {"value", out::jstr(floatValueText(t, bits))},
+          {"bits", out::jstr(floatBits(bits))}};
 }
 
 out::Fields pointerFields(const ObjectInfo &o, const APInt &off) {

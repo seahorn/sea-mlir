@@ -445,6 +445,13 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
     os << " origin=" << rd.origin;
     out.emit(rec);
   }
+  // the environment of a run that executed an FP op (FloatingPoint.md, 6)
+  if (r.fpEnv) {
+    sea::out::Record rec("fp.env");
+    rec.str("env", *r.fpEnv);
+    rec.text = "fp.env: " + *r.fpEnv;
+    out.emit(rec);
+  }
   for (const sea::CellRead &cr : r.cellReads) {
     sea::out::Record rec("memread");
     rec.num("site", sea::memSiteOf(cr.siteOp));

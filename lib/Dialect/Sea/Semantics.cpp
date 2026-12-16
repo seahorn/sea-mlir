@@ -104,15 +104,21 @@ static APInt overflows(const APInt &x, const APInt &y) {
   return APInt(1, ov);
 }
 
+APInt constBits(ConstOp c) {
+  if (auto f = llvm::dyn_cast<FloatAttr>(c.getValue()))
+    return f.getValue().bitcastToAPInt();
+  return llvm::cast<IntegerAttr>(c.getValue()).getValue();
+}
+
 static unsigned resultWidth(Operation *op) {
   return op->getResult(0).getType().getIntOrFloatBitWidth();
 }
 
 std::optional<APInt> evalPureOp(Operation *op, ArrayRef<APInt> v) {
   return llvm::TypeSwitch<Operation *, std::optional<APInt>>(op)
-      .Case([](ConstOp c) {
-        return llvm::cast<IntegerAttr>(c.getValue()).getValue();
-      })
+      .Case([](ConstOp c) { return constBits(c); })
+      // the identity on the bits (docs/design/FloatingPoint.md, 5.1)
+      .Case([&](BitcastOp) { return v[0]; })
       .Case([&](AddOp) { return v[0] + v[1]; })
       .Case([&](SubOp) { return v[0] - v[1]; })
       .Case([&](MulOp) { return v[0] * v[1]; })

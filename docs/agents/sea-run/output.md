@@ -15,6 +15,10 @@ OUTPUT (stdout, one `key: value` per line, stable order):
           [obj=&<o>[<off>]]                (each cell read from a source;
                                            obj: the placed object holding a
                                            concrete address)
+  fp.env: nan=<v> denormal=<v> fp_to_int=<v>  (a run that executed an op
+                                           whose value depends on the
+                                           module's sea.fp_env;
+                                           docs/design/FloatingPoint.md)
   value: <op> <loc> : <type> = <unsigned>  (only with --trace; block
                                            arguments print as block-arg;
                                            an abstract pointer prints its

@@ -28,9 +28,17 @@ def Sea_Dialect : Dialect {
   let useDefaultTypePrinterParser = 1;
   // sea.const for folded integers (sccp, canonicalize).
   let hasConstantMaterializer = 1;
+  // the module attribute sea.fp_env (docs/design/FloatingPoint.md, 6)
+  let hasOperationAttrVerify = 1;
   let extraClassDeclaration = [{
     void registerTypes();
   }];
+}
+
+// The ops whose value can depend on the FP environment (the sea.fp family):
+// sea.fp_env is required on their module (sea/Dialect/Sea/FloatingPoint.h).
+def Sea_FpEnvDependent : NativeOpTrait<"FpEnvDependent"> {
+  let cppNamespace = "::sea";
 }
 
 class Sea_Op<string mnemonic, list<Trait> traits = []> :

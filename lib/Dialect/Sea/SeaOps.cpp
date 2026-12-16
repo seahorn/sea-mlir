@@ -846,8 +846,28 @@ OpFoldResult LoadOp::fold(FoldAdaptor) {
 //===----------------------------------------------------------------------===//
 
 LogicalResult ConstOp::verify() {
+  if (isSeaFloat(getType())) {
+    if (!llvm::isa<FloatAttr>(getValue()))
+      return emitOpError("value of a float type must be a float attribute");
+    return success();
+  }
   if (!llvm::isa<IntegerAttr>(getValue()))
     return emitOpError("value must be an integer attribute");
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// BitcastOp (docs/design/FloatingPoint.md, 5.1)
+//===----------------------------------------------------------------------===//
+
+LogicalResult BitcastOp::verify() {
+  Type in = getInput().getType(), out = getResult().getType();
+  if (isSeaFloat(in) == isSeaFloat(out))
+    return emitOpError("casts between a float type and an integer type (a "
+                       "reinterpretation between f16 and bf16 goes through "
+                       "i16)");
+  if (in.getIntOrFloatBitWidth() != out.getIntOrFloatBitWidth())
+    return emitOpError("input and result must have the same width");
   return success();
 }
 
@@ -1216,23 +1236,35 @@ bool sea::isAbstract(ProgramOp program) {
 // decides whether to fold. None updates its op in place.
 //===----------------------------------------------------------------------===//
 
-/// The value of `op` by evalPureOp if every operand is an integer constant.
+/// The value of `op` by evalPureOp if every operand is an integer or float
+/// constant (a float constant is its bits; a float result is the
+/// FloatAttr of the bits, docs/design/FloatingPoint.md, 7.2).
 static OpFoldResult foldByEval(Operation *op, ArrayRef<Attribute> operands) {
   SmallVector<APInt> vals;
   for (Attribute a : operands) {
-    auto i = dyn_cast_if_present<IntegerAttr>(a);
-    if (!i)
+    if (auto i = dyn_cast_if_present<IntegerAttr>(a))
+      vals.push_back(i.getValue());
+    else if (auto f = dyn_cast_if_present<FloatAttr>(a))
+      vals.push_back(f.getValue().bitcastToAPInt());
+    else
       return {};
-    vals.push_back(i.getValue());
   }
-  auto type = dyn_cast<IntegerType>(op->getResult(0).getType());
+  Type type = op->getResult(0).getType();
   std::optional<APInt> r = evalPureOp(op, vals);
-  if (!type || !r)
+  if (!r)
     return {};
-  return IntegerAttr::get(type, *r);
+  if (auto i = dyn_cast<IntegerType>(type))
+    return IntegerAttr::get(i, *r);
+  if (auto f = dyn_cast<FloatType>(type); f && isSeaFloat(f))
+    return FloatAttr::get(f, APFloat(f.getFloatSemantics(), *r));
+  return {};
 }
 
 OpFoldResult ConstOp::fold(FoldAdaptor) { return getValue(); }
+
+OpFoldResult BitcastOp::fold(FoldAdaptor a) {
+  return foldByEval(*this, a.getOperands());
+}
 
 //===----------------------------------------------------------------------===//
 // Identity folders. A folder with a non-constant operand folds only by an
@@ -1696,6 +1728,12 @@ OpFoldResult SelectOp::fold(FoldAdaptor a) {
 
 Operation *SeaDialect::materializeConstant(OpBuilder &b, Attribute value,
                                            Type type, Location loc) {
+  // a float constant (docs/design/FloatingPoint.md, 7.1 item 1)
+  if (auto f = dyn_cast<FloatAttr>(value)) {
+    if (!isSeaFloat(type) || f.getType() != type)
+      return nullptr;
+    return ConstOp::create(b, loc, type, f);
+  }
   auto i = dyn_cast<IntegerAttr>(value);
   auto t = dyn_cast<IntegerType>(type);
   if (!i || !t || !t.isSignless() || i.getType() != t)
@@ -1776,6 +1814,9 @@ Value BoxAllOp::getYielded() {
 
 // Why `op` may not be in the body of `box` (empty: it may).
 static std::string boxBodyRefusal(Operation *op, BoxAllOp box) {
+  if (hasFloatValue(op))
+    return "a float-typed value (not audited for floating point yet: "
+           "docs/design/FloatingPoint.md, 7.1) (box-all.float-value)";
   if (isa<YieldOp>(op))
     return op == &box.getBodyBlock().back() ? "" : "a sea.yield before the end";
   if (op->getNumRegions())
@@ -1974,6 +2015,12 @@ LogicalResult BoxSetOp::verifyRegions() {
     return emitOpError("body must yield the memory's cell type ")
            << mt.getCell() << ", got " << getYielded().getType()
            << " (box-set.value-type)";
+  for (Operation &op : body)
+    if (hasFloatValue(&op))
+      return op.emitOpError("not allowed in a sea.box.set body: a float-typed "
+                            "value (not audited for floating point yet: "
+                            "docs/design/FloatingPoint.md, 7.1) "
+                            "(box-set.float-value)");
   for (Operation &op : body)
     if (std::string why = boxSetBodyRefusal(&op); !why.empty())
       return op.emitOpError("not allowed in a sea.box.set body: ")
@@ -2689,6 +2736,14 @@ LogicalResult LoopOp::verifyRegions() {
 }
 
 LogicalResult LoopOp::verify() {
+  // floats in the state and inputs: not audited (the passes over sea.loop,
+  // docs/design/FloatingPoint.md, 7.1 item 2)
+  for (Value v : getOperands())
+    if (isSeaFloat(v.getType()))
+      return emitOpError("float-typed state or input ")
+             << v.getType()
+             << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
+                "(loop.float-value)";
   // one memory version is not both state and input (in place, the input
   // would see the state's updates)
   llvm::SmallPtrSet<Value, 4> state;
@@ -2970,6 +3025,8 @@ static bool isPrintFormat(StringRef f) {
 
 /// A register value type a print can show.
 static bool isPrintable(Type t) {
+  if (isSeaFloat(t))
+    return true;
   if (isa<IntegerType>(t))
     return cast<IntegerType>(t).isSignless();
   if (isa<AddrType, PtrType>(t))
@@ -3253,6 +3310,11 @@ void FuncOp::print(OpAsmPrinter &p) {
 }
 
 LogicalResult FuncOp::verify() {
+  if (llvm::any_of(getArgumentTypes(), isSeaFloat) ||
+      llvm::any_of(getResultTypes(), isSeaFloat))
+    return emitOpError("float arguments and results are not supported yet "
+                       "(docs/design/FloatingPoint.md, 7.1) "
+                       "(func.float-value)");
   auto isInt = [](Type t) { return t.isSignlessInteger(); };
   if (!llvm::all_of(getArgumentTypes(), isInt) ||
       !llvm::all_of(getResultTypes(), isInt))
@@ -3274,9 +3336,15 @@ LogicalResult FuncOp::verifyRegions() {
   if (b.empty() || !isa<ReturnOp>(b.back()))
     return emitOpError("body must end with sea.return (one block, no "
                        "control flow)");
-  for (Operation &op : b.without_terminator())
+  for (Operation &op : b.without_terminator()) {
+    if (hasFloatValue(&op))
+      return op.emitOpError("not allowed in a sea.func body: a float-typed "
+                            "value (not audited for floating point yet: "
+                            "docs/design/FloatingPoint.md, 7.1) "
+                            "(func.float-value)");
     if (std::string why = macroBodyRefusal(&op); !why.empty())
       return op.emitOpError("not allowed in a sea.func body: ") << why;
+  }
   return success();
 }
 
@@ -3387,6 +3455,23 @@ static std::string lemmaBodyRefusal(Operation *op) {
 
 LogicalResult LemmaOp::verifyRegions() {
   TypeRange args = getArgumentTypes();
+  // floats anywhere in the lemma: not audited (FloatingPoint.md, 7.1)
+  if (llvm::any_of(args, isSeaFloat))
+    return emitOpError("float arguments are not supported yet "
+                       "(docs/design/FloatingPoint.md, 7.1) "
+                       "(lemma.float-value)");
+  WalkResult fl = walk([&](Operation *op) {
+    if (op != getOperation() && hasFloatValue(op)) {
+      op->emitOpError("not allowed in a sea.lemma: a float-typed value (not "
+                      "audited for floating point yet: "
+                      "docs/design/FloatingPoint.md, 7.1) "
+                      "(lemma.float-value)");
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  if (fl.wasInterrupted())
+    return failure();
   if (!llvm::all_of(args, [](Type t) { return t.isSignlessInteger(); }))
     return emitOpError("arguments must be signless integers (a lemma is a "
                        "fact over integers; memory, pointers and structs "

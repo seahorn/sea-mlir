@@ -36,6 +36,9 @@ Bitwuzla): Expr checks that encoding with those; the rest reach the VC only
 expanded.
 `sea.addr.from_bits` / `to_bits` (docs/design/PtrSort.md D2) are checked as
 the pair to_bits(from_bits x) = x at widths 1..64, also without a folder.
+`sea.bitcast` (docs/design/FloatingPoint.md, 5.1) is checked as the pair
+iN -> float -> iN for f32, f16 and bf16 (edge values, NaN payloads, random),
+with the folders (a float sea.const in between).
 `sea.ptr.index` (docs/design/PtrIndex.md) is checked on address bases of
 widths 1..64: its base is made by `sea.addr.from_int` and its result read
 by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
@@ -430,6 +433,27 @@ def build_cases(rng, nrandom):
                 None,
             )
         )
+    # sea.bitcast (docs/design/FloatingPoint.md, 5.1): the identity on the
+    # bits between iN and the float type of width N, NaN payloads and
+    # signalling NaNs included; checked as the pair i -> float -> i (the
+    # case's line has both ops, see emit_case), whose constant operand
+    # folds to a float sea.const and back
+    for ft, w, nans in (
+        ("f32", 32, [0x7FC00000, 0x7FC00001, 0xFFC00000, 0x7F800001, 0xFFBFFFFF]),
+        ("f16", 16, [0x7E00, 0x7E01, 0xFE00, 0x7C01, 0xFDFF]),
+        ("bf16", 16, [0x7FC0, 0x7FC1, 0xFFC0, 0x7F81, 0xFFBF]),
+    ):
+        for a in edge_values(w) + nans + [rng.getrandbits(w) for _ in range(nrandom)]:
+            cases.append(
+                (
+                    "sea.bitcast",
+                    w,
+                    [(a, w)],
+                    f"{{0}} : i{w} to {ft}",
+                    bv(a, w),
+                    None,
+                )
+            )
     return cases
 
 
@@ -448,6 +472,9 @@ def emit_case(f, i, case):
         names.append(f"%v{i}_{j}")
         f.write(f"  {names[-1]} = sea.const {v} : i{ow}\n")
         lines += 1
+    if name == "sea.bitcast":
+        f.write(f"  {bitcast_pair(i, template, names)}\n")
+        return lines + 1
     if name == "sea.addr.from_bits":
         f.write(
             f"  %r{i}_a = {name} {template.format(*names)} "
@@ -470,6 +497,16 @@ def emit_case(f, i, case):
     else:
         f.write(f"  %r{i} = {name} {template.format(*names)}\n")
     return lines + 1
+
+
+def bitcast_pair(i, template, names):
+    """The line of a sea.bitcast case: iN -> float -> iN, the result %r<i>."""
+    ft = template.rsplit(" ", 1)[1]
+    w = re.search(r": i(\d+) to", template).group(1)
+    return (
+        f"%r{i}_f = sea.bitcast {template.format(*names)} "
+        f"%r{i} = sea.bitcast %r{i}_f : {ft} to i{w}"
+    )
 
 
 def result_width(case):
@@ -509,7 +546,10 @@ def run_folded(args, tmp, cases):
                 names.append(f"%v{i}_{j}")
                 f.write(f"  {names[-1]} = sea.const {v} : i{w}\n")
                 line += 1
-            f.write(f"  %r{i} = {name} {template.format(*names)}\n")
+            if name == "sea.bitcast":
+                f.write(f"  {bitcast_pair(i, template, names)}\n")
+            else:
+                f.write(f"  %r{i} = {name} {template.format(*names)}\n")
             w = result_width(cases[i])
             f.write(f"  %o{i} = sea.xor %r{i}, {obs[w]} : i{w}\n")
             line += 2

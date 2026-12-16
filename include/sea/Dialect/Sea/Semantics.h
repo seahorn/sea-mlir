@@ -36,6 +36,11 @@ llvm::APInt bvShl(const llvm::APInt &x, const llvm::APInt &y);
 llvm::APInt bvLShr(const llvm::APInt &x, const llvm::APInt &y);
 llvm::APInt bvAShr(const llvm::APInt &x, const llvm::APInt &y);
 
+class ConstOp;
+/// The value of a `sea.const`: its integer, or the bits of its float
+/// (FloatAttr, docs/design/FloatingPoint.md, 5.1).
+llvm::APInt constBits(ConstOp c);
+
 /// Evaluates a pure value op (`sea.const`, bit-vector ops, `sea.icmp`,
 /// `sea.select`, casts, address ops, intrinsics) on concrete operands.
 /// Returns std::nullopt if `op` is not one of them. Control ops compute no

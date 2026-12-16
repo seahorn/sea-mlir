@@ -20,6 +20,11 @@ include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
 defvar Sea_BV = AnySignlessInteger;
+// The floating-point formats (docs/design/FloatingPoint.md, D1 / D2): IEEE
+// encodings held as bits of the format's width (D18).
+def Sea_Float : AnyTypeOf<[F32, F16, BF16]>;
+// A value the ops that move values take: a bit-vector or a float.
+def Sea_Value : AnyTypeOf<[Sea_BV, Sea_Float]>;
 def Sea_Addr : Type<CPred<"::llvm::isa<::sea::AddrType>($_self)">, "address",
                     "::sea::AddrType">;
 def Sea_Ptr : Type<CPred<"::llvm::isa<::sea::PtrType>($_self)">, "pointer",
@@ -34,6 +39,10 @@ def Sea_Struct : Type<CPred<"::llvm::isa<::sea::StructType>($_self)">,
 def Sea_BVOrAddr : AnyTypeOf<[Sea_BV, Sea_Addr, Sea_Ptr]>;
 // A register value, structs included.
 def Sea_RegValue : AnyTypeOf<[Sea_BV, Sea_Addr, Sea_Ptr, Sea_Struct]>;
+// A register value or a float: what sea.select moves and sea.print shows.
+// Struct leaves stay Sea_RegValue (float leaves: FloatingPoint.md, S3).
+def Sea_MoveValue : AnyTypeOf<[Sea_BV, Sea_Float, Sea_Addr, Sea_Ptr,
+                               Sea_Struct]>;
 // What indexes a memory.
 def Sea_Index : AnyTypeOf<[Sea_Addr, Sea_Ptr, Sea_Key]>;
 
@@ -323,7 +332,7 @@ def Sea_CoverOp : Sea_Op<"cover"> {
 }
 
 def Sea_NondetOp : Sea_Op<"nondet", [Sea_NondetSiteOpInterface]> {
-  let summary = "A nondeterministic bit-vector";
+  let summary = "A nondeterministic bit-vector or float";
   let description = [{
     Exported 1:1 from a call to a nondet function (`nondet_u32()`, the `nd_*`
     family). `callee` is the original function name and `site` the call-site
@@ -339,11 +348,15 @@ def Sea_NondetOp : Sea_Op<"nondet", [Sea_NondetSiteOpInterface]> {
     %x = sea.nondet "nondet_u32" [3] : i32
     %y = sea.nondet "nondet_u32" [4] ctx [2, 0] : i32
     ```
+
+    A float nondet (`: f32`, `f16`, `bf16`) is any bit pattern of its
+    format, NaNs of every payload included (docs/design/FloatingPoint.md,
+    5.1); its input and model value are the bits.
   }];
   let arguments = (ins StrAttr:$callee,
                    ConfinedAttr<I64Attr, [IntNonNegative]>:$site,
                    OptionalAttr<ArrayAttr>:$ctx);
-  let results = (outs Sea_BV:$result);
+  let results = (outs Sea_Value:$result);
   let assemblyFormat =
       "$callee ` ` `[` $site `]` `` custom<SiteContext>($ctx) attr-dict `:` "
       "type($result)";
@@ -367,9 +380,15 @@ def Sea_NondetOp : Sea_Op<"nondet", [Sea_NondetSiteOpInterface]> {
 def Sea_ConstOp : Sea_Op<"const", [ConstantLike, Pure,
     DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>,
     AllTypesMatch<["value", "result"]>]> {
-  let summary = "A bit-vector constant";
+  let summary = "A bit-vector or float constant";
+  let description = [{
+    An `IntegerAttr` for an integer, a `FloatAttr` for a float
+    (`sea.const 1.5 : f32`); a NaN with a payload is written in MLIR's hex
+    form, which keeps its bits (`sea.const 0x7FC00001 : f32`). The value of
+    a float constant is its bits (docs/design/FloatingPoint.md, 5.1).
+  }];
   let arguments = (ins TypedAttrInterface:$value);
-  let results = (outs Sea_BV:$result);
+  let results = (outs Sea_Value:$result);
   let assemblyFormat = "$value attr-dict";
   let hasVerifier = 1;
   let hasFolder = 1;
@@ -457,9 +476,9 @@ def Sea_SelectOp : Sea_Op<"select", [Pure,
     DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>,
     AllTypesMatch<["trueValue", "falseValue", "result"]>]> {
   let summary = "`trueValue` if the condition is 1, else `falseValue`";
-  let arguments = (ins I1:$condition, Sea_RegValue:$trueValue,
-                   Sea_RegValue:$falseValue);
-  let results = (outs Sea_RegValue:$result);
+  let arguments = (ins I1:$condition, Sea_MoveValue:$trueValue,
+                   Sea_MoveValue:$falseValue);
+  let results = (outs Sea_MoveValue:$result);
   let assemblyFormat = [{
     $condition `,` $trueValue `,` $falseValue attr-dict `:` type($result)
   }];
@@ -516,6 +535,27 @@ def Sea_ExtractOp : Sea_Op<"extract", [Pure]> {
 def Sea_ZExtOp  : Sea_CastOp<"zext", "Zero extension to a wider bit-vector">;
 def Sea_SExtOp  : Sea_CastOp<"sext", "Sign extension to a wider bit-vector">;
 def Sea_TruncOp : Sea_CastOp<"trunc", "Keep the low bits (narrower result)">;
+
+def Sea_BitcastOp : Sea_Op<"bitcast", [Pure]> {
+  let summary = "The same bits as an integer or a float of the same width";
+  let description = [{
+    Between a float type and the integer type of its width, either way
+    (docs/design/FloatingPoint.md, 5.1): the identity on the bits, NaN
+    payloads included. Float values reach memory through it: cells are
+    integers (D20). A bitcast between two float types (f16 and bf16 have
+    one width) or between two integer types is a verifier error.
+
+    ```mlir
+    %b = sea.bitcast %x : f32 to i32
+    %h = sea.bitcast %i : i16 to bf16
+    ```
+  }];
+  let arguments = (ins Sea_Value:$input);
+  let results = (outs Sea_Value:$result);
+  let assemblyFormat = "$input attr-dict `:` type($input) `to` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
 
 //===----------------------------------------------------------------------===//
 // Intrinsics: LLVM intrinsics as logical ops. The interpreter executes them
@@ -1836,7 +1876,7 @@ def Sea_PrintOp : Sea_Op<"print", [MemoryEffects<[MemWrite<Sea_PrintResource>]>]
     print as pointers (`&heap.3[8]`); a struct prints one line per leaf,
     tagged by `names` (else 0, 1, ...).
   }];
-  let arguments = (ins Variadic<Sea_RegValue>:$args, StrAttr:$tag,
+  let arguments = (ins Variadic<Sea_MoveValue>:$args, StrAttr:$tag,
                    OptionalAttr<StrAttr>:$ref, OptionalAttr<TypeAttr>:$type,
                    OptionalAttr<StrAttr>:$fmt,
                    OptionalAttr<StrArrayAttr>:$names);

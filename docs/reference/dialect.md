@@ -531,6 +531,47 @@ fold.assume-false.
 
 
 
+### `sea.bitcast` (::sea::BitcastOp)
+
+_The same bits as an integer or a float of the same width_
+
+Syntax:
+
+```
+operation ::= `sea.bitcast` $input attr-dict `:` type($input) `to` type($result)
+```
+
+Between a float type and the integer type of its width, either way
+(docs/design/FloatingPoint.md, 5.1): the identity on the bits, NaN
+payloads included. Float values reach memory through it: cells are
+integers (D20). A bitcast between two float types (f16 and bf16 have
+one width) or between two integer types is a verifier error.
+
+```mlir
+%b = sea.bitcast %x : f32 to i32
+%h = sea.bitcast %i : i16 to bf16
+```
+
+Traits: `AlwaysSpeculatableImplTrait`
+
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
 ### `sea.box.all` (::sea::BoxAllOp)
 
 _1 iff the body yields 1 at every index of a bounded box_
@@ -848,13 +889,18 @@ Effects: `MemoryEffects::Effect{}`
 
 ### `sea.const` (::sea::ConstOp)
 
-_A bit-vector constant_
+_A bit-vector or float constant_
 
 Syntax:
 
 ```
 operation ::= `sea.const` $value attr-dict
 ```
+
+An `IntegerAttr` for an integer, a `FloatAttr` for a float
+(`sea.const 1.5 : f32`); a NaN with a payload is written in MLIR's hex
+form, which keeps its bits (`sea.const 0x7FC00001 : f32`). The value of
+a float constant is its bits (docs/design/FloatingPoint.md, 5.1).
 
 Traits: `AlwaysSpeculatableImplTrait`, `ConstantLike`
 
@@ -873,7 +919,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer |
+| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -2145,7 +2191,7 @@ Effects: `MemoryEffects::Effect{}`
 
 ### `sea.nondet` (::sea::NondetOp)
 
-_A nondeterministic bit-vector_
+_A nondeterministic bit-vector or float_
 
 Syntax:
 
@@ -2168,6 +2214,10 @@ prints nothing. Every site op takes the context the same way
 %y = sea.nondet "nondet_u32" [4] ctx [2, 0] : i32
 ```
 
+A float nondet (`: f32`, `f16`, `bf16`) is any bit pattern of its
+format, NaNs of every payload included (docs/design/FloatingPoint.md,
+5.1); its input and model value are the bits.
+
 Interfaces: `Sea_NondetSiteOpInterface`
 
 #### Attributes:
@@ -2183,7 +2233,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer |
+| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -2260,7 +2310,7 @@ Effects: `MemoryEffects::Effect{MemoryEffects::Write on ::sea::PrintResource}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `args` | variadic of signless integer or address or pointer or struct |
+| `args` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 
 
@@ -2994,14 +3044,14 @@ Effects: `MemoryEffects::Effect{}`
 | Operand | Description |
 | :-----: | ----------- |
 | `condition` | 1-bit signless integer |
-| `trueValue` | signless integer or address or pointer or struct |
-| `falseValue` | signless integer or address or pointer or struct |
+| `trueValue` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `falseValue` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer or address or pointer or struct |
+| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 
 

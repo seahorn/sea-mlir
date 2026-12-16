@@ -1,10 +1,11 @@
 # Floating-point support
 
-Status: design, not implemented. An experiment: the first stages aim at a
-usable sea-run on f32, f16 and bf16 in the fewest days, in a form that later
-stages extend without rework. Every hard case refuses, aborts, is
-over-defined, or rests on a named assumption whose discharge job is designed
-later.
+Status: S1a implemented (float types in moves, `sea.bitcast`, `sea.fp_env`,
+prints and inputs, the refusals); S1b and later not. An experiment: the
+first stages aim at a usable sea-run on f32, f16 and bf16 in the fewest
+days, in a form that later stages extend without rework. Every hard case
+refuses, aborts, is over-defined, or rests on a named assumption whose
+discharge job is designed later.
 
 ## Why
 

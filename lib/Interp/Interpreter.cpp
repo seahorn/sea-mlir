@@ -133,7 +133,8 @@ static std::string siteText(uint64_t site, SiteCtx ctx) {
 }
 
 FailureOr<APInt> InputSource::bySite(uint64_t site, SiteCtx ctx, unsigned width,
-                                     std::string &origin, std::string &error) {
+                                     std::string &origin, std::string &error,
+                                     Type floatType) {
   auto it = inputs.find({site, ctxText(ctx)});
   if (it == inputs.end())
     it = inputs.find({site, ""});
@@ -142,6 +143,13 @@ FailureOr<APInt> InputSource::bySite(uint64_t site, SiteCtx ctx, unsigned width,
     if (failed(v)) {
       error = "input '" + it->second + "' for " + siteText(site, ctx) +
               " is not an i" + std::to_string(width) + " value";
+      // a float site takes its bits (docs/design/FloatingPoint.md, 5.1)
+      if (floatType) {
+        std::string t;
+        llvm::raw_string_ostream os(t);
+        floatType.print(os);
+        error += " (the bits of its " + t + ", e.g. 0x3fc00000 for f32 1.5)";
+      }
       return failure();
     }
     origin = "input";
@@ -152,8 +160,9 @@ FailureOr<APInt> InputSource::bySite(uint64_t site, SiteCtx ctx, unsigned width,
 
 FailureOr<APInt> InputSource::get(NondetOp op, SiteCtx ctx, std::string &origin,
                                   std::string &error) {
-  return bySite(op.getSite(), ctx, op.getType().getIntOrFloatBitWidth(), origin,
-                error);
+  Type t = op.getType();
+  return bySite(op.getSite(), ctx, t.getIntOrFloatBitWidth(), origin, error,
+                isSeaFloat(t) ? t : Type());
 }
 
 FailureOr<APInt> InputSource::get(StructNondetOp op, SiteCtx ctx,
@@ -2993,6 +3002,9 @@ RunResult Interpreter::run() {
         else if (auto cmp = dyn_cast<AddrCmpOp>(op))
           options.onCmp(op, cmp.getPredicate(), operands[0], operands[1]);
       }
+      if (!result.fpEnv && dependsOnFpEnv(&op))
+        if (std::optional<FpEnv> env = fpEnvOf(&op))
+          result.fpEnv = env->text();
       std::optional<APInt> v = evalPureOp(&op, operands);
       if (std::optional<StringRef> broken = brokenWrapPromise(&op, operands))
         diag::warn("interp.wrap-promise",
@@ -3233,6 +3245,13 @@ std::string Interpreter::leafText(Type t, const Leaf &leaf,
     return ptrText(*leaf.ptr, refs, f);
   if (isa<AddrType, PtrType>(t))
     return addrText(leaf.bits, p, refs, f);
+  if (isSeaFloat(t)) {
+    if (f) {
+      out::Fields i = printFloatFields(t, leaf.bits);
+      f->insert(f->end(), i.begin(), i.end());
+    }
+    return formatPrintFloat(t, leaf.bits);
+  }
   if (f) {
     out::Fields i = printIntFields(leaf.bits, fmt);
     f->insert(f->end(), i.begin(), i.end());

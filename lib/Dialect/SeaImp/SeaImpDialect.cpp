@@ -4,6 +4,7 @@
 //===- SeaImpDialect.cpp - seaimp dialect -----------------------*- C++ -*-===//
 
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaTypes.h"
 #include "sea/Dialect/SeaImp/SeaImpOps.h"
 
@@ -28,6 +29,11 @@ LogicalResult VarType::verify(function_ref<InFlightDiagnostic()> emitError,
   }
   if (isa<sea::PtrType, sea::StructType, sea::MemType>(valueType))
     return success();
+  if (sea::isSeaFloat(valueType))
+    return emitError() << "float variables are not supported yet, got "
+                       << valueType
+                       << " (docs/design/FloatingPoint.md, S3) "
+                          "(seaimp.float-value)";
   if (isa<sea::AddrType>(valueType))
     return emitError() << "address variables are not supported (no nondet "
                           "initial value for !sea.addr; use !sea.ptr or an "
