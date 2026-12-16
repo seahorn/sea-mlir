@@ -238,7 +238,7 @@ where engines (CPUs, accelerators, compilers, solvers) differ:
   The discharge jobs come later (open items).
 - sea-run computes with `llvm::APFloat`, then applies the environment
   (canonical NaN). Folders get their values from `evalPureOp` as today and
-  do not fold an invalid operation.
+  fold neither a NaN result nor an invalid conversion.
 - sea-vc encodes each arithmetic or conversion op as an SMT FP term over
   `to_fp` of its operand bits, and the result's bits as `ite(fp.isNaN r,
   <canonical bits>, fp.to_ieee_bv r)`: exact, since the environment fixes
@@ -278,7 +278,7 @@ differs.
 | D15 | Fast-math flags | carry them as promises (like nsw); drop; refuse | **not on sea ops**; the exporter drops `contract`, `reassoc`, `arcp`, `afn` and refuses `nnan`, `ninf`, `nsz` | refuse | the first four license transformations the compiler already made; the last three make results poison or nondeterministic, a case for named promises later (O7) | arith / llvm `fastmath` |
 | D16 | Where parameters live | module attribute; command line; per op | **module attribute `sea.fp_env`**, required on a module with FP ops, printed as `fp.env:`; no command-line flag until a key has a second value | refuse a missing environment, unknown keys and values | one source for the interpreter, the folders and the VC; required, so no tool fills in a value the program did not state; a flag that can only repeat the one value is a mechanism without a use | LLVM: function attributes (`denormal_fpenv`) and per-op metadata; sea keeps one environment per module |
 | D17 | sea-run arithmetic | `llvm::APFloat`; host `float` with `fesetround`; Berkeley SoftFloat | **APFloat** | none | all five modes per operation without global state, bf16 and f16 natively, deterministic on every host (no x87, no host FTZ, no compiler folding under the wrong mode), exact fma and conversions, already linked. Host f32 arithmetic serves as a third oracle in tests (section 9) | arith's folders use APFloat |
-| D18 | Representation underneath | (A) bits: `APInt` in sea-run, bit-vectors of the format's width in the VC, FP terms only inside an op; (B) FP-sort registers: float values are FP-sorted VC terms | **A, bits** | none | exact for moves: LLVM keeps NaN bits through load, store, phi and select, and so do bit-vectors; a nondet f32 that is a NaN keeps its payload through select, memory and bitcast. No solving cost against B (checked with z3 and Bitwuzla). It keeps the `nan` key open for values that propagate payloads (O3). The least VC work: joins, memory, models, split, Ackermann and replay are unchanged. B is rejected: it is sound only under `nan = canonical` with no NaN-bit observation (a bitcast of a NaN would need fresh bits per cast), it changes the sort of every join, memory cell and model value of float type, and it gains nothing in solving time | the MLIR `smt` dialect has no FP (`mlir/include/mlir/Dialect/SMT/IR/` has Bool, Int, BitVector, Array only) |
+| D18 | Representation underneath | (A) bits: `APInt` in sea-run, bit-vectors of the format's width in the VC, FP terms only inside an op; (B) FP-sort registers: float values are FP-sorted VC terms | **A, bits** | none | exact for moves: LLVM keeps NaN bits through load, store, phi and select, and so do bit-vectors; a nondet f32 that is a NaN keeps its payload through select, memory and bitcast. No solving cost against B (checked with z3 and Bitwuzla). It keeps the `nan` key open for values that propagate payloads (O3). The least VC work: joins, memory, models, split, Ackermann and replay are unchanged. B is rejected: it is exact only if every producer of a float value canonicalizes NaNs (a nondet, a load through a bitcast, a constant with a payload), a deviation from LLVM on moves; it closes the `nan` key to values that keep payloads; and it is extra work, a new sort for every join, memory cell and model value of float type, for no gain in solving time | the MLIR `smt` dialect has no FP (`mlir/include/mlir/Dialect/SMT/IR/` has Bool, Int, BitVector, Array only) |
 | D19 | Solvers | z3; Bitwuzla; Yices; arena | **z3 first, Bitwuzla right after**, before other backend work; **Yices, the arena backend and `--terms` refuse FP nodes** (`vc.fp-solver`); Bitwuzla refuses bf16 | refuse | z3 has `fp.to_ieee_bv`, the shortest path to a working VC. Bitwuzla is the stronger FP solver (Bitwuzla 0.11.1 vs z3 5.5.0: f32 fma commutativity 0.00 s vs 12.8 s; f32 add monotone 85 s vs a z3 timeout). Bitwuzla 0.11.1 refuses `(_ FloatingPoint 8 8)` unless built with its `--fpexp` option, which warns of known issues: bf16 under Bitwuzla is refused, z3 handles it. Yices 2 has no FP theory; the arena backend has no FP rules. Compares and classes are bit-vector logic (D22), so they run everywhere | |
 | D20 | Floats in memory | (A) integer cells, explicit `sea.bitcast` at loads and stores; (B) typed loads and stores of float type | **A, bitcast** | none | one new op, the identity in sea-run and in the VC. Memory types, cells, SeaM, sea-widen-memory, fat pointers and the memory passes stay as they are. B touches every consumer of a load or store's type | LLVM loads and stores float types directly; the exporter writes an integer load and a bitcast |
 | D21 | Negation, absolute value, copysign | (A) integer ops between two bitcasts; (B) small `sea.fp.neg` / `abs` / `copysign` ops with bit semantics | **A, integer ops via bitcast** | none | no new op, no new semantics, folder or VC case: the integer ops exist. It is exactly LLVM's semantics (`fneg`, `fabs`, `copysign` change only the sign bit, NaNs included, `LangRef.md`, NaN section). An FP analysis that needs to see them as float ops gets B later (O15) | `arith.negf`, `math.absf`, `math.copysign`, LLVM `fneg`, `llvm.fabs`, `llvm.copysign` |
@@ -412,9 +412,13 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
 
 Rules:
 
-- `sea.fp_env` is required on a module that has an op of the `sea.fp`
-  family: the verifier of each such op reports `fp.env-missing` when its
-  enclosing module has none. All three keys are required.
+- `sea.fp_env` is required on a module with an op whose value can depend
+  on a key of the environment. For one simple rule, that is every op of
+  the `sea.fp` family (cmp and class included): the verifier of each such
+  op reports `fp.env-missing` when its enclosing module has none. A module
+  whose float values are only moved (`sea.const`, `sea.bitcast`,
+  `sea.select`, block arguments) needs no environment. All three keys are
+  required.
 - The SeaHorn exporter always writes the attribute (with the supported
   values, or refuses the program when the engine needs another value).
 - An unknown key is an error `fp.env-key`; a known key with an
@@ -458,7 +462,13 @@ Typed SSA work items, each with its tests:
    `FloatAttr`, and `ConstOp::inferResultRanges` skips float results.
 2. ODS type lists: `Sea_BV` appears 53 times in `SeaOps.td`. Only the ops
    that move values take `Sea_Value` (const, nondet, select, the struct
-   leaf ops, print operands); arithmetic stays integer.
+   leaf ops, print operands); arithmetic stays integer. Ops with
+   `Variadic<AnyType>` operands admit floats already, without an audit
+   (`SeaOps.td:104` br, `:119` cond_br, `:206` sea.loop state and `ins`,
+   `:250` loop.next, `:269` loop.exit). Branches are moves and need
+   nothing. `sea.loop` state and `ins`, `sea.func` / `sea.call`,
+   `sea.lemma` and the `sea.box.*` bodies refuse float-typed values in
+   their verifiers until audited (S3 or later).
 3. Nondet of float type in sea-run (an `APInt` of the width), in inputs
    and in replay names (unchanged: names are per site).
 4. Prints: the float rendering of 5.1 in sea-run and in replayed
@@ -474,6 +484,12 @@ Typed SSA work items, each with its tests:
    `<pass>.float-value` on the first float-typed value, rather than
    asserting in a cast. The audit covers the VC lowering first (S3); the
    standalone passes stay refused until a use needs them.
+9. The dialect library (S1a): the folders, canonicalization patterns and
+   `inferResultRanges` (`lib/Dialect/Sea/SeaIntRanges.cpp`) of
+   `sea.select` and `sea.nondet` skip float results. `materializeConstant`
+   (`SeaOps.cpp:1697`) is covered by item 1; the select folder is safe as
+   it is (it folds only `IntegerAttr` arms, `dyn_cast_if_present`,
+   `SeaOps.cpp:1674`).
 
 ### 7.2 sea-run (`lib/Dialect/Sea/Semantics.cpp`)
 
@@ -493,11 +509,15 @@ the status:
    unless the op is `saturating`.
 4. `bitcastToAPInt()`.
 
-Folders: `foldByEval` as today (constants only), with one rule more: no
-fold when the status is `opInvalidOp` (an invalid arithmetic operation,
-or a conversion out of range that is not `saturating`). The op stays, so
-sea-run still warns and the VC still counts it, as sea refuses folds that
-break an nsw promise. No identity folders: `x + 0.0` is not `x`
+Folders: `foldByEval` as today (constants only), with one rule more each
+for arithmetic and conversions. An arithmetic op (add, sub, mul, fma,
+convert) does not fold when its result is a NaN: a constant quiet NaN
+plus 1 has status OK, yet a fold would replace the op by a constant,
+which the VC no longer counts in `assume.fp-nan-bits` (and a later `nan`
+value that propagates payloads would need the operand's payload). A
+float-to-int conversion does not fold when the status is `opInvalidOp`
+and the op is not `saturating`. The op stays, so sea-run still warns and
+the VC still counts it, as sea refuses folds that break an nsw promise. No identity folders: `x + 0.0` is not `x`
 (`-0 + +0` is `+0`), and `x * 1.0` is not `x` when `x` is a NaN with a
 payload. An identity folder would need a z3 proof per environment (O12).
 
@@ -673,19 +693,21 @@ there yet.
 
 | stage | deliverable | days |
 | --- | --- | --- |
-| S1a (minimum first PR) | float types in `sea.const` (`FloatAttr` path in `evalPureOp`, `foldByEval`, the materializer), `sea.nondet`, `sea.select`, block arguments, `sea.bitcast`; `sea.fp_env` (parse, verify, `fp.env-missing`, print `fp.env:`); float prints and sea-run inputs; structs and seaimp variables of float type refused | 2.5 |
-| S1b | `sea.fp.add` / `sub` / `mul` / `fma` / `cmp` / `class` in ODS with verifiers; `evalFpOp`; folders by `foldByEval` without invalid folds; roundtrip, interpreter and invalid tests; check-semantics.py cases (edges, random, host f32 oracle) | 1.5 |
+| S1a (minimum first PR) | float types in `sea.const` (`FloatAttr` path in `evalPureOp`, `foldByEval`, the materializer), `sea.nondet`, `sea.select`, block arguments, `sea.bitcast`; `sea.fp_env` (parse, verify, `fp.env-missing`, print `fp.env:`); float prints and sea-run inputs; select / nondet folders, patterns and ranges skip floats (7.1 item 9); structs, seaimp variables, sea.loop state, sea.func / call, lemmas and box bodies of float type refused | 3 |
+| S1b | `sea.fp.add` / `sub` / `mul` / `fma` / `cmp` / `class` in ODS with verifiers; `evalFpOp`; folders by `foldByEval` without NaN-result folds; roundtrip, interpreter and invalid tests; check-semantics.py cases (edges, random, host f32 oracle) | 1.5 |
 | S2 | the conversions (`convert`, `from_si`, `from_ui`, `to_si`, `to_ui` with `saturating`), the saturation warning, run counts of the ledger names, their tests and check-semantics.py cases | 2 |
-| S3 | typed SSA breadth: struct leaves and sea-scalarize-structs, seaimp float variables, `sea-link` environments, the `lib/Transforms` audit for the VC lowering with the `<pass>.float-value` helper for the rest | 3 |
+| S3 | typed SSA breadth: struct leaves and sea-scalarize-structs, seaimp float variables, `sea-link` environments, the `lib/Transforms` audit for the VC lowering with the `<pass>.float-value` helper for the rest | 3 to 5 |
 | S4 | sea-vc with z3: sort mapping, `ExprOpFp.hh`, type checker, z3 marshalling, `intOpTerm` cases, cmp / class over bits, the ledger lines, `vc.fp-solver` / `vc.fp-logic` / `vc.fp-rewrite`, the SMT-LIB dump entry, `--sea-expr-eval` in check-semantics.py, VC lemma and replay tests | 5 |
 | S5 | Bitwuzla (fresh-bits form, bf16 refused), its check-semantics.py run | 1.5 |
 | S6 | the exhaustive f16 / bf16 gate job and the compare proofs; agent guide and output docs for `fp.env:`, the warning and the ledger lines | 1 |
 | S7 | exporter mapping in SeaHorn (a separate repository and PR): the ops of 5.3, `sea.fp_env`, the refusals of section 8 | 2 to 3 (not verified: the exporter's source was not read) |
 
-Usable sea-run on typed f32 / f16 / bf16 after S1: 4 days; with the
-conversions after S2: 6 days. sea-vc on small lemmas with z3 after S4:
-14.5 days; with Bitwuzla after S5: 16 days; 17 days with the gate job, then
-the exporter.
+Usable sea-run on typed f32 / f16 / bf16 after S1: 4.5 days; with the
+conversions after S2: 6.5 days. sea-vc on small lemmas with z3 after S4:
+14.5 to 16.5 days; with Bitwuzla after S5: 16 to 18 days; with the gate
+job after S6: 17 to 19 days, then the exporter. The likely first
+follow-up after S5 is O17 (FP nodes under `--seam` / `--simplify`), since
+the first VC stage refuses them.
 
 ## 11. Open items
 
