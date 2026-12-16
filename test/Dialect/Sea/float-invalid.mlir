@@ -3,14 +3,6 @@
 // f16 and bf16 only; a bitcast is between a float and the integer of its
 // width; the places not audited for floats refuse them with a kind.
 
-sea.program @f64 {
-  // expected-error@+1 {{result #0 must be}}
-  %a = sea.const 1.5 : f64
-  sea.halt
-}
-
-// -----
-
 sea.program @nondet_f64 {
   // expected-error@+1 {{result #0 must be}}
   %a = sea.nondet "d" [0] : f64

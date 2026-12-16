@@ -414,6 +414,7 @@ SESSION:
 LINES (text, stable order -> jsonl kind):
   program: @<name>                                    program
   nondet: / memread:                                  nondet / memread
+  fp.env: nan=<v> denormal=<v> fp_to_int=<v>          fp.env
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*
   cover: <where> hits=<n>  (a sea.cover reached with 1)  cover

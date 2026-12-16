@@ -403,3 +403,19 @@ sea.program @inner_swaps_states {
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// -----
+
+// A float carried by the loop: sea.loop does not take floats yet.
+// CHECK: [lift.float-value]
+sea.program @float_value {
+  %c = sea.nondet "c" [1] : i1
+  %f = sea.nondet "f" [2] : f32
+  %g = sea.nondet "g" [3] : f32
+  sea.br ^h(%f : f32)
+^h(%x: f32):
+  %y = sea.select %c, %g, %x : f32
+  sea.cond_br %c, ^h(%y : f32), ^x
+^x:
+  sea.halt
+}

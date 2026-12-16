@@ -362,8 +362,11 @@ rules in docs/agents/rules.md, "IR handles").
   the bits of their IEEE encoding: APInt in sea-run, a bit-vector of the
   width in the VC; moved by sea.const / nondet / select / block arguments,
   `sea.bitcast` to and from the integer of their width; the module
-  attribute `sea.fp_env` fixes the engine choices. Unaudited places refuse
-  them (`<op>.float-value`).
+  attribute `sea.fp_env` fixes the engine choices. The verifiers of struct
+  leaves, seaimp variables, sea.loop state / ins, sea.func, sea.lemma and
+  box bodies refuse them (`<op>.float-value`); sea-lift-loops does not
+  lift loops carrying them; other lib/Transforms passes are not audited
+  yet (docs/design/FloatingPoint.md, S3).
 - Addresses are pointers in the VC: the Expr sort `ptr(w)`, with explicit
   constructors (PTR_INDEX, PTR_FROM_BITS, PTR_FROM_INT) and observations
   (ADDR, PTR_TO_INT, PTR_TO_BITS, PTR_DIFF, PTR_EQ), erased to `bv(w)` at

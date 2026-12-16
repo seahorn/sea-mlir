@@ -419,7 +419,9 @@ Rules:
   op reports `fp.env-missing` when its enclosing module has none. A module
   whose float values are only moved (`sea.const`, `sea.bitcast`,
   `sea.select`, block arguments) needs no environment. All three keys are
-  required.
+  required. A missing key is an error `fp.env-missing`; an attribute that
+  is not a dictionary, or one on an op other than a module, is
+  `fp.env-key`.
 - The SeaHorn exporter always writes the attribute (with the supported
   values, or refuses the program when the engine needs another value).
 - An unknown key is an error `fp.env-key`; a known key with an
@@ -469,7 +471,11 @@ Typed SSA work items, each with its tests:
    `:250` loop.next, `:269` loop.exit). Branches are moves and need
    nothing. `sea.loop` state and `ins`, `sea.func` / `sea.call`,
    `sea.lemma` and the `sea.box.*` bodies refuse float-typed values in
-   their verifiers until audited (S3 or later).
+   their verifiers until audited (S3 or later), with `<op>.float-value`:
+   `struct.float-value`, `seaimp.float-value`, `loop.float-value`,
+   `func.float-value`, `lemma.float-value`, `box-all.float-value`,
+   `box-set.float-value` (sea.call by its ODS operand types); sea-lift-loops
+   leaves loops carrying floats as CFG (`lift.float-value`).
 3. Nondet of float type in sea-run (an `APInt` of the width), in inputs
    and in replay names (unchanged: names are per site).
 4. Prints: the float rendering of 5.1 in sea-run and in replayed
@@ -640,6 +646,7 @@ this design does with each.
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms`, `--seam`, `--simplify` | `vc.fp-solver` / `vc.fp-rewrite` (O17) | refuse |
 | a pass not audited for float types | `<pass>.float-value` | refuse |
+| an op whose verifier is not audited for float types | `<op>.float-value` | refuse |
 
 ## 9. Validation
 

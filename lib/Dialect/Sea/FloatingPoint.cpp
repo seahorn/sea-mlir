@@ -121,7 +121,7 @@ std::string floatValueText(Type t, const llvm::APInt &bits) {
   if (f.isZero())
     return sign + "0";
   llvm::SmallString<32> s;
-  // the shortest decimal that reads back as the same value
+  // the format's natural precision (reads back as the same value)
   f.toString(s, /*FormatPrecision=*/0, /*FormatMaxPadding=*/3);
   return s.str().str();
 }
