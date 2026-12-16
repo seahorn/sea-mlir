@@ -141,6 +141,13 @@ if "address" in _sanitizers:
 
 config.substitutions.append(("%sea_src_root", config.sea_src_root))
 config.substitutions.append(("%python", "python3"))
+# %bare_path: a PATH with the system directories and python3's own (a
+# Homebrew build environment has no /usr/bin/python3), and no sea tools
+_python3 = shutil.which("python3")
+_bare = ["/usr/bin", "/bin"]
+if _python3 and os.path.dirname(_python3) not in _bare:
+    _bare.insert(0, os.path.dirname(_python3))
+config.substitutions.append(("%bare_path", ":".join(_bare)))
 # %timeout <s> <cmd>: a wall-clock bound, coreutils timeout (gtimeout from
 # Homebrew coreutils on macOS); tests that use it REQUIRES: timeout
 _timeout = shutil.which("timeout") or shutil.which("gtimeout")

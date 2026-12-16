@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.1
+
+A patch release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.11.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. No change to the tools. The
+test `Tools/install-scripts.test` finds python3 when the build environment
+has none in /usr/bin (the Homebrew build of the 0.11.0 Linux bottle failed
+`check-sea` on it). Verdicts and output are those of 0.11.0.
+
+### Changes
+- Tests: `Tools/install-scripts.test` finds python3 in its bare PATH when
+  there is none in /usr/bin. No change to the tools.
+
 ## 0.11.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")
