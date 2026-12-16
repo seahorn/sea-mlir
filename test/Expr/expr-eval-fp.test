@@ -1,0 +1,40 @@
+REQUIRES: z3
+The VC's encodings of the sea.fp ops over bits (ExprOpFp.hh, op::fp),
+built as Expr by sea-expr-eval and solved: FP terms with z3 only, compares
+and classes (bit-vector logic) with every solver. utils/check-semantics.py
+--sea-expr-eval checks them on many values; these are a few fixed ones.
+
+RUN: printf 'fpbin fp.add f32 RNE 1065353216 1073741824\nfpbin fp.sub f32 RNE 2139095040 2139095040\nfpfma f16 RNE 15360 15360 15360\nfpconv RNE f32 f16 1065353216\nfpfromint s RNE 8 bf16 255\nfptoint s RTZ f16 32 64512\nfptoint u RNE f32 8 1132462080\nfptoint s RNE f16 8 32256\nfpcmp 1 f32 1065353216 1073741824\nfpclass 3 f32 2143289344\nfpclass 1 f32 2143289344\n' > %t.in
+RUN: printf 'fpcmp 1 f32 1065353216 1073741824\nfpclass 3 f32 2143289344\nfpclass 1 f32 2143289344\n' > %t.bits
+RUN: sea-expr-eval %t.in 2>/dev/null | FileCheck %s
+f32 1.0 + 2.0 = 3.0 (0x40400000)
+CHECK: {{^}}1077936128{{$}}
+f32 inf - inf: the canonical NaN 0x7FC00000
+CHECK-NEXT: {{^}}2143289344{{$}}
+f16 fma(1, 1, 1) = 2.0 (0x4000)
+CHECK-NEXT: {{^}}16384{{$}}
+f32 1.0 to f16 (0x3C00)
+CHECK-NEXT: {{^}}15360{{$}}
+i8 -1 to bf16 (0xBF80)
+CHECK-NEXT: {{^}}49024{{$}}
+f16 -inf to i32: the minimum (the bound -2^31 rounds to -inf in f16)
+CHECK-NEXT: {{^}}2147483648{{$}}
+f32 256.0 to u8: the maximum
+CHECK-NEXT: {{^}}255{{$}}
+f16 NaN to i8: 0
+CHECK-NEXT: {{^}}0{{$}}
+f32 1.0 olt 2.0
+CHECK-NEXT: {{^}}1{{$}}
+f32 0x7FC00000 in [nan]; not in [snan]
+CHECK-NEXT: {{^}}1{{$}}
+CHECK-NEXT: {{^}}0{{$}}
+
+RUN: %if yices %{ sea-expr-eval --solver=yices %t.bits 2>/dev/null | FileCheck %s --check-prefix=BITS %}
+RUN: %if yices %{ not sea-expr-eval --solver=yices %t.in 2>&1 | FileCheck %s --check-prefix=REFUSE %}
+BITS: {{^}}1{{$}}
+BITS-NEXT: {{^}}1{{$}}
+BITS-NEXT: {{^}}0{{$}}
+REFUSE: line 1 has FP terms: only --solver=z3 encodes them
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

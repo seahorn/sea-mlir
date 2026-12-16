@@ -1,0 +1,108 @@
+// sea-link and the FP environment (docs/design/FloatingPoint.md, section
+// 6): the linked module keeps the main module's sea.fp_env; a side file
+// states the same environment, or none when it has no op that depends on
+// one (link.fp-env-mismatch otherwise).
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+
+// The same environment: linked; the side macro's sea.fp op runs.
+// RUN: sea-run %t/main.mlir --link=%t/same.mlir --input=0=0x3FC00000 | FileCheck %s --check-prefix=SAME
+// SAME: fp.env: nan=canonical denormal=ieee fp_to_int=saturate
+// SAME: print: y = 3 : f32 (0x40400000)
+// SAME: status: halted
+
+// No environment and only moves of floats: linked.
+// RUN: sea-vc %t/main-moves.mlir --link=%t/moves.mlir --lower | FileCheck %s --check-prefix=MOVES
+// RUN: sea-vc %t/main-env-moves.mlir --link=%t/moves.mlir --lower | FileCheck %s --check-prefix=MOVES
+// MOVES: link: files=1 funcs=1
+// MOVES: result: unsat
+
+// A side file's FP op without an environment of the side file.
+// RUN: not sea-run %t/main.mlir --link=%t/no-env.mlir --input=0=0 2>&1 | FileCheck %s --check-prefix=NOENV
+// RUN: not sea-run %t/main-moves.mlir --link=%t/no-env.mlir --input=0=0 2>&1 | FileCheck %s --check-prefix=NOENV
+// NOENV: 'sea.fp.add' in side file '{{.*}}no-env.mlir' depends on the FP environment, and the side file has no sea.fp_env {{.*}}[link.fp-env-mismatch]
+
+// A side environment the main module does not have.
+// RUN: not sea-run %t/main-moves.mlir --link=%t/same.mlir 2>&1 | FileCheck %s --check-prefix=NOMAIN
+// NOMAIN: side file '{{.*}}same.mlir' has the FP environment {denormal = "ieee", fp_to_int = "saturate", nan = "canonical"}, the module none {{.*}}[link.fp-env-mismatch]
+// RUN: not sea-run %t/main.mlir --link=%t/other.mlir --input=0=0 2>&1 | FileCheck %s --check-prefix=OTHER
+// OTHER: side file '{{.*}}other.mlir' has the FP environment {denormal = "ieee", fp_to_int = "saturate", nan = "x86"}, the module {denormal = "ieee", fp_to_int = "saturate", nan = "canonical"} {{.*}}[link.fp-env-mismatch]
+
+// The sea-link pass of sea-opt reports the same.
+// RUN: not sea-opt %t/main-moves.mlir --mlir-very-unsafe-disable-verifier-on-parsing --pass-pipeline='builtin.module(sea-link{files=%t/same.mlir})' 2>&1 | FileCheck %s --check-prefix=NOMAIN
+
+//--- main.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.func private @twice(f32) -> f32
+  sea.program @main {
+    %x = sea.nondet "x" [0] : f32
+    %y = sea.call @twice(%x) : (f32) -> f32
+    sea.print "y" %y : f32
+    sea.halt
+  }
+}
+
+//--- main-env-moves.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.func private @neg(f32) -> f32
+  sea.program @moves {
+    %x = sea.nondet "x" [0] : f32
+    %y = sea.call @neg(%x) : (f32) -> f32
+    %z = sea.call @neg(%y) : (f32) -> f32
+    %xi = sea.bitcast %x : f32 to i32
+    %zi = sea.bitcast %z : f32 to i32
+    %ok = sea.icmp eq, %xi, %zi : i32
+    sea.assert %ok
+    sea.halt
+  }
+}
+
+//--- main-moves.mlir
+sea.func private @neg(f32) -> f32
+sea.program @moves {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.call @neg(%x) : (f32) -> f32
+  %z = sea.call @neg(%y) : (f32) -> f32
+  %xi = sea.bitcast %x : f32 to i32
+  %zi = sea.bitcast %z : f32 to i32
+  %ok = sea.icmp eq, %xi, %zi : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- same.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.func @twice(%x: f32) -> f32 {
+    %y = sea.fp.add to_nearest_even %x, %x : f32
+    sea.return %y : f32
+  }
+}
+
+//--- other.mlir
+module attributes {sea.fp_env = {nan = "x86", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.func @twice(%x: f32) -> f32 {
+    %y = sea.fp.add to_nearest_even %x, %x : f32
+    sea.return %y : f32
+  }
+}
+
+//--- no-env.mlir
+sea.func @twice(%x: f32) -> f32 {
+  %y = sea.fp.add to_nearest_even %x, %x : f32
+  sea.return %y : f32
+}
+
+//--- moves.mlir
+sea.func @neg(%x: f32) -> f32 {
+  %b = sea.bitcast %x : f32 to i32
+  %m = sea.const 0x80000000 : i32
+  %n = sea.xor %b, %m : i32
+  %y = sea.bitcast %n : i32 to f32
+  sea.return %y : f32
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

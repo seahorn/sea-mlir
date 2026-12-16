@@ -24,6 +24,7 @@
 #ifndef SEA_VC_TOOL_CHECKINBJOB_H
 #define SEA_VC_TOOL_CHECKINBJOB_H
 
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Interp/Interpreter.h"
@@ -1384,6 +1385,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     // the part alone in a module of its own, as the part process reads it
     mlir::OwningOpRef<mlir::ModuleOp> partModule =
         mlir::ModuleOp::create(mlir::UnknownLoc::get(ctx));
+    sea::copyFpEnv(program, *partModule);
     mlir::OpBuilder pb = mlir::OpBuilder::atBlockEnd(partModule->getBody());
     ProgramOp part = makeSplitAssertsPart(program, i, nParts, pb);
     if (!part)
@@ -1496,6 +1498,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       // reads it)
       mlir::OwningOpRef<mlir::ModuleOp> copy =
           mlir::ModuleOp::create(part.getLoc());
+      sea::copyFpEnv(*partModule, *copy);
       copy->push_back(part->clone());
       if (o.printRefs != PrintRefs::AsIs || o.sinkAssumes) {
         mlir::PassManager pm(ctx);

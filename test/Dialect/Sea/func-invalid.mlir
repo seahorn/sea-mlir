@@ -39,7 +39,7 @@ sea.func @cover(%x: i1) -> i1 {
 
 sea.func @addr_op(%x: i8) -> i8 {
   %z = sea.const 0 : i64
-  // expected-error@+1 {{not allowed in a sea.func body: a non-integer operand or result}}
+  // expected-error@+1 {{not allowed in a sea.func body: a non-integer, non-float operand or result}}
   %a = sea.addr.from_int %z : i64 to !sea.addr<64>
   sea.return %x : i8
 }

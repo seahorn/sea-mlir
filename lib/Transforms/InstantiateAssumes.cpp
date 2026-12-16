@@ -1174,6 +1174,9 @@ public:
       llvm::cl::init("")};
 
   void runOnOperation() override {
+    if (failed(refuseFloatValues(getOperation(), "instances",
+                                 "sea-instantiate-assumes")))
+      return signalPassFailure();
     if (manifest.empty()) {
       diag::error("instances.manifest-missing",
                   "sea-instantiate-assumes: needs manifest=<file> (the "

@@ -102,6 +102,10 @@ static unsigned outcomeSet(FCmpPredicate p) {
   llvm_unreachable("unknown predicate");
 }
 
+unsigned fcmpOutcomeSet(Operation *cmp) {
+  return outcomeSet(cast<FpCmpOp>(cmp).getPredicate());
+}
+
 static unsigned outcomeBit(APFloat::cmpResult c) {
   switch (c) {
   case APFloat::cmpLessThan:

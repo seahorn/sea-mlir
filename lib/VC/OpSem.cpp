@@ -4,6 +4,7 @@
 //===- OpSem.cpp - symbolic execution of sea programs -----------*- C++ -*-===//
 
 #include "sea/VC/OpSem.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Expr/ArithShape.hh"
 #include "sea/Expr/ExprOpBinder.hh"
@@ -777,6 +778,98 @@ void SeaOpSem::addShadowRoot(Expr start) {
   seamRw->rules().forgetShadowMemo();
 }
 
+namespace {
+/// The format of a float type (f32, f16, bf16): e exponent bits, p bits of
+/// precision with the implicit bit.
+op::fp::Format fpFormatOf(Type t) {
+  const llvm::fltSemantics &sem = cast<FloatType>(t).getFloatSemantics();
+  unsigned p = llvm::APFloat::semanticsPrecision(sem);
+  return {llvm::APFloat::semanticsSizeInBits(sem) - p, p};
+}
+
+op::fp::Rm fpRmOf(FpRoundingMode m) {
+  switch (m) {
+  case FpRoundingMode::to_nearest_even:
+    return op::fp::Rm::RNE;
+  case FpRoundingMode::to_nearest_away:
+    return op::fp::Rm::RNA;
+  case FpRoundingMode::upward:
+    return op::fp::Rm::RTP;
+  case FpRoundingMode::downward:
+    return op::fp::Rm::RTN;
+  case FpRoundingMode::toward_zero:
+    return op::fp::Rm::RTZ;
+  }
+  llvm_unreachable("unknown rounding mode");
+}
+} // namespace
+
+/// The term of a sea.fp op over its operands' bits
+/// (docs/design/FloatingPoint.md, 7.3; the encodings are op::fp's,
+/// ExprOpFp.hh): the arithmetic ops and conversions build FP nodes, every
+/// float result is `ite(FP_IS_NAN r, <canonical NaN>, FP_TO_BITS r)`;
+/// compares and classes are bit-vector logic on the fields. Counts the
+/// ops for the ledger and the `fp.env:` line.
+Expr SeaOpSem::fpOpTerm(Operation &op,
+                        const std::function<Expr(unsigned)> &in) {
+  namespace fp = op::fp;
+  auto fmt = [&](Value v) { return fpFormatOf(v.getType()); };
+  Expr r = llvm::TypeSwitch<Operation *, Expr>(&op)
+               .Case([&](FpAddOp o) {
+                 return fp::binary<FP_ADD>(fpRmOf(o.getRoundingmode()), in(0),
+                                           in(1), fmt(o.getResult()));
+               })
+               .Case([&](FpSubOp o) {
+                 return fp::binary<FP_SUB>(fpRmOf(o.getRoundingmode()), in(0),
+                                           in(1), fmt(o.getResult()));
+               })
+               .Case([&](FpMulOp o) {
+                 return fp::binary<FP_MUL>(fpRmOf(o.getRoundingmode()), in(0),
+                                           in(1), fmt(o.getResult()));
+               })
+               .Case([&](FpFmaOp o) {
+                 return fp::fma(fpRmOf(o.getRoundingmode()), in(0), in(1),
+                                in(2), fmt(o.getResult()));
+               })
+               .Case([&](FpConvertOp o) {
+                 return fp::convert(fpRmOf(o.getRoundingmode()), in(0),
+                                    fmt(o.getInput()), fmt(o.getResult()));
+               })
+               .Case([&](FpFromSIOp o) {
+                 return fp::fromInt(true, fpRmOf(o.getRoundingmode()), in(0),
+                                    fmt(o.getResult()));
+               })
+               .Case([&](FpFromUIOp o) {
+                 return fp::fromInt(false, fpRmOf(o.getRoundingmode()), in(0),
+                                    fmt(o.getResult()));
+               })
+               .Case([&](FpToSIOp o) {
+                 return fp::toInt(true, fpRmOf(o.getRoundingmode()), in(0),
+                                  fmt(o.getInput()), widthOf(o.getResult()));
+               })
+               .Case([&](FpToUIOp o) {
+                 return fp::toInt(false, fpRmOf(o.getRoundingmode()), in(0),
+                                  fmt(o.getInput()), widthOf(o.getResult()));
+               })
+               .Case([&](FpCmpOp o) {
+                 return fromBool(fp::cmpBits(fcmpOutcomeSet(o), in(0), in(1),
+                                             fmt(o.getLhs())));
+               })
+               .Case([&](FpClassOp o) {
+                 return fromBool(
+                     fp::classBits(o.getMask(), in(0), fmt(o.getInput())));
+               })
+               .Default([](Operation *) { return Expr(); });
+  if (!r)
+    return r;
+  ++numFpOps;
+  if (isa<FpAddOp, FpSubOp, FpMulOp, FpFmaOp, FpConvertOp>(op))
+    ++numFpNanOps;
+  if (isa<FpToSIOp, FpToUIOp>(op) && !isSaturatingFpToInt(&op))
+    ++numFpToIntOps;
+  return r;
+}
+
 /// The term of a pure integer op (the value ops of sea-expand-intrinsics'
 /// output: arithmetic, bitwise, shifts, icmp, select, casts, concat,
 /// extract, native mul overflow) over its operands' terms `in(i)`; null for
@@ -1091,6 +1184,8 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     }
 
     Expr val = intOpTerm(op, in);
+    if (!val)
+      val = fpOpTerm(op, in);
     if (!val)
       val =
           llvm::TypeSwitch<Operation *, Expr>(&op)

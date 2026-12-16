@@ -84,14 +84,12 @@ LogicalResult StructType::verify(function_ref<InFlightDiagnostic()> emitError,
     return emitError() << "a struct needs at least one field";
   for (Type f : fields) {
     if (isSeaFloat(f))
-      return emitError() << "float struct fields are not supported yet, got "
-                         << f
-                         << " (docs/design/FloatingPoint.md, S3) "
-                            "(struct.float-value)";
+      continue; // the bits of the format (docs/design/FloatingPoint.md, 5.1)
     if (!isa<IntegerType, AddrType, PtrType, StructType>(f) ||
         (isa<IntegerType>(f) && !cast<IntegerType>(f).isSignless()))
       return emitError() << "struct fields must be signless integers, "
-                            "addresses, pointers or structs, got "
+                            "floats (f32, f16, bf16), addresses, pointers or "
+                            "structs, got "
                          << f;
   }
   return success();

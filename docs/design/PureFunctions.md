@@ -33,8 +33,8 @@ how `sea-summarize-loops` would take an invariant from it, is later work;
 section 7 shows one sketch of the use.
 
 The first version is a macro facility: a `sea.func` is a named
-expression over integer arguments. Its body is one block of total integer
-ops; `sea.select` is the only conditional; there is no control flow, no
+expression over integer or float arguments. Its body is one block of total
+integer or float ops; `sea.select` is the only conditional; there is no control flow, no
 loop and no recursion; every call is inlined before anything else sees it.
 That covers the use at hand (shared invariants over integer state).
 Iteration (sums, facts over a range) needs recursion and a different
@@ -99,7 +99,7 @@ Purity today.
     successor or terminator, `isMemoryEffectFree`, every operand and result
     an integer, no `nsw` / `nuw`. So Inv and Post cannot fail. A load is
     refused by the integer-only rule (checked: a `sea.addr.from_int` in an
-    `inv` is "not allowed in a sea.loop summary (inv): a non-integer operand
+    `inv` is "not allowed in a sea.loop summary (inv): a non-integer, non-float operand
     or result ..."). A memory argument is allowed but unusable
     ([PureLoops.md](PureLoops.md), "Summaries: first slice").
 
@@ -185,9 +185,10 @@ to results of any integer type and to calls):
 
 - the body is one block ending in `sea.return` with the result types;
 - every op is a sea op without regions, successors, effects or `nsw` /
-  `nuw`, with integer operands and results only (so it cannot fail);
-  `sea.call` is admitted;
-- arguments and results are integers (`iN`), at least one result.
+  `nuw`, with integer or float operands and results only (so it cannot
+  fail: the `sea.fp` ops are total); `sea.call` is admitted;
+- arguments and results are integers (`iN`) or floats (`f32`, `f16`,
+  `bf16`: their bits, docs/design/FloatingPoint.md), at least one result.
 
 What this refuses, and why: nondet (a site would need a name per call and
 per context, and replay names would change), assume / assert (a function

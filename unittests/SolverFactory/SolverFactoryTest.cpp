@@ -184,10 +184,11 @@ void testZ3(Terms &T) {
 void testZ3Logic(Terms &T) {
   using sea::solver::parseLogic;
   std::string why;
-  for (const char *ok : {"ALL", "QF_BV", "QF_ABV", "QF_UFBV", "QF_AUFBV",
-                         "QF_AX", "BV", "AUFLIRA", "QF_NIA", "QF_UFLRA"})
+  for (const char *ok :
+       {"ALL", "QF_BV", "QF_ABV", "QF_UFBV", "QF_AUFBV", "QF_AX", "BV",
+        "AUFLIRA", "QF_NIA", "QF_UFLRA", "QF_FP", "QF_BVFP", "QF_ABVFP"})
     CHECK(parseLogic(ok, why), std::string("logic parses: ") + ok);
-  for (const char *bad : {"QF_IDL", "QF_RDL", "QF_FP", "QF_S", "HORN", "QF_",
+  for (const char *bad : {"QF_IDL", "QF_RDL", "QF_FPBV", "QF_S", "HORN", "QF_",
                           "FOO", "QF_BVA", "qf_bv", ""})
     CHECK(!parseLogic(bad, why), std::string("logic refused: ") + bad);
   {
@@ -195,6 +196,11 @@ void testZ3Logic(Terms &T) {
     CHECK(t && !t->quantifiers && t->arrays && t->uf && t->bv && !t->ints &&
               !t->reals,
           "QF_AUFBV theories");
+  }
+  {
+    auto t = parseLogic("QF_BVFP", why);
+    auto u = parseLogic("QF_BV", why);
+    CHECK(t && t->bv && t->fp && u && !u->fp, "QF_BVFP has FP, QF_BV not");
   }
   auto make = [&](const char *logic) {
     SolverConfig c;

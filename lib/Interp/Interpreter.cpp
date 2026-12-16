@@ -2988,8 +2988,8 @@ RunResult Interpreter::run() {
         continue;
       }
       if (auto sn = dyn_cast<StructNondetOp>(op)) {
-        // One bit-vector for the integer / address leaves, low bits first;
-        // pointer leaves are null.
+        // One bit-vector for the integer / float / address leaves, low bits
+        // first; pointer leaves are null.
         APInt bits;
         if (unsigned w = sn.getBitsWidth()) {
           std::string origin;

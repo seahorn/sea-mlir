@@ -19,12 +19,24 @@
 //   concat <w> <w2> <a> <b>      a above b (w + w2 bits)
 //   extract <w> <low> <ew> <a>   ew bits of a from bit low
 //   mulo u|s <w> <a> <b>         the VC's native mul overflow; result 0/1
+// The encodings of the sea.fp ops over bits (op::fp in ExprOpFp.hh, what
+// the VC builds; <fmt> f32 | f16 | bf16, <rm> RNE | RNA | RTP | RTN | RTZ,
+// values the operands' bits):
+//   fpbin fp.add|fp.sub|fp.mul <fmt> <rm> <a> <b>    result bits
+//   fpfma <fmt> <rm> <a> <b> <c>
+//   fpconv <rm> <src fmt> <dst fmt> <a>
+//   fpfromint s|u <rm> <w> <fmt> <a>                  a: an integer of w bits
+//   fptoint s|u <rm> <fmt> <w> <a>                    result: w bits
+//   fpcmp <outcomes> <fmt> <a> <b>   outcomes: the set, bit 0 less, 1 equal,
+//                                    2 greater, 3 unordered; result 0/1
+//   fpclass <mask> <fmt> <a>         the llvm.is.fpclass mask; result 0/1
 // Output: one unsigned decimal value per input line, in order.
 //
 //===----------------------------------------------------------------------===//
 
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/ExprAPInt.hh"
+#include "sea/Expr/ExprOpFp.hh"
 #include "sea/Expr/ExprOverflow.hh"
 #include "sea/Expr/Smt/SolverFactory.h"
 #include "sea/Support/AgentGuide.h"
@@ -33,6 +45,7 @@
 #include "sea/Support/Version.h"
 
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/LineIterator.h"
@@ -81,6 +94,10 @@ INPUT (one term per line, unsigned decimal values):
   bin <bvadd|bvsub|...|bvashr> <w> <a> <b>
   cmp <=|distinct|bvult|...> <w> <a> <b>     (prints 0 or 1)
   zext|sext <w> <w2> <a>    trunc <w> <w2> <a>    ite <w> <c> <a> <b>
+  the sea.fp encodings (z3 only for the FP nodes; fpcmp / fpclass are
+  bit-vector logic): fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv,
+  fpfromint, fptoint, fpcmp <outcomes> <fmt> <a> <b>,
+  fpclass <mask> <fmt> <a>  (see the source header)
 
 OUTPUT: one unsigned decimal value per input line, in order (stdout).
 stderr: `tool.version: ...` first, then diagnostics.
@@ -182,6 +199,90 @@ struct TermBuilder {
       width = u(3);
       return bv::extract(low + width - 1, low, num(f[4], w));
     }
+    // the sea.fp encodings
+    auto fmt = [](StringRef n) -> std::optional<fp::Format> {
+      if (n == "f32")
+        return fp::Format{8, 24};
+      if (n == "f16")
+        return fp::Format{5, 11};
+      if (n == "bf16")
+        return fp::Format{8, 8};
+      return std::nullopt;
+    };
+    auto rm = [](StringRef n) -> std::optional<fp::Rm> {
+      return llvm::StringSwitch<std::optional<fp::Rm>>(n)
+          .Case("RNE", fp::Rm::RNE)
+          .Case("RNA", fp::Rm::RNA)
+          .Case("RTP", fp::Rm::RTP)
+          .Case("RTN", fp::Rm::RTN)
+          .Case("RTZ", fp::Rm::RTZ)
+          .Default(std::nullopt);
+    };
+    auto b1 = [&](Expr c) { return mk<ITE>(c, num("1", 1), num("0", 1)); };
+    if (f.size() == 6 && f[0] == "fpbin") {
+      auto F = fmt(f[2]);
+      auto m = rm(f[3]);
+      if (!F || !m)
+        return Expr();
+      width = F->width();
+      Expr a = num(f[4], width), b = num(f[5], width);
+      if (f[1] == "fp.add")
+        return fp::binary<FP_ADD>(*m, a, b, *F);
+      if (f[1] == "fp.sub")
+        return fp::binary<FP_SUB>(*m, a, b, *F);
+      if (f[1] == "fp.mul")
+        return fp::binary<FP_MUL>(*m, a, b, *F);
+      return Expr();
+    }
+    if (f.size() == 6 && f[0] == "fpfma") {
+      auto F = fmt(f[1]);
+      auto m = rm(f[2]);
+      if (!F || !m)
+        return Expr();
+      width = F->width();
+      return fp::fma(*m, num(f[3], width), num(f[4], width), num(f[5], width),
+                     *F);
+    }
+    if (f.size() == 5 && f[0] == "fpconv") {
+      auto m = rm(f[1]);
+      auto S = fmt(f[2]), D = fmt(f[3]);
+      if (!m || !S || !D)
+        return Expr();
+      width = D->width();
+      return fp::convert(*m, num(f[4], S->width()), *S, *D);
+    }
+    if (f.size() == 6 && f[0] == "fpfromint" && (f[1] == "s" || f[1] == "u")) {
+      auto m = rm(f[2]);
+      auto F = fmt(f[4]);
+      unsigned w = u(3);
+      if (!m || !F || w == 0)
+        return Expr();
+      width = F->width();
+      return fp::fromInt(f[1] == "s", *m, num(f[5], w), *F);
+    }
+    if (f.size() == 6 && f[0] == "fptoint" && (f[1] == "s" || f[1] == "u")) {
+      auto m = rm(f[2]);
+      auto F = fmt(f[3]);
+      width = u(4);
+      if (!m || !F || width == 0)
+        return Expr();
+      return fp::toInt(f[1] == "s", *m, num(f[5], F->width()), *F, width);
+    }
+    if (f.size() == 5 && f[0] == "fpcmp") {
+      auto F = fmt(f[2]);
+      if (!F)
+        return Expr();
+      width = 1;
+      return b1(
+          fp::cmpBits(u(1), num(f[3], F->width()), num(f[4], F->width()), *F));
+    }
+    if (f.size() == 4 && f[0] == "fpclass") {
+      auto F = fmt(f[2]);
+      if (!F || u(1) == 0)
+        return Expr();
+      width = 1;
+      return b1(fp::classBits(u(1), num(f[3], F->width()), *F));
+    }
     if (f.size() == 5 && f[0] == "ite") {
       unsigned w = width = u(1);
       Expr c = mk<EQ>(num(f[2], 1), num("1", 1));
@@ -231,6 +332,11 @@ int main(int argc, char **argv) {
     Expr x = bv::bvConst(
         mkTerm<std::string>("x" + std::to_string(vars.size()), efac), width);
     vars.push_back(x);
+    // FP nodes: z3 only (the other backends do not marshal them; sea-vc
+    // refuses them before encoding, vc.fp-solver)
+    if (backend != Backend::Z3 && fp::hasFpNode(t))
+      return fail("line " + Twine(it.line_number()) +
+                  " has FP terms: only --solver=z3 encodes them");
     if (!solver->add(mk<EQ>(x, t)))
       return fail("the solver cannot encode line " + Twine(it.line_number()));
   }

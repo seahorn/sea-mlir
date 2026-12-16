@@ -53,7 +53,7 @@ sea.program @inv_load {
     sea.loop.exit 0
   } inv {
   ^bb0(%i: i32, %m: !m, %a_: !sea.addr<64>):
-    // expected-error@+1 {{not allowed in a sea.loop summary (inv): a non-integer operand or result}}
+    // expected-error@+1 {{not allowed in a sea.loop summary (inv): a non-integer, non-float operand or result}}
     %v = sea.load %m[%a_] : !m -> i8
     %t = sea.trunc %v : i8 to i1
     sea.yield %t

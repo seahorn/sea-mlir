@@ -1877,9 +1877,6 @@ Value BoxAllOp::getYielded() {
 
 // Why `op` may not be in the body of `box` (empty: it may).
 static std::string boxBodyRefusal(Operation *op, BoxAllOp box) {
-  if (hasFloatValue(op))
-    return "a float-typed value (not audited for floating point yet: "
-           "docs/design/FloatingPoint.md, 7.1) (box-all.float-value)";
   if (isa<YieldOp>(op))
     return op == &box.getBodyBlock().back() ? "" : "a sea.yield before the end";
   if (op->getNumRegions())
@@ -2045,11 +2042,12 @@ std::string boxSetBodyRefusal(Operation *op) {
     return "an op with effects (nondet, assume, assert, store, print)";
   if (op->getNumResults() != 1)
     return "an op without one result";
-  auto isInt = llvm::IsaPred<IntegerType>;
-  if (!llvm::all_of(op->getOperandTypes(), isInt) ||
-      !llvm::all_of(op->getResultTypes(), isInt))
-    return "a non-integer operand or result (a load, a pointer, address, "
-           "key or struct op)";
+  // floats are bits (docs/design/FloatingPoint.md, 5.1)
+  auto isValue = [](Type t) { return isa<IntegerType>(t) || isSeaFloat(t); };
+  if (!llvm::all_of(op->getOperandTypes(), isValue) ||
+      !llvm::all_of(op->getResultTypes(), isValue))
+    return "a non-integer, non-float operand or result (a load, a pointer, "
+           "address, key or struct op)";
   if (op->hasAttr("nsw") || op->hasAttr("nuw"))
     return "a no-wrap promise (nsw / nuw)";
   return "";
@@ -2078,12 +2076,6 @@ LogicalResult BoxSetOp::verifyRegions() {
     return emitOpError("body must yield the memory's cell type ")
            << mt.getCell() << ", got " << getYielded().getType()
            << " (box-set.value-type)";
-  for (Operation &op : body)
-    if (hasFloatValue(&op))
-      return op.emitOpError("not allowed in a sea.box.set body: a float-typed "
-                            "value (not audited for floating point yet: "
-                            "docs/design/FloatingPoint.md, 7.1) "
-                            "(box-set.float-value)");
   for (Operation &op : body)
     if (std::string why = boxSetBodyRefusal(&op); !why.empty())
       return op.emitOpError("not allowed in a sea.box.set body: ")
@@ -2802,7 +2794,7 @@ LogicalResult LoopOp::verify() {
   // floats in the state and inputs: not audited (the passes over sea.loop,
   // docs/design/FloatingPoint.md, 7.1 item 2)
   for (Value v : getOperands())
-    if (isSeaFloat(v.getType()))
+    if (containsSeaFloat(v.getType()))
       return emitOpError("float-typed state or input ")
              << v.getType()
              << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
@@ -2810,7 +2802,7 @@ LogicalResult LoopOp::verify() {
   // the results: the arguments of the exit blocks
   for (Block *exit : getExits())
     for (BlockArgument a : exit->getArguments())
-      if (isSeaFloat(a.getType()))
+      if (containsSeaFloat(a.getType()))
         return emitOpError("float-typed result ")
                << a.getType()
                << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
@@ -3353,11 +3345,13 @@ std::string sea::macroBodyRefusal(Operation *op) {
     return "control flow or a nested region";
   if (!isMemoryEffectFree(op))
     return "an op with effects (nondet, assume, assert, store, print)";
-  auto isInt = llvm::IsaPred<IntegerType>;
-  if (!llvm::all_of(op->getOperandTypes(), isInt) ||
-      !llvm::all_of(op->getResultTypes(), isInt))
-    return "a non-integer operand or result (memory, pointer, address or "
-           "struct: a load or pointer op could fail)";
+  // floats are bits (docs/design/FloatingPoint.md, 5.1); the sea.fp ops
+  // are total, so a call still cannot fail
+  auto isValue = [](Type t) { return isa<IntegerType>(t) || isSeaFloat(t); };
+  if (!llvm::all_of(op->getOperandTypes(), isValue) ||
+      !llvm::all_of(op->getResultTypes(), isValue))
+    return "a non-integer, non-float operand or result (memory, pointer, "
+           "address or struct: a load or pointer op could fail)";
   if (op->hasAttr("nsw") || op->hasAttr("nuw"))
     return "a no-wrap promise (nsw / nuw)";
   return "";
@@ -3381,17 +3375,13 @@ void FuncOp::print(OpAsmPrinter &p) {
 }
 
 LogicalResult FuncOp::verify() {
-  if (llvm::any_of(getArgumentTypes(), isSeaFloat) ||
-      llvm::any_of(getResultTypes(), isSeaFloat))
-    return emitOpError("float arguments and results are not supported yet "
-                       "(docs/design/FloatingPoint.md, 7.1) "
-                       "(func.float-value)");
-  auto isInt = [](Type t) { return t.isSignlessInteger(); };
-  if (!llvm::all_of(getArgumentTypes(), isInt) ||
-      !llvm::all_of(getResultTypes(), isInt))
-    return emitOpError("arguments and results must be signless integers (a "
-                       "macro is a function of integers; memory, pointers and "
-                       "structs are later work)");
+  auto isValue = [](Type t) { return t.isSignlessInteger() || isSeaFloat(t); };
+  if (!llvm::all_of(getArgumentTypes(), isValue) ||
+      !llvm::all_of(getResultTypes(), isValue))
+    return emitOpError("arguments and results must be signless integers or "
+                       "floats (f32, f16, bf16) (a macro is a function of "
+                       "values; memory, pointers and structs are later "
+                       "work)");
   if (getResultTypes().empty())
     return emitOpError("needs at least one result (a macro is a value)");
   if (isExternal() && isPublic())
@@ -3408,11 +3398,6 @@ LogicalResult FuncOp::verifyRegions() {
     return emitOpError("body must end with sea.return (one block, no "
                        "control flow)");
   for (Operation &op : b.without_terminator()) {
-    if (hasFloatValue(&op))
-      return op.emitOpError("not allowed in a sea.func body: a float-typed "
-                            "value (not audited for floating point yet: "
-                            "docs/design/FloatingPoint.md, 7.1) "
-                            "(func.float-value)");
     if (std::string why = macroBodyRefusal(&op); !why.empty())
       return op.emitOpError("not allowed in a sea.func body: ") << why;
   }
@@ -3526,27 +3511,13 @@ static std::string lemmaBodyRefusal(Operation *op) {
 
 LogicalResult LemmaOp::verifyRegions() {
   TypeRange args = getArgumentTypes();
-  // floats anywhere in the lemma: not audited (FloatingPoint.md, 7.1)
-  if (llvm::any_of(args, isSeaFloat))
-    return emitOpError("float arguments are not supported yet "
-                       "(docs/design/FloatingPoint.md, 7.1) "
-                       "(lemma.float-value)");
-  WalkResult fl = walk([&](Operation *op) {
-    if (op != getOperation() && hasFloatValue(op)) {
-      op->emitOpError("not allowed in a sea.lemma: a float-typed value (not "
-                      "audited for floating point yet: "
-                      "docs/design/FloatingPoint.md, 7.1) "
-                      "(lemma.float-value)");
-      return WalkResult::interrupt();
-    }
-    return WalkResult::advance();
-  });
-  if (fl.wasInterrupted())
-    return failure();
-  if (!llvm::all_of(args, [](Type t) { return t.isSignlessInteger(); }))
-    return emitOpError("arguments must be signless integers (a lemma is a "
-                       "fact over integers; memory, pointers and structs "
-                       "are not supported) (lemma.signature)");
+  // floats are bits (docs/design/FloatingPoint.md, 5.1)
+  auto isValue = [](Type t) { return t.isSignlessInteger() || isSeaFloat(t); };
+  if (!llvm::all_of(args, isValue))
+    return emitOpError("arguments must be signless integers or floats (f32, "
+                       "f16, bf16) (a lemma is a fact over values; memory, "
+                       "pointers and structs are not supported) "
+                       "(lemma.signature)");
   if (getBody().front().getArgumentTypes() != args ||
       getPost().front().getArgumentTypes() != args)
     return emitOpError("requires, body and ensures must have the same "
@@ -3560,9 +3531,9 @@ LogicalResult LemmaOp::verifyRegions() {
           "a sea.lemma body block must end with sea.br, sea.cond_br or "
           "sea.lemma.end (lemma.region)");
     for (Type t : b.getArgumentTypes())
-      if (!t.isSignlessInteger())
+      if (!isValue(t))
         return emitOpError("body block arguments must be signless integers "
-                           "(lemma.signature)");
+                           "or floats (lemma.signature)");
     for (Operation &op : b) {
       if (std::string why = lemmaBodyRefusal(&op); !why.empty())
         return op.emitOpError("not allowed in a sea.lemma body: ")

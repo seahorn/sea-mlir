@@ -43,6 +43,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "PassUtils.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/LoopWrites.h"
@@ -148,6 +149,9 @@ public:
                      llvm::cl::init(-1)};
 
   void runOnOperation() override {
+    if (failed(refuseFloatValues(getOperation(), "loop-writes",
+                                 "sea-test-loop-writes")))
+      return signalPassFailure();
     if (memory < -1) {
       getOperation().emitError("memory must be >= 0, or -1 for none");
       return signalPassFailure();

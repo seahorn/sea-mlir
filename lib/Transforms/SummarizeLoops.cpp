@@ -1014,6 +1014,8 @@ void assumeAsserts(ProgramOp q, ArrayRef<Operation *> keep,
 
 FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                                           const SummarizeOptions &opts) {
+  if (failed(refuseFloatValues(program, "summarize", "sea-summarize-loops")))
+    return failure();
   SummarizeCounts n;
   if (opts.stripMarkers)
     if (std::optional<Location> at = markerOf(program)) {

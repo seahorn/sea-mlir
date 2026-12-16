@@ -1,0 +1,30 @@
+REQUIRES: z3
+--smt2 with FP terms (docs/design/FloatingPoint.md, 7.3): the query is
+z3's, its header names fp.to_ieee_bv as a construct only z3 reads (warned
+in both dialects, smt2.nonportable.fp.to_ieee_bv), and the z3 binary
+gives the in-process answer. @ops of ledger.mlir has every FP operator
+(sat), @to_si_sat of lemmas.mlir the float-to-int formula (unsat).
+
+RUN: sea-vc %S/ledger.mlir --program=ops --smt2 > %t.ops.smt2 2> %t.ops.err
+RUN: FileCheck %s --check-prefix=HEAD < %t.ops.smt2
+RUN: FileCheck %s --check-prefix=WARN < %t.ops.err
+RUN: %z3 %t.ops.smt2 | FileCheck %s --check-prefix=SAT
+RUN: sea-vc %S/lemmas.mlir --program=to_si_sat --smt2 > %t.sat.smt2 2>/dev/null
+RUN: %z3 %t.sat.smt2 | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc %S/ledger.mlir --program=ops --smt2 --smt2-dialect=portable > %t.p.smt2 2> %t.p.err
+RUN: FileCheck %s --check-prefix=PHEAD < %t.p.smt2
+RUN: FileCheck %s --check-prefix=WARN < %t.p.err
+HEAD: ; sea.smt2-dialect z3
+HEAD-NEXT: ; sea.smt2-nonportable fp.to_ieee_bv: read by z3 only; no portable form
+HEAD-NEXT: (set-logic ALL)
+HEAD: fp.fma
+HEAD: fp.to_sbv
+HEAD: fp.to_ubv
+PHEAD: ; sea.smt2-dialect portable
+PHEAD-NEXT: ; sea.smt2-nonportable fp.to_ieee_bv: read by z3 only; no portable form
+WARN: [smt2.nonportable.fp.to_ieee_bv]
+SAT: {{^sat$}}
+UNSAT: {{^unsat$}}
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

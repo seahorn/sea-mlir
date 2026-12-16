@@ -54,6 +54,66 @@ struct ast_ptr_equal_to {
 } // namespace z3
 
 namespace sea {
+using ast_flag_map =
+    std::unordered_map<z3::ast, bool, z3::ast_ptr_hash, z3::ast_ptr_equal_to>;
+
+/// Has \p root a subterm of floating-point sort? z3's rewriter and model
+/// evaluator turn the FP terms of the marshal into forms the read-back
+/// (ZToExpr) does not have: fp numerals, fp.neg, ... (FloatingPoint.md,
+/// 7.3). The callers keep their input instead of reading such a result back.
+/// \p memo: the subterms seen, with the answer (it holds references).
+inline bool z3HasFpTerm(const z3::ast &root, ast_flag_map &memo) {
+  z3::context &ctx = root.ctx();
+  auto kids = [&](const z3::ast &a) {
+    std::vector<z3::ast> out;
+    if (a.kind() == Z3_APP_AST) {
+      Z3_app app = Z3_to_app(ctx, a);
+      for (unsigned i = 0, n = Z3_get_app_num_args(ctx, app); i < n; ++i)
+        out.emplace_back(ctx, Z3_get_app_arg(ctx, app, i));
+    } else if (a.kind() == Z3_QUANTIFIER_AST) {
+      out.emplace_back(ctx, Z3_get_quantifier_body(ctx, a));
+    }
+    return out;
+  };
+  // post order: a term's answer once its subterms have theirs
+  std::vector<std::pair<z3::ast, bool>> stack{{root, false}};
+  while (!stack.empty()) {
+    auto [a, expanded] = stack.back();
+    if (memo.count(a)) {
+      stack.pop_back();
+      continue;
+    }
+    if (!expanded) {
+      Z3_ast_kind k = a.kind();
+      if (k != Z3_APP_AST && k != Z3_NUMERAL_AST && k != Z3_VAR_AST &&
+          k != Z3_QUANTIFIER_AST) {
+        memo.emplace(a, false);
+        stack.pop_back();
+        continue;
+      }
+      if (Z3_get_sort_kind(ctx, Z3_get_sort(ctx, a)) ==
+          Z3_FLOATING_POINT_SORT) {
+        memo.emplace(a, true);
+        stack.pop_back();
+        continue;
+      }
+      stack.back().second = true;
+      for (z3::ast &c : kids(a))
+        if (!memo.count(c))
+          stack.emplace_back(c, false);
+      continue;
+    }
+    bool has = false;
+    for (z3::ast &c : kids(a))
+      has = has || memo.at(c);
+    memo.emplace(a, has);
+    stack.pop_back();
+  }
+  return memo.at(root);
+}
+} // namespace sea
+
+namespace sea {
 // -- fixedpoint class is missing from z3++.h
 class fixedpoint : public z3::object {
   Z3_fixedpoint m_fixedpoint;
@@ -110,7 +170,12 @@ Expr z3_lite_simplify(Z &z3, Expr e) {
   z3::context &ctx = z3.get_ctx();
   z3::ast ast(z3.toAst(e));
 
-  return z3.toExpr(z3::ast(ctx, Z3_simplify(ctx, ast)));
+  z3::ast res(ctx, Z3_simplify(ctx, ast));
+  // FP forms: kept as they were (z3HasFpTerm)
+  ast_flag_map memo;
+  if (z3HasFpTerm(res, memo))
+    return e;
+  return z3.toExpr(res);
 }
 
 template <typename Z>
@@ -484,6 +549,16 @@ public:
       // z3's copy (which may not map back to this Expr)
       if (Z3_is_eq_ast(ctx, raw_val, ast))
         return e;
+      // FP forms (z3HasFpTerm): for the FP ops of ExprOpFp.hh, a ground FP
+      // term evaluates to a numeral inside its bit-vector or Boolean
+      // context, so a value with an FP subterm is a partial evaluation:
+      // without completion the model does not fix it (unevaluated, as
+      // above); with completion, no value
+      if (!Z3_is_numeral_ast(ctx, raw_val) && !isAsArray(val)) {
+        ast_flag_map memo;
+        if (z3HasFpTerm(val, memo))
+          return completion ? mk<NONDET>(efac) : e;
+      }
       if (!isAsArray(val))
         return z3.toExpr(val);
       else if (isAsArray(val)) {
@@ -540,7 +615,12 @@ Expr z3_simplify(Z &z3, Expr e, ZParams<Z> &params) {
   z3::context &ctx = z3.get_ctx();
   z3::ast ast(z3.toAst(e));
 
-  return z3.toExpr(z3::ast(ctx, Z3_simplify_ex(ctx, ast, params)));
+  z3::ast res(ctx, Z3_simplify_ex(ctx, ast, params));
+  // FP forms: kept as they were (z3HasFpTerm)
+  ast_flag_map memo;
+  if (z3HasFpTerm(res, memo))
+    return e;
+  return z3.toExpr(res);
 }
 
 template <typename Z>
@@ -554,6 +634,8 @@ private:
   expr_ast_map m_expr_to_ast;
   ast_expr_map m_ast_to_expr;
   std::unordered_map<Expr, Expr> m_cache;
+  ast_flag_map m_fpMemo;
+  uint64_t m_fpKept = 0;
 
 public:
   using this_type = ZSimplifier<Z>;
@@ -565,6 +647,9 @@ public:
   Z &getContext() { return z3; }
 
   ZParams<Z> &params() { return m_params; }
+
+  /// the simplifications whose result had an FP subterm: their terms kept
+  uint64_t fpKept() const { return m_fpKept; }
 
   Expr simplify(Expr e) {
     if (strct::isStructVal(e)) {
@@ -579,8 +664,15 @@ public:
       return it->second;
 
     z3::ast ast(z3.toAst(e, m_expr_to_ast));
-    Expr res = z3.toExpr(z3::ast(ctx, Z3_simplify_ex(ctx, ast, m_params)),
-                         m_ast_to_expr);
+    z3::ast sim(ctx, Z3_simplify_ex(ctx, ast, m_params));
+    Expr res;
+    // FP forms: kept as they were (z3HasFpTerm), counted
+    if (z3HasFpTerm(sim, m_fpMemo)) {
+      res = e;
+      ++m_fpKept;
+    } else {
+      res = z3.toExpr(sim, m_ast_to_expr);
+    }
     m_cache.insert({e, res});
 
     return res;
@@ -590,6 +682,7 @@ public:
     m_expr_to_ast.clear();
     m_ast_to_expr.clear();
     m_cache.clear();
+    m_fpMemo.clear();
   }
 };
 template <typename Z>

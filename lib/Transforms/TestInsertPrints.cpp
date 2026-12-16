@@ -18,6 +18,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Transforms/Passes.h"
 
@@ -98,7 +99,7 @@ void TestInsertPrintsPass::runOnOperation() {
                              IntegerAttr());
         continue;
       }
-      if (!isa<IntegerType, AddrType, PtrType, StructType>(t))
+      if (!isa<IntegerType, AddrType, PtrType, StructType>(t) && !isSeaFloat(t))
         continue;
       if (strong) {
         if (all || !v.use_empty())

@@ -316,6 +316,69 @@ inline Z3_ast mk_bvop_core(z3::context &ctx, const expr::Operator &op,
   return nullptr;
 }
 
+/// The FP operators (ExprOpFp.hh). FP_TY is made with the globally cached
+/// sorts (its arguments are terminals); the sort arguments of FP_CONVERT,
+/// FP_FROM_SBV / UBV, FP_FROM_BITS and FP_TO_SBV / UBV arrive as sorts.
+/// FP_TO_BITS is z3's fp.to_ieee_bv, whose bits of a NaN are unspecified:
+/// the VC reads it under `not FP_IS_NAN` only (op::fp::resultBits).
+inline Z3_ast mk_fpop_core(z3::context &ctx, const expr::Operator &op,
+                           unsigned arity,
+                           const llvm::SmallVectorImpl<Z3_ast> &zargs) {
+  using namespace expr;
+  auto sortArg = [&](unsigned i) {
+    return reinterpret_cast<Z3_sort>(zargs[i]);
+  };
+  switch (llvm::cast<FpOp>(op).m_kind) {
+  default:
+    break;
+  case FpOpKind::FP_RM_TY:
+    return reinterpret_cast<Z3_ast>(Z3_mk_fpa_rounding_mode_sort(ctx));
+  case FpOpKind::FP_RNE:
+    return Z3_mk_fpa_rne(ctx);
+  case FpOpKind::FP_RNA:
+    return Z3_mk_fpa_rna(ctx);
+  case FpOpKind::FP_RTP:
+    return Z3_mk_fpa_rtp(ctx);
+  case FpOpKind::FP_RTN:
+    return Z3_mk_fpa_rtn(ctx);
+  case FpOpKind::FP_RTZ:
+    return Z3_mk_fpa_rtz(ctx);
+  case FpOpKind::FP_FROM_BITS:
+    return Z3_mk_fpa_to_fp_bv(ctx, zargs[0], sortArg(1));
+  case FpOpKind::FP_TO_BITS:
+    return Z3_mk_fpa_to_ieee_bv(ctx, zargs[0]);
+  case FpOpKind::FP_ADD:
+    return Z3_mk_fpa_add(ctx, zargs[0], zargs[1], zargs[2]);
+  case FpOpKind::FP_SUB:
+    return Z3_mk_fpa_sub(ctx, zargs[0], zargs[1], zargs[2]);
+  case FpOpKind::FP_MUL:
+    return Z3_mk_fpa_mul(ctx, zargs[0], zargs[1], zargs[2]);
+  case FpOpKind::FP_FMA:
+    return Z3_mk_fpa_fma(ctx, zargs[0], zargs[1], zargs[2], zargs[3]);
+  case FpOpKind::FP_LEQ:
+    return Z3_mk_fpa_leq(ctx, zargs[0], zargs[1]);
+  case FpOpKind::FP_GEQ:
+    return Z3_mk_fpa_geq(ctx, zargs[0], zargs[1]);
+  case FpOpKind::FP_IS_NAN:
+    return Z3_mk_fpa_is_nan(ctx, zargs[0]);
+  case FpOpKind::FP_CONVERT:
+    return Z3_mk_fpa_to_fp_float(ctx, zargs[0], zargs[1], sortArg(2));
+  case FpOpKind::FP_FROM_SBV:
+    return Z3_mk_fpa_to_fp_signed(ctx, zargs[0], zargs[1], sortArg(2));
+  case FpOpKind::FP_FROM_UBV:
+    return Z3_mk_fpa_to_fp_unsigned(ctx, zargs[0], zargs[1], sortArg(2));
+  case FpOpKind::FP_TO_SBV:
+    return Z3_mk_fpa_to_sbv(ctx, zargs[0], zargs[1],
+                            Z3_get_bv_sort_size(ctx, sortArg(2)));
+  case FpOpKind::FP_TO_UBV:
+    return Z3_mk_fpa_to_ubv(ctx, zargs[0], zargs[1],
+                            Z3_get_bv_sort_size(ctx, sortArg(2)));
+  case FpOpKind::FP_RTI:
+    return Z3_mk_fpa_round_to_integral(ctx, zargs[0], zargs[1]);
+  }
+  return nullptr;
+}
+
 } // namespace
 
 namespace sea {
@@ -362,6 +425,13 @@ z3::ast ExprToZ::marshal(const expr::Expr &_e, z3::context &ctx, C &cache,
         break;
       case TerminalKind::BVSORT:
         res = reinterpret_cast<Z3_ast>(Z3_mk_bv_sort(ctx, bv::width(e)));
+      }
+      break;
+    case OpFamilyId::FpOp:
+      // the FP sort: its arguments (e, p) are terminals, not terms
+      if (isOpX<FP_TY>(e)) {
+        op::fp::Format f = op::fp::formatOf(e);
+        res = reinterpret_cast<Z3_ast>(Z3_mk_fpa_sort(ctx, f.e, f.p));
       }
       break;
     case OpFamilyId::BindOp:
@@ -565,6 +635,9 @@ z3::ast ExprToZ::marshal(const expr::Expr &_e, z3::context &ctx, C &cache,
       break;
     case OpFamilyId::BindOp:
       res = mk_bind_core(ctx, op, arity, zargs);
+      break;
+    case OpFamilyId::FpOp:
+      res = mk_fpop_core(ctx, op, arity, zargs);
       break;
     case OpFamilyId::BinderOp:
     case OpFamilyId::BvOp:

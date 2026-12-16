@@ -5,6 +5,8 @@
 
 #include "sea/Dialect/Sea/FloatingPoint.h"
 
+#include "sea/Dialect/Sea/SeaTypes.h"
+
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -18,13 +20,19 @@ bool isSeaFloat(Type t) {
   return isa<Float32Type, Float16Type, BFloat16Type>(t);
 }
 
+bool containsSeaFloat(Type t) {
+  if (auto s = dyn_cast<StructType>(t))
+    return llvm::any_of(s.getFields(), containsSeaFloat);
+  return isSeaFloat(t);
+}
+
 bool hasFloatValue(Operation *op) {
-  if (llvm::any_of(op->getOperandTypes(), isSeaFloat) ||
-      llvm::any_of(op->getResultTypes(), isSeaFloat))
+  if (llvm::any_of(op->getOperandTypes(), containsSeaFloat) ||
+      llvm::any_of(op->getResultTypes(), containsSeaFloat))
     return true;
   for (Region &r : op->getRegions())
     for (Block &b : r)
-      if (llvm::any_of(b.getArgumentTypes(), isSeaFloat))
+      if (llvm::any_of(b.getArgumentTypes(), containsSeaFloat))
         return true;
   return false;
 }
@@ -95,6 +103,16 @@ std::optional<FpEnv> fpEnvOf(Operation *op) {
     return "";
   };
   return FpEnv{get("nan"), get("denormal"), get("fp_to_int")};
+}
+
+void copyFpEnv(Operation *from, ModuleOp to) {
+  auto module = dyn_cast<ModuleOp>(from);
+  if (!module)
+    module = from->getParentOfType<ModuleOp>();
+  if (!module)
+    return;
+  if (Attribute env = module->getAttr(kFpEnvAttrName))
+    to->setAttr(kFpEnvAttrName, env);
 }
 
 LogicalResult verifyFpEnvPresent(Operation *op) {

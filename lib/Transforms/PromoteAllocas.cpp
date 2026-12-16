@@ -567,6 +567,8 @@ static std::string objectName(AllocaOp a) {
 }
 
 FailureOr<PromoteCounts> promoteAllocas(ProgramOp program, bool report) {
+  if (failed(refuseFloatValues(program, "promote", "sea-promote-allocas")))
+    return failure();
   PromoteCounts counts;
   SmallVector<AllocaOp> allocas;
   program.walk([&](AllocaOp a) { allocas.push_back(a); });

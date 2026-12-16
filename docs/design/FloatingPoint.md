@@ -2,12 +2,19 @@
 
 Status: S1a implemented (float types in moves, `sea.bitcast`, `sea.fp_env`,
 prints and inputs, the refusals); S1b implemented (`sea.fp.add` / `sub` /
-`mul` / `fma` / `cmp` / `class` in sea-run and the folders; sea-vc refuses
-them, `vc.unsupported-op`, until S4); S2 implemented (`sea.fp.convert`,
+`mul` / `fma` / `cmp` / `class` in sea-run and the folders); S2 implemented (`sea.fp.convert`,
 `from_si` / `from_ui`, `to_si` / `to_ui` with `saturating` in sea-run and
 the folders, the warning `interp.fp-to-int-saturated`, the runs' counts
 `assume.fp-nan-bits: uses=<n>` and `assume.fp-to-int-in-range: uses=<n>`);
-S3 and later not. An experiment: the first stages aim at a usable sea-run
+S3 implemented (float struct leaves and sea-scalarize-structs, seaimp float
+variables, float arguments and values in `sea.func` / `sea.call`,
+`sea.lemma` / `sea.apply` and the `sea.box.*` bodies, `sea-link`
+environments, the `lib/Transforms` audit and the
+`<pass>.float-value` refusal of the passes not audited; `sea.loop` state
+stays refused; deviations in 10.1); S4 implemented (sea-vc encodes every
+`sea.fp` op with z3's FP theory, the compares and classes over bits for
+every solver; refusals and deviations in 7.3, "As implemented"); S5 and
+later not. An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
 or rests on a named assumption whose discharge job is designed later.
@@ -313,9 +320,15 @@ bit-vector of that width. Consequences:
   wants a finite input assumes `sea.fp.class` of it. sea-run inputs and
   models give the bits (`3=0x7FC00000`).
 - Select and block arguments take float types (moves keep the bits).
-- Structs: float leaves are leaves of their width (S3; refused before).
+- Structs: float leaves are leaves of their width; `sea.struct.nondet`
+  packs a float leaf as its bits, and `sea-scalarize-structs` makes the
+  leaf the `sea.bitcast` of its extract (S3).
 - seaimp variables of float type: a read before any set is a float nondet
-  (S3; refused before).
+  `sea.nondet "<name>" [<site>] : f32` (S3).
+- `sea.func` / `sea.call` and `sea.lemma` / `sea.apply`: arguments,
+  results and body values may be floats; their bodies may use the
+  `sea.fp` ops (pure and total, so a call cannot fail). The `sea.box.all`
+  and `sea.box.set` bodies may hold float values (S3).
 - `fneg`, `fabs`, `copysign` (D21): `sea.bitcast` to the integer, then
   `sea.xor %b, 0x80000000`, `sea.and %b, 0x7FFFFFFF`, or an and / or pair,
   then `sea.bitcast` back.
@@ -433,7 +446,10 @@ Rules:
   unsupported value is an error `fp.env-unsupported`, naming the open item.
 - sea-link: the merged module keeps the main module's environment. A side
   file with a different environment, or with FP ops while the main module
-  has none, is refused (`link.fp-env-mismatch`).
+  has none, is refused (`link.fp-env-mismatch`). Read strictly (S3): a
+  side file states the main module's environment or none, and one with
+  none has no FP op (an op with `FpEnvDependent`); a side file with an
+  environment the main module lacks is refused even without FP ops.
 - sea-run and sea-vc print `fp.env: nan=canonical denormal=ieee
   fp_to_int=saturate` once per run that executes or encodes an FP op
   (and the jsonl record), so every result says which environment it
@@ -475,12 +491,19 @@ Typed SSA work items, each with its tests:
    (`SeaOps.td:104` br, `:119` cond_br, `:206` sea.loop state and `ins`,
    `:250` loop.next, `:269` loop.exit). Branches are moves and need
    nothing. `sea.loop` state and `ins`, `sea.func` / `sea.call`,
-   `sea.lemma` and the `sea.box.*` bodies refuse float-typed values in
-   their verifiers until audited (S3 or later), with `<op>.float-value`:
-   `struct.float-value`, `seaimp.float-value`, `loop.float-value`,
-   `func.float-value`, `lemma.float-value`, `box-all.float-value`,
-   `box-set.float-value` (sea.call by its ODS operand types); sea-lift-loops
-   leaves loops carrying floats as CFG (`lift.float-value`).
+   `sea.lemma` and the `sea.box.*` bodies refused float-typed values in
+   their verifiers until audited, with `<op>.float-value`. S3 lifted
+   `struct.float-value`, `seaimp.float-value`, `func.float-value`,
+   `lemma.float-value`, `box-all.float-value` and `box-set.float-value`
+   (`sea.call`, `sea.return` and `sea.apply` take `Sea_Value`).
+   `loop.float-value` stays (state, inputs and results of `sea.loop`), and
+   sea-lift-loops leaves loops carrying floats as CFG (`lift.float-value`):
+   the passes over `sea.loop` (sea-summarize-loops with the loop write
+   rules, sea::loopWrites, sea-instantiate-assumes, sea-lift-loops) are
+   not audited; sea-summarize-loops refuses float values
+   (`summarize.float-value`, item 8). A loop body may hold float values
+   that are not state: sea-inline-loops and the interpreter move them as
+   any value.
 3. Nondet of float type in sea-run (an `APInt` of the width), in inputs
    and in replay names (unchanged: names are per site).
 4. Prints: the float rendering of 5.1 in sea-run and in replayed
@@ -496,6 +519,26 @@ Typed SSA work items, each with its tests:
    `<pass>.float-value` on the first float-typed value, rather than
    asserting in a cast. The audit covers the VC lowering first (S3); the
    standalone passes stay refused until a use needs them.
+   S3 outcome (the argument: floats are operands of moves and of the
+   `sea.fp` ops only, never of a memory, pointer or integer op, by the
+   ODS types; no pass casts a value of a move to `IntegerType`; the
+   passes that clone or move values keep their types; the range analyses
+   (sea-range-fold, `inferResultRanges`) see a float as unknown; the folds
+   read `IntegerAttr` constants; the tests run float programs through
+   every lowering configuration, `test/Transforms/float/`):
+
+   | pass | outcome |
+   | --- | --- |
+   | sea-lower-seaimp, sea-verify-shadow, sea-apply-tracking, sea-lower-box-all, sea-merge-witnesses (floats are no witnesses), sea-normalize-bool, sea-expand-box-set, sea-scalarize-structs, sea-check-shadow-start, sea-lower-shadow, sea-drop-fresh-memhavoc, sea-guard-null-memhavoc, sea-lower-tracking, sea-lower-fat-pointers, sea-place-static, sea-check-align, sea-check-ptr-index, sea-widen-memory, sea-expand-mem-fill, sea-expand-small-memmove, sea-expand-memset, sea-assume-fold, sea-merge-asserts, sea-split-wide-access, sea-expand-intrinsics, sea-range-fold, sea-wrap-flags, sea-canonicalize, sea-prune-edges, sea-split-critical-edges, sea-refuse-loops, sea-refuse-calls (the VC lowering, `Passes.cpp`) | audited |
+   | sea-inline-calls, sea-lower-lemmas, sea-link, sea-inline-loops, sea-lcssa, sea-unroll, sea-unroll-cut-query, sea-dump-loops, sea-stamp-block-ids, sea-erase-covers, sea-split-covers, sea-recover-asserts, sea-split-asserts, sea-split-assert-failures, sea-split-at-checks, sea-reach-target, sea-sink-assumes, sea-check-inb, sea-ptr-int-idiom, sea-print-strengthen, sea-print-weaken, sea-lower-ptr-index (the passes sea-vc runs around the lowering, and the GEP lowering) | audited |
+   | sea-test-insert-prints (test pass) | audited; prints float values too |
+   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `summarize.float-value`, `instances.float-value`, `loop-writes.float-value` |
+   | sea-lift-loops | its own per-loop refusal, `lift.float-value` (the loop stays CFG) |
+
+   The sea-vc jobs that move a program into a module of a part of its own
+   (`--split-asserts`, `--check-inb`, the cut queries of `--unroll`) copy
+   the module's `sea.fp_env` onto it (`sea::copyFpEnv`); before S3 a part's
+   FP ops failed verification (`fp.env-missing`).
 9. The dialect library (S1a): the folders, canonicalization patterns and
    `inferResultRanges` (`lib/Dialect/Sea/SeaIntRanges.cpp`) of
    `sea.select` and `sea.nondet` skip float results. `materializeConstant`
@@ -603,8 +646,7 @@ payload. An identity folder would need a z3 proof per environment (O12).
   checker, printers); the refusal keeps FP nodes out of all but the z3
   marshaller and the type checker. Programs whose float ops are only
   compares, classes, bitcasts, selects and sign-bit ops have no FP node and
-  are not refused. Until S4 every FP op is the existing
-  `vc.unsupported-op` refusal (`lib/VC/OpSem.cpp:1166`).
+  are not refused.
 - `--z3-logic` with a logic without FP (QF_BV, QF_ABV) and FP nodes:
   `vc.fp-logic`.
 - Replay: the model's bit-vector values go to the interpreter as today, and
@@ -613,11 +655,81 @@ payload. An identity folder would need a z3 proof per environment (O12).
   encoding (exit 2).
 - Scope ("small lemmas"): sea-vc promises nothing about solving time. FP
   terms bit-blast to large circuits (an f32 fma most of all). No job is
-  refused for size; jobs that do not look at values (`--check-inb`,
-  `--check-align`, `--reach`) work on programs with FP ops like any other.
+  refused for size; jobs that do not look at values (`--check-align`,
+  `--reach`) work on programs with FP ops like any other. `--check-inb`
+  needs `--seam`, which refuses FP terms until O17 ("As implemented").
 - An optimization, not in the first stages: `FP_FROM_BITS` of an op's
   result bits is the op's FP term `r` itself (the canonical NaN maps back to
   NaN), so chains of FP ops need no round trip through bits.
+
+### As implemented (S4)
+
+- The nodes are an operator family of their own, `FpOp`
+  (`include/sea/Expr/ExprOpFp.hh`), with the type-checker rules and the
+  builders of the encodings in `op::fp` (`fromBits`, `resultBits`,
+  `binary`, `fma`, `convert`, `fromInt`, `toInt`, `cmpBits`, `classBits`).
+  `FP_TY` and `FP_RM_TY` are the two sorts; the five rounding modes are
+  nodes. `SeaOpSem::fpOpTerm` (`lib/VC/OpSem.cpp`), not `intOpTerm`, holds
+  the cases; `exec` asks it after `intOpTerm`.
+- The refusals run in sea-vc after the BMC-form check, on the first op
+  that needs FP terms (`sea::encodesFpTerms`, `FpOps.h`): `vc.fp-solver`
+  names the backend or `--terms`. Bitwuzla is refused too until S5 (its
+  marshaller has no FP nodes).
+- `--z3-logic`'s grammar gains `FP` after `BV` (`QF_BVFP`, `QF_ABVFP`,
+  `QF_FP`); `LogicGuard` checks FP nodes against it, so a logic without FP
+  is refused before encoding (`vc.fp-logic`) and checked again per term.
+- The SMT-LIB dump reads the query back through `ZToExpr`, which now
+  takes FP and rounding-mode sorts, the rounding-mode numerals and the FP
+  applications of the nodes above.
+- sea-expr-eval reads FP lines (`fpbin`, `fpfma`, `fpconv`, `fpfromint`,
+  `fptoint`, `fpcmp`, `fpclass`); a term with an FP node under another
+  solver is an error. check-semantics.py runs the arithmetic and
+  conversion cases there with z3 only, the compares and classes with every
+  solver. The VC and APFloat take the compare's outcome set from the
+  dialect (`sea::fcmpOutcomeSet`), one table; the script's `fpcmp` lines
+  use its own table, `FP_CMP_OUTCOMES`, so that oracle is independent of
+  it.
+- `fp.env:` is printed by sea-vc as a stat line when the VC has an op of
+  the `sea.fp` family (sea-run prints a record of its own kind).
+- The to_si / to_ui formulas were checked before coding against APFloat:
+  a real-valued z3 specification of saturation for f16 and bf16 at widths
+  1 and 8 (every mode, signed and unsigned; wider widths time out there),
+  and exhaustively, every f16 and bf16 bit pattern and every mode, z3's
+  answer through sea-expr-eval against sea-run's, at the (format, width,
+  signedness) of the tests and the edges: f16 to_si i1 / i8 / i32 / i64,
+  f16 to_ui i8 / i16, bf16 to_si i8 / i32, bf16 to_ui i1 / i8 / i64; no
+  mismatch. f32 is covered by check-semantics.py's random
+  and edge cases at widths 1 to 65. `fp.lt` in the low test gives 0 for
+  f16 -inf to i32, where APFloat gives MIN, as predicted above.
+- Since S3, lemmas and macros take float arguments and values; their
+  `sea.fp` ops are encoded like any other (`test/Transforms/float/
+  func-lemma.mlir`: a lemma whose obligation fails only at +inf, one over
+  positive normals proved, also with `--split-asserts`).
+- `--check-inb` is not available with FP arithmetic or conversions until
+  O17: it runs with `--seam`, so a part whose slice keeps an FP term is
+  refused, `vc.fp-rewrite` (or `vc.fp-solver` under the parts' default
+  solver, Yices), the part's `result=error`, and the run's result is
+  unknown. Parts without one run, so programs whose float ops are only
+  compares, classes and bitcasts (or whose FP ops do not reach an access)
+  are checked as before (`test/VC/fp-env-jobs.mlir`).
+- Model read-back: when a model leaves the inputs of an FP op free, z3's
+  evaluation of its term without completion is partial and holds FP forms
+  that `ZToExpr` does not read back (the fp numerals of a float constant
+  or of the to_si / to_ui bounds, ...). `ZModel::eval`
+  (`include/sea/Expr/Smt/Z3.hh`) then returns the term unevaluated
+  (`z3HasFpTerm`): replay and `--reach` count it as a don't-care, as any
+  value the model leaves free; with completion it returns no value. For
+  the FP ops the VC encodes, a ground FP term evaluates to a numeral
+  inside the bit-vector or Boolean around it (z3 leaves, for example,
+  `fp.min` / `fp.max` of +0 and -0 unevaluated; the encoding does not use
+  them), so a value the model fixes is still read back and compared
+  (`test/VC/fp/free-replay.mlir`, `nan-replay.mlir`: `dontcare=0`). z3 simplification (`--mem=lambda`'s
+  per-write simplifier, the default `--lambda-simplify=z3`, and
+  `--lambda-final-simplify`) keeps a term whose simplified form has an FP
+  subterm as it was; the per-write ones are counted,
+  `lambda.simplify.fp-kept` (distinct terms; `--stats`). A memory that
+  holds a float result has an FP subterm in every later version, so its
+  later writes go unsimplified: exact, possibly slower.
 
 ## 8. Every hard case
 
@@ -656,8 +768,8 @@ this design does with each.
 | division, sqrt, remainder, rounding to integral | no op (O2) | refuse |
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms`, `--seam`, `--simplify` | `vc.fp-solver` / `vc.fp-rewrite` (O17) | refuse |
-| a pass not audited for float types | `<pass>.float-value` | refuse |
-| an op whose verifier is not audited for float types | `<op>.float-value` | refuse |
+| a pass not audited for float types | `<pass>.float-value` (S3: sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes; sea-lift-loops per loop) | refuse |
+| an op whose verifier is not audited for float types | `<op>.float-value` (S3: `loop.float-value` only) | refuse |
 
 ## 9. Validation
 
@@ -715,7 +827,7 @@ there yet.
 | S1a (minimum first PR) | float types in `sea.const` (`FloatAttr` path in `evalPureOp`, `foldByEval`, the materializer), `sea.nondet`, `sea.select`, block arguments, `sea.bitcast`; `sea.fp_env` (parse, verify, `fp.env-missing`, print `fp.env:`); float prints and sea-run inputs; select / nondet folders, patterns and ranges skip floats (7.1 item 9); structs, seaimp variables, sea.loop state, sea.func / call, lemmas and box bodies of float type refused | 3 |
 | S1b | `sea.fp.add` / `sub` / `mul` / `fma` / `cmp` / `class` in ODS with verifiers; `evalFpOp`; folders by `foldByEval` without NaN-result folds; roundtrip, interpreter and invalid tests; check-semantics.py cases (edges, random, host f32 oracle) | 1.5 |
 | S2 | the conversions (`convert`, `from_si`, `from_ui`, `to_si`, `to_ui` with `saturating`), the saturation warning, run counts of the ledger names, their tests and check-semantics.py cases | 2 |
-| S3 | typed SSA breadth: struct leaves and sea-scalarize-structs, seaimp float variables, `sea-link` environments, the `lib/Transforms` audit for the VC lowering with the `<pass>.float-value` helper for the rest | 3 to 5 |
+| S3 (implemented) | typed SSA breadth: struct leaves and sea-scalarize-structs, seaimp float variables, `sea-link` environments, the `lib/Transforms` audit for the VC lowering with the `<pass>.float-value` helper for the rest | 3 to 5 |
 | S4 | sea-vc with z3: sort mapping, `ExprOpFp.hh`, type checker, z3 marshalling, `intOpTerm` cases, cmp / class over bits, the ledger lines, `vc.fp-solver` / `vc.fp-logic` / `vc.fp-rewrite`, the SMT-LIB dump entry, `--sea-expr-eval` in check-semantics.py, VC lemma and replay tests | 5 |
 | S5 | Bitwuzla (fresh-bits form, bf16 refused), its check-semantics.py run | 1.5 |
 | S6 | the exhaustive f16 / bf16 gate job and the compare proofs; agent guide and output docs for `fp.env:`, the warning and the ledger lines | 1 |
@@ -727,6 +839,35 @@ conversions after S2: 6.5 days. sea-vc on small lemmas with z3 after S4:
 job after S6: 17 to 19 days, then the exporter. The likely first
 follow-up after S5 is O17 (FP nodes under `--seam` / `--simplify`), since
 the first VC stage refuses them.
+
+### 10.1 Deviations in S3
+
+- Beyond the S3 row: `func.float-value`, `lemma.float-value`,
+  `box-all.float-value` and `box-set.float-value` are lifted too (7.1 item
+  2 listed them as "S3 or later"). The passes involved clone bodies with
+  their types (sea-inline-calls, sea-lower-lemmas, sea-lower-box-all,
+  sea-expand-box-set), the interpreter evaluates body ops through
+  `evalPureOp`, and the VC encodes body ops as any other op, so float moves
+  work and the `sea.fp` ops are the VC's `vc.unsupported-op` until S4.
+  Lemma arguments may be floats as well: O19 assumed they stay
+  bit-vectors; a float argument is a float nondet in the obligation.
+- `loop.float-value` and `lift.float-value` stay: the `sea.loop` passes
+  are not audited (7.1 item 2). The summary regions of a `sea.loop` (`inv`,
+  `post`) follow the `sea.func` body rule (`sea::macroBodyRefusal`), so
+  they admit float values computed from the integer state; sea-run ignores
+  them, as every summary, and sea-summarize-loops refuses the program
+  (`summarize.float-value`). A struct with a float leaf counts as a float
+  value in these refusals (`containsSeaFloat`): sea-run, sea-lift-loops and
+  the `sea.loop` verifier refuse it as they refuse a float.
+- `link.fp-env-mismatch` is read strictly (section 6): a side file with
+  an environment the main module lacks is refused even without FP ops, and
+  a side file with FP ops must state the main module's environment.
+- Not in the design: the sea-vc jobs that run parts in modules of their
+  own copy `sea.fp_env` (7.1 item 8).
+- For S4: FP ops can now reach the VC inside inlined `sea.func` bodies,
+  lemma obligations and applications, and `sea.box.set` bodies kept as
+  terms (`--mem=lambda`, and the `mgen` term under `--seam`, where
+  `vc.fp-rewrite` applies).
 
 ## 11. Open items
 
@@ -797,8 +938,9 @@ the first VC stage refuses them.
   `--split-asserts` each part already runs as its own process, so the job
   starts that part's engine. An engine that is not built in, or one that
   refuses the lemma's content (bf16 under Bitwuzla), is a refusal of the
-  lemma, not a fallback. Lifting `lemma.float-value` for ops in a lemma body
-  (arguments stay bit-vectors) comes with S4 (z3) and S5 (Bitwuzla).
+  lemma, not a fallback. `lemma.float-value` is lifted in S3 (float
+  arguments too, 10.1); the VC of the `sea.fp` ops in a lemma comes with
+  S4 (z3) and S5 (Bitwuzla).
 - O20 `lemma-lean`: Lean as a lemma engine, for custom arithmetic lemmas
   that no solver proves: nonlinear integer and bit-vector facts (products,
   division and remainder bounds), not FP. Lean has no mature IEEE 754
@@ -832,7 +974,7 @@ sea-mlir:
 - `include/sea/Dialect/Sea/Semantics.h`, `lib/Dialect/Sea/Semantics.cpp:111`
   (`evalPureOp`), `:113` (its `ConstOp` case),
   `lib/Dialect/Sea/SeaOps.cpp:1220` (`foldByEval`).
-- `lib/VC/OpSem.cpp:783` (`intOpTerm`), `:1166` (`vc.unsupported-op`).
+- `SeaOpSem::fpOpTerm` (`lib/VC/OpSem.cpp`).
 - `lib/Expr/ZToExprNoRec.cpp:184` (the only FP mention in Expr today).
 - `lib/Expr/Smt2Dialect.cpp:46` (z3-only constructs of SMT-LIB dumps).
 - `include/sea/Support/Assume.h` (the ledger of `assume.*` lines).

@@ -18,7 +18,7 @@ way for a program's one memory. Tests: `test/Dialect/SeaImp/roundtrip.mlir`,
 `test/VC/seaimp.mlir`,
 `test/VC/seaimp-mem.mlir`, `test/VC/erase-mem-ssa-corpus.test`.
 
-Status: variables of register types (integers, pointers, structs) and of
+Status: variables of register types (integers, floats, pointers, structs) and of
 memory type (regions) with the region accesses (including modification
 tracking and counterexample prints) and allocation in a region (stack,
 heap, global), constant data (`seaimp.mem.fill`) and a constant start
@@ -34,7 +34,8 @@ seaimp.set %x, %v : !seaimp.var<i32>
 ```
 
 - `!seaimp.var<T>`: the handle of a variable holding a `T`. `T` is a
-  signless integer, a `!sea.ptr`, a `!sea.struct` or a `!sea.mem` (a
+  signless integer, a float (`f32`, `f16`, `bf16`;
+  docs/design/FloatingPoint.md), a `!sea.ptr`, a `!sea.struct` or a `!sea.mem` (a
   region, below). `!sea.addr` is refused (sea has no nondet address op for
   the initial value).
 - `seaimp.var "<name>" [<site>]` declares a variable. `get` reads the whole
@@ -44,9 +45,9 @@ seaimp.set %x, %v : !seaimp.var<i32>
 - A `get` that no `set` reaches reads the variable's initial value, the
   same at every such read (like LLVM's `freeze undef`, not `undef`; sea has
   no undef). The lowering makes it:
-  - integers: `sea.nondet "<name>" [<site>]`;
+  - integers and floats: `sea.nondet "<name>" [<site>]`;
   - structs: `sea.struct.nondet "<name>" [<site>]` (one bit-vector of the
-    integer and address leaves; pointer leaves are null, as for every
+    integer, float and address leaves; pointer leaves are null, as for every
     `sea.struct.nondet`);
   - pointers: `sea.ptr.null`;
   - memories: `sea.mem.nondet "<name>" [<site>]` (unconstrained contents,

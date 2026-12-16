@@ -75,6 +75,11 @@ struct FpResult {
 std::optional<FpResult> evalFpOp(mlir::Operation *op,
                                  llvm::ArrayRef<llvm::APInt> operands);
 
+/// The outcomes in the predicate's set of the sea.fp.cmp \p cmp
+/// (FloatingPoint.md, 5.2): bit 0 less, 1 equal, 2 greater, 3 unordered.
+/// One table for evalFpOp and the VC's encoding (expr::op::fp::cmpBits).
+unsigned fcmpOutcomeSet(mlir::Operation *cmp);
+
 /// The no-wrap promise (`nsw` / `nuw`) of add / sub / mul / shl, or the
 /// `nsw` of abs (the input is not the minimal signed value), that the
 /// concrete operands break, if any. The op's value is the wrapped one

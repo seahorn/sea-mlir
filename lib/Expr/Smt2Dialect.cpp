@@ -33,6 +33,7 @@ enum Kind : unsigned {
   K_ARRAY_MAP,
   K_ARRAY_DEFAULT,
   K_AS_ARRAY,
+  K_FP_TO_IEEE_BV,
   K_COUNT
 };
 
@@ -54,6 +55,7 @@ constexpr std::array<KindInfo, K_COUNT> kInfo = {{
     {"array-map", "z3 only", false},
     {"array-default", "z3 only", false},
     {"as-array", "z3 only", false},
+    {"fp.to_ieee_bv", "z3 only", false},
 }};
 
 std::optional<Kind> kindOf(const Expr &e) {
@@ -79,6 +81,8 @@ std::optional<Kind> kindOf(const Expr &e) {
     return K_ARRAY_DEFAULT;
   if (isOpX<AS_ARRAY>(e))
     return K_AS_ARRAY;
+  if (isOpX<FP_TO_BITS>(e))
+    return K_FP_TO_IEEE_BV;
   return std::nullopt;
 }
 

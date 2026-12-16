@@ -72,7 +72,7 @@ sea.program @load {
   %m0 = sea.mem.nondet "m" [0] : !m
   %a = sea.alloca %c align 8 [1] : i64 -> !sea.ptr<64>
   %m1 = sea.box.set %m0[%a] (%t) = 0 to %n {
-    // expected-error@+1 {{not allowed in a sea.box.set body: a non-integer operand}}
+    // expected-error@+1 {{not allowed in a sea.box.set body: a non-integer, non-float operand}}
     %v = sea.load %m0[%a] : !m -> i8
     sea.yield %v : i8
   } inplace : !m
@@ -121,7 +121,7 @@ sea.program @pointer {
   %m0 = sea.mem.nondet "m" [0] : !m
   %a = sea.alloca %c align 8 [1] : i64 -> !sea.ptr<64>
   %m1 = sea.box.set %m0[%a] (%t) = 0 to %n {
-    // expected-error@+1 {{a non-integer operand or result}}
+    // expected-error@+1 {{a non-integer, non-float operand or result}}
     %q = sea.ptr.add %a, %t : !sea.ptr<64>, i64
     %v = sea.const 1 : i8
     sea.yield %v : i8

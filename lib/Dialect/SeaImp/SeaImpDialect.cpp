@@ -27,20 +27,19 @@ LogicalResult VarType::verify(function_ref<InFlightDiagnostic()> emitError,
                          << valueType;
     return success();
   }
-  if (isa<sea::PtrType, sea::StructType, sea::MemType>(valueType))
+  // a float variable's read before any set is a float nondet
+  // (docs/design/FloatingPoint.md, 5.1)
+  if (isa<sea::PtrType, sea::StructType, sea::MemType>(valueType) ||
+      sea::isSeaFloat(valueType))
     return success();
-  if (sea::isSeaFloat(valueType))
-    return emitError() << "float variables are not supported yet, got "
-                       << valueType
-                       << " (docs/design/FloatingPoint.md, S3) "
-                          "(seaimp.float-value)";
   if (isa<sea::AddrType>(valueType))
     return emitError() << "address variables are not supported (no nondet "
                           "initial value for !sea.addr; use !sea.ptr or an "
                           "integer), got "
                        << valueType;
-  return emitError() << "a variable holds a signless integer, a !sea.ptr, "
-                        "a !sea.struct or a !sea.mem, got "
+  return emitError() << "a variable holds a signless integer, a float (f32, "
+                        "f16, bf16), a !sea.ptr, a !sea.struct or a "
+                        "!sea.mem, got "
                      << valueType;
 }
 
