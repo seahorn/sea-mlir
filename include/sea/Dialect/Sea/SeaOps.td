@@ -1954,4 +1954,7 @@ def Sea_PrintEndOp : Sea_Op<"print.end", [MemoryEffects<[MemWrite<Sea_PrintResou
   let hasVerifier = 1;
 }
 
+// the sea.fp ops (docs/design/FloatingPoint.md, S1b)
+include "sea/Dialect/Sea/SeaFpOps.td"
+
 #endif // SEA_OPS

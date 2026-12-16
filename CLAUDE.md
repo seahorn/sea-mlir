@@ -367,6 +367,10 @@ rules in docs/agents/rules.md, "IR handles").
   box bodies refuse them (`<op>.float-value`); sea-lift-loops does not
   lift loops carrying them; other lib/Transforms passes are not audited
   yet (docs/design/FloatingPoint.md, S3).
+  `sea.fp.add` / `sub` / `mul` / `fma` / `cmp` / `class` are computed in
+  sea-run and the folders with APFloat (`lib/Dialect/Sea/FpSemantics.cpp`);
+  every NaN result is canonical; sea-vc refuses them (`vc.unsupported-op`)
+  until S4.
 - Addresses are pointers in the VC: the Expr sort `ptr(w)`, with explicit
   constructors (PTR_INDEX, PTR_FROM_BITS, PTR_FROM_INT) and observations
   (ADDR, PTR_TO_INT, PTR_TO_BITS, PTR_DIFF, PTR_EQ), erased to `bv(w)` at

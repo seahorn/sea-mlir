@@ -16,6 +16,7 @@
 
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 
 #include <optional>
@@ -51,6 +52,22 @@ llvm::APInt constBits(ConstOp c);
 /// inline-loops-random.test).
 std::optional<llvm::APInt> evalPureOp(mlir::Operation *op,
                                       llvm::ArrayRef<llvm::APInt> operands);
+
+/// The value of a sea.fp op (docs/design/FloatingPoint.md, 7.2): its bits,
+/// and for an op that rounds (add, sub, mul, fma) APFloat's status and
+/// whether the result is a NaN (before the environment replaced it by the
+/// canonical pattern). Computed with APFloat on the operands' bits, under
+/// the op's rounding mode; a NaN result is the canonical NaN of the format
+/// (`nan = canonical`, the one value a verified `sea.fp_env` has). The
+/// folders read `nan` (no fold to a NaN); evalPureOp returns `bits`.
+struct FpResult {
+  llvm::APInt bits;
+  llvm::APFloat::opStatus status = llvm::APFloat::opOK;
+  bool nan = false;
+};
+/// std::nullopt if `op` is not a sea.fp op.
+std::optional<FpResult> evalFpOp(mlir::Operation *op,
+                                 llvm::ArrayRef<llvm::APInt> operands);
 
 /// The no-wrap promise (`nsw` / `nuw`) of add / sub / mul / shl, or the
 /// `nsw` of abs (the input is not the minimal signed value), that the

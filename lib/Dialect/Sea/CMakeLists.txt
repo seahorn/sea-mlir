@@ -4,6 +4,8 @@
 add_mlir_dialect_library(MLIRSea
   BlockOrder.cpp
   FloatingPoint.cpp
+  FpOps.cpp
+  FpSemantics.cpp
   SeaDialect.cpp
   SeaOps.cpp
   SeaIntRanges.cpp

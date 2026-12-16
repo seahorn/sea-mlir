@@ -39,6 +39,25 @@ the pair to_bits(from_bits x) = x at widths 1..64, also without a folder.
 `sea.bitcast` (docs/design/FloatingPoint.md, 5.1) is checked as the pair
 iN -> float -> iN for f32, f16 and bf16 (edge values, NaN payloads, random),
 with the folders (a float sea.const in between).
+The sea.fp ops (docs/design/FloatingPoint.md, 5.2, 9): `sea.fp.add` /
+`sub` / `mul` / `fma` under the five rounding modes, `sea.fp.cmp` with the
+16 predicates and `sea.fp.class` with single classes, unions and random
+masks, for f32, f16 and bf16: the edge values of each format (zeros,
+infinities, NaNs with payloads of both kinds and signs, the extreme
+subnormals and normals, values around ties) and random values. The
+reference of an arithmetic op is z3's `(simplify (ite (fp.isNaN r)
+<canonical NaN> (fp.to_ieee_bv r)))` of the FP term r (`nan = canonical`),
+of a compare its outcome set over fp.lt / fp.eq / fp.gt / fp.isNaN, of a
+class the IEEE class predicates and the quiet bit. A float result is read
+as its bits (a sea.bitcast to the integer on the op's line, as for
+sea.bitcast). The generated module carries `sea.fp_env`. With --fold, an
+arithmetic case whose result is a NaN must not fold (the op stays,
+FloatingPoint.md 7.2); every other case folds to the reference. A third
+oracle, independent of APFloat and z3: host f32 arithmetic (Python floats
+rounded once to f32 through ctypes, exact for add / sub / mul since
+53 >= 2 * 24 + 2; fmaf of the C library; Python's compares) for the f32
+cases under to_nearest_even; a NaN result is compared by NaN-ness only
+(the host's NaN bits follow the host, not the environment).
 `sea.ptr.index` (docs/design/PtrIndex.md) is checked on address bases of
 widths 1..64: its base is made by `sea.addr.from_int` and its result read
 by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
@@ -68,9 +87,12 @@ ORACLE (see test/README.md): changing what it accepts needs sign-off.
 """
 
 import argparse
+import ctypes
+import ctypes.util
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -454,7 +476,320 @@ def build_cases(rng, nrandom):
                     None,
                 )
             )
+    # the sea.fp ops (docs/design/FloatingPoint.md, 5.2)
+    cases += build_fp_cases(rng, nrandom)
     return cases
+
+
+# The float formats: (type, exponent bits e, precision p incl. the
+# implicit bit); width = e + p.
+FP_FORMATS = (("f32", 8, 24), ("f16", 5, 11), ("bf16", 8, 8))
+FP_MODES = {
+    "to_nearest_even": "RNE",
+    "downward": "RTN",
+    "upward": "RTP",
+    "toward_zero": "RTZ",
+    "to_nearest_away": "RNA",
+}
+FP_ARITH = {"sea.fp.add": "fp.add", "sea.fp.sub": "fp.sub", "sea.fp.mul": "fp.mul"}
+# compare predicates over the outcomes of IEEE 754 (5.2): the ordered ones
+# are false on NaN, the unordered ones true
+FP_CMPS = {
+    "false": "false",
+    "oeq": "(fp.eq A B)",
+    "ogt": "(fp.gt A B)",
+    "oge": "(fp.geq A B)",
+    "olt": "(fp.lt A B)",
+    "ole": "(fp.leq A B)",
+    "one": "(or (fp.lt A B) (fp.gt A B))",
+    "ord": "(not (or (fp.isNaN A) (fp.isNaN B)))",
+    "ueq": "(or (fp.isNaN A) (fp.isNaN B) (fp.eq A B))",
+    "ugt": "(or (fp.isNaN A) (fp.isNaN B) (fp.gt A B))",
+    "uge": "(or (fp.isNaN A) (fp.isNaN B) (fp.geq A B))",
+    "ult": "(or (fp.isNaN A) (fp.isNaN B) (fp.lt A B))",
+    "ule": "(or (fp.isNaN A) (fp.isNaN B) (fp.leq A B))",
+    "une": "(not (fp.eq A B))",
+    "uno": "(or (fp.isNaN A) (fp.isNaN B))",
+    "true": "true",
+}
+# the classes of llvm.is.fpclass, bit i = FP_CLASSES[i]; Q is the quiet bit
+FP_CLASSES = (
+    ("snan", "(and (fp.isNaN A) (= Q #b0))"),
+    ("qnan", "(and (fp.isNaN A) (= Q #b1))"),
+    ("ninf", "(and (fp.isInfinite A) (fp.isNegative A))"),
+    ("nnormal", "(and (fp.isNormal A) (fp.isNegative A))"),
+    ("nsubnormal", "(and (fp.isSubnormal A) (fp.isNegative A))"),
+    ("nzero", "(and (fp.isZero A) (fp.isNegative A))"),
+    ("pzero", "(and (fp.isZero A) (fp.isPositive A))"),
+    ("psubnormal", "(and (fp.isSubnormal A) (fp.isPositive A))"),
+    ("pnormal", "(and (fp.isNormal A) (fp.isPositive A))"),
+    ("pinf", "(and (fp.isInfinite A) (fp.isPositive A))"),
+)
+FP_UNIONS = {
+    "nan": 0b11,
+    "inf": (1 << 2) | (1 << 9),
+    "normal": (1 << 3) | (1 << 8),
+    "subnormal": (1 << 4) | (1 << 7),
+    "zero": (1 << 5) | (1 << 6),
+    "finite": 0b0111111000,
+}
+
+
+def fp_canonical_nan(e, p):
+    """sign 0, exponent all ones, quiet bit 1, payload 0 (FloatingPoint.md 6)."""
+    return (((1 << e) - 1) << (p - 1)) | (1 << (p - 2))
+
+
+def fp_edge_values(e, p):
+    """The edge values of a format (FloatingPoint.md, 9)."""
+    w, bias = e + p, (1 << (e - 1)) - 1
+    sign, frac = 1 << (w - 1), p - 1
+    exp = ((1 << e) - 1) << frac
+    quiet = 1 << (frac - 1)
+    one = bias << frac
+    vals = [
+        0,  # +0
+        sign,  # -0
+        exp,  # +inf
+        sign | exp,  # -inf
+        exp | quiet,  # canonical qNaN
+        sign | exp | quiet | 1,  # negative qNaN with a payload
+        exp | 1,  # sNaN with a payload
+        sign | exp | (quiet - 1),  # negative sNaN, the largest payload
+        1,  # smallest subnormal
+        sign | 1,
+        (1 << frac) - 1,  # largest subnormal
+        1 << frac,  # smallest normal
+        exp - 1,  # largest finite
+        sign | (exp - 1),
+        one,  # 1
+        sign | one,  # -1
+        one | 1,  # 1 + ulp
+        (bias + p) << frac,  # 2^p: 2^p + 1 is a tie
+        (bias - p) << frac,  # 2^-p: 1 + 2^-p is a tie
+        one | (1 << (frac - 1)),  # 1.5
+    ]
+    return vals
+
+
+def fp_random(rng, e, p):
+    """Random bits, or a value of exponent near 1 (where rounding shows)."""
+    w = e + p
+    if rng.random() < 0.5:
+        return rng.getrandbits(w)
+    bias = (1 << (e - 1)) - 1
+    ex = rng.randint(bias - 3, bias + 3)
+    return (rng.getrandbits(1) << (w - 1)) | (ex << (p - 1)) | rng.getrandbits(p - 1)
+
+
+def fp_term(v, e, p):
+    return f"((_ to_fp {e} {p}) {bv(v, e + p)})"
+
+
+def fp_bits_ref(r, e, p):
+    """The bits of FP term r under nan = canonical."""
+    return (
+        f"(let ((r {r})) (ite (fp.isNaN r) {bv(fp_canonical_nan(e, p), e + p)} "
+        f"(fp.to_ieee_bv r)))"
+    )
+
+
+def fp_class_ref(a, mask, e, p):
+    q = f"((_ extract {p - 2} {p - 2}) {bv(a, e + p)})"
+    terms = [
+        t.replace("A", fp_term(a, e, p)).replace("Q", q)
+        for i, (_, t) in enumerate(FP_CLASSES)
+        if mask >> i & 1
+    ]
+    cond = terms[0] if len(terms) == 1 else "(or " + " ".join(terms) + ")"
+    return f"(ite {cond} #b1 #b0)"
+
+
+def fp_mask_text(mask):
+    """A class list naming the unions in it, then the single classes."""
+    names, m = [], mask
+    for n, u in FP_UNIONS.items():
+        if m & u == u:
+            names.append(n)
+            m &= ~u
+    names += [FP_CLASSES[i][0] for i in range(10) if m >> i & 1]
+    return ", ".join(names)
+
+
+def build_fp_cases(rng, nrandom):
+    """The sea.fp cases: (op, width, [(bits, type)], template, smt, None)."""
+    cases = []
+    for ft, e, p in FP_FORMATS:
+        w = e + p
+        edges = fp_edge_values(e, p)
+        pairs_all = [(a, b) for a in edges for b in edges]
+
+        def rnd(e=e, p=p):
+            return fp_random(rng, e, p)
+
+        for mode, rm in FP_MODES.items():
+            # every edge pair under RNE, a sample under the other modes
+            if mode == "to_nearest_even":
+                pairs = list(pairs_all)
+            else:
+                pairs = rng.sample(pairs_all, 60)
+            pairs += [(rnd(), rnd()) for _ in range(2 * nrandom)]
+            for name, smt in FP_ARITH.items():
+                for a, b in pairs:
+                    r = f"({smt} {rm} {fp_term(a, e, p)} {fp_term(b, e, p)})"
+                    cases.append(
+                        (
+                            name,
+                            w,
+                            [(a, ft), (b, ft)],
+                            f"{mode} {{0}}, {{1}} : {ft}",
+                            fp_bits_ref(r, e, p),
+                            None,
+                        )
+                    )
+            triples = [tuple(rng.choice(edges) for _ in range(3)) for _ in range(40)]
+            triples += [(rnd(), rnd(), rnd()) for _ in range(2 * nrandom)]
+            for a, b, c in triples:
+                r = (
+                    f"(fp.fma {rm} {fp_term(a, e, p)} {fp_term(b, e, p)} "
+                    f"{fp_term(c, e, p)})"
+                )
+                cases.append(
+                    (
+                        "sea.fp.fma",
+                        w,
+                        [(a, ft), (b, ft), (c, ft)],
+                        f"{mode} {{0}}, {{1}}, {{2}} : {ft}",
+                        fp_bits_ref(r, e, p),
+                        None,
+                    )
+                )
+        for pred, smt in FP_CMPS.items():
+            pairs = rng.sample(pairs_all, 40)
+            pairs += [(rnd(), rnd()) for _ in range(nrandom)]
+            for a, b in pairs:
+                cond = smt.replace("A", fp_term(a, e, p)).replace("B", fp_term(b, e, p))
+                cases.append(
+                    (
+                        "sea.fp.cmp",
+                        w,
+                        [(a, ft), (b, ft)],
+                        f"{pred}, {{0}}, {{1}} : {ft}",
+                        f"(ite {cond} #b1 #b0)",
+                        None,
+                    )
+                )
+        masks = [1 << i for i in range(10)] + list(FP_UNIONS.values())
+        for a in edges + [rnd() for _ in range(nrandom)]:
+            for mask in masks + [rng.randint(1, (1 << 10) - 1) for _ in range(2)]:
+                cases.append(
+                    (
+                        "sea.fp.class",
+                        w,
+                        [(a, ft)],
+                        f"{{0}} [{fp_mask_text(mask)}] : {ft}",
+                        fp_class_ref(a, mask, e, p),
+                        None,
+                    )
+                )
+    return cases
+
+
+def fp_const(v, ft):
+    """A float sea.const of bits v (MLIR's hex form keeps the bits)."""
+    w = {"f32": 32, "f16": 16, "bf16": 16}[ft]
+    return f"sea.const 0x{v:0{w // 4}X} : {ft}"
+
+
+def operand_const(v, ow):
+    """The constant of an operand: an integer of width ow, or a float of
+    type ow (bits v)."""
+    if isinstance(ow, str):
+        return fp_const(v, ow)
+    return f"sea.const {v} : i{ow}"
+
+
+def fp_op_line(i, name, template, names):
+    """The line of a sea.fp case, the result %r<i>: an arithmetic result is
+    read as its bits by a bitcast on the same line."""
+    op = f"{name} {template.format(*names)}"
+    if name in FP_ARITH or name == "sea.fp.fma":
+        ft = template.rsplit(" ", 1)[1]
+        w = {"f32": 32, "f16": 16, "bf16": 16}[ft]
+        return f"%r{i}_f = {op} %r{i} = sea.bitcast %r{i}_f : {ft} to i{w}"
+    return f"%r{i} = {op}"
+
+
+FP_ENV = (
+    'module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee", '
+    'fp_to_int = "saturate"}} {\n'
+)
+
+
+def host_f32(case):
+    """The host's f32 value of a case (FloatingPoint.md, 9), or None for a
+    case outside the host oracle (not f32 under to_nearest_even, not
+    add / sub / mul / fma / cmp). A NaN result is the canonical NaN: the
+    comparison is by NaN-ness only."""
+    name, _, operands, template = case[:4]
+    if not template.endswith(": f32"):
+        return None
+    if name != "sea.fp.cmp" and not template.startswith("to_nearest_even "):
+        return None
+    if name not in FP_ARITH and name not in ("sea.fp.fma", "sea.fp.cmp"):
+        return None
+    x = [struct.unpack("<f", struct.pack("<I", v))[0] for v, _ in operands]
+
+    def bits(d):
+        if d != d:
+            return fp_canonical_nan(8, 24)
+        # one rounding of the double to f32 (C's conversion, RNE)
+        return struct.unpack("<I", bytes(ctypes.c_float(d)))[0]
+
+    if name == "sea.fp.add":
+        return bits(x[0] + x[1])
+    if name == "sea.fp.sub":
+        return bits(x[0] - x[1])
+    if name == "sea.fp.mul":
+        return bits(x[0] * x[1])
+    if name == "sea.fp.fma":
+        return bits(LIBM.fmaf(*x))
+    a, b = x
+    unordered = a != a or b != b
+    pred = template.split(",", 1)[0]
+    holds = {
+        "false": False,
+        "oeq": not unordered and a == b,
+        "ogt": not unordered and a > b,
+        "oge": not unordered and a >= b,
+        "olt": not unordered and a < b,
+        "ole": not unordered and a <= b,
+        "one": not unordered and a != b,
+        "ord": not unordered,
+        "ueq": unordered or a == b,
+        "ugt": unordered or a > b,
+        "uge": unordered or a >= b,
+        "ult": unordered or a < b,
+        "ule": unordered or a <= b,
+        "une": unordered or a != b,
+        "uno": unordered,
+        "true": True,
+    }[pred]
+    return int(holds)
+
+
+def load_libm():
+    path = ctypes.util.find_library("m")
+    if not path:
+        sys.exit("host f32 oracle: no C math library (fmaf) found")
+    m = ctypes.CDLL(path)
+    m.fmaf.restype = ctypes.c_float
+    m.fmaf.argtypes = [ctypes.c_float] * 3
+    return m
+
+
+LIBM = None
+FP_E_P = {ft: (e, p) for ft, e, p in FP_FORMATS}
 
 
 # ops without a folder by design (address arithmetic keeps provenance)
@@ -470,8 +805,11 @@ def emit_case(f, i, case):
     names, lines = [], 0
     for j, (v, ow) in enumerate(operands):
         names.append(f"%v{i}_{j}")
-        f.write(f"  {names[-1]} = sea.const {v} : i{ow}\n")
+        f.write(f"  {names[-1]} = {operand_const(v, ow)}\n")
         lines += 1
+    if name.startswith("sea.fp."):
+        f.write(f"  {fp_op_line(i, name, template, names)}\n")
+        return lines + 1
     if name == "sea.bitcast":
         f.write(f"  {bitcast_pair(i, template, names)}\n")
         return lines + 1
@@ -515,6 +853,10 @@ def result_width(case):
     name, w, _, template = case[:4]
     if name == "sea.shadow.key":
         return 2 * w + 1
+    if name in ("sea.fp.cmp", "sea.fp.class"):
+        return 1
+    if name.startswith("sea.fp."):
+        return w
     if name in ("sea.icmp", "sea.nego") or re.fullmatch(r"sea\.\w+o", name):
         return 1
     m = re.search(r"(?:to|->) i(\d+)$", template)
@@ -531,8 +873,9 @@ def run_folded(args, tmp, cases):
     cases = [cases[i] for i in keep]
     obs_lines = []
     with open(path, "w") as f:
+        f.write(FP_ENV)
         f.write("sea.program @fold {\n")
-        line = 2
+        line = 3
         obs = {}
         for c in cases:
             w = result_width(c)
@@ -544,9 +887,11 @@ def run_folded(args, tmp, cases):
             names = []
             for j, (v, w) in enumerate(operands):
                 names.append(f"%v{i}_{j}")
-                f.write(f"  {names[-1]} = sea.const {v} : i{w}\n")
+                f.write(f"  {names[-1]} = {operand_const(v, w)}\n")
                 line += 1
-            if name == "sea.bitcast":
+            if name.startswith("sea.fp."):
+                f.write(f"  {fp_op_line(i, name, template, names)}\n")
+            elif name == "sea.bitcast":
                 f.write(f"  {bitcast_pair(i, template, names)}\n")
             else:
                 f.write(f"  %r{i} = {name} {template.format(*names)}\n")
@@ -554,7 +899,7 @@ def run_folded(args, tmp, cases):
             f.write(f"  %o{i} = sea.xor %r{i}, {obs[w]} : i{w}\n")
             line += 2
             obs_lines.append(line - 1)
-        f.write("  sea.halt\n}\n")
+        f.write("  sea.halt\n}\n}\n")
     opt = subprocess.run(
         [
             args.sea_opt,
@@ -1465,13 +1810,14 @@ def main():
         prog = os.path.join(tmp, "p.mlir")
         result_lines = []  # the source line of each case's result
         with open(prog, "w") as f:
+            f.write(FP_ENV)
             f.write("sea.program @semantics {\n")
-            line = 2
+            line = 3
             for i, case in enumerate(cases):
                 n = emit_case(f, i, case)
                 result_lines.append(line + n - 1)
                 line += n
-            f.write("  sea.halt\n}\n")
+            f.write("  sea.halt\n}\n}\n")
 
         def run_traced(what, path):
             """The value of each case: the last value traced at its result
@@ -1514,7 +1860,16 @@ def main():
                 sys.exit(f"sea-opt failed:\n{opt.stderr}")
             checked["expanded"] = run_traced("sea-run (expanded)", expanded)
             if args.fold:
-                checked["folded"] = run_folded(args, tmp, cases)
+                folded = run_folded(args, tmp, cases)
+                # an arithmetic op with a NaN result must stay (7.2): its
+                # case passes iff it did not fold
+                for i, v in folded.items():
+                    name = cases[i][0]
+                    if (name in FP_ARITH or name == "sea.fp.fma") and expected[
+                        i
+                    ] == fp_canonical_nan(*FP_E_P[cases[i][3].rsplit(" ", 1)[1]]):
+                        folded[i] = expected[i] if v is None else "folded-nan"
+                checked["folded"] = folded
                 more = check_more_folds(args, tmp, rng, args.random)
                 loads = check_load_folds(args, tmp, rng, args.random)
 
@@ -1588,6 +1943,26 @@ def main():
         f"{boxset[1]} mismatches"
     )
     bad += boxset[1]
+    # the third oracle of the sea.fp ops (FloatingPoint.md, 9): host f32
+    # arithmetic, against the z3 reference (which sea-run and the folders
+    # matched above)
+    global LIBM
+    LIBM = load_libm()
+    host_n = host_bad = 0
+    for i, case in enumerate(cases):
+        h = host_f32(case)
+        if h is None:
+            continue
+        host_n += 1
+        if h != expected[i]:
+            host_bad += 1
+            if host_bad <= 20:
+                print(f"MISMATCH host-f32 {case[4]}: z3={expected[i]} host={h}")
+    print(
+        f"checked {host_n} sea.fp cases against host f32 arithmetic, "
+        f"{host_bad} mismatches"
+    )
+    bad += host_bad
     sys.exit(1 if bad else 0)
 
 

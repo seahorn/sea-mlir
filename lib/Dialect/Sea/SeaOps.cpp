@@ -1266,6 +1266,46 @@ OpFoldResult BitcastOp::fold(FoldAdaptor a) {
   return foldByEval(*this, a.getOperands());
 }
 
+/// The folders of the sea.fp ops (docs/design/FloatingPoint.md, 7.2):
+/// foldByEval on constant operands, but not on an op without an
+/// environment (detached: fpEnvOf gives none) and never to a NaN result
+/// (the op stays, so a later `nan` value and the VC's count of
+/// assume.fp-nan-bits still see it). No identity folders (O12).
+static OpFoldResult foldFpByEval(Operation *op, ArrayRef<Attribute> operands) {
+  if (!fpEnvOf(op))
+    return {};
+  SmallVector<APInt> vals;
+  for (Attribute a : operands) {
+    auto f = dyn_cast_if_present<FloatAttr>(a);
+    if (!f)
+      return {};
+    vals.push_back(f.getValue().bitcastToAPInt());
+  }
+  std::optional<FpResult> r = evalFpOp(op, vals);
+  if (!r || r->nan)
+    return {};
+  return foldByEval(op, operands);
+}
+
+OpFoldResult FpAddOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpSubOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMulOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpFmaOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpCmpOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpClassOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+
 //===----------------------------------------------------------------------===//
 // Identity folders. A folder with a non-constant operand folds only by an
 // identity of sea's total bit-vector semantics (each derived with z3 at

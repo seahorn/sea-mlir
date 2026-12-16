@@ -1027,6 +1027,302 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.fp.add` (::sea::FpAddOp)
+
+_Floating-point addition, rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.add` $roundingmode $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+The IEEE result of the operation on the operands' values, correctly
+rounded once by the required rounding mode (arith's names:
+`to_nearest_even`, `downward`, `upward`, `toward_zero`,
+`to_nearest_away`). A NaN result is the environment's pattern
+(`nan = canonical`: f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`),
+whatever the inputs' payloads; signalling NaN inputs are not told apart
+(docs/design/FloatingPoint.md, 5.2, D11, D12). Folds constants, never
+to a NaN (7.2).
+
+```mlir
+%s = sea.fp.add to_nearest_even %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.class` (::sea::FpClassOp)
+
+_1 if the operand's class is one of the listed classes_
+
+Syntax:
+
+```
+operation ::= `sea.fp.class` $input custom<FpClassMask>($mask) attr-dict `:` type($input)
+```
+
+A bit test on the encoding, as `llvm.is.fpclass`: the mask's bits are
+its classes, `snan` (0), `qnan` (1), `ninf` (2), `nnormal` (3),
+`nsubnormal` (4), `nzero` (5), `pzero` (6), `psubnormal` (7),
+`pnormal` (8), `pinf` (9); the list may also name the unions `nan`,
+`inf`, `normal`, `subnormal`, `zero`, `finite`. An empty mask is a
+verifier error (docs/design/FloatingPoint.md, 5.2, D7).
+
+```mlir
+%n = sea.fp.class %x [nan, inf] : f16
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>mask</code></td><td>::mlir::IntegerAttr</td><td>32-bit signless integer attribute</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 1-bit signless integer |
+
+
+
+### `sea.fp.cmp` (::sea::FpCmpOp)
+
+_Floating-point comparison; 1 if it holds, else 0_
+
+Syntax:
+
+```
+operation ::= `sea.fp.cmp` $predicate `,` $lhs `,` $rhs attr-dict `:` type($lhs)
+```
+
+The predicates of `arith.cmpf`, each a set of the outcomes of comparing
+`F(lhs)` with `F(rhs)` (less, equal, greater, unordered): `o*`
+predicates are false on unordered, `u*` true; +0 equals -0, any NaN
+gives unordered; `false` and `true` are constant
+(docs/design/FloatingPoint.md, 5.2).
+
+```mlir
+%lt = sea.fp.cmp olt, %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameTypeOperands`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>predicate</code></td><td>::sea::FCmpPredicateAttr</td><td>allowed 64-bit signless integer cases: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 1-bit signless integer |
+
+
+
+### `sea.fp.fma` (::sea::FpFmaOp)
+
+_Fused multiply-add: a * b + c, rounded once_
+
+Syntax:
+
+```
+operation ::= `sea.fp.fma` $roundingmode $a `,` $b `,` $c attr-dict `:` type($result)
+```
+
+`R(F(a) * F(b) + F(c))`: the exact value rounded once by the required
+mode; always fused (D5; a multiplication followed by an addition rounds
+twice). A NaN result is the environment's pattern, as for sea.fp.add.
+
+```mlir
+%f = sea.fp.fma to_nearest_even %a, %b, %c : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `a` | 32-bit float or 16-bit float or bfloat16 type |
+| `b` | 32-bit float or 16-bit float or bfloat16 type |
+| `c` | 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.mul` (::sea::FpMulOp)
+
+_Floating-point multiplication, rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.mul` $roundingmode $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+The IEEE result of the operation on the operands' values, correctly
+rounded once by the required rounding mode (arith's names:
+`to_nearest_even`, `downward`, `upward`, `toward_zero`,
+`to_nearest_away`). A NaN result is the environment's pattern
+(`nan = canonical`: f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`),
+whatever the inputs' payloads; signalling NaN inputs are not told apart
+(docs/design/FloatingPoint.md, 5.2, D11, D12). Folds constants, never
+to a NaN (7.2).
+
+```mlir
+%s = sea.fp.add to_nearest_even %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.sub` (::sea::FpSubOp)
+
+_Floating-point subtraction, rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.sub` $roundingmode $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+The IEEE result of the operation on the operands' values, correctly
+rounded once by the required rounding mode (arith's names:
+`to_nearest_even`, `downward`, `upward`, `toward_zero`,
+`to_nearest_away`). A NaN result is the environment's pattern
+(`nan = canonical`: f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`),
+whatever the inputs' payloads; signalling NaN inputs are not told apart
+(docs/design/FloatingPoint.md, 5.2, D11, D12). Folds constants, never
+to a NaN (7.2).
+
+```mlir
+%s = sea.fp.add to_nearest_even %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 32-bit float or 16-bit float or bfloat16 type |
+
+
+
 ### `sea.free` (::sea::FreeOp)
 
 _End the lifetime of a heap object_
@@ -4157,6 +4453,45 @@ by its fields).
 | fields | `::llvm::ArrayRef<::mlir::Type>` |  |
 
 ## Enums
+
+### FCmpPredicate
+
+_Allowed 64-bit signless integer cases: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15_
+
+#### Cases:
+
+| Symbol | Value | String |
+| :----: | :---: | ------ |
+| AlwaysFalse | `0` | false |
+| OEQ | `1` | oeq |
+| OGT | `2` | ogt |
+| OGE | `3` | oge |
+| OLT | `4` | olt |
+| OLE | `5` | ole |
+| ONE | `6` | one |
+| ORD | `7` | ord |
+| UEQ | `8` | ueq |
+| UGT | `9` | ugt |
+| UGE | `10` | uge |
+| ULT | `11` | ult |
+| ULE | `12` | ule |
+| UNE | `13` | une |
+| UNO | `14` | uno |
+| AlwaysTrue | `15` | true |
+
+### FpRoundingMode
+
+_Floating-point rounding mode_
+
+#### Cases:
+
+| Symbol | Value | String |
+| :----: | :---: | ------ |
+| to_nearest_even | `0` | to_nearest_even |
+| downward | `1` | downward |
+| upward | `2` | upward |
+| toward_zero | `3` | toward_zero |
+| to_nearest_away | `4` | to_nearest_away |
 
 ### ICmpPredicate
 

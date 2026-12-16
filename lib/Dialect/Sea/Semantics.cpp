@@ -193,7 +193,12 @@ std::optional<APInt> evalPureOp(Operation *op, ArrayRef<APInt> v) {
         return APInt(1, v[0].isMinSignedValue() && v[1].isAllOnes());
       })
       .Case([&](NegOOp) { return APInt(1, v[0].isMinSignedValue()); })
-      .Default([](Operation *) { return std::nullopt; });
+      // the sea.fp ops (docs/design/FloatingPoint.md, 7.2): FpSemantics.cpp
+      .Default([&](Operation *o) -> std::optional<APInt> {
+        if (std::optional<FpResult> r = evalFpOp(o, v))
+          return r->bits;
+        return std::nullopt;
+      });
 }
 
 std::optional<StringRef> brokenWrapPromise(Operation *op, ArrayRef<APInt> v) {

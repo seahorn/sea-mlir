@@ -1,0 +1,128 @@
+// RUN: rm -rf %t && split-file %s %t
+// RUN: sea-run %t/ops.mlir --input=0=0x4B800000,1=0x3F800000,2=0,3=0x80000000,4=0x3F800800,5=0xBF801000,6=0x7C00,7=0x7FC00001,8=0x7F81 | FileCheck %s
+// RUN: sea-run %t/ops.mlir --input=0=0x4B800000,1=0x3F800000,2=0,3=0x80000000,4=0x3F800800,5=0xBF801000,6=0x7C00,7=0x7FC00001,8=0x7F81 --format=jsonl | FileCheck %s --check-prefix=JSON
+// RUN: sea-run %t/moves.mlir | FileCheck %s --check-prefix=MOVES
+// RUN: sea-run %t/nan.mlir --input=0=0x7fc00001,1=0x7e01,2=0xff81 | FileCheck %s --check-prefix=NAN
+//
+// The sea.fp ops in sea-run (docs/design/FloatingPoint.md, 5.2, 6, 7.2):
+// APFloat under the op's rounding mode; every NaN result is the canonical NaN
+// of its format (f32 0x7fc00000, f16 0x7e00, bf16 0x7fc0), whatever the
+// inputs' payloads, sign or quiet bit; a run that executes an FP op prints the
+// environment (`fp.env:`), a run that only moves floats does not. Operands are
+// nondets (inputs), so no folder runs first. Values derived with z3 5.5.0.
+//
+// CHECK: fp.env: nan=canonical denormal=ieee fp_to_int=saturate
+// CHECK-DAG: print: tie.rne = {{.*}} : f32 (0x4b800000)
+// CHECK-DAG: print: tie.up = {{.*}} : f32 (0x4b800001)
+// CHECK-DAG: print: tie.away = {{.*}} : f32 (0x4b800001)
+// CHECK-DAG: print: tie.zero = {{.*}} : f32 (0x4b800000)
+// CHECK-DAG: print: tie.down = {{.*}} : f32 (0x4b800000)
+// CHECK-DAG: print: zero.down = -0 : f32 (0x80000000)
+// CHECK-DAG: print: zero.rne = 0 : f32 (0x00000000)
+// CHECK-DAG: print: fused = {{.*}} : f32 (0x33800000)
+// CHECK-DAG: print: unfused = 0 : f32 (0x00000000)
+// CHECK-DAG: print: invalid = nan : f16 (0x7e00)
+// CHECK-DAG: print: lt.nan = false
+// CHECK-DAG: print: ult.nan = true
+// CHECK-DAG: print: eq.zeros = true
+// CHECK-DAG: print: snan = true
+// CHECK-DAG: print: qnan = false
+//
+// JSON: "kind":"fp.env","env":"nan=canonical denormal=ieee fp_to_int=saturate"
+//
+// MOVES-NOT: fp.env
+// MOVES: status: halted
+//
+// NAN: fp.env: nan=canonical
+// NAN-DAG: print: f32 = nan : f32 (0x7fc00000)
+// NAN-DAG: print: f16 = nan : f16 (0x7e00)
+// NAN-DAG: print: bf16 = nan : bf16 (0x7fc0)
+// NAN-DAG: print: fma = nan : f32 (0x7fc00000)
+
+//--- ops.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @ops {
+    %big = sea.nondet "nd" [0] : f32
+    %one = sea.nondet "nd" [1] : f32
+    %pz = sea.nondet "nd" [2] : f32
+    %nz = sea.nondet "nd" [3] : f32
+    %x = sea.nondet "nd" [4] : f32
+    %c = sea.nondet "nd" [5] : f32
+    %inf = sea.nondet "nd" [6] : f16
+    %nan = sea.nondet "nd" [7] : f32
+    %snan = sea.nondet "nd" [8] : bf16
+    // 2^24 + 1, a tie between 2^24 and 2^24 + 2
+    %t0 = sea.fp.add to_nearest_even %big, %one : f32
+    %t1 = sea.fp.add upward %big, %one : f32
+    %t2 = sea.fp.add to_nearest_away %big, %one : f32
+    %t3 = sea.fp.add toward_zero %big, %one : f32
+    %t4 = sea.fp.add downward %big, %one : f32
+    sea.print "tie.rne" %t0 : f32
+    sea.print "tie.up" %t1 : f32
+    sea.print "tie.away" %t2 : f32
+    sea.print "tie.zero" %t3 : f32
+    sea.print "tie.down" %t4 : f32
+    // +0 + -0: -0 toward negative, +0 otherwise
+    %z0 = sea.fp.add downward %pz, %nz : f32
+    %z1 = sea.fp.add to_nearest_even %pz, %nz : f32
+    sea.print "zero.down" %z0 : f32
+    sea.print "zero.rne" %z1 : f32
+    // x = 1 + 2^-12, c = -(1 + 2^-11): fma rounds once, mul + add twice
+    %f = sea.fp.fma to_nearest_even %x, %x, %c : f32
+    %m = sea.fp.mul to_nearest_even %x, %x : f32
+    %u = sea.fp.add to_nearest_even %m, %c : f32
+    sea.print "fused" %f : f32
+    sea.print "unfused" %u : f32
+    // inf - inf
+    %i = sea.fp.sub to_nearest_even %inf, %inf : f16
+    sea.print "invalid" %i : f16
+    %lt = sea.fp.cmp olt, %nan, %one : f32
+    %ult = sea.fp.cmp ult, %nan, %one : f32
+    %eq = sea.fp.cmp oeq, %pz, %nz : f32
+    sea.print "lt.nan" %lt : i1
+    sea.print "ult.nan" %ult : i1
+    sea.print "eq.zeros" %eq : i1
+    %cs = sea.fp.class %snan [snan] : bf16
+    %cq = sea.fp.class %snan [qnan] : bf16
+    sea.print "snan" %cs : i1
+    sea.print "qnan" %cq : i1
+    sea.halt
+  }
+}
+//--- moves.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @moves {
+    %a = sea.const 1.5 : f32
+    %i = sea.bitcast %a : f32 to i32
+    sea.print "i" %i : i32
+    sea.halt
+  }
+}
+//--- nan.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @nan {
+    // a quiet NaN with a payload, an f16 quiet NaN with a payload, a
+    // negative bf16 signalling NaN
+    %a = sea.nondet "nd" [0] : f32
+    %b = sea.nondet "nd" [1] : f16
+    %c = sea.nondet "nd" [2] : bf16
+    %one = sea.const 1.0 : f32
+    %h1 = sea.const 1.0 : f16
+    %b1 = sea.const 1.0 : bf16
+    %r = sea.fp.add to_nearest_even %a, %one : f32
+    %s = sea.fp.mul upward %b, %h1 : f16
+    %t = sea.fp.sub toward_zero %c, %b1 : bf16
+    %f = sea.fp.fma downward %one, %one, %a : f32
+    sea.print "f32" %r : f32
+    sea.print "f16" %s : f16
+    sea.print "bf16" %t : bf16
+    sea.print "fma" %f : f32
+    sea.halt
+  }
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
