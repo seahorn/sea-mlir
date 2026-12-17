@@ -144,6 +144,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 - [`arena.nodes-before`](../../reference/output-formats.md#text)
 - [`arena.nodes-after`](../../reference/output-formats.md#text)
 - [`arena.rewrite`](../../reference/output-formats.md#text)
+- [`fp.env`](../../reference/output-formats.md#text) (a program with `sea.fp` ops: the environment the VC encodes; [floating-point diagnostics](../../reference/output-formats.md#floating-point))
 
 ## Options
 

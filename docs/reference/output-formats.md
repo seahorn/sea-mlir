@@ -131,7 +131,7 @@ The main lines of `sea-vc`:
 | `assume.fp-to-int-in-range: uses=<n>` | after `replay.original:`, or with the run of the abstract program behind `seam.inb-violation` (and in `sea-run`), `n` > 0: `sea.fp.to_si` / `to_ui` without `saturating` that the run executed on a NaN, an infinity or a value out of the integer's range (poison in LLVM, undefined in C), whose value the environment over-defines by saturation (`fp_to_int = saturate`; warning `interp.fp-to-int-saturated`); not discharged yet (O6); BRUNCH_STAT `assume.fp-to-int-in-range-uses` |
 | `assume.fp-nan-bits: vc ops=<n>` | `sea-vc` on a program with `sea.fp` arithmetic or conversions: the `n` encoded ops whose result can be a NaN (add, sub, mul, fma, convert), each giving the environment's canonical NaN bits (`nan = canonical`) where LLVM leaves sign and payload open ([floating point](../design/FloatingPoint.md), 7.3); not discharged yet (O16); BRUNCH_STAT `assume.fp-nan-bits` `vc` with `assume.fp-nan-bits-ops` |
 | `assume.fp-to-int-in-range: vc ops=<n>` | `sea-vc`: the `n` encoded `sea.fp.to_si` / `to_ui` without `saturating`, whose value on a NaN, an infinity or an out-of-range input the environment over-defines by saturation (`fp_to_int = saturate`); not discharged yet (O6); BRUNCH_STAT `assume.fp-to-int-in-range` `vc` with `assume.fp-to-int-in-range-ops` |
-| `fp.env: nan=<v> denormal=<v> fp_to_int=<v>` | `sea-vc` on a program with an op of the `sea.fp` family (compares and classes included): the module's `sea.fp_env`, the environment the VC encodes ([floating point](../design/FloatingPoint.md), 6); jsonl: a `stat` record |
+| `fp.env: nan=<v> denormal=<v> fp_to_int=<v>` | `sea-vc` on a program with an op of the `sea.fp` family (compares and classes included): the module's `sea.fp_env`, the environment the VC encodes ([floating point](../design/FloatingPoint.md), 6); jsonl: a `stat` record. `sea-run` prints it too ([Floating point](#floating-point)) |
 | `assume.addr0-is-null: uses=<n>` | after `replay.original:`, or with the run of the abstract program behind `seam.inb-violation` (and in `sea-run`), `n` > 0: steps of the run that rested on the assumption that address 0 is null (zero bytes loaded as a pointer, null's bytes as an integer, `ptr.to_int` of null); with `--addr0-is-null=false` they stop the run, which is then undetermined |
 | `replay.original: status= at= match=yes\|no\|undetermined\|other-assert nondets= cells= defaulted= unmapped= [box-all-false=(<k>..)] [earlier-version-loads=] [earlier-version-memmoves=] [earlier-version-is-modified=]` | `--replay-original`, `sat` confirmed by the replay: the input program before any pass except sea-inline-calls (which sea-vc runs right after parsing), run on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly); `match=yes` if it fails the same assertion, `no` (exit 6, or 4 after a memory-safety violation), `undetermined` (warning `vc.replay-original-undetermined`, exit unchanged), `other-assert` (the original fails first another assertion, one over a `sea.box.all`; exit unchanged) ([below](#replay-on-the-original-program), with what the run reads and when it is undetermined); `at`: `file:line:col` or `-`; `box-all-false`: the first false index of the first false `sea.box.all` of that run (the lowered program's nondet `box.all.<tag>.<d>` is the trip number `t` of dimension `d`, `index = lo + step*t`); the `earlier-version-*` fields: loads, memmoves and `is_modified` ops of the run that read an earlier memory version. Not a match: `replay.original: expected: <loc> [assert=<id>]`, `got:` and `message:` lines follow; `replay.original: assert-ctx: [i,j]`: the failing assert's loop context, outermost loop first (no line outside loops); `replay.original: skipped (<reason>)`: no lowering ran, a check job, or `--ptr-companion=check` |
 
@@ -374,7 +374,8 @@ The lines of `sea-run`: `program:`, `nondet:` and `memread:` (with an
 `assert-failed` run in which a `sea.box.all` was false: the first such op
 and its first false index, [sea.box.all](../design/BoxAll.md)),
 `reached:` (for a `memory-error`), `message:` (for an
-error), `deferred:` (with `--defer-memory-errors`, when the run went past a
+error), `fp.env:` (a run that executed an op whose value depends on the
+module's `sea.fp_env`, [Floating point](#floating-point)), `deferred:` (with `--defer-memory-errors`, when the run went past a
 memory-safety violation), `steps:` and `interp.shadow-outside: <n>` (only
 when n > 0: accesses of pointer-indexed shadow memories with a cell outside
 its object, which are not errors; see `sea.mem.const` in
@@ -773,6 +774,27 @@ the A-INB check (`--check-inb`) finds it.
 `--place-slots=aligned` with `--place-in` is an error (the file gives the
 bases; `place.slots-place-in` in the pass), and so is `--place-slots` on a
 program that is placed already (`vc.place-slots-placed`).
+
+### Floating point
+
+A module with float values states its environment, `sea.fp_env`
+([floating point](../design/FloatingPoint.md), 6). What the tools print
+about floats, and what they refuse:
+
+| line or kind | tool | meaning |
+|---|---|---|
+| `fp.env: nan=<v> denormal=<v> fp_to_int=<v>` | sea-vc, sea-run | the environment: `sea-vc` on a program with an op of the `sea.fp` family (a `stat` record), `sea-run` for a run that executed an op whose value depends on it (an `fp.env` record) |
+| `assume.fp-nan-bits: vc ops=<n>`, `uses=<n>` | sea-vc, sea-run | the NaN results given the canonical bits: encoded ops (`vc`), NaN results of a run (`uses`); table above |
+| `assume.fp-to-int-in-range: vc ops=<n>`, `uses=<n>` | sea-vc, sea-run | `to_si` / `to_ui` without `saturating`: encoded ops, conversions of a run that saturated; table above. Neither name has a discharge job yet |
+| warning `interp.fp-to-int-saturated` | sea-run, replays | a `to_si` / `to_ui` without `saturating` given a NaN, an infinity or a value out of the integer's range: the value saturates (NaN gives 0), where LLVM gives poison |
+| error `fp.env-missing`, `fp.env-key`, `fp.env-unsupported` | every tool (verifier) | a float op without the module's environment, an unknown key, a value other than the supported one |
+| error `link.fp-env-mismatch` | sea-vc, sea-run `--link` | a side file whose environment differs from the module's, or one without an environment that has float ops |
+| error `vc.fp-solver` | sea-vc | `sea.fp` arithmetic or conversions (FP terms) under Yices, the arena backend or `--terms`, or a bf16 one under `--solver=bitwuzla` (Bitwuzla takes bf16 only when built with `--fpexp`); compares, classes and bitcasts need no FP term and run everywhere |
+| error `vc.fp-rewrite` | sea-vc | FP terms under `--seam` or `--simplify` (the rewriter is not shown to keep them opaque) |
+| error `vc.fp-logic` | sea-vc | FP terms under a `--z3-logic` without `FP` |
+| error `<pass>.float-value` | sea-opt, sea-vc (`--summarize-loops`) | a float value in a pass not audited for floats: `promote`, `isolate`, `erase-mem-ssa`, `summarize`, `instances`, `loop-writes` |
+| error `<op>.float-value` | every tool (verifier) | a float value where the op's verifier does not take one: `loop.float-value` (`sea.loop` state, inputs and results) |
+| warning `lift.float-value` | sea-opt | a CFG loop with a float value stays a CFG loop (`sea-lift-loops`) |
 
 ## Lines by area
 

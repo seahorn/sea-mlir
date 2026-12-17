@@ -145,6 +145,8 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 - [`assume.a-inb`](../../reference/output-formats.md#lines-of-checks)
 - [`assume.memset-bound`](../../reference/output-formats.md#text)
 - [`assume.symbolic-size-bound`](../../reference/output-formats.md#text)
+- [`assume.fp-nan-bits`](../../reference/output-formats.md#text) (`vc ops=<n>`; no discharge job yet)
+- [`assume.fp-to-int-in-range`](../../reference/output-formats.md#text) (`vc ops=<n>`; no discharge job yet)
 
 ## jsonl records
 
