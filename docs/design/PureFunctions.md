@@ -16,7 +16,9 @@ Stage 4 implemented: `sea::linkFile` / `linkFiles`
 (`include/sea/Transforms/Link.h`), `--link=<file>` (repeatable) on sea-vc
 and sea-run, applied right after parsing (sea-vc: before the inlining),
 the `sea-link{files=...}` pass of sea-opt, the `link: files= funcs=` line
-of sea-vc, errors `link.side-op` and `link.symbol-clash`
+of sea-vc, errors `link.side-op`, `link.symbol-clash`,
+`link.signature-mismatch`, `link.fp-env-mismatch` and
+`link.module-attr-mismatch`
 (`test/Tools/link.test`). Declarations (a body-less `sea.func`, resolved
 by `--link`, `call.undefined` / `interp.call-undefined` when left
 undefined): section 4, "Declarations".

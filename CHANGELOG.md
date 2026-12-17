@@ -51,10 +51,15 @@ Each item is described in full in its entry below.
   `check-inb.yices-option-ignored` is printed when `--yices-param`,
   `--yices-config` or `--yices-logic` meet such parts.
 - New error kinds: `fp.env-missing`, `fp.env-key`, `fp.env-unsupported`
-  (verifier), `link.fp-env-mismatch`, `vc.fp-solver`, `vc.fp-logic`,
-  `<pass>.float-value`, `loop.float-value`, `bitwuzla.encode` (a float
-  format Bitwuzla cannot take, as sea-expr-eval reports it); new warnings
-  `interp.fp-to-int-saturated` and `lift.float-value`.
+  (verifier), `link.fp-env-mismatch`, `link.module-attr-mismatch`,
+  `vc.fp-solver`, `vc.fp-logic`, `<pass>.float-value`, `loop.float-value`;
+  new warnings `interp.fp-to-int-saturated` and `lift.float-value`.
+  `bitwuzla.encode` (existing) also reports a float format Bitwuzla cannot
+  take (bf16).
+- Float values in `print:` lines: `<value> : <type> (0x<bits>)` (e.g.
+  `1.5 : f32 (0x3fc00000)`); jsonl `print` records of floats have `type`
+  `f32`/`f16`/`bf16`, `fmt` `auto`, `value` a string (`1.5`, `-0`, `inf`,
+  `nan`) and `bits` (hex). Integer and pointer prints are unchanged.
 
 ### Changes
 
@@ -63,8 +68,8 @@ Each item is described in full in its entry below.
   prints, struct leaves, `seaimp` variables, `sea.func` / `sea.call`,
   lemmas, `sea.box.all` / `sea.box.set` bodies). Memory cells stay
   integers: a float store or load goes through `sea.bitcast` between `iN`
-  and the float type of the same width. A float prints as its bits in hex
-  and its value. `sea-run` takes and prints float inputs as bits
+  and the float type of the same width. A float prints as its value,
+  then its bits in hex. `sea-run` takes and prints float inputs as bits
   (`3=0x7FC00000`), and models give the bits.
 - The `sea.fp` ops: `add`, `sub`, `mul`, `fma`, `cmp` (the 16 predicates of
   `arith.cmpf`), `class` (the class mask of `llvm.is.fpclass`), `convert`
@@ -83,8 +88,9 @@ Each item is described in full in its entry below.
   "saturate"` (NaN gives 0, out of range gives the nearest bound). Other
   values are refused (`fp.env-unsupported`), as are a missing key or an
   unknown one. `sea-link` keeps the main module's environment and refuses
-  a side file with another one, or with FP ops when the main module has
-  none (`link.fp-env-mismatch`).
+  a side file that states another environment (or one where the main
+  module has none), or that has an FP op and no `sea.fp_env` of its own
+  (`link.fp-env-mismatch`).
 - `sea-run` computes with `llvm::APFloat` and applies the environment. It
   warns `interp.fp-to-int-saturated` when a `to_si` / `to_ui` without
   `saturating` meets a NaN, an infinity or a value out of range (poison in
@@ -100,7 +106,7 @@ Each item is described in full in its entry below.
   arithmetic or conversions under Yices, `--solver=arena` and `--terms`,
   and for a bf16 one under Bitwuzla (it takes bf16 only when built with
   `--fpexp`); `vc.fp-logic` for a `--z3-logic` without `FP` (`--z3-logic`
-  accepts `QF_FP`, `QF_BVFP` and `QF_ABVFP`). The `--smt2` dump under
+  accepts logics naming FP, e.g. `QF_FP`, `QF_BVFP`, `QF_ABVFP`). The `--smt2` dump under
   Bitwuzla declares the fresh bit-vectors its encoding uses, so the file is
   self-contained. `--check-align` and `--reach` work on programs with FP
   ops like on any other. `sea-vc` promises nothing about solving time
@@ -126,7 +132,8 @@ Each item is described in full in its entry below.
   z3 when the parts' solver is Yices by default (Yices takes no FP term),
   with `--ro-arrays=uf` unless the command line gave a mode; other parts
   keep their solver. A solver named on the command line is kept: Yices then
-  refuses the part (`vc.fp-solver`, `result=error`, the run unknown).
+  refuses the part (`vc.fp-solver`, `result=error`; the job prints `result: unknown` and
+  exits with the part's status).
   Only parts whose slice holds FP terms are affected; programs whose float
   ops are compares, classes and bitcasts are checked as before.
   `--split-asserts` parts use the command line's solver, as before.
@@ -147,6 +154,13 @@ Each item is described in full in its entry below.
   `just fp-exhaustive` runs the exhaustive job; it is not part of
   `check-sea` and not of `just attest` (docs/agents/gates.md, "Floating
   point").
+
+### Fixes
+
+- `sea-link` (`sea-vc` / `sea-run --link`, `sea-opt sea-link`): a side
+  file's module attribute other than `sea.fp_env` must be the main
+  module's, same name and value (error `link.module-attr-mismatch`, naming
+  both values); it was dropped silently. A side module's name is ignored.
 
 ## 0.11.1
 
