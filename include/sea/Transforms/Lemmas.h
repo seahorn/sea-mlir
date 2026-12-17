@@ -34,7 +34,9 @@ inline constexpr llvm::StringLiteral kLemmaEngineAttr = "sea.lemma_engine";
 /// lemmas (an array of strings), so that a job that checks only some
 /// asserts can say which obligations it left unchecked. The obligations
 /// are branches of the program (LemmaLowering::Obligations) or nowhere
-/// (AssumeImplication: none checked).
+/// (AssumeImplication: none checked). On a part of sea-split-lemmas: the
+/// lemmas the program applies directly (and, on `lemma.<L>`, L first);
+/// only L's obligation is in the part.
 inline constexpr llvm::StringLiteral kLemmasAttr = "sea.lemmas";
 
 /// What lowerLemmas did: the lemmas of the module, the applications in its
@@ -68,6 +70,13 @@ lowerLemmas(mlir::ModuleOp module,
 /// The pass (on a module: the lemmas are siblings of the programs); option
 /// `mode=obligations|assume-implication` (default obligations).
 std::unique_ptr<mlir::Pass> createLowerLemmasPass();
+
+/// sea-split-lemmas (docs/design/LemmaJobs.md, section 4): one part of a
+/// module with lemmas per run, `which=main` (the programs, each application
+/// `assert requires; assume ensures`, no obligation) or `which=lemma.<L>`
+/// (L's obligation as a program of its own); `which=list manifest=<file>`
+/// writes the JSON manifest of the parts and leaves the module unchanged.
+std::unique_ptr<mlir::Pass> createSplitLemmasPass();
 
 } // namespace sea
 

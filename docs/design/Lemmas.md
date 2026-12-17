@@ -273,11 +273,13 @@ is `mode=obligations`, the lowering above.
   `sea-lower-lemmas` (its header says so).
 - A lowered program keeps the lemmas' names (the program attribute
   `sea.lemmas`), also in a file: `sea-opt --sea-lower-lemmas`, the R_T
-  programs of `--reach-programs`. sea-vc on such a program prints
-  `assume.lemma-obligations: lemmas=<n>` when some lemma it names has no
-  assert of its obligation left (read before any pass, by the asserts'
-  `sea.lemma` attribute): an R_T keeps no assert, so its `unsat` rests on
-  the obligations. A program lowered by `sea-lower-lemmas` alone keeps
+  programs of `--reach-programs`, the parts of `sea-split-lemmas`
+  (LemmaJobs.md). sea-vc on such a program prints
+  `assume.lemma-obligations: lemmas=<n>`, n the lemmas it names that have
+  no assert of their obligation left (read before any pass, by the
+  asserts' `sea.lemma` attribute; none: no line): an R_T keeps no assert,
+  so its `unsat` rests on every obligation; a `lemma.<L>` part keeps L's,
+  so its `unsat` rests on the lemmas L applies. A program lowered by `sea-lower-lemmas` alone keeps
   every obligation, and its own run checks them. The rule errs on the
   side of printing the line: a pass that erased an obligation's only
   assert (one true by its folds) prints it too. It misses an obligation
@@ -465,6 +467,9 @@ Verifier errors name their kind:
   program lowered before; lemmas without `--lower`.
 - `lemma.option`: `sea-lower-lemmas` with a `mode` other than
   `obligations` or `assume-implication`.
+- `split-lemmas.*`: `sea-split-lemmas` options and inputs it does not
+  take (LemmaJobs.md, "Refusals"), among them a program lowered before,
+  `split-lemmas.lowered`.
 - sea-seam-export refuses a module with lemmas: it exports one
   straight-line program.
 - `lemma.z3-params`: an entry of `z3_params` that is not one `key=value`
@@ -494,10 +499,13 @@ Verifier errors name their kind:
   terms given. There are no quantifiers and no triggers.
 - `z3_params` apply to split parts, and to a query whose asserts are all
   one lemma's. An `engine` other than the run's solver needs
-  `--split-asserts`; the obligations as separate jobs,
-  `sea-split-lemmas`, are designed in docs/design/LemmaJobs.md.
+  `--split-asserts` or `sea-split-lemmas` (the obligations as separate
+  jobs, docs/design/LemmaJobs.md).
 - Each program of a module gets every lemma's obligation; sea-vc checks one
-  program per run, so each run checks the lemmas again (LemmaJobs.md:
-  one part per lemma for the module).
+  program per run, so each run checks the lemmas again. `sea-opt
+  --sea-split-lemmas` (LemmaJobs.md, section 4) makes the obligations
+  separate programs, one per lemma for the module, and `main`, the
+  programs without them; a driver runs the parts and closes each part's
+  `rests_on`.
 - An application in a `sea.loop` body is refused: lemma lowering runs
   before loops are inlined, and nothing needs it yet.

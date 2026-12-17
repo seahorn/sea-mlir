@@ -580,6 +580,7 @@ void registerPasses() {
   registerPass([] { return createTestInsertPrintsPass(); });
   registerPass([] { return createInlineCallsPass(); });
   registerPass([] { return createLowerLemmasPass(); });
+  registerPass([] { return createSplitLemmasPass(); });
   registerPass([] { return createLinkPass(); });
   registerPass([] { return createInlineLoopsPass(); });
   registerPass([] { return createStampBlockIdsPass(); });

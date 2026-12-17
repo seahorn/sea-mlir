@@ -2754,8 +2754,10 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
               ", but this one query runs --solver=" + solver +
               ": run its obligation as parts of their own, --split-asserts "
               "(each part of the lemma runs " +
-              u.engine + "), or with --solver=" + u.engine +
-              " (docs/design/LemmaJobs.md)");
+              u.engine +
+              "), or sea-split-lemmas (a part per lemma), or with "
+              "--solver=" +
+              u.engine + " (docs/design/LemmaJobs.md)");
       return failure();
     }
   }
@@ -4116,8 +4118,9 @@ int main(int argc, char **argv) {
   }
   // the lemmas whose obligations this run does not check
   // (assume.lemma-obligations): every lemma the program names under
-  // --reach, whose queries check no assert; otherwise when an obligation's
-  // asserts are gone (an R_T of --reach-programs keeps no assert), read
+  // --reach, whose queries check no assert; otherwise each one whose
+  // obligation's asserts are gone (an R_T of --reach-programs keeps no
+  // assert; a part of sea-split-lemmas keeps its own lemma's only), read
   // before any pass: one with no assert tagged with its name
   uint64_t lemmaObligationsAssumed = 0;
   if (program)
@@ -4128,12 +4131,11 @@ int main(int argc, char **argv) {
         if (auto l = a->getAttrOfType<StringAttr>(sea::kLemmaAttr))
           checked.insert(l.getValue());
       });
-      const bool missing = llvm::any_of(ls, [&](Attribute a) {
+      const auto missing = llvm::count_if(ls, [&](Attribute a) {
         auto n = dyn_cast<StringAttr>(a);
         return !n || !checked.contains(n.getValue());
       });
-      if (reach || missing)
-        lemmaObligationsAssumed = ls.size();
+      lemmaObligationsAssumed = reach ? ls.size() : missing;
     }
   // a pair program of sea-summarize-loops (pair=): the asserts of the
   // iteration program it assumes (assume.pair-iteration), read before any

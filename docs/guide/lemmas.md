@@ -314,7 +314,7 @@ answers rest on the obligations, again reported as
 | `lemma.lower` | a module with lemmas without `--lower` | add `--lower` |
 | `lemma.job` | `--recover-asserts` on a module with lemmas; `--check-inb`, `--check-align`, `--check-ptr-index` or `--check-shadow-start` on a program whose lemmas were lowered before (`sea.lemmas`) | run `--recover-asserts` on a copy without the lemmas and their applications (dropping an application only drops an assumption); give the check jobs the module with its lemmas |
 | `lemma.z3-params-unused` (warning) | `z3_params` without `--split-asserts`, in a query with asserts other than the lemma's | add `--split-asserts` for the per-lemma parameters |
-| `lemma.engine-mismatch` | one query with a lemma whose `engine` is not `--solver` | add `--split-asserts`: the lemma's parts run its engine |
+| `lemma.engine-mismatch` | one query with a lemma whose `engine` is not `--solver` | add `--split-asserts` (the lemma's parts run its engine) or `sea-split-lemmas` |
 | `lemma.engine-unavailable` | a lemma's `engine` that this sea-vc was built without | use a build with that solver |
 | `lemma.z3-params-ignored` (warning) | `z3_params` with a solver other than z3 | per-lemma parameters are z3 only |
 | `lemma.cycle` | a lemma applies itself, directly or through others | restructure the proof |

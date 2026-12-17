@@ -8,7 +8,7 @@
 // RUN: not sea-vc %t/main.mlir --lower 2>&1 | FileCheck %s --check-prefix=MISMATCH
 // RUN: sea-vc %t/main.mlir --lower --solver=bitwuzla | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %t/main.mlir --lower --reach | FileCheck %s --check-prefix=REACH
-// MISMATCH: lemma @k has engine bitwuzla, but this one query runs --solver=z3{{.*}}--split-asserts{{.*}}[lemma.engine-mismatch]
+// MISMATCH: lemma @k has engine bitwuzla, but this one query runs --solver=z3{{.*}}--split-asserts{{.*}}sea-split-lemmas{{.*}}[lemma.engine-mismatch]
 // UNSAT: result: unsat
 // REACH: reach.summary:
 //

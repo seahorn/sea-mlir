@@ -1,8 +1,10 @@
 # Lemma jobs: split by lemma, an engine per lemma
 
-Status: decided (section 2). An engine per lemma (section 5) is
-implemented, D10 included; `sea-split-lemmas` (section 4) is not yet.
-Builds on docs/design/Lemmas.md (the
+Status: the split by lemma (section 4: `sea-split-lemmas` and its
+manifest) is implemented, with the ledger count of section 3, and so is
+an engine per lemma (section 5), D10 included; `split-asserts.lemma` is
+a refusal of `sea-split-asserts` (section 4); the oracle (section 7) is
+design. Builds on docs/design/Lemmas.md (the
 lemma ops, their lowering and the `assume.lemma-obligations` ledger name)
 and answers FloatingPoint.md O19 (an engine per lemma). O20 (Lean as an
 engine) uses the same split and keeps its own design.
@@ -156,15 +158,19 @@ and its `rests_on`.
 
 **The ledger.** Both parts reuse the existing rule for lowered programs
 (Lemmas.md, "sea-vc": a program attribute `sea.lemmas`, and sea-vc prints
-`assume.lemma-obligations: lemmas=<n>` for each named lemma that has no
-assert of its obligation left):
+`assume.lemma-obligations: lemmas=<n>`, n the named lemmas that have no
+assert of their obligation left; until the split, n counted every named
+lemma once one was missing; the line is printed on the same inputs as
+before, and n differs only where some but not all obligations have
+asserts left (e.g. a `sea-split-asserts` part of a lowered program)):
 
 - `main`: `sea.lemmas` on each program = the lemmas it applies (D8). It
   has no obligation assert, so its run prints
   `assume.lemma-obligations: lemmas=<n>` with n the lemmas it applies. A
   program that applies none gets no attribute and no line.
-- `lemma.<L>`: `sea.lemmas` = L and the lemmas L applies. L's asserts are
-  there, so only the applied ones are counted.
+- `lemma.<L>`: `sea.lemmas` = L, then the lemmas L applies (module
+  order). L's asserts are there, so only the applied ones are counted; a
+  lemma that applies none prints no line.
 
 With `--split-asserts` on a part, the existing rule lists
 `lemma-obligations` in `split-asserts.under`.
@@ -173,16 +179,18 @@ With `--split-asserts` on a part, the existing rule lists
 asserts (`--check-inb`, `--check-align`, `--check-ptr-index`) and the
 paranoid jobs (`--range-fold=check`, `--ptr-companion=check`) run on the
 module, not on a part: they lower the lemmas themselves (Lemmas.md, "Jobs
-that drop the program's asserts"), and they refuse a lowered program
-(`lemma.job`), `main` included. Their answers rest on
-`lemma-obligations`, which the lemma parts discharge as they do for
-`main`. `--reach` runs on `main` like on any lowered program.
+that drop the program's asserts"). The check jobs refuse a lowered
+program (`lemma.job`), a program of `main` that applies a lemma included;
+one that applies none has no `sea.lemmas` and no lemma to rest on. Their
+answers rest on `lemma-obligations`, which the lemma parts discharge as
+they do for `main`. `--reach` runs on `main` like on any lowered program,
+and so do the paranoid jobs, which keep the program's asserts.
 
 ## 4. The pass `sea-split-lemmas`
 
 A module pass in `lib/Transforms/LowerLemmas.cpp`, next to the lowering
 whose pieces it reuses (the application lowering and the obligation
-branch builder, factored out of `sea-lower-lemmas`). Standalone in
+branch builder of `sea-lower-lemmas`, called as they are). Standalone in
 sea-opt; sea-vc does not run it.
 
 Options:
@@ -196,13 +204,15 @@ Options:
   - `lemma.<L>`: a module with the module attributes of the input
     (`sea.fp_env` among them), the `sea.func` ops reachable from L's
     regions and from the requires and ensures of the lemmas L applies
-    (through macro calls), and one program `@lemma.<L>`, B_L as
+    (through every symbol reference to a `sea.func`, transitively;
+    declarations too), in module order, and one program `@lemma.<L>`, B_L as
     `sea-lower-lemmas` builds the branch: nondets `lemma.L.arg<i>` (sites
     from 0), `assume R` (`lemma.L.requires`), the body with its guides
     named `lemma.L.<label>`, its applications lowered, `assert E`
     (`lemma.L.ensures`) and `sea.halt` at each end. Every assert carries
     `sea.lemma`, and `sea.lemma_engine` / `sea.lemma_z3_params` when L has
-    them (section 5).
+    them (section 5). The program carries `sea.lemmas` (section 3) and
+    no other attribute.
 - `manifest=<file>`: with `which=list` only; `-` is stdout (give sea-opt
   `-o`). A file that cannot be written is `split-lemmas.manifest-out`.
 
@@ -253,12 +263,14 @@ added, and a reader ignores fields it does not know.
 - `parts`: `main` first, then one entry per lemma in module order. `role`
   is the value of `which=` that makes the part.
 - `rests_on`: the roles of the lemma parts whose obligations the part's
-  unsat rests on, the lemmas it applies directly (D8). For `main`, the
-  union over its programs; `programs` gives each program's own list (a
-  sea-vc run checks one program).
+  unsat rests on, the lemmas it applies directly (D8), in module order.
+  For `main`, the union over its programs; `programs` gives each
+  program's own list, every program in module order, `[]` for one that
+  applies none (a sea-vc run checks one program).
 - `lemma`, `program`: the lemma and the part's program name.
-- `engine`: the lemma's engine; absent when the lemma has none, and the
-  part then runs under the driver's solver (D3). `z3_params`: the
+- `engine`: the lemma's engine, the string attribute `engine` of the
+  `sea.lemma`; absent when the lemma has none, and the part then runs
+  under the driver's solver (D3). `z3_params`: the
   lemma's, when it has them.
 - `lemmas`: the number of lemmas of the module.
 
@@ -275,13 +287,18 @@ Errors, before any output:
 - `split-lemmas.lowered`: a program with `sea.lemmas` (lowered before:
   its obligations are gone or are branches already).
 - `split-lemmas.no-debuginfo`, `split-lemmas.manifest-out`: above.
+- `split-lemmas.top-level-op`: a top-level op other than `sea.program`,
+  `sea.func` and `sea.lemma` (sea-vc's `input.top-level-op`): a lemma
+  part could not say whether it needs it.
+- `split-lemmas.name-clash`: `which=lemma.<L>` when a macro the part
+  keeps is named `lemma.<L>`, the part's program.
 - The verifier's `lemma.*` refusals (Lemmas.md, "Refusals") hold before
   the pass runs; `lemma.cycle` is what makes `rests_on` acyclic.
 
 And one change in `sea-split-asserts`, which a driver composes with this
 split: it refuses a module with `sea.lemma` or `sea.apply`,
-`split-asserts.lemma` ("split by lemma first"). Today it accepts one and
-leaves the applications as they are: an application after the last
+`split-asserts.lemma` ("split by lemma first"). Before, it accepted one and
+left the applications as they were: an application after the last
 assert of a program is cut from every part, so its requires is checked
 by none (seen on a two-line program with `sea-opt --sea-split-asserts`:
 the one part ends at the assert and the `sea.apply` after it is gone).
@@ -379,8 +396,8 @@ a z3 job, a z3 or Bitwuzla lemma part in a Yices job).
 
 As implemented, beyond the rules above:
 
-- `lemma.engine-mismatch` names `--split-asserts` and `--solver=<engine>`;
-  it names `sea-split-lemmas` once that pass exists.
+- `lemma.engine-mismatch` names `--split-asserts`, `sea-split-lemmas` and
+  `--solver=<engine>`.
 - The solver options that do not reach a part: `--z3-*` and
   `--seam-check-rlimit` (z3, also taken by an arena part), `--yices-*`,
   `--arena-*`. With an engine part in the job, all of them go on each

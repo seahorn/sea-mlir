@@ -428,8 +428,8 @@ LEDGER (lines an answer rests on; read them after every unsat):
   assume.a-sep|a-null|a-nowrap: seam=<n>   rewrites resting on each
   assume.unroll-bound: cuts=<m> bound=<k>  executions within --unroll only
   assume.lemma-obligations: lemmas=<n>   obligations unchecked: --reach /
-    R_T (ensures assumed), --check-inb / --check-align / --check-ptr-index
-    (requires => ensures assumed)
+    R_T / a sea-split-lemmas part (ensures assumed), --check-inb /
+    --check-align / --check-ptr-index (requires => ensures assumed)
   assume.pair-iteration: program=<p> asserts=<n>   a pair program assumes
     n asserts of iteration program <p>: unsat needs <p> unsat too
   assume.memset-bound: count=<n> bound=<K> symbolic lengths <= K (no --seam)
@@ -575,7 +575,7 @@ FOOT-GUNS:
     (one query, the command line's options) unless every assert of the
     program is that lemma's (then they apply); other solvers ignore them.
   - engine other than --solver in one query: lemma.engine-mismatch (use
-    --split-asserts); an engine not built: lemma.engine-unavailable; a
+    --split-asserts or sea-split-lemmas); an engine not built: lemma.engine-unavailable; a
     part its engine refuses (bf16 under bitwuzla) is result=error, never
     rerun with another solver; --z3-* etc. do not reach another solver's
     parts (warning lemma.engine-option-ignored).

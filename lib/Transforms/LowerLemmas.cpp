@@ -49,20 +49,41 @@
 //   Reports: the log event lower.lemmas (lemmas=<n> applies=<k>
 //     mode=<mode>).
 //
+// sea-split-lemmas (docs/design/LemmaJobs.md, section 4): the same pieces,
+// one part of the module per run. `which=main`: every program's
+// applications lowered as in 1 (the program branch of the lowering, no
+// obligation branch), kLemmasAttr the lemmas the program applies directly
+// (none: no attribute), the lemmas erased. `which=lemma.<L>`: one program
+// `lemma.<L>`, L's obligation branch as 2 builds it (sites from 0, no
+// selector), kLemmasAttr L and the lemmas L applies directly, and only the
+// macros its ops reach (through calls, and through the requires / ensures
+// of the lemmas L applies); module attributes kept. `which=list`: the
+// module unchanged, the JSON manifest (format sea-split-lemmas) written.
+// Exact: the branches of the lowering are separate executions, so the
+// lowered program fails an assert iff one of the parts does
+// (LemmaJobs.md, section 3).
+//
 //===----------------------------------------------------------------------===//
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
+#include "sea/Support/WriteFile.h"
 #include "sea/Transforms/Lemmas.h"
+#include "sea/Transforms/SummarizeLoops.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/JSON.h"
 
 using namespace mlir;
+namespace json = llvm::json;
 
 namespace sea {
 
@@ -364,6 +385,282 @@ public:
 
 std::unique_ptr<Pass> createLowerLemmasPass() {
   return std::make_unique<LowerLemmasPass>();
+}
+
+namespace {
+
+/// The version of the sea-split-lemmas manifest this build writes
+/// (docs/design/LemmaJobs.md, "The manifest"); fields are only added.
+constexpr int64_t kSplitLemmasManifestVersion = 1;
+
+/// The lemmas `scope` applies directly, in module order.
+SmallVector<LemmaOp> appliedIn(Region &scope, ArrayRef<LemmaOp> lemmas) {
+  llvm::StringSet<> names;
+  scope.walk([&](ApplyOp a) { names.insert(a.getLemma()); });
+  SmallVector<LemmaOp> out;
+  for (LemmaOp l : lemmas)
+    if (names.contains(l.getSymName()))
+      out.push_back(l);
+  return out;
+}
+
+/// The role of L's part, also its program's name.
+std::string lemmaRole(LemmaOp l) { return ("lemma." + l.getSymName()).str(); }
+
+ArrayAttr namesAttr(MLIRContext *ctx, ArrayRef<LemmaOp> ls) {
+  SmallVector<Attribute> names;
+  for (LemmaOp l : ls)
+    names.push_back(l.getSymNameAttr());
+  return ArrayAttr::get(ctx, names);
+}
+
+json::Array rolesJson(ArrayRef<LemmaOp> ls) {
+  json::Array a;
+  for (LemmaOp l : ls)
+    a.push_back(lemmaRole(l));
+  return a;
+}
+
+/// The manifest of `module` (unchanged): `main` first, then one part per
+/// lemma in module order.
+json::Value splitManifest(ModuleOp module, ArrayRef<LemmaOp> lemmas) {
+  json::Array parts;
+  // main: each program's own list, and their union in module order
+  json::Array programs;
+  llvm::StringSet<> anyApplied;
+  for (ProgramOp p : module.getOps<ProgramOp>()) {
+    SmallVector<LemmaOp> used = appliedIn(p.getBody(), lemmas);
+    for (LemmaOp l : used)
+      anyApplied.insert(l.getSymName());
+    programs.push_back(
+        json::Object{{"name", p.getSymName()}, {"rests_on", rolesJson(used)}});
+  }
+  SmallVector<LemmaOp> mainRests;
+  for (LemmaOp l : lemmas)
+    if (anyApplied.contains(l.getSymName()))
+      mainRests.push_back(l);
+  parts.push_back(json::Object{{"programs", std::move(programs)},
+                               {"rests_on", rolesJson(mainRests)},
+                               {"role", "main"}});
+  for (LemmaOp l : lemmas) {
+    json::Object o{{"lemma", l.getSymName()},
+                   {"program", lemmaRole(l)},
+                   {"rests_on", rolesJson(appliedIn(l.getBody(), lemmas))},
+                   {"role", lemmaRole(l)}};
+    // the lemma's engine (docs/design/LemmaJobs.md, section 5), when the
+    // lemma names one
+    if (StringAttr e = l.getEngineAttr())
+      o["engine"] = e.getValue();
+    if (std::optional<ArrayAttr> ps = l.getZ3Params()) {
+      json::Array a;
+      for (Attribute p : *ps)
+        a.push_back(cast<StringAttr>(p).getValue());
+      o["z3_params"] = std::move(a);
+    }
+    parts.push_back(std::move(o));
+  }
+  return json::Object{{"format", "sea-split-lemmas"},
+                      {"lemmas", static_cast<int64_t>(lemmas.size())},
+                      {"parts", std::move(parts)},
+                      {"version", kSplitLemmasManifestVersion}};
+}
+
+/// The first sea.apply or sea.lemma.end left in a program, else null.
+Operation *leftApplication(ModuleOp module) {
+  Operation *left = nullptr;
+  for (ProgramOp p : module.getOps<ProgramOp>()) {
+    p.walk([&](Operation *op) {
+      if (isa<ApplyOp, LemmaEndOp>(op)) {
+        left = op;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (left)
+      break;
+  }
+  return left;
+}
+
+/// which=main: each program's applications lowered (its branch of the
+/// lowering), the lemmas erased.
+LogicalResult splitMain(ModuleOp module, ArrayRef<LemmaOp> lemmas) {
+  SymbolTable symbols(module);
+  Lowering low{symbols};
+  for (ProgramOp p : module.getOps<ProgramOp>()) {
+    SmallVector<LemmaOp> used = appliedIn(p.getBody(), lemmas);
+    SmallVector<ApplyOp> work;
+    p.walk([&](ApplyOp a) { work.push_back(a); });
+    low.lowerApplies(work, "", LemmaOp());
+    if (!used.empty())
+      p->setAttr(kLemmasAttr, namesAttr(p.getContext(), used));
+  }
+  for (LemmaOp l : lemmas)
+    l.erase();
+  if (Operation *left = leftApplication(module))
+    return postconditionFailed("sea-split-lemmas",
+                               "a sea.apply or sea.lemma.end is left", left);
+  return success();
+}
+
+/// which=lemma.<L>: L's obligation as the one program, with the macros its
+/// ops reach.
+LogicalResult splitLemma(ModuleOp module, ArrayRef<LemmaOp> lemmas,
+                         LemmaOp target) {
+  SymbolTable symbols(module);
+  SmallVector<LemmaOp> used = appliedIn(target.getBody(), lemmas);
+  // the macros reached: from L's regions, the requires / ensures of the
+  // lemmas L applies (inlined into the branch), and the macros' bodies
+  llvm::SetVector<Operation *> keep;
+  SmallVector<Region *> work;
+  for (Region &r : target->getRegions())
+    work.push_back(&r);
+  for (LemmaOp k : used) {
+    work.push_back(&k.getPre());
+    work.push_back(&k.getPost());
+  }
+  while (!work.empty()) {
+    Region *r = work.pop_back_val();
+    r->walk([&](Operation *op) {
+      for (NamedAttribute na : op->getAttrs()) {
+        auto ref = dyn_cast<FlatSymbolRefAttr>(na.getValue());
+        if (!ref)
+          continue;
+        auto f = symbols.lookup<FuncOp>(ref.getValue());
+        if (f && keep.insert(f))
+          work.push_back(&f.getBody());
+      }
+    });
+  }
+  std::string name = lemmaRole(target);
+  for (Operation *f : keep)
+    if (SymbolTable::getSymbolName(f).getValue() == name)
+      return diag::error("split-lemmas.name-clash",
+                         Twine("sea-split-lemmas: the part's program '") +
+                             name + "' has the name of a macro it calls",
+                         f->getLoc()),
+             failure();
+  // the module: the kept macros, the lemmas until the branch is built
+  for (Operation &op : llvm::make_early_inc_range(*module.getBody()))
+    if (isa<ProgramOp>(op) || (isa<FuncOp>(op) && !keep.contains(&op)))
+      op.erase();
+  SymbolTable left(module);
+  Lowering low{left};
+  OpBuilder b = OpBuilder::atBlockEnd(module.getBody());
+  auto p = ProgramOp::create(b, target.getLoc(), name, StringAttr());
+  uint64_t site = 0;
+  low.addObligation(p.getBody(), target, site);
+  SmallVector<LemmaOp> named{target};
+  named.append(used.begin(), used.end());
+  p->setAttr(kLemmasAttr, namesAttr(p.getContext(), named));
+  for (LemmaOp l : lemmas)
+    l.erase();
+  if (Operation *op = leftApplication(module))
+    return postconditionFailed("sea-split-lemmas",
+                               "a sea.apply or sea.lemma.end is left", op);
+  return success();
+}
+
+class SplitLemmasPass
+    : public PassWrapper<SplitLemmasPass, OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitLemmasPass)
+
+  SplitLemmasPass() = default;
+  SplitLemmasPass(const SplitLemmasPass &other) : PassWrapper(other) {}
+
+  StringRef getArgument() const final { return "sea-split-lemmas"; }
+  StringRef getDescription() const final {
+    return "one part of a module with lemmas: main (the programs, each "
+           "application assert requires / assume ensures) or lemma.<L> "
+           "(L's obligation as a program); which=list writes the manifest "
+           "(docs/design/LemmaJobs.md)";
+  }
+
+  void runOnOperation() override {
+    ModuleOp module = getOperation();
+    auto refuse = [&](StringRef kind, const Twine &msg,
+                      std::optional<Location> at = std::nullopt) {
+      diag::error(kind, "sea-split-lemmas: " + msg.str(), at);
+      signalPassFailure();
+    };
+    const bool list = which == "list";
+    const bool lemmaPart = StringRef(which).starts_with("lemma.");
+    if (!list && which != "main" && !lemmaPart)
+      return refuse("split-lemmas.option",
+                    Twine("which must be list, main or lemma.<name>, not '") +
+                        which + "'");
+    if (list && manifest.empty())
+      return refuse("split-lemmas.option", "which=list needs manifest=<file>");
+    if (!list && !manifest.empty())
+      return refuse("split-lemmas.option",
+                    "manifest= is written by which=list only");
+    for (Operation &op : *module.getBody())
+      if (!isa<ProgramOp, FuncOp, LemmaOp>(op))
+        return refuse("split-lemmas.top-level-op",
+                      Twine("a top-level '") + op.getName().getStringRef() +
+                          "': a module holds sea.program, sea.func and "
+                          "sea.lemma",
+                      op.getLoc());
+    for (ProgramOp p : module.getOps<ProgramOp>())
+      if (p->hasAttr(kLemmasAttr))
+        return refuse("split-lemmas.lowered",
+                      Twine("program '") + p.getSymName() +
+                          "' was lowered before (" + kLemmasAttr.str() +
+                          "): split the module with its lemmas",
+                      p.getLoc());
+    SmallVector<LemmaOp> lemmas(module.getOps<LemmaOp>());
+    LemmaOp target;
+    if (lemmaPart) {
+      StringRef name = StringRef(which).drop_front(strlen("lemma."));
+      for (LemmaOp l : lemmas)
+        if (l.getSymName() == name)
+          target = l;
+      if (!target)
+        return refuse("split-lemmas.unknown-lemma",
+                      Twine("which=") + which + ": the module has no lemma '" +
+                          name + "'");
+    }
+    // assert names are locations: a part printed as text must keep them
+    if (!list && !OpPrintingFlags().shouldPrintDebugInfo() &&
+        !bytecodeOutputRequested())
+      return refuse("split-lemmas.no-debuginfo",
+                    Twine("which=") + which +
+                        ": a part's assert names are locations, which the "
+                        "printed module keeps only with "
+                        "--mlir-print-debuginfo (or --emit-bytecode)");
+    if (list) {
+      json::Value file = splitManifest(module, lemmas);
+      if (failed(writeFileAtomic(
+              manifest,
+              [&](raw_ostream &os) {
+                os << llvm::formatv("{0:2}", file) << "\n";
+                return success();
+              },
+              "split-lemmas.manifest-out", "sea-split-lemmas{manifest}")))
+        return signalPassFailure();
+      return;
+    }
+    if (failed(target ? splitLemma(module, lemmas, target)
+                      : splitMain(module, lemmas)))
+      return signalPassFailure();
+  }
+
+  Option<std::string> which{
+      *this, "which",
+      llvm::cl::desc("list: write the manifest (manifest=), the module "
+                     "unchanged; main: the programs, each application "
+                     "assert requires / assume ensures, no obligation; "
+                     "lemma.<L>: L's obligation as the one program")};
+  Option<std::string> manifest{
+      *this, "manifest",
+      llvm::cl::desc("with which=list: the JSON manifest's path (- is "
+                     "stdout)")};
+};
+} // namespace
+
+std::unique_ptr<Pass> createSplitLemmasPass() {
+  return std::make_unique<SplitLemmasPass>();
 }
 
 } // namespace sea
