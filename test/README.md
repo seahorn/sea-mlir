@@ -40,13 +40,14 @@ An oracle checks meaning against an independent reference. Today:
   against the host's double), div, the IEEE 754-2019 max / min against
   their definition (not z3's fp.max), and exp against Python's decimal
   module (docs/design/FloatingPoint.md, "As implemented (numerics)").
-  The three semantics tests run `--fp-sample 16`: of each op and type of
-  sea.fp, every 16th case; besides, all of sea.fp.exp, the cases with
+  The semantics tests run `--fp-sample 16` (`semantics-bitwuzla.test`:
+  32): of each op and type of sea.fp, every 16th case; besides, all of sea.fp.exp, the cases with
   only special float operands (zeros, infinities, NaNs) under
   to_nearest_even, add / sub / mul / div of two zeros and fma (x, 1, -x)
   under every mode (integer operands do not count). The FP share stays
   at a few seconds (about 70,000 of 109,000 default cases are FP).
-  Bitwuzla solves every sampled line there (no stride). The default of the option keeps every case;
+  Bitwuzla solves every sampled line there (no stride); every op,
+  float format and rounding mode keeps lines. The default of the option keeps every case;
   `just fp-exhaustive` runs the semantics checks with it
   (docs/agents/gates.md, "Floating point").
 - `Transforms/bool-normal-forms-exhaustive.test` +

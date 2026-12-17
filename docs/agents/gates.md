@@ -148,8 +148,8 @@ is a bug; reduce it ([Minimizing a problem](minimizing.md)).
 --exhaustive-fp`) is the exhaustive gate of the floating-point ops
 ([FloatingPoint.md](../design/FloatingPoint.md), 9). It is not part of
 `check-sea`, whose semantics oracle checks edge and random values only
-(and a sample of the FP cases, `--fp-sample 16`), and not of `just
-attest`: run it on a change of the FP semantics
+(and a sample of the FP cases, `--fp-sample 16`, 32 for Bitwuzla), and
+not of `just attest`: run it on a change of the FP semantics
 (`lib/Dialect/Sea/Semantics.cpp`), of the encodings (`ExprOpFp.hh`, the
 FP marshalling of z3 or Bitwuzla) and before a release.
 
