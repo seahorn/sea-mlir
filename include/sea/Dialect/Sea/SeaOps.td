@@ -1758,9 +1758,11 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     The lemma's obligation is `assume R(x); B(x); assert E(x)` at each
     `sea.lemma.end`, for arbitrary x; an application `sea.apply @L(t)`
     means `assert R(t); assume E(t)` (docs/design/Lemmas.md). The apply
-    graph must be acyclic (`lemma.cycle`). `z3_params` (`key=value`
-    strings) are z3 parameters for the parts of the obligation under
-    `sea-vc --split-asserts`.
+    graph must be acyclic (`lemma.cycle`). `engine` (`z3`, `yices` or
+    `bitwuzla`) names the solver that proves the obligation; without it,
+    the run's solver (docs/design/LemmaJobs.md, section 5). `z3_params`
+    (`key=value` strings) are z3 parameters for the parts of the obligation
+    under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
 
     ```mlir
     sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
@@ -1781,11 +1783,13 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                    OptionalAttr<StrAttr>:$sym_visibility,
+                   OptionalAttr<StrAttr>:$engine,
                    OptionalAttr<StrArrayAttr>:$z3_params);
   let regions = (region SizedRegion<1>:$pre, MinSizedRegion<1>:$body,
                  SizedRegion<1>:$post);
   let assemblyFormat = [{
-    ($sym_visibility^)? $sym_name (`z3_params` $z3_params^)? attr-dict-with-keyword
+    ($sym_visibility^)? $sym_name (`engine` $engine^)?
+    (`z3_params` $z3_params^)? attr-dict-with-keyword
     `requires` $pre `body` $body
     `ensures` $post
   }];

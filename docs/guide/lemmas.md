@@ -90,7 +90,7 @@ is there to show the form. The same structure carries over to facts at
 $ sea-vc div-mono.mlir --lower
 tool.version: sea-mlir ...
 lemmas: count=1 applies=2
-Warning: a lemma has z3_params: they apply to its parts under --split-asserts; this one query runs with the command line's solver options [lemma.z3-params-unused]
+Warning: a lemma has z3_params: they apply to its parts under --split-asserts, or to a query whose asserts are all its own; this one query runs with the command line's solver options [lemma.z3-params-unused]
 ...
 program: @main
 ...
@@ -313,7 +313,9 @@ answers rest on the obligations, again reported as
 |---|---|---|
 | `lemma.lower` | a module with lemmas without `--lower` | add `--lower` |
 | `lemma.job` | `--recover-asserts` on a module with lemmas; `--check-inb`, `--check-align`, `--check-ptr-index` or `--check-shadow-start` on a program whose lemmas were lowered before (`sea.lemmas`) | run `--recover-asserts` on a copy without the lemmas and their applications (dropping an application only drops an assumption); give the check jobs the module with its lemmas |
-| `lemma.z3-params-unused` (warning) | `z3_params` without `--split-asserts` | add `--split-asserts` for the per-lemma parameters |
+| `lemma.z3-params-unused` (warning) | `z3_params` without `--split-asserts`, in a query with asserts other than the lemma's | add `--split-asserts` for the per-lemma parameters |
+| `lemma.engine-mismatch` | one query with a lemma whose `engine` is not `--solver` | add `--split-asserts`: the lemma's parts run its engine |
+| `lemma.engine-unavailable` | a lemma's `engine` that this sea-vc was built without | use a build with that solver |
 | `lemma.z3-params-ignored` (warning) | `z3_params` with a solver other than z3 | per-lemma parameters are z3 only |
 | `lemma.cycle` | a lemma applies itself, directly or through others | restructure the proof |
 | `lemma.apply-place` | an application outside a program block or a lemma body (in requires / ensures, a `sea.loop`, a macro) | move it into a program block |

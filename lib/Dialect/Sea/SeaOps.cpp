@@ -3473,6 +3473,16 @@ Value LemmaOp::getPostValue() {
 }
 
 LogicalResult LemmaOp::verify() {
+  // the solvers sea-vc runs (docs/design/LemmaJobs.md, section 5)
+  std::optional<StringRef> engine = getEngine();
+  if (engine && !llvm::is_contained({"z3", "yices", "bitwuzla"}, *engine))
+    return emitOpError("engine '")
+           << *engine << "' is not z3, yices or bitwuzla (lemma.engine)";
+  if (engine && *engine != "z3" && getZ3Params())
+    return emitOpError("z3_params with engine '")
+           << *engine
+           << "': z3 parameters are for a lemma that z3 proves (no engine, "
+              "or engine \"z3\") (lemma.engine-params)";
   if (std::optional<ArrayAttr> ps = getZ3Params())
     for (Attribute a : *ps) {
       StringRef kv = cast<StringAttr>(a).getValue();

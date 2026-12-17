@@ -1287,6 +1287,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     std::vector<std::string> z3Params;
     /// that lemma's name, else empty
     std::string lemma;
+    /// that lemma's engine (kLemmaEngineAttr), else empty: the part's
+    /// solver when it is not the job's (docs/design/LemmaJobs.md)
+    std::string engine;
     /// the unroll context of its assert (AssertWhere::ctx), else empty
     std::string ctx;
     /// its first op encoded with floating-point terms
@@ -1443,6 +1446,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (auto ps = a->getAttrOfType<mlir::ArrayAttr>(kLemmaZ3ParamsAttr))
       for (mlir::Attribute p : ps)
         pc.z3Params.push_back(llvm::cast<mlir::StringAttr>(p).getValue().str());
+    if (auto e = a->getAttrOfType<mlir::StringAttr>(kLemmaEngineAttr);
+        e && o.splitAsserts() && e.getValue() != o.solverName)
+      pc.engine = e.getValue().str();
     // --split-asserts: an assumed assert is named by the part that checks
     // it: its split index is that part's number, and its location that
     // part's assert's
@@ -1479,13 +1485,20 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                       " (a bug of sea-split-asserts)");
       return 1;
     }
+    // the tail follows the part's solver: mul overflow kept only for a
+    // solver with the predicate (a lemma's engine, else the job's choice)
+    VCLowerConfig partLower = o.lower;
+    if (o.splitAsserts()) {
+      llvm::StringRef ps = pc.engine.empty() ? o.solverName : pc.engine;
+      partLower.nativeMulOverflow = ps != "yices" && ps != "arena";
+    }
     partChecks.push_back(std::move(pc));
     // optimize the part with the rest of --lower: the fold of facts (the
     // earlier checks are assumes now), merge (one assert), the tail
     if (mlir::failed(runOn(*partModule, [&](mlir::OpPassManager &prog) {
-          addVCAssumeFold(prog, o.lower);
+          addVCAssumeFold(prog, partLower);
           prog.addPass(createMergeAssertsPass());
-          addVCLowerTail(prog, o.lower);
+          addVCLowerTail(prog, partLower);
         })))
       return 1;
     if (auto d =
@@ -1861,7 +1874,31 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // argv (no duplicate key on any part's command line)
   const bool lemmaParams = llvm::any_of(
       partChecks, [](const PartCheck &pc) { return !pc.z3Params.empty(); });
-  std::vector<std::string> cfgArgs, cmdZ3;
+  // a part of a lemma with an engine other than the job's solver
+  // (docs/design/LemmaJobs.md, section 5): it runs its engine, and the
+  // options of another solver do not reach it. With such a part, every
+  // solver's options leave parts.cfg for the argv of each part whose
+  // solver takes them (arena: z3's too)
+  const bool engineParts = llvm::any_of(
+      partChecks, [](const PartCheck &pc) { return !pc.engine.empty(); });
+  auto optionSolver = [](llvm::StringRef tok) -> llvm::StringRef {
+    llvm::StringRef name = tok.drop_front(2).split('=').first;
+    if (name.starts_with("z3-") || name == "seam-check-rlimit")
+      return "z3";
+    if (name.starts_with("yices-"))
+      return "yices";
+    if (name.starts_with("arena-"))
+      return "arena";
+    return "";
+  };
+  auto takes = [](llvm::StringRef solver, llvm::StringRef family) {
+    return family == solver || (family == "z3" && solver == "arena");
+  };
+  auto partSolver = [&](unsigned i) -> llvm::StringRef {
+    return partChecks[i].engine.empty() ? llvm::StringRef(o.solverName)
+                                        : partChecks[i].engine;
+  };
+  std::vector<std::string> cfgArgs, cmdZ3, solverArgs;
   for (const std::string &a : o.partArgs) {
     llvm::StringRef t(a);
     if (lemmaParams && t.consume_front("--z3-param=")) {
@@ -1871,7 +1908,40 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         cmdZ3.push_back(kv.str());
       continue;
     }
+    if (engineParts && !optionSolver(a).empty()) {
+      solverArgs.push_back(a);
+      continue;
+    }
     cfgArgs.push_back(a);
+  }
+  // once, at the job: the options an engine part does not take
+  if (engineParts) {
+    std::vector<std::string> ignored, engines;
+    for (unsigned i = 0; i < nParts; ++i) {
+      if (partChecks[i].engine.empty() || trivial[i] || skip(i))
+        continue;
+      llvm::StringRef e = partChecks[i].engine;
+      bool any = false;
+      for (const std::string &a : solverArgs)
+        if (!takes(e, optionSolver(a))) {
+          std::string name = llvm::StringRef(a).split('=').first.str();
+          if (!llvm::is_contained(ignored, name))
+            ignored.push_back(name);
+          any = true;
+        }
+      if (!cmdZ3.empty() && !takes(e, "z3")) {
+        if (!llvm::is_contained(ignored, "--z3-param"))
+          ignored.push_back("--z3-param");
+        any = true;
+      }
+      if (any && !llvm::is_contained(engines, e.str()))
+        engines.push_back(e.str());
+    }
+    if (!ignored.empty())
+      diag::warn(
+          "lemma.engine-option-ignored",
+          "the parts of lemmas with engine " + llvm::join(engines, ", ") +
+              " run that solver, which ignores " + llvm::join(ignored, ", "));
   }
   // z3 reads a name case-insensitively, `-` as `_`
   auto z3Key = [](llvm::StringRef kv) {
@@ -1982,9 +2052,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         sp.argv.push_back("--abstract-in=" + abstractFile);
       // the z3 parameters: the command line's with the lemma's in place
       // of those of the same key (lemmaParams above)
-      if (lemmaParams)
+      if (lemmaParams && (!engineParts || takes(partSolver(i), "z3")))
         for (const std::string &kv : partZ3(partChecks[i].z3Params))
           sp.argv.push_back("--z3-param=" + kv);
+      // a lemma's engine, and the solver options its solver takes
+      // (engineParts above)
+      for (const std::string &a : solverArgs)
+        if (takes(partSolver(i), optionSolver(a)))
+          sp.argv.push_back(a);
+      if (!partChecks[i].engine.empty()) {
+        sp.solver = partChecks[i].engine;
+        sp.argv.push_back("--solver=" + sp.solver);
+      }
     } else
       sp.argv.push_back("--check-inb=false");
     // a part with FP terms under the default Yices: z3, as the job picks it

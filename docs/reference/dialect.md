@@ -2145,7 +2145,8 @@ _A lemma: a fact over integer or float arguments and its proof_
 Syntax:
 
 ```
-operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`z3_params` $z3_params^)? attr-dict-with-keyword
+operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`engine` $engine^)?
+              (`z3_params` $z3_params^)? attr-dict-with-keyword
               `requires` $pre `body` $body
               `ensures` $post
 ```
@@ -2161,9 +2162,11 @@ ops ending in `sea.yield` of an i1 (the rule of a `sea.func` body), and
 The lemma's obligation is `assume R(x); B(x); assert E(x)` at each
 `sea.lemma.end`, for arbitrary x; an application `sea.apply @L(t)`
 means `assert R(t); assume E(t)` (docs/design/Lemmas.md). The apply
-graph must be acyclic (`lemma.cycle`). `z3_params` (`key=value`
-strings) are z3 parameters for the parts of the obligation under
-`sea-vc --split-asserts`.
+graph must be acyclic (`lemma.cycle`). `engine` (`z3`, `yices` or
+`bitwuzla`) names the solver that proves the obligation; without it,
+the run's solver (docs/design/LemmaJobs.md, section 5). `z3_params`
+(`key=value` strings) are z3 parameters for the parts of the obligation
+under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
 
 ```mlir
 sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
@@ -2192,6 +2195,7 @@ Interfaces: `Symbol`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>sym_name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>sym_visibility</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>engine</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>z3_params</code></td><td>::mlir::ArrayAttr</td><td>string array attribute</td></tr>
 </table>
 

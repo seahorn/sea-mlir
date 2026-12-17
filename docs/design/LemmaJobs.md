@@ -1,6 +1,8 @@
 # Lemma jobs: split by lemma, an engine per lemma
 
-Status: design. Not implemented. Builds on docs/design/Lemmas.md (the
+Status: decided (section 2). An engine per lemma (section 5) is
+implemented, D10 included; `sea-split-lemmas` (section 4) is not yet.
+Builds on docs/design/Lemmas.md (the
 lemma ops, their lowering and the `assume.lemma-obligations` ledger name)
 and answers FloatingPoint.md O19 (an engine per lemma). O20 (Lean as an
 engine) uses the same split and keeps its own design.
@@ -60,9 +62,13 @@ sea-vc binary was configured with it (Yices and Bitwuzla are optional).
 ## 2. Decisions
 
 Recommendations in bold. The options are the ones considered; the reason
-column says why the others lost.
+column says why the others lost. Every recommendation is decided as
+recommended; D2, D4, D10 and D11 were reviewed one by one. Also decided:
+a part's bytes may change with source positions (section 9, first item):
+a driver that caches by hash reruns such a part, and printing without
+positions is not designed.
 
-| # | Decision | Options | Recommendation | Reason |
+| # | Decision | Options | Decided | Reason |
 | --- | --- | --- | --- | --- |
 | D1 | Where a lemma's engine is named | (A) an attribute on `sea.lemma`; (B) a sea-vc option `--lemma-engine=<L>=<engine>`; (C) a side file | **A** | The lemma's author knows which prover its guides were written for, and the attribute travels with the lemma into every part. B can be added later as an override when a use appears; C is a format without a use |
 | D2 | Engine parameters | (A) `engine` only; `z3_params` stays as it is and is valid only for z3; (B) `engine` plus one generic `params` list replacing `z3_params` (O19's sketch); (C) per-engine lists (`z3_params`, `yices_params`, `bitwuzla_params`) | **A** | sea-vc has no Bitwuzla parameter option, and no lemma needs Yices parameters: a generic list would be a mechanism without a use. A keeps every existing file and `utils/gen-straddle-lemmas.py` valid. B is a rename once another engine's parameters have a use; C makes a lemma carry settings for engines it does not use |
@@ -354,11 +360,36 @@ An **obligation assert** is an assert with `sea.lemma`. Its engine is its
   win), and `lemma.z3-params-unused` does not fire. Elsewhere the rule of
   today stands.
 
-To check (HYP): the solver-dependent choice of the lowering (mul overflow
-expanded for Yices, kept for z3 and Bitwuzla, CheckInb.md "The parts'
-solver") follows the part's solver, because each part runs its own
-lowering under its own `--solver`. S1 tests a Yices lemma part with a
-`sea.umulo` in a z3 job, and the reverse.
+The solver-dependent choice of the lowering (mul overflow expanded for
+Yices, kept for z3 and Bitwuzla, CheckInb.md "The parts' solver")
+follows each part's solver. This was a hypothesis, and it did not hold
+as stated: a part does not run its own lowering (it is lowered by the
+job, with the job's solver), so a Yices lemma part in a z3 job kept
+`sea.umulo` and failed, `vc.intrinsic`. As implemented: the job's
+lowering keeps mul overflow when the job's solver or some lemma engine
+has the predicate, and each part's lowering tail (the job's per-part
+optimize) expands it for a part whose solver is Yices (or the arena).
+test/VC/lemma-engine.test checks both directions (a Yices lemma part in
+a z3 job, a z3 or Bitwuzla lemma part in a Yices job).
+
+As implemented, beyond the rules above:
+
+- `lemma.engine-mismatch` names `--split-asserts` and `--solver=<engine>`;
+  it names `sea-split-lemmas` once that pass exists.
+- The solver options that do not reach a part: `--z3-*` and
+  `--seam-check-rlimit` (z3, also taken by an arena part), `--yices-*`,
+  `--arena-*`. With an engine part in the job, all of them go on each
+  part's `argv` (those its solver takes), none in `parts.cfg`; without
+  one, `parts.cfg` is as before.
+- D10 reads the program's asserts before any pass: every assert carries
+  `sea.lemma` of one lemma. An application's `apply.<L>.<k>.requires` in
+  the program's own code is a program assert, so a program that applies a
+  lemma does not qualify. The merged parameters replace `--z3-param` for
+  the run, so the `solver.z3-param` lines show what z3 got. Not under
+  `--reach` (warning `lemma.z3-params-unused`, as before).
+- `lemma.engine-unavailable` has a test-only option,
+  `--x-solver-unbuilt=<solver>`, so that a build with every solver tests
+  it.
 
 ## 6. What the driver does, and what sea-mlir does not
 
@@ -420,9 +451,9 @@ it outside a driver.
 
 | stage | content | days |
 | --- | --- | --- |
-| S1 | `engine` on `sea.lemma` (ODS, verifier, round trip), `sea.lemma_engine` in the lowering, sea-vc: `lemma.engine-mismatch`, `lemma.engine-unavailable`, per-part solver under `--split-asserts`, `lemma.engine-option-ignored`, the HYP of section 5; tests; Lemmas.md, `docs/agents/sea-vc/` (output and `--agent`), CHANGELOG | 2 |
+| S1 (done) | `engine` on `sea.lemma` (ODS, verifier, round trip), `sea.lemma_engine` in the lowering, sea-vc: `lemma.engine-mismatch`, `lemma.engine-unavailable`, per-part solver under `--split-asserts`, `lemma.engine-option-ignored`, the mul-overflow rule of section 5, D10; tests; Lemmas.md, `docs/agents/sea-vc/` (output and `--agent`), CHANGELOG | 2 |
 | S2 | `sea-split-lemmas` (refactor of the branch builder, `which`, `manifest`, macros and module attributes of a lemma part, `sea.lemmas`, refusals, `no-debuginfo`); `split-asserts.lemma` in `sea-split-asserts`; tests | 2 |
-| S3 | the oracle and its corpus; D10 (a lemma part's own `z3_params`) | 1 |
+| S3 | the oracle and its corpus | 1 |
 | S4 | user docs: docs/guide/lemmas.md (lemmas as separate jobs, an FP lemma under Bitwuzla), docs/reference, FloatingPoint.md O19 marked done | 0.5 |
 
 About 5.5 days. S1 and S2 are independent (S2 copies the engine

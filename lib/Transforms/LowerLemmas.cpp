@@ -17,7 +17,8 @@
 //      of it (named `lemma.L.ensures`) and `sea.halt`. Every assert of the
 //      branch is named `lemma.L.<label>` (a guide's own name, `assert<i>`
 //      for an unnamed one, `apply.K.k.requires`, `ensures`) and carries
-//      kLemmaAttr (and kLemmaZ3ParamsAttr when L has z3_params);
+//      kLemmaAttr (and kLemmaEngineAttr when L has an engine,
+//      kLemmaZ3ParamsAttr when L has z3_params);
 //   3. a new entry block: per lemma an i1 `sea.nondet "lemma.L"` and a
 //      cond_br to its branch, the last else-edge to the old entry. Fresh
 //      sites follow P's largest one.
@@ -100,6 +101,8 @@ struct Lowering {
     if (!owner)
       return;
     a->setAttr(kLemmaAttr, owner.getSymNameAttr());
+    if (StringAttr e = owner.getEngineAttr())
+      a->setAttr(kLemmaEngineAttr, e);
     if (std::optional<ArrayAttr> ps = owner.getZ3Params())
       a->setAttr(kLemmaZ3ParamsAttr, *ps);
   }

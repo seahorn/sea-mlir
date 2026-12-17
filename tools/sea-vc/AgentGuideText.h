@@ -528,7 +528,10 @@ a case split it does not find) but proves in steps; or one fact needed at
 many sites. Pure integer facts only: no memory, pointers or quantifiers.
 
 WRITE (module level; full example: docs/guide/lemmas.md):
-  sea.lemma @L [z3_params ["k=v", ...]] requires {...} body {...} ensures {...}
+  sea.lemma @L [engine "z3"|"yices"|"bitwuzla"] [z3_params ["k=v", ...]]
+    requires {...} body {...} ensures {...}
+  engine: the solver that proves L (default: the run's --solver);
+    z3_params only with no engine or engine "z3"
   requires / ensures: one block of pure integer ops, sea.yield of an i1
   body: loop-free; pure ops, sea.assert guides (loc("name")), sea.cond_br
     case splits, sea.apply of other lemmas, sea.lemma.end on every path
@@ -547,7 +550,7 @@ SESSION:
        one part per assert; a lemma's guides are assumed in its later
        parts, and its z3_params apply to its parts only (e.g. int-blasting:
        "smt.bv.solver=2"); the lemmas' parts run (and print) first;
-       unsat iff every part is
+       a lemma's parts run its engine; unsat iff every part is
 
 READ:
   lemmas: count=<n> applies=<k>           (jsonl kind lemmas)
@@ -558,6 +561,7 @@ READ:
       --unroll each copy adds ctx=[i,..]: select one with
       --split-asserts-only="name=apply.<L>.<k>.requires ctx=[i]"
     other names: the program's own asserts
+    solver=<engine>  the part ran its lemma's engine, not the job's
   sat: `nondet: ... callee=lemma.<L> value=1` took L's obligation;
     `replay: assert-op: ... name=` names the failed assert
   split-asserts.under: none | lemma.<L>,...  obligations this run did not
@@ -568,7 +572,13 @@ FOOT-GUNS:
   - In a split the program's part can be unsat while a lemma part is sat:
     it rests on the false ensures; the verdict is sat.
   - z3_params without --split-asserts: warning lemma.z3-params-unused
-    (one query, the command line's options); other solvers ignore them.
+    (one query, the command line's options) unless every assert of the
+    program is that lemma's (then they apply); other solvers ignore them.
+  - engine other than --solver in one query: lemma.engine-mismatch (use
+    --split-asserts); an engine not built: lemma.engine-unavailable; a
+    part its engine refuses (bf16 under bitwuzla) is result=error, never
+    rerun with another solver; --z3-* etc. do not reach another solver's
+    parts (warning lemma.engine-option-ignored).
   - Refused: lemmas without --lower (lemma.lower); --recover-asserts
     (lemma.job); --check-inb, --check-align, --check-ptr-index on a
     program lowered before (sea.lemmas, lemma.job); an apply in a

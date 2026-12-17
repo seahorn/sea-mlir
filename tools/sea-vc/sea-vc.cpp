@@ -100,6 +100,7 @@
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/Timing.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -2677,6 +2678,144 @@ static int fail(const Twine &msg) {
   return 1;
 }
 
+static cl::list<std::string> solverUnbuilt(
+    "x-solver-unbuilt", cl::Hidden, cl::CommaSeparated,
+    cl::desc("Test only: the lemma engine check takes these solvers as not "
+             "built (lemma.engine-unavailable)"),
+    cl::cat(catSolve));
+
+/// The engines and z3 parameters of the lemmas whose obligation asserts
+/// (sea.lemma) are in \p program (docs/design/LemmaJobs.md, section 5),
+/// before any pass. Under \p reach no assert is checked: nothing to do.
+///  - lemma.engine-unavailable: an engine this sea-vc was built without;
+///  - lemma.engine-mismatch: one query (no --split-asserts) with an
+///    obligation whose engine is not the run's solver (D4: never another
+///    solver in its place);
+///  - the lemma's z3_params: applied to the one query when every assert of
+///    the program belongs to one lemma (D10: the program of that lemma's
+///    obligation), merged with --z3-param (the lemma's keys win); else
+///    warnings lemma.z3-params-unused (one query) / lemma.z3-params-ignored
+///    (--split-asserts, a part without engine under a solver not z3).
+static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
+  struct Use {
+    std::string engine;
+    std::vector<std::string> z3Params;
+  };
+  llvm::MapVector<StringRef, Use> uses;
+  bool otherAssert = false;
+  program.walk([&](sea::AssertOp a) {
+    auto l = a->getAttrOfType<StringAttr>(sea::kLemmaAttr);
+    if (!l) {
+      otherAssert = true;
+      return;
+    }
+    Use &u = uses[l.getValue()];
+    if (auto e = a->getAttrOfType<StringAttr>(sea::kLemmaEngineAttr))
+      u.engine = e.getValue().str();
+    if (auto ps = a->getAttrOfType<ArrayAttr>(sea::kLemmaZ3ParamsAttr)) {
+      u.z3Params.clear();
+      for (Attribute p : ps)
+        u.z3Params.push_back(cast<StringAttr>(p).getValue().str());
+    }
+  });
+  if (uses.empty() || reach) {
+    if (reach &&
+        llvm::any_of(uses, [](auto &u) { return !u.second.z3Params.empty(); }))
+      sea::diag::warn("lemma.z3-params-unused",
+                      "a lemma has z3_params: they apply to its parts "
+                      "under --split-asserts; --reach runs with the command "
+                      "line's solver options");
+    return success();
+  }
+  const std::string solver = sea::solver::backendName(backend);
+  for (auto &[lemma, u] : uses) {
+    if (u.engine.empty())
+      continue;
+    Backend b = u.engine == "yices"      ? Backend::Yices
+                : u.engine == "bitwuzla" ? Backend::Bitwuzla
+                                         : Backend::Z3;
+    if (!sea::solver::available(b) ||
+        llvm::is_contained(solverUnbuilt, u.engine)) {
+      sea::diag::error(
+          "lemma.engine-unavailable",
+          "lemma @" + lemma + " has engine " + u.engine +
+              ", which this sea-vc was built without (configure with " +
+              (b == Backend::Yices
+                   ? "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>"
+                   : "-DBITWUZLA_ROOT=<install>") +
+              "); no other solver proves its obligation");
+      return failure();
+    }
+    if (!splitAssertsOpt && u.engine != solver) {
+      sea::diag::error(
+          "lemma.engine-mismatch",
+          "lemma @" + lemma + " has engine " + u.engine +
+              ", but this one query runs --solver=" + solver +
+              ": run its obligation as parts of their own, --split-asserts "
+              "(each part of the lemma runs " +
+              u.engine + "), or with --solver=" + u.engine +
+              " (docs/design/LemmaJobs.md)");
+      return failure();
+    }
+  }
+  const bool anyZ3Params =
+      llvm::any_of(uses, [](auto &u) { return !u.second.z3Params.empty(); });
+  if (!anyZ3Params)
+    return success();
+  if (splitAssertsOpt) {
+    // the parts of a lemma with engine z3 run z3 whatever the job's solver
+    if (!z3Family() && llvm::any_of(uses, [](auto &u) {
+          return !u.second.z3Params.empty() && u.second.engine.empty();
+        }))
+      sea::diag::warn("lemma.z3-params-ignored",
+                      "a lemma has z3_params, but the solver is not z3: "
+                      "they have no effect on its parts");
+    return success();
+  }
+  // one query: the lemma's own when it holds every assert (D10)
+  if (otherAssert || uses.size() != 1) {
+    sea::diag::warn("lemma.z3-params-unused",
+                    "a lemma has z3_params: they apply to its parts "
+                    "under --split-asserts, or to a query whose asserts are "
+                    "all its own; this one query runs with the command "
+                    "line's solver options");
+    return success();
+  }
+  const std::vector<std::string> &lemmaParams = uses.front().second.z3Params;
+  if (!z3Family()) {
+    sea::diag::warn("lemma.z3-params-ignored",
+                    "a lemma has z3_params, but the solver is not z3: "
+                    "they have no effect on its query");
+    return success();
+  }
+  // z3 reads a name case-insensitively, `-` as `_`
+  auto key = [](StringRef kv) {
+    std::string k = kv.split('=').first.trim().lower();
+    llvm::replace(k, '-', '_');
+    return k;
+  };
+  std::vector<std::string> merged;
+  for (const std::string &kv : z3Params)
+    if (llvm::none_of(lemmaParams,
+                      [&](const std::string &l) { return key(l) == key(kv); }))
+      merged.push_back(kv);
+  for (const std::string &kv : lemmaParams) {
+    auto [k, v] = StringRef(kv).split('=');
+    std::string perr;
+    if (!sea::z3SetGlobalParam(k.trim().str(), v.trim().str(), perr)) {
+      sea::diag::error("smt.z3-param", "z3 rejects z3_params entry " + kv +
+                                           " of lemma @" + uses.front().first +
+                                           ": " + perr);
+      return failure();
+    }
+    merged.push_back(kv);
+  }
+  z3Params.clear();
+  for (std::string &kv : merged)
+    z3Params.push_back(std::move(kv));
+  return success();
+}
+
 static void printValue(raw_ostream &os, Value v) {
   if (Operation *op = v.getDefiningOp())
     os << op->getName() << " " << op->getLoc();
@@ -3525,17 +3664,8 @@ int main(int argc, char **argv) {
       rec.text = "lemmas: count=" + std::to_string(lc->lemmas) +
                  " applies=" + std::to_string(lc->applies);
       gOut->emit(rec);
-      // the jobs that drop the asserts check no obligation: z3_params
-      // have nothing to apply to there
-      if (lc->z3Params && !dropsAsserts && !splitAssertsOpt)
-        sea::diag::warn("lemma.z3-params-unused",
-                        "a lemma has z3_params: they apply to its parts "
-                        "under --split-asserts; this one query runs with "
-                        "the command line's solver options");
-      else if (lc->z3Params && !dropsAsserts && !z3Family())
-        sea::diag::warn("lemma.z3-params-ignored",
-                        "a lemma has z3_params, but the solver is not z3: "
-                        "they have no effect on its parts");
+      // z3_params: warned about once the program is chosen (below), on
+      // its obligation asserts
     }
   }
   // macro calls: inlined first, in every program, before any other pass
@@ -4021,6 +4151,11 @@ int main(int argc, char **argv) {
         pairIterationAsserts = n.getInt();
       }
     }
+  // engines and z3 parameters of lemmas (docs/design/LemmaJobs.md, section
+  // 5), read on the obligation asserts (sea.lemma) of the program before
+  // any pass: the same for a module, a lowered file and a part
+  if (program && failed(lemmaEngines(program, reach)))
+    return 1;
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
        !seamShadowKeyIn || !seamShadowKeyAligned || !seamShadowKeyCopy ||
@@ -4545,10 +4680,23 @@ int main(int argc, char **argv) {
     // the lowering's options, as the --lower below would take them; the
     // job runs its stages (docs/design/CheckInb.md)
     jo.lower.abstract = checkInb || sea::isAbstract(program);
+    // --split-asserts: the parts run the command line's solver, a part of
+    // a lemma with an engine its engine (docs/design/LemmaJobs.md)
+    if (splitAssertsOpt)
+      jo.solverName = sea::solver::backendName(backend);
     // the parts' solver, not the job's: Yices gets the mul overflow
-    // expansion (--split-asserts: the command line's)
+    // expansion (--split-asserts: the command line's). A lemma's part with
+    // an engine that has the predicate keeps it through the job's
+    // lowering; each part's own lowering tail expands it for a part whose
+    // solver lacks it
     jo.lower.nativeMulOverflow =
         checkInb ? jo.solverName != "yices" : nativeMulOverflow;
+    if (splitAssertsOpt && !nativeMulOverflow)
+      program.walk([&](sea::AssertOp a) {
+        if (auto e = a->getAttrOfType<StringAttr>(sea::kLemmaEngineAttr))
+          if (e.getValue() != "yices")
+            jo.lower.nativeMulOverflow = true;
+      });
     jo.lower.fold = true;
     jo.lower.widenMemory = widenMemory;
     jo.lower.expandMemSet = !seam && !lambdaMem;

@@ -25,6 +25,10 @@ inline constexpr llvm::StringLiteral kLemmaAttr = "sea.lemma";
 /// parameters (an array of `key=value` strings), which sea-vc
 /// --split-asserts gives the assert's part.
 inline constexpr llvm::StringLiteral kLemmaZ3ParamsAttr = "sea.lemma_z3_params";
+/// On every assert of the obligation branch of a lemma with an engine: the
+/// engine's name (`z3`, `yices`, `bitwuzla`), the solver sea-vc must prove
+/// the assert with (docs/design/LemmaJobs.md, section 5).
+inline constexpr llvm::StringLiteral kLemmaEngineAttr = "sea.lemma_engine";
 
 /// On every program of a module with lemmas: the names of the module's
 /// lemmas (an array of strings), so that a job that checks only some
