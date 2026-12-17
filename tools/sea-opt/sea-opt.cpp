@@ -3,14 +3,23 @@
 
 //===- sea-opt.cpp - sea optimizer driver -----------------------*- C++ -*-===//
 
+#include "mlir/Bytecode/BytecodeReader.h"
 #include "mlir/IR/DialectRegistry.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassInstrumentation.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/FileUtilities.h"
 #include "mlir/Tools/mlir-opt/MlirOptMain.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
+#include "sea/Interp/ParseInput.h"
 #include "sea/Reduce/Reduce.h"
 #include "sea/Support/AgentGuide.h"
 #include "sea/Support/Diag.h"
@@ -171,8 +180,75 @@ OUTPUT: the module on stdout; diagnostics on stderr as
 its wto.* lines to stderr, sea-promote-allocas its promote: lines,
 sea-isolate-allocas its isolate: lines.
 
+LOCATIONS: a name-only location, loc("a"), gets its op's position in the
+input file before the first pass, as sea-vc reads it: loc("a"("f.mlir":7:3))
+(docs/reference/output-formats.md, "Locations"); keep
+--mlir-print-debuginfo (or --emit-bytecode) so a file sea-opt writes keeps
+it. Parse and verifier diagnostics come before it.
+
 STATUS CODES: 0 ok; 1 parse, verify or pass failure.
 )";
+
+namespace {
+/// The input as MlirOptMain splits it: the chunks between the split
+/// markers (the whole input without --split-input-file).
+struct InputChunks {
+  llvm::MemoryBufferRef input;
+  std::vector<llvm::StringRef> chunks;
+  /// the chunk after the last one filled (MlirOptMain runs them in order)
+  size_t next = 0;
+};
+
+/// The parsed module `top` gets the positions of its name-only locations,
+/// as sea-vc gives them (sea::copyInputPositions,
+/// include/sea/Interp/ParseInput.h), from the chunk of the input it was
+/// parsed from.
+void fillInput(InputChunks &in, mlir::Operation *top) {
+  size_t n = in.chunks.size();
+  for (size_t k = 0; k < n; ++k) {
+    size_t i = (in.next + k) % n;
+    if (mlir::succeeded(sea::copyInputPositions(top, in.input, in.chunks[i]))) {
+      in.next = i + 1;
+      return;
+    }
+  }
+  sea::diag::warn("opt.input-positions",
+                  "sea-opt: the parsed module pairs with no chunk of the "
+                  "input: its name-only locations keep no position",
+                  top->getLoc());
+}
+
+/// fillInput before the pipeline's first pass runs (the textual pipeline
+/// replaces the pass manager's passes, so it is no pass of it).
+class InputPositions : public mlir::PassInstrumentation {
+public:
+  explicit InputPositions(InputChunks *in) : in(in) {}
+  void runBeforePass(mlir::Pass *, mlir::Operation *op) override {
+    if (done || op->getParentOp())
+      return;
+    done = true;
+    fillInput(*in, op);
+  }
+
+private:
+  InputChunks *in;
+  bool done = false;
+};
+
+/// The pass of an empty pipeline, so that fillInput runs: locations only
+/// (all analyses preserved: the pass manager does not verify after it).
+class InputPositionsPass
+    : public mlir::PassWrapper<InputPositionsPass, mlir::OperationPass<>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InputPositionsPass)
+
+  llvm::StringRef getArgument() const final { return "sea-input-positions"; }
+  llvm::StringRef getDescription() const final {
+    return "sea-opt's input: the positions of name-only locations";
+  }
+  void runOnOperation() override { markAllAnalysesPreserved(); }
+};
+} // namespace
 
 int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i)
@@ -198,6 +274,53 @@ int main(int argc, char **argv) {
     return mlir::MlirOptMainConfig::createFromCLOptions().shouldEmitBytecode();
   });
 
-  return mlir::asMainReturnCode(
-      mlir::MlirOptMain(argc, argv, "sea optimizer driver\n", registry));
+  // MlirOptMain(argc, argv, ...) with the input kept: the parsed module
+  // gets the positions sea-vc gives (InputPositions)
+  auto [inputFilename, outputFilename] = mlir::registerAndParseCLIOptions(
+      argc, argv, "sea optimizer driver\n", registry);
+  llvm::InitLLVM y(argc, argv);
+  mlir::MlirOptMainConfig config =
+      mlir::MlirOptMainConfig::createFromCLOptions();
+  std::string errorMessage;
+  std::unique_ptr<llvm::MemoryBuffer> file =
+      mlir::openInputFile(inputFilename, &errorMessage);
+  if (!file) {
+    llvm::errs() << errorMessage << "\n";
+    return 1;
+  }
+  std::unique_ptr<llvm::ToolOutputFile> output =
+      mlir::openOutputFile(outputFilename, &errorMessage);
+  if (!output) {
+    llvm::errs() << errorMessage << "\n";
+    return 1;
+  }
+  // bytecode carries no source positions: nothing to fill
+  InputChunks chunks{file->getMemBufferRef(), {}, 0};
+  if (!mlir::isBytecode(*file)) {
+    llvm::StringRef text = file->getBuffer();
+    llvm::StringRef marker = config.inputSplitMarker();
+    if (marker.empty()) {
+      chunks.chunks.push_back(text);
+    } else {
+      // the split MlirOptMain makes (mlir::splitAndProcessBuffer) at full
+      // markers; a near miss joins two chunks there and here
+      llvm::SmallVector<llvm::StringRef> parts;
+      text.split(parts, marker);
+      chunks.chunks.assign(parts.begin(), parts.end());
+    }
+    mlir::MlirOptMainConfig base = config;
+    config.setPassPipelineSetupFn([base, &chunks](mlir::PassManager &pm) {
+      if (mlir::failed(base.setupPassPipeline(pm)))
+        return mlir::failure();
+      if (pm.size() == 0)
+        pm.addPass(std::make_unique<InputPositionsPass>());
+      pm.addInstrumentation(std::make_unique<InputPositions>(&chunks));
+      return mlir::success();
+    });
+  }
+  if (mlir::failed(
+          mlir::MlirOptMain(output->os(), std::move(file), registry, config)))
+    return 1;
+  output->keep();
+  return 0;
 }

@@ -677,9 +677,28 @@ call sites, innermost first and the entry function's call last:
 location and is the last field: `loc("claim.x")` on line 154 shows as
 `p.mlir:154:3 name=claim.x`, and `loc("claim.x"("a.py":61:4))` as
 `a.py:61:4 name=claim.x`. Print and `print.object` lines write the same as
-`at=<pos> [inlined-at=...] [at_name=<name>]`. An assert that
-`sea-summarize-loops` or `sea-instantiate-assumes` adds for an op located
-only by a name, `loc("w0")`, has the position `w0:0:0`: the name as the
+`at=<pos> [inlined-at=...] [at_name=<name>]`.
+
+The position of a name-only location is the op's position in the text
+file the tool read: sea-vc, sea-run and sea-opt read `loc("claim.x")` on
+line 154 as `loc("claim.x"("p.mlir":154:3))` (also at the bottom of a chain
+of names; a fused location without a position gets the position as an
+element; `fillPositions`, `include/sea/Interp/ParseInput.h`). A file that
+sea-opt writes with `--mlir-print-debuginfo` or as bytecode keeps that
+position, so sea-vc reports an assert of it as it reports the assert in
+sea-opt's input: the parts of `sea-split-lemmas` and of
+`sea-split-asserts` name the module's file, not the part's. sea-opt gives
+the positions before the first pass of its pipeline: diagnostics of the
+parser and of the verifier after parsing show a name-only location
+without a position. Bytecode input has no text positions and is read
+as it is. With `--split-input-file` each chunk gets the positions in the
+whole file (the lines MLIR gives the chunk's other ops); with
+`--verify-diagnostics` the same, so a diagnostic of a pass at a
+name-only location is expected at the op's line.
+
+An assert that `sea-summarize-loops` or `sea-instantiate-assumes` adds
+for an op located only by a name and no position (bytecode input, or a
+name a pass made), `loc("w0")`, has the position `w0:0:0`: the name as the
 file, line 0 meaning no line; it is not a file on disk.
 
 ### Placement files

@@ -162,7 +162,9 @@ bool bytecodeOutputRequested();
 /// The location of an assert a loop pass adds for the op at `src`:
 /// `NameLoc(name, src)`, where a `src` whose names end in the unknown
 /// location (loc("w0"), loc("a"("w0"))) gets the position `w0:0:0`, its
-/// innermost name as the file and no line. sea-vc gives such a location
+/// innermost name as the file and no line (a text input has none: sea-opt
+/// and sea-vc read a name with its op's position, sea::fillPositions; left
+/// are bytecode input and names a pass made). sea-vc gives such a location
 /// the position of its op in sea-vc's input (parseInputFile), which a
 /// manifest written by the pass cannot know; with a position of its own,
 /// the manifest's `at` and sea-vc's record name the assert alike, and the

@@ -1101,11 +1101,13 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
   `op_name`), here `at`, `at_inlined`, `at_name`; the text report's
   `assert-op: <at> [inlined-at=..] [name=<at_name>]` matches it. An
   assert the pass adds (a role other than `body`) for an op whose
-  location is a name without a file position (`loc("w0")`) is located
-  `w0:0:0`, the name as the file and no line: sea-vc gives a location
-  without a position the position of its op in sea-vc's own input, which
-  the manifest cannot know, so the pass gives it one that both name
-  alike. Two asserts of a program at one location make the match
+  location is a name has the op's position: sea-opt reads `loc("w0")`
+  in a text file with the op's position there, as sea-vc does
+  (docs/reference/output-formats.md, "Locations"). A name that still has
+  no position (bytecode input, a name a pass made) is located `w0:0:0`,
+  the name as the file and no line: sea-vc would give it the position
+  of its op in sea-vc's own input, which the manifest cannot know, so the
+  pass gives it one that both name alike. Two asserts of a program at one location make the match
   ambiguous: warning `summarize.manifest-ambiguous`, naming the location.
 - `stripped`: whether the markers were dropped.
 

@@ -10,9 +10,11 @@
 // RUN: sea-opt %s --sea-merge-asserts --mlir-print-debuginfo \
 // RUN:   | sea-run - --program=first --input=0=6 | FileCheck %s --check-prefix=RUN1
 
+// sea-opt keeps the name's position in this file (sea-opt reads a name
+// as sea-vc does), so sea-run on its output names it as sea-vc does here.
 // RUN1: status: assert-failed
-// RUN1-NEXT: at: loc("claim.small"("<stdin>":{{[0-9]+}}:{{[0-9]+}})){{$}}
-// RUN1: assert-op: <stdin>:{{[0-9]+}}:{{[0-9]+}} name=claim.small{{$}}
+// RUN1-NEXT: at: loc("claim.small"("{{.*}}merged-assert-location.mlir":[[#@LINE+15]]:3)){{$}}
+// RUN1: assert-op: {{.*}}merged-assert-location.mlir:[[#@LINE+14]]:3 name=claim.small{{$}}
 
 // FIRST: replay: assert-failed{{$}}
 // FIRST: at: loc("claim.small"("{{.*}}merged-assert-location.mlir":[[#L1:@LINE+11]]:3)){{$}}

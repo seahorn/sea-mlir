@@ -187,7 +187,8 @@ PRINTS (show values in the counterexample; the VC ignores them):
   (docs/design/PureLoops.md, "Replay prints").
 
 LOCATIONS (<where> in assert-at, assert-op, assert-path, print at=):
-  the op's source position, else its position in the .mlir file, `-` if none;
+  the op's source position, else its position in the .mlir file (one that
+  sea-opt wrote keeps its input's), `-` if none;
   an inlined op: its position, then ` inlined-at=` the call sites, innermost
   first; then ` name=<name>` when the location has one (last field).
 

@@ -1,15 +1,17 @@
-// A precondition box located by a name only (loc("tbl"), no file
-// position): its sea.instances.witness assert has the position `tbl:0:0`
-// in the manifest and in sea-vc's records, as the loop rules' asserts do
+// A precondition box located by a name only (loc("tbl")): sea-opt reads
+// it with the box's position in the file, as sea-vc does
+// (docs/reference/output-formats.md, "Locations"), so its
+// sea.instances.witness assert has that position in the manifest and in
+// sea-vc's records alike, as the loop rules' asserts do
 // (docs/design/LoopWriteRules.md, 5.6; summarize's obligationLoc).
 // RUN: sea-opt --mlir-print-debuginfo --sea-instantiate-assumes='manifest=%t.json' %s -o %t.mlir
 // RUN: FileCheck %s --check-prefix=MAN < %t.json
 // RUN: sea-vc %t.mlir --lower --split-asserts | FileCheck %s --check-prefix=VC
 
-// MAN:      "at": "tbl:0:0",
+// MAN:      "at": "{{.*}}instantiate-assumes-name-locs.mlir:[[#@LINE+14]]:10",
 // MAN-NEXT: "at_name": "sea.instances.witness",
 // MAN-NEXT: "role": "witness"
-// VC: split-asserts.part: {{[0-9]+}} at=tbl:0:0 name=sea.instances.witness {{.*}}result=unsat
+// VC: split-asserts.part: {{[0-9]+}} at={{.*}}instantiate-assumes-name-locs.mlir:[[#@LINE+11]]:10 name=sea.instances.witness {{.*}}result=unsat
 
 !k32 = !sea.mem<!sea.addr<64>, i32, keyed>
 

@@ -1,19 +1,22 @@
-// Writes with name-only locations (loc("w0"), no file position) in a
-// loop with the rule footprint (docs/design/LoopWriteRules.md, section
-// 6): each rule assert gets the position `<name>:0:0`, so the manifest's
-// `at` tells the asserts of differently named writes apart (no warning
-// summarize.manifest-ambiguous) and names them as sea-vc does; a write
-// with a file position keeps it.
+// Writes with name-only locations (loc("w0")) in a loop with the rule
+// footprint (docs/design/LoopWriteRules.md, section 6): sea-opt reads a
+// name-only location with its op's position in the file, as sea-vc does
+// (docs/reference/output-formats.md, "Locations"), so each rule assert
+// gets its write's position: the manifest's `at` tells the asserts of
+// differently named writes apart (no warning summarize.manifest-ambiguous)
+// and names them as sea-vc does; a write with a file position keeps it.
+// (The position `<name>:0:0` is left for a name without a position, which
+// a text input no longer has.)
 // RUN: rm -rf %t && split-file --leading-lines %s %t
 // RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 strip-markers=true manifest=%t/m.json' %t/fill.mlir -o %t/obl.mlir 2>%t/err
 // RUN: FileCheck %s --check-prefix=MAN < %t/m.json
 // RUN: FileCheck %s --check-prefix=ERR --allow-empty < %t/err
 // RUN: sea-vc %t/obl.mlir --link=%t/defs.mlir --lower --seam --split-asserts | FileCheck %s --check-prefix=VC
 
-// MAN:      "at": "w0:0:0",
+// MAN:      "at": "{{.*}}fill.mlir:55:11",
 // MAN-NEXT: "at_name": "sea.loop.within",
 // MAN-NEXT: "role": "within"
-// MAN:      "at": "w1:0:0",
+// MAN:      "at": "{{.*}}fill.mlir:58:11",
 // MAN-NEXT: "at_name": "sea.loop.within",
 // MAN-NEXT: "role": "within"
 // MAN:      "at": "gen.c:11:1",
@@ -22,8 +25,8 @@
 
 // ERR-NOT: manifest-ambiguous
 
-// VC-DAG: split-asserts.part: {{[0-9]+}} at=w0:0:0 name=sea.loop.within {{.*}}result=unsat
-// VC-DAG: split-asserts.part: {{[0-9]+}} at=w1:0:0 name=sea.loop.within {{.*}}result=unsat
+// VC-DAG: split-asserts.part: {{[0-9]+}} at={{.*}}fill.mlir:55:11 name=sea.loop.within {{.*}}result=unsat
+// VC-DAG: split-asserts.part: {{[0-9]+}} at={{.*}}fill.mlir:58:11 name=sea.loop.within {{.*}}result=unsat
 // VC: result: unsat
 
 //--- fill.mlir
