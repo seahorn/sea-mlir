@@ -52,6 +52,7 @@ Each item is described in full in its entry below.
   `--yices-config` or `--yices-logic` meet such parts.
 - New error kinds: `fp.env-missing`, `fp.env-key`, `fp.env-unsupported`
   (verifier), `link.fp-env-mismatch`, `link.module-attr-mismatch`,
+  `split-asserts.lemma`,
   `vc.fp-solver`, `vc.fp-logic`, `<pass>.float-value`, `loop.float-value`;
   new warnings `interp.fp-to-int-saturated` and `lift.float-value`.
   `bitwuzla.encode` (existing) also reports a float format Bitwuzla cannot
@@ -161,6 +162,11 @@ Each item is described in full in its entry below.
   file's module attribute other than `sea.fp_env` must be the main
   module's, same name and value (error `link.module-attr-mismatch`, naming
   both values); it was dropped silently. A side module's name is ignored.
+- `sea-split-asserts` (standalone, `sea-opt`) refuses a module with
+  `sea.lemma` or `sea.apply` (error `split-asserts.lemma`): an application
+  after a program's last assert was cut from every part, so its `requires`
+  was never checked. Lower the lemmas first (`sea-lower-lemmas`). `sea-vc
+  --split-asserts` lowers them itself and was not affected.
 
 ## 0.11.1
 
