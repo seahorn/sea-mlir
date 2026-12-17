@@ -40,6 +40,13 @@ An oracle checks meaning against an independent reference. Today:
   against the host's double), div, the IEEE 754-2019 max / min against
   their definition (not z3's fp.max), and exp against Python's decimal
   module (docs/design/FloatingPoint.md, "As implemented (numerics)").
+  The three semantics tests run `--fp-sample 16`: of each op and type of
+  sea.fp, every 16th case, and all of sea.fp.exp and of the cases with
+  only special operands (zeros, infinities, NaNs) under to_nearest_even,
+  so that the FP share stays at a few seconds (about 70,000 of 109,000
+  default cases are FP). The default of the option keeps every case;
+  `just fp-exhaustive` runs the semantics checks with it
+  (docs/agents/gates.md, "Floating point").
 - `Transforms/bool-normal-forms-exhaustive.test` +
   `utils/check-bool-normal-forms.py`: the i1 normal forms
   (docs/design/FactFolds.md, K8) that are not folds to a constant or the

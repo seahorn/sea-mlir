@@ -147,8 +147,8 @@ is a bug; reduce it ([Minimizing a problem](minimizing.md)).
 `just fp-exhaustive [build] [args]` (`utils/check-semantics.py
 --exhaustive-fp`) is the exhaustive gate of the floating-point ops
 ([FloatingPoint.md](../design/FloatingPoint.md), 9). It is not part of
-`check-sea`, whose semantics oracle checks edge and random values only,
-and not of `just attest`: run it on a change of the FP semantics
+`check-sea`, whose semantics oracle checks edge and random values only
+(and a sample of the FP cases, `--fp-sample 16`), and not of `just attest`: run it on a change of the FP semantics
 (`lib/Dialect/Sea/Semantics.cpp`), of the encodings (`ExprOpFp.hh`, the
 FP marshalling of z3 or Bitwuzla) and before a release.
 
@@ -186,6 +186,12 @@ and 5.3 GB. A pass prints
 `proof: <format> cmp|class|minmax unsat` twelve times and `... 0 failures`, and exits
 0; a failure prints up to 20 `MISMATCH` lines and exits 1.
 `--exhaustive-stride N` checks every Nth input, for a quick look.
+
+After the exhaustive batches the recipe runs `utils/check-semantics.py`
+with the arguments of the semantics lit tests (`--fold --seed 1 --random
+8`, then `--arena --seed 2 --random 3`, with Bitwuzla when built) and
+without `--fp-sample`: every FP case of the default run, which `check-sea`
+checks only in a sample. It adds about two minutes.
 
 ## Benchmarks
 

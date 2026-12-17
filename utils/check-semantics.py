@@ -3089,6 +3089,32 @@ def exhaustive_fp(args):
     return 1 if bad else 0
 
 
+def fp_sample(cases, n):
+    """--fp-sample N: of the sea.fp cases, every Nth of each (op, type) group
+    (by index in the group, so every op and every format keeps cases), and all
+    of the pinned ones: sea.fp.exp (its hard inputs, 0x1F79 and 0x25CF among
+    them) and the cases whose operands are all special values (zeros,
+    infinities, NaNs) under to_nearest_even or no mode. Other cases and the
+    order are kept; n = 1 keeps all."""
+    modes = set(FP_MODES) - {"to_nearest_even"}
+    fmts = {ft: (e, p) for ft, e, p in FP_FORMATS}
+    fmts["f64"] = FP_F64[1:]
+    special = {ft: fp_edge_values(*ep)[:8] for ft, ep in fmts.items()}
+    seen = {}
+    kept = []
+    for c in cases:
+        if c[0].startswith("sea.fp.") and c[0] != "sea.fp.exp":
+            if c[3].split(" ", 1)[0] in modes or not all(
+                v in special[t] for v, t in c[2] if t in special
+            ):
+                k = (c[0], c[3].rsplit(" : ", 1)[-1])
+                i = seen[k] = seen.get(k, -1) + 1
+                if i % n:
+                    continue
+        kept.append(c)
+    return kept
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sea-run", default="sea-run")
@@ -3111,6 +3137,15 @@ def main():
         help="under --bitwuzla, run every Nth Expr line with FP nodes through "
         "Bitwuzla (default 1: all; the reduced run of check-sea). z3 and the "
         "bit-vector lines are not thinned",
+    )
+    ap.add_argument(
+        "--fp-sample",
+        type=int,
+        default=1,
+        metavar="N",
+        help="keep every Nth sea.fp case of each op and type, and the pinned "
+        "ones (exp, all-special operands under to_nearest_even); default 1: "
+        "all (the gate; check-sea uses a sample)",
     )
     ap.add_argument(
         "--arena",
@@ -3164,6 +3199,10 @@ def main():
 
     rng = random.Random(args.seed)
     cases = build_cases(rng, args.random, seed=args.seed)
+    if args.fp_sample < 1:
+        ap.error("--fp-sample must be >= 1")
+    if args.fp_sample > 1:
+        cases = fp_sample(cases, args.fp_sample)
     more = None
     loads = None
     boxset = None

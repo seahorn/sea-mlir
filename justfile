@@ -56,6 +56,13 @@ fp-exhaustive build="build-release" *args="":
     if ! grep -q '^config.yices = "ON"' {{build}}/test/lit.site.cfg.py; then opts+=(--no-yices); fi
     python3 utils/check-semantics.py --exhaustive-fp --sea-run {{build}}/bin/sea-run \
       --sea-expr-eval {{build}}/bin/sea-expr-eval --z3 "$z3" "${opts[@]}" {{args}}
+    # the default cases of the semantics tests of check-sea, with every FP case
+    # (check-sea runs them with --fp-sample 16)
+    sem=(python3 utils/check-semantics.py --sea-run {{build}}/bin/sea-run
+      --sea-expr-eval {{build}}/bin/sea-expr-eval --sea-opt {{build}}/bin/sea-opt
+      --sea-vc {{build}}/bin/sea-vc --z3 "$z3")
+    "${sem[@]}" "${opts[@]}" --fold --seed 1 --random 8
+    "${sem[@]}" "${opts[@]}" --arena --seed 2 --random 3
 
 # the documentation site (mkdocs.yml; needs `pip install -r docs/requirements.txt`): build site/ with warnings as errors
 docs:
