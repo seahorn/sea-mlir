@@ -9,7 +9,12 @@
 #   drop-ensures-main / drop-ensures-lemma: the assumes of the
 #     applications' ensures removed;
 #   drop-last-part: the manifest's last part removed (which=list);
-#   crash-list: which=list ends as by SIGSEGV (status 245) after writing.
+#   crash-list: which=list ends as by SIGSEGV (status 245) after writing;
+#   rests-swap:A:B: in main's rests_on (and each program's), part A -> B;
+#   engine-set:A:E: the manifest gives part A the engine E;
+#   rename-part:A: part A's program renamed @renamed;
+#   swap:A:B: which=A writes part B and which=B part A;
+#   lemmas-attr:L: every `sea.lemmas` of main is ["L"].
 # The asserts and assumes are found by the names of their locations
 # (`apply.<L>.<k>.requires` / `.ensures`), which the split prints with
 # --mlir-print-debuginfo.
@@ -18,12 +23,16 @@ import re
 import subprocess
 import sys
 
-sea_opt, mode, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+sea_opt, spec, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+mode, *ab = spec.split(":")
+opt = [a for a in args if a.startswith("--sea-split-lemmas=")][0]
+which = re.search(r"which=(\S+)", opt).group(1)
+if mode == "swap" and which in ab:
+    other = ab[1] if which == ab[0] else ab[0]
+    args = [f"--sea-split-lemmas=which={other}" if a == opt else a for a in args]
 code = subprocess.run([sea_opt] + args).returncode
 if code != 0:
     sys.exit(code)
-opt = [a for a in args if a.startswith("--sea-split-lemmas=")][0]
-which = re.search(r"which=(\S+)", opt).group(1)
 manifest = re.search(r"manifest=(\S+)", opt)
 out = args[args.index("-o") + 1]
 part = "main" if which == "main" else "lemma" if which.startswith("lemma.") else None
@@ -57,4 +66,27 @@ elif mode == "drop-last-part" and which == "list":
         json.dump(m, f)
 elif mode == "crash-list" and which == "list":
     sys.exit(245)
+elif mode in ("rests-swap", "engine-set") and which == "list":
+    with open(manifest.group(1)) as f:
+        m = json.load(f)
+    if mode == "rests-swap":
+        for p in [m["parts"][0]] + m["parts"][0]["programs"]:
+            p["rests_on"] = [ab[1] if r == ab[0] else r for r in p["rests_on"]]
+    else:
+        for p in m["parts"][1:]:
+            if p["role"] == ab[0]:
+                p["engine"] = ab[1]
+    with open(manifest.group(1), "w") as f:
+        json.dump(m, f)
+elif (mode == "rename-part" and which == ab[0]) or (
+    mode == "lemmas-attr" and which == "main"
+):
+    with open(out) as f:
+        text = f.read()
+    if mode == "rename-part":
+        text = text.replace(f"@{ab[0]} ", "@renamed ")
+    else:
+        text = re.sub(r"sea\.lemmas = \[[^\]]*\]", f'sea.lemmas = ["{ab[0]}"]', text)
+    with open(out, "w") as f:
+        f.write(text)
 sys.exit(code)

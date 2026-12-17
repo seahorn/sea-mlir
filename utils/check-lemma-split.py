@@ -12,8 +12,13 @@ For each lemma module of the corpus and each of its programs P:
     `--split-asserts-dir` (always);
   - the parts: `sea-opt --sea-split-lemmas` with `which=list manifest=`,
     then `which=main` and `which=lemma.<L>`; `main` run with
-    `--program=P`, each lemma part once, under its manifest `engine`, else
-    the run's solver.
+    `--program=P`, each lemma part once with `--program=lemma.<L>`,
+    under the lemma's `engine` in the module, else the run's solver.
+
+Limit: unsat parts are compared by verdict only, so a vacuous part (an
+assume false added) of a valid lemma, or of main of a safe program, is
+not seen (LemmaJobs.md, section 7). A timeout kills the run's process
+group (a --split-asserts run's parts too).
 
 Checked, per program:
 
@@ -34,8 +39,13 @@ Checked, per program:
     engines) this is a cross-check of two split mechanisms
     (`--split-asserts` against `sea-split-lemmas`), not against a
     reference.
-  - the manifest, before any run: a part per `sea.lemma` of the text,
-    every `sea.program` of it in main, every `rests_on` naming a part;
+  - the manifest and the parts' `sea.lemmas`, before any solver run,
+    against the module as sea-opt prints it (no split pass; `Facts`):
+    a part per lemma, `lemma` / `program` matching the role, every
+    program in main, each `rests_on` the set of lemmas its program or
+    lemma applies directly (main: their union), each `engine` the
+    lemma's (absent for absent); `sea.lemmas` of each program of main
+    the lemmas it applies, of `lemma.<L>` L and the lemmas L applies;
   - on every part: a sat answer replays (a `replay: assert-failed` line
     and a `validate:` line with no mismatch), and the
     `assume.lemma-obligations: lemmas=<n>` line names as many lemmas as
@@ -101,6 +111,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -115,7 +126,6 @@ SPLIT_FILE = re.compile(r"^//--- (\S+)\s*$", re.M)
 CHUNK = re.compile(r"^// -----\s*$", re.M)
 SOLVER_LINE = re.compile(r"^  (z3|yices|bitwuzla)(:?) ", re.M)
 PROGRAM = re.compile(r"^\s*sea\.program @([\w.$-]+)", re.M)
-LEMMA = re.compile(r"^\s*sea\.lemma @([\w.$-]+)", re.M)
 # `split-asserts.part: <i> ... result=<r> status=<s> ... [folded=...]`
 SA_PART = re.compile(
     r"^split-asserts\.part: (\d+) .*?result=(\S+)(?: status=(-?\d+))?", re.M
@@ -174,10 +184,24 @@ class Run:
     def __init__(self, argv, timeout):
         self.argv = argv
         t0 = time.monotonic()
+        # A session of its own: a timeout kills the whole process group
+        # (a --split-asserts run's parts too), then reaps it.
+        p = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
         try:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-            self.out, self.err, self.code = p.stdout, p.stderr, p.returncode
+            self.out, self.err = p.communicate(timeout=timeout)
+            self.code = p.returncode
         except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.communicate()
             self.out, self.err, self.code = "", "", None
         self.wall = time.monotonic() - t0
         m = RESULT.findall(self.out)
@@ -306,6 +330,70 @@ def per_assert(run, sa_dir):
     return roles, None
 
 
+SYM = r'("(?:[^"\\]|\\.)*"|[\w.$-]+)'
+TOP_OP = re.compile(r"^  sea\.(program|lemma|func) @" + SYM + r"(.*)$")
+TOP_END = re.compile(r"^  \}$")
+APPLY = re.compile(r"\bsea\.apply @" + SYM + r"\(")
+ENGINE = re.compile(r'^ engine "([^"]*)"')
+PART_PROGRAM = re.compile(r"^\s*sea\.program @" + SYM + r"(.*)$", re.M)
+LEMMAS_ATTR = re.compile(r"\bsea\.lemmas = \[([^\]]*)\]")
+
+
+def unquote(sym):
+    return json.loads(sym) if sym.startswith('"') else sym
+
+
+class Facts:
+    """The module as sea-opt prints it (no split pass): its programs and
+    lemmas in module order, the lemmas each applies directly (a sea.apply
+    sits only in a program or a lemma body: lemma.apply-place), each
+    lemma's engine. Read from the printed form, whose top-level ops are
+    at a fixed indentation, not from the input text."""
+
+    def __init__(self, args, src):
+        self.run = Run([tool(args, "sea-opt"), src], args.hard_timeout)
+        self.programs, self.lemmas, self.engine = {}, {}, {}
+        self.error = None
+        if self.run.code != 0:
+            self.error = f"sea-opt {self.run.why()}"
+            return
+        cur = None
+        for ln in self.run.out.splitlines():
+            m = TOP_OP.match(ln)
+            if m:
+                kind, name = m.group(1), unquote(m.group(2))
+                cur = None
+                if kind == "program":
+                    cur = self.programs.setdefault(name, [])
+                elif kind == "lemma":
+                    cur = self.lemmas.setdefault(name, [])
+                    e = ENGINE.match(m.group(3))
+                    self.engine[name] = e.group(1) if e else None
+                continue
+            if TOP_END.match(ln):
+                cur = None
+                continue
+            for a in APPLY.findall(ln):
+                if cur is None:
+                    self.error = f"an application outside a program or lemma: {ln}"
+                    return
+                if f"lemma.{unquote(a)}" not in cur:
+                    cur.append(f"lemma.{unquote(a)}")
+
+
+def part_lemmas(path):
+    """{program: [lemma, ...]} of a part file, `sea.lemmas` per program
+    (an absent attribute: [])."""
+    with open(path) as f:
+        text = f.read()
+    out = {}
+    for m in PART_PROGRAM.finditer(text):
+        a = LEMMAS_ATTR.search(m.group(2))
+        names = re.findall(r'"((?:[^"\\]|\\.)*)"', a.group(1)) if a else []
+        out[unquote(m.group(1))] = names
+    return out
+
+
 def refused_split(args, label, text, src, r):
     """A failed split: REFUSED when it is refused (exit 1, no bug kind) and
     sea-vc refuses every program of the module alike (`--program=P` for
@@ -356,23 +444,51 @@ def check_module_1(args, solvers, label, text, d):
     except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
         msg = f"BAD manifest: {type(e).__name__}: {e}"
         return [f"lemma-split: {label} {msg}"], {"bad": 1}
-    # The manifest against the module's text: a part per lemma, every
-    # program, rests_on naming parts.
+    # The manifest against the module as sea-opt prints it: a part per
+    # lemma, every program, each rests_on the lemmas the program or lemma
+    # applies directly (D8; main: their union), each engine the lemma's.
+    facts = Facts(args, src)
+    if facts.error:
+        return [f"lemma-split: {label} OPEN {facts.error}"], {"open": 1}
     why = []
-    want = sorted(f"lemma.{n}" for n in LEMMA.findall(text))
+    want = sorted(f"lemma.{n}" for n in facts.lemmas)
     if sorted(roles) != want or len(roles) != len(lemmas):
         why.append(f"lemma parts {','.join(sorted(roles))} for lemmas {','.join(want)}")
-    if sorted(progs) != sorted(PROGRAM.findall(text)):
-        why.append(f"programs {','.join(progs)} for {','.join(PROGRAM.findall(text))}")
+    if sorted(progs) != sorted(facts.programs):
+        why.append(f"programs {','.join(progs)} for {','.join(facts.programs)}")
     unknown = sorted({u for u in rests if u not in roles})
     if unknown:
         why.append("rests_on names no part: " + ",".join(unknown))
+
+    def rests_differ(what, got, exp):
+        if set(got) != set(exp) or len(got) != len(set(got)):
+            why.append(f"{what} rests_on {got}, applies {exp}")
+
+    union = []
+    for pr in main["programs"]:
+        exp = facts.programs.get(pr["name"], [])
+        rests_differ(f"main {pr['name']}", pr["rests_on"], exp)
+        union += [u for u in exp if u not in union]
+    rests_differ("main", main["rests_on"], union)
+    for p in lemmas:
+        name = p["role"][len("lemma.") :]
+        if p.get("lemma") != name or p.get("program") != p["role"]:
+            why.append(
+                f"{p['role']}: lemma={p.get('lemma')} program={p.get('program')}"
+            )
+        if name in facts.lemmas:
+            rests_differ(p["role"], p["rests_on"], facts.lemmas[name])
+            if p.get("engine") != facts.engine[name]:
+                why.append(
+                    f"{p['role']}: engine {p.get('engine')}, "
+                    f"the lemma's {facts.engine[name]}"
+                )
     if why:
         return [f"lemma-split: {label} BAD manifest: " + "; ".join(why)], {"bad": 1}
     if not progs:
         return [f"lemma-split: {label} skip no program"], {"skip": 1}
     solver = args.solver
-    engines = {p["role"]: p.get("engine", solver) for p in lemmas}
+    engines = {f"lemma.{n}": e or solver for n, e in facts.engine.items()}
     missing = sorted({e for e in engines.values() if e not in solvers})
     if missing:
         msg = "OPEN engine not built: " + ",".join(missing)
@@ -389,13 +505,37 @@ def check_module_1(args, solvers, label, text, d):
         if r.code != 0:
             ls, cs = refused_split(args, f"{label} split {role}", text, src, r)
             return ls, {**cs, "parts": counts["parts"]}
+    # Each part's `sea.lemmas` (the ledger's source): main, per program,
+    # the lemmas it applies; lemma.L, the one program lemma.L, L and the
+    # lemmas L applies.
+    want = {"main": {n: facts.programs[n] for n in progs}}
+    for p in lemmas:
+        n = p["role"][len("lemma.") :]
+        want[p["role"]] = {
+            p["role"]: [n] + [a[len("lemma.") :] for a in facts.lemmas[n]]
+        }
+    for role, path in paths.items():
+        got = part_lemmas(path)
+        exp = want[role]
+        if role == "main":
+            exp = {k: [a[len("lemma.") :] for a in v] for k, v in exp.items()}
+        if {k: sorted(v) for k, v in got.items()} != {
+            k: sorted(v) for k, v in exp.items()
+        }:
+            why.append(f"{role}: sea.lemmas {got}, expected {exp}")
+    if why:
+        return [f"lemma-split: {label} BAD part: " + "; ".join(why)], {
+            "bad": 1,
+            "parts": counts["parts"],
+        }
 
     solver_arg = [f"--solver={solver}"]
     part_runs = {}
     bad = []
     for p in lemmas:
         role = p["role"]
-        r = vc(args, paths[role], [f"--solver={engines[role]}"], args.hard_timeout)
+        pa = [f"--program={p['program']}", f"--solver={engines[role]}"]
+        r = vc(args, paths[role], pa, args.hard_timeout)
         part_runs[role] = r
         bad += [f"{role}: {b}" for b in part_checks(r, p["rests_on"])]
     lemma_rests = {p["role"]: p["rests_on"] for p in lemmas}

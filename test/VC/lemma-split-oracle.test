@@ -8,7 +8,8 @@ part replays; each part's assume.lemma-obligations names its rests_on. The
 corpus: the new modules (a lemma applying a lemma, an unused false lemma,
 a used false lemma, a failing requires in main, a lemma failing the
 requires of the one it applies, a failing guide, a lemma resting on a
-false lemma), the lemma tests of VC, Interp and Transforms (float lemmas
+false lemma, a program resting on a false lemma next to a valid one, two
+valid lemmas), the lemma tests of VC, Interp and Transforms (float lemmas
 under sea.fp_env among them), and a loop program under --unroll. The
 engines are in lemma-split-oracle-engines.test; the whole corpus (minutes:
 one module times out in one query) is the script's docstring command, not
@@ -21,7 +22,7 @@ RUN:   %S/lemma-z3-params-query.mlir %S/lemma-refuse.mlir %S/../Interp/lemma.mli
 RUN:   %S/../Transforms/lower-lemmas.mlir %S/../Transforms/float/func-lemma.mlir \
 RUN:   %S/../Docs/Inputs/div-mono.mlir | FileCheck %s
 CHECK-NOT: {{DISAGREE|OPEN|BAD|REFUSED}}
-CHECK: lemma-split-oracle: modules=17 programs=27 parts=47 agree=27 disagree=0 open=0 bad=0 refused=0 skip=0 wall=
+CHECK: lemma-split-oracle: modules=19 programs=29 parts=53 agree=29 disagree=0 open=0 bad=0 refused=0 skip=0 wall=
 
 RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --vc-arg=--unroll=3 %S/split-asserts-unroll-ctx.mlir | FileCheck %s --check-prefix=UNROLL
@@ -69,6 +70,37 @@ RUN:   | FileCheck %s --check-prefix=LAST
 LAST: lemma-split-oracle.mlir:0 BAD manifest: lemma parts lemma.bound,lemma.rem for lemmas lemma.bound,lemma.rem,lemma.unused_false
 LAST: lemma-split-oracle.mlir:4 BAD manifest: {{.*}}; rests_on names no part: lemma.on_false
 LAST: lemma-split-oracle: modules=2 programs=0 parts=0 agree=0 disagree=0 open=0 bad=2 refused=0 skip=0
+
+Wrong names, checked against the module as sea-opt prints it (no split):
+main's rests_on naming the valid lemma instead of the false one it
+applies (the counts match); an engine the lemma has not; a lemma part's
+program renamed; the parts of two valid lemmas swapped (both unsat);
+main's sea.lemmas naming the wrong lemma.
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt rests-swap:lemma.false_used:lemma.valid" \
+RUN:   %S/Inputs/lemma-split-oracle.mlir:5 | FileCheck %s --check-prefix=RESTS
+RESTS: BAD manifest: main relies rests_on ['lemma.valid'], applies ['lemma.false_used']
+RESTS: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt engine-set:lemma.rem:bitwuzla" \
+RUN:   %S/Inputs/lemma-split-oracle.mlir:0 | FileCheck %s --check-prefix=ENGINE
+ENGINE: BAD manifest: lemma.rem: engine bitwuzla, the lemma's None
+ENGINE: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt rename-part:lemma.v1" \
+RUN:   %S/Inputs/lemma-split-oracle.mlir:6 | FileCheck %s --check-prefix=RENAME
+RENAME: BAD part: lemma.v1: sea.lemmas {'renamed': ['v1']}, expected {'lemma.v1': ['v1']}
+RENAME: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt swap:lemma.v1:lemma.valid" \
+RUN:   %S/Inputs/lemma-split-oracle.mlir:6 | FileCheck %s --check-prefix=SWAP
+SWAP: BAD part: lemma.v1: sea.lemmas {'lemma.valid': ['valid']}, expected {'lemma.v1': ['v1']}; lemma.valid:
+SWAP: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt lemmas-attr:valid" \
+RUN:   %S/Inputs/lemma-split-oracle.mlir:5 | FileCheck %s --check-prefix=ATTR
+ATTR: BAD part: main: sea.lemmas {'relies': ['valid']}, expected {'relies': ['false_used']}
+ATTR: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
 
 The split crashes (which=list, status 245): OPEN, not refused, not skipped.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \

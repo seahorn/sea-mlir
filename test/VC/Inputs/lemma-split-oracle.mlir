@@ -257,5 +257,88 @@ sea.program @top {
   sea.halt
 }
 
+// -----
+// A false lemma the program applies and a valid one it does not: main
+// unsat, the false lemma's part sat. The program rests on false_used, not
+// on valid (a manifest naming the other is wrong though the counts match).
+sea.lemma @false_used requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c = sea.const 10 : i8
+  %ok = sea.icmp ult, %x, %c : i8
+  sea.yield %ok
+}
+
+sea.lemma @valid requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c4 = sea.const 4 : i8
+  %r = sea.urem %x, %c4 : i8
+  %ok = sea.icmp ult, %r, %c4 : i8
+  sea.yield %ok
+}
+
+sea.program @relies {
+  %x = sea.nondet "x" [0] : i8
+  sea.apply @false_used(%x : i8)
+  %c = sea.const 10 : i8
+  %ok = sea.icmp ult, %x, %c : i8
+  sea.assert %ok loc("claim")
+  sea.halt
+}
+
+// -----
+// Two valid lemmas, the program applying one: every part unsat (a split
+// that writes one lemma's part for the other is seen by the names).
+sea.lemma @v1 requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c = sea.const 0 : i8
+  %ok = sea.icmp uge, %x, %c : i8
+  sea.yield %ok
+}
+
+sea.lemma @valid requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c4 = sea.const 4 : i8
+  %r = sea.urem %x, %c4 : i8
+  %ok = sea.icmp ult, %r, %c4 : i8
+  sea.yield %ok
+}
+
+sea.program @relies {
+  %x = sea.nondet "x" [0] : i8
+  sea.apply @v1(%x : i8)
+  %c = sea.const 0 : i8
+  %ok = sea.icmp uge, %x, %c : i8
+  sea.assert %ok loc("claim")
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

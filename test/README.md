@@ -236,7 +236,8 @@ An oracle checks meaning against an independent reference. Today:
   part file has `sea.lemma = "L"`, else to main); the module's verdict
   (one query, and `--split-asserts`; only the latter when a lemma's engine
   is not the run's solver: then a cross-check of two splits) is sat iff
-  some part is sat; the manifest has a part per lemma and every program.
+  some part is sat; the manifest (parts, programs, `rests_on`, engines)
+  and each part's `sea.lemmas` match the module as `sea-opt` prints it.
   A sat part must replay to a failed assert with a `validate:` line
   without mismatch, and each part's `assume.lemma-obligations` must count
   its manifest `rests_on`; the program's property (main and the lemma
@@ -246,7 +247,8 @@ An oracle checks meaning against an independent reference. Today:
   module sea-vc refuses (exit 1 before a result, no bug kind) is listed
   as REFUSED. The tests check that the oracle fails on wrong splits
   (requires asserts or ensures assumes dropped in main or a lemma part,
-  a manifest part dropped, a crashing split). The whole corpus, every
+  a manifest part dropped, a crashing split, wrong `rests_on`, engine,
+  part names or `sea.lemmas`). The whole corpus, every
   lemma module of the tests, is the script's docstring command (minutes).
 
 Coming: expected verdicts of benchmark programs, verdict diffs against

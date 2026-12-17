@@ -475,7 +475,8 @@ it outside a driver.
   seconds together. Per (module, program P) it runs the module twice,
   `sea-vc --lower --program=P` (one query) and the same with
   `--split-asserts`, and the parts of `sea-split-lemmas`, each lemma part
-  under its manifest `engine`. Checks:
+  as `--program=lemma.<L>` under the lemma's engine. Every run is a
+  process group of its own; a timeout kills the group. Checks:
 
   - Per part. Each part's verdict equals the disjunction of the verdicts
     of its asserts in the module's `--split-asserts` run. A part of that
@@ -495,9 +496,21 @@ it outside a driver.
   - The module. The one-query verdict and the `--split-asserts` verdict
     each equal the parts' combined verdict (sat iff main(P) or some lemma
     part is sat).
-  - The manifest, before any run: a part per `sea.lemma` of the module's
-    text, every `sea.program` of it in `main`, every `rests_on` naming a
-    part; else BAD (as a manifest that does not parse).
+  - The manifest and the parts' names, before any solver run, against
+    an independent source: the module as `sea-opt` prints it, without
+    the split pass (its top-level ops at a fixed indentation; a
+    `sea.apply` sits only in a program or a lemma body, the verifier's
+    `lemma.apply-place`, so each belongs to the top-level op above it).
+    From it: the programs, the lemmas with their `engine` (absent: the
+    run's solver; whether a module mixes engines is decided here, not by
+    the manifest), and the lemmas each program and lemma applies
+    directly (D8). The manifest must have a part per lemma, `lemma` and
+    `program` matching its role, every program in `main`, each
+    `rests_on` the set its program or lemma applies (main's: their
+    union), each `engine` the lemma's (absent for absent). Each part's
+    `sea.lemmas`: on each program of `main` the lemmas it applies
+    (absent for none); on the one program `lemma.<L>` of L's part, L and
+    the lemmas L applies. Else BAD, as a manifest that does not parse.
   - On every part: a sat answer replays (`replay: assert-failed` and a
     `validate:` line with no mismatch); the `assume.lemma-obligations`
     count equals the size of its `rests_on`. The program's property
@@ -530,7 +543,13 @@ it outside a driver.
   dropped in main and in a lemma part (each on a module whose verdict
   is sat with and without the mutation, so only the per-part check sees
   it), the manifest's last part dropped (BAD, the manifest check), and
-  `which=list` crashing (OPEN). Limits, what the oracle cannot see in principle:
+  `which=list` crashing (OPEN); and wrong names, each BAD before any
+  solver run: main's `rests_on` naming a valid lemma for the false one
+  the program applies (the ledger counts still match), an engine set on
+  a lemma without one, a lemma part's program renamed, the parts of two
+  valid lemmas swapped (both unsat: no verdict differs), and main's
+  `sea.lemmas` naming another lemma. Limits, what the oracle cannot see
+  in principle:
 
   - Dropping the assume of the ensures of a valid lemma (or the assert of
     a requires that holds at the application) leaves every part's
@@ -538,6 +557,13 @@ it outside a driver.
     compares verdicts; a part that lost such an assume is equisatisfiable
     and may only be slower. The ensures of a false lemma are seen (a
     corpus module per side).
+  - Unsat parts are compared by verdict only. A part made vacuous (an
+    `assume false` added, a path cut) is unsat like a valid lemma's
+    part, so a vacuous part of a valid lemma, or of main when the
+    program is safe, is not seen; a false lemma's vacuous part is (its
+    asserts are sat in the module). A vacuity check per part (`--reach`
+    of each assert, or of the part's halt) would see it; not added:
+    another solver run per part and per assert.
   - A part whose lemma's asserts all fold away in the module's lowering
     (`folded=split`) is compared against unsat, the verdict of an
     obligation that holds by folding.
@@ -555,8 +581,8 @@ it outside a driver.
   members) and Docs, and a loop program under `--unroll=3`.
 
   What it finds on every lemma module of the tests (the script's
-  docstring command, about 2 minutes at `-j 4`: 61 modules, 61 programs,
-  104 parts; 52 agree, no disagreement, no BAD): three OPEN, all
+  docstring command, about 2 minutes at `-j 4`: 63 modules, 63 programs,
+  110 parts; 54 agree, no disagreement, no BAD): three OPEN, all
   expected. The 64-bit straddle module
   (`test/VC/Inputs/lemma-straddle-64.mlir`) has no one-query answer
   within 60 s while main and its three lemma parts are each unsat, as are
