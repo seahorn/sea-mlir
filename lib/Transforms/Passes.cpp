@@ -165,8 +165,8 @@
 // (PassUtils.h): sea-promote-allocas, sea-isolate-allocas,
 // sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes,
 // sea-test-loop-writes; sea-lift-loops leaves a loop carrying a float as
-// CFG (lift.float-value), and sea.loop refuses float state, inputs and
-// results in its verifier (loop.float-value).
+// CFG (lift.float-value). sea.loop takes float state, inputs and results:
+// sea-inline-loops moves them as any value.
 //
 //===----------------------------------------------------------------------===//
 

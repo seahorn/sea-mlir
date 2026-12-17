@@ -48,60 +48,6 @@ sea.program @fmt {
 
 // -----
 
-sea.program @loop_state {
-  %x = sea.nondet "x" [0] : f32
-  // expected-error@+1 {{(loop.float-value)}}
-  sea.loop iter(%x : f32) exits [^done] {
-  ^head(%s: f32):
-    sea.loop.exit 0
-  }
-^done:
-  sea.halt
-}
-
-// -----
-
-sea.program @loop_ins {
-  %x = sea.nondet "x" [0] : f32
-  %c0 = sea.const 0 : i32
-  // expected-error@+1 {{(loop.float-value)}}
-  sea.loop iter(%c0 : i32) ins(%x : f32) exits [^done] {
-  ^head(%s: i32, %y: f32):
-    sea.loop.exit 0
-  }
-^done:
-  sea.halt
-}
-
-// -----
-
-sea.program @loop_result {
-  %c0 = sea.const 0 : i32
-  // expected-error@+1 {{(loop.float-value)}}
-  sea.loop iter(%c0 : i32) exits [^done] {
-  ^head(%s: i32):
-    %f = sea.nondet "f" [1] : f32
-    sea.loop.exit 0 (%f : f32)
-  }
-^done(%r: f32):
-  sea.halt
-}
-
-// -----
-
-sea.program @loop_struct_state {
-  %st = sea.struct.nondet "s" [0] : !sea.struct<f32, i8>
-  // expected-error@+1 {{(loop.float-value)}}
-  sea.loop iter(%st : !sea.struct<f32, i8>) exits [^done] {
-  ^head(%s: !sea.struct<f32, i8>):
-    sea.loop.exit 0
-  }
-^done:
-  sea.halt
-}
-
-// -----
-
 sea.func @id(%x: i32) -> i32 {
   sea.return %x : i32
 }

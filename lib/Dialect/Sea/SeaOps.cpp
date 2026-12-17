@@ -2791,22 +2791,10 @@ LogicalResult LoopOp::verifyRegions() {
 }
 
 LogicalResult LoopOp::verify() {
-  // floats in the state and inputs: not audited (the passes over sea.loop,
-  // docs/design/FloatingPoint.md, 7.1 item 2)
-  for (Value v : getOperands())
-    if (containsSeaFloat(v.getType()))
-      return emitOpError("float-typed state or input ")
-             << v.getType()
-             << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
-                "(loop.float-value)";
-  // the results: the arguments of the exit blocks
-  for (Block *exit : getExits())
-    for (BlockArgument a : exit->getArguments())
-      if (containsSeaFloat(a.getType()))
-        return emitOpError("float-typed result ")
-               << a.getType()
-               << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
-                  "(loop.float-value)";
+  // float state, inputs and results are moves (docs/design/FloatingPoint.md,
+  // "As implemented (numerics)"): the interpreter and sea-inline-loops carry
+  // them as any value; the passes over sea.loop that are not audited for
+  // floats refuse them at their start (<pass>.float-value)
   // one memory version is not both state and input (in place, the input
   // would see the state's updates)
   llvm::SmallPtrSet<Value, 4> state;

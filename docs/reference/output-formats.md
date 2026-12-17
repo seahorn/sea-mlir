@@ -792,7 +792,6 @@ about floats, and what they refuse:
 | error `vc.fp-solver` | sea-vc | `sea.fp` arithmetic or conversions (FP terms) under Yices, the arena backend or `--terms`, or a bf16 one under `--solver=bitwuzla` (Bitwuzla takes bf16 only when built with `--fpexp`); compares, classes and bitcasts need no FP term and run everywhere |
 | error `vc.fp-logic` | sea-vc | FP terms under a `--z3-logic` without `FP` |
 | error `<pass>.float-value` | sea-opt, sea-vc (`--summarize-loops`) | a float value in a pass not audited for floats: `promote`, `isolate`, `erase-mem-ssa`, `summarize`, `instances`, `loop-writes` |
-| error `<op>.float-value` | every tool (verifier) | a float value where the op's verifier does not take one: `loop.float-value` (`sea.loop` state, inputs and results) |
 | warning `lift.float-value` | sea-opt | a CFG loop with a float value stays a CFG loop (`sea-lift-loops`) |
 
 ## Lines by area

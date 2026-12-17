@@ -365,9 +365,9 @@ rules in docs/agents/rules.md, "IR handles").
   `sea.bitcast` to and from the integer of their width; the module
   attribute `sea.fp_env` fixes the engine choices. Struct leaves, seaimp
   variables (a read before a set is a float nondet), sea.func / sea.lemma
-  arguments and bodies and box bodies take them; sea.loop state / ins /
-  results refuse them (`loop.float-value`), sea-lift-loops does not lift
-  loops carrying them; the VC lowering is audited for them, and the
+  arguments and bodies and box bodies take them, and so do sea.loop state /
+  ins / results (sea-run and sea-inline-loops move them; sea-summarize-loops
+  refuses them), sea-lift-loops does not lift loops carrying them; the VC lowering is audited for them, and the
   passes outside it that are not refuse them at their start
   (`<pass>.float-value`, `refuseFloatValues`, lib/Transforms/PassUtils.h;
   docs/design/FloatingPoint.md, 7.1 item 8); sea-link requires a side

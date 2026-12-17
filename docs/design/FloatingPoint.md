@@ -20,7 +20,8 @@ gate job and the proofs of the compare and class encodings, `just
 fp-exhaustive`; the agent guides and output docs; 9, "As implemented
 (S6)"); O17 implemented (FP terms under `--seam` / `--simplify`, opaque to
 the rewriter; `--check-inb` parts with FP terms run with z3 when Yices is
-the parts' default; 7.3, "As implemented (O17)"); O13 done in sea-bed;
+the parts' default; 7.3, "As implemented (O17)"); runtime numerics implemented (float `sea.loop` state; "As
+implemented (numerics)"); O13 done in sea-bed;
 S7 dropped (10). An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
@@ -503,7 +504,7 @@ Typed SSA work items, each with its tests:
    `struct.float-value`, `seaimp.float-value`, `func.float-value`,
    `lemma.float-value`, `box-all.float-value` and `box-set.float-value`
    (`sea.call`, `sea.return` and `sea.apply` take `Sea_Value`).
-   `loop.float-value` stays (state, inputs and results of `sea.loop`), and
+   `loop.float-value` stayed (lifted in the numerics stage), and
    sea-lift-loops leaves loops carrying floats as CFG (`lift.float-value`):
    the passes over `sea.loop` (sea-summarize-loops with the loop write
    rules, sea::loopWrites, sea-instantiate-assumes, sea-lift-loops) are
@@ -898,6 +899,26 @@ experiment for a custom front-end; nothing new is built for it).
 - Not measured: the time of `--seam` / `--simplify` on FP programs (no
   corpus); the rewriter's work on an FP node is one visit.
 
+### As implemented (numerics)
+
+Goal: programs that compute with floats run in sea-run, as a reference
+implementation written in sea instead of a host language; sea-vc keeps
+what is easy and refuses the rest visibly.
+
+- `sea.loop` state, inputs and results take floats (and structs with
+  float leaves); `loop.float-value` is gone. They are moves: the
+  interpreter binds them as any value, and sea-inline-loops makes them
+  block arguments of the head and of the exits, so `sea-vc --lower
+  --unroll` encodes a float loop like an integer one
+  (`test/Transforms/float/loop-state.mlir`: sea-run before and after
+  sea-inline-loops, an unrolled lemma proved, a false one with replay).
+  Unchanged: sea-summarize-loops (with the loop write rules) and
+  sea-instantiate-assumes refuse a program with a float value
+  (`summarize.float-value`, `instances.float-value`), and sea-lift-loops
+  leaves a CFG loop carrying one as CFG (`lift.float-value`). The
+  oracle `sea-inline-loops-test` draws integer programs only; float state
+  is covered by the test above.
+
 ## 8. Every hard case
 
 The IEEE choices (2.6) and the LLVM poison cases the ops meet, and what
@@ -937,7 +958,7 @@ this design does with each.
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
 | a pass not audited for float types | `<pass>.float-value` (S3: sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes; sea-lift-loops per loop) | refuse |
-| an op whose verifier is not audited for float types | `<op>.float-value` (S3: `loop.float-value` only) | refuse |
+| an op whose verifier is not audited for float types | `<op>.float-value` (none since the numerics stage: `sea.loop` takes floats) | refuse |
 
 ## 9. Validation
 
