@@ -41,7 +41,8 @@ enum FpClassBit : uint32_t {
 uint32_t fpClassOf(const llvm::APFloat &x);
 
 /// The environment's NaN pattern of a format (`nan = canonical`: sign 0,
-/// quiet bit 1, payload 0): f32 0x7FC00000, f16 0x7E00, bf16 0x7FC0.
+/// quiet bit 1, payload 0): f64 0x7FF8000000000000, f32 0x7FC00000, f16
+/// 0x7E00, bf16 0x7FC0.
 llvm::APInt canonicalNaNBits(const llvm::fltSemantics &sem);
 
 /// True if \p op is a sea.fp.to_si / to_ui with the unit attribute

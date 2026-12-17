@@ -1,12 +1,11 @@
 // RUN: sea-opt %s -split-input-file -verify-diagnostics
-// Float values (docs/design/FloatingPoint.md, S1a): the formats are f32,
-// f16 and bf16 only; a bitcast is between a float and the integer of its
-// width; the places not audited for floats (sea.loop state, inputs and
-// results) refuse them with a kind.
+// Float values (docs/design/FloatingPoint.md, S1a): the formats are f64,
+// f32, f16 and bf16 only; a bitcast is between a float and the integer of
+// its width.
 
-sea.program @nondet_f64 {
+sea.program @nondet_f80 {
   // expected-error@+1 {{result #0 must be}}
-  %a = sea.nondet "d" [0] : f64
+  %a = sea.nondet "d" [0] : f80
   sea.halt
 }
 

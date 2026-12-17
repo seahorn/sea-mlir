@@ -170,7 +170,7 @@ def Sea_StructType : Sea_Type<"Struct", "struct"> {
   let description = [{
     LLVM's first-class aggregates (structs and arrays as values: insertvalue,
     extractvalue, aggregate phis and selects). Fields are bit-vectors,
-    floats (f32, f16, bf16), addresses, pointers or structs; at least one. A struct has no memory
+    floats (f64, f32, f16, bf16), addresses, pointers or structs; at least one. A struct has no memory
     layout: it lives in registers only (`sea-scalarize-structs` replaces it
     by its fields).
     ```mlir

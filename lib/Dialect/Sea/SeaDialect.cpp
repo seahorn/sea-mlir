@@ -87,10 +87,11 @@ LogicalResult StructType::verify(function_ref<InFlightDiagnostic()> emitError,
       continue; // the bits of the format (docs/design/FloatingPoint.md, 5.1)
     if (!isa<IntegerType, AddrType, PtrType, StructType>(f) ||
         (isa<IntegerType>(f) && !cast<IntegerType>(f).isSignless()))
-      return emitError() << "struct fields must be signless integers, "
-                            "floats (f32, f16, bf16), addresses, pointers or "
-                            "structs, got "
-                         << f;
+      return emitError()
+             << "struct fields must be signless integers, "
+                "floats (f64, f32, f16, bf16), addresses, pointers or "
+                "structs, got "
+             << f;
   }
   return success();
 }

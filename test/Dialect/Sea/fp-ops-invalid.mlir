@@ -28,10 +28,10 @@ module {
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
-  sea.program @f64 {
-    %a = "test.f64"() : () -> f64
-    // expected-error@+1 {{operand #0 must be 32-bit float or 16-bit float or bfloat16 type, but got 'f64'}}
-    %s = sea.fp.add to_nearest_even %a, %a : f64
+  sea.program @f80 {
+    %a = "test.f80"() : () -> f80
+    // expected-error@+1 {{operand #0 must be 64-bit float or 32-bit float or 16-bit float or bfloat16 type, but got 'f80'}}
+    %s = sea.fp.add to_nearest_even %a, %a : f80
     sea.halt
   }
 }

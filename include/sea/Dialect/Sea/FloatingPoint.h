@@ -4,11 +4,10 @@
 //===- FloatingPoint.h - float types and the FP environment -----*- C++ -*-===//
 //
 // Floating-point values in sea (docs/design/FloatingPoint.md): the builtin
-// types f32, f16 and bf16, held as the bits of their IEEE encoding (APInt in
-// sea-run, a bit-vector of the format's width in the VC). The FP
-// environment is the module attribute `sea.fp_env` (section 6), with one
-// supported value per key today: nan = canonical, denormal = ieee,
-// fp_to_int = saturate.
+// types f64, f32, f16 and bf16, held as the bits of their IEEE encoding (APInt
+// in sea-run, a bit-vector of the format's width in the VC). The FP environment
+// is the module attribute `sea.fp_env` (section 6), with one supported value
+// per key today: nan = canonical, denormal = ieee, fp_to_int = saturate.
 //
 //===----------------------------------------------------------------------===//
 
@@ -26,7 +25,7 @@
 
 namespace sea {
 
-/// f32, f16 or bf16: the float types sea values may have (D2).
+/// f64, f32, f16 or bf16: the float types sea values may have (D2).
 bool isSeaFloat(mlir::Type t);
 
 /// True if \p t is a float or a struct with a float leaf (nested structs

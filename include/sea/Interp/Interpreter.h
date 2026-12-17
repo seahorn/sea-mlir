@@ -592,7 +592,7 @@ struct RunOptions {
 /// its MLIR type suffix: `5 : ui32`, `-1 : si32`, `0xff : i8`.
 std::string formatPrintInt(const llvm::APInt &v, llvm::StringRef fmt);
 
-/// Renders the bits of a float of type `t` (f32, f16, bf16): its value
+/// Renders the bits of a float of type `t` (f64, f32, f16, bf16): its value
 /// and its bits, `1.5 : f32 (0x3fc00000)`, `nan : f32 (0x7fc00001)`
 /// (docs/design/FloatingPoint.md, 5.1).
 std::string formatPrintFloat(mlir::Type t, const llvm::APInt &bits);

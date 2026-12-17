@@ -3367,7 +3367,7 @@ LogicalResult FuncOp::verify() {
   if (!llvm::all_of(getArgumentTypes(), isValue) ||
       !llvm::all_of(getResultTypes(), isValue))
     return emitOpError("arguments and results must be signless integers or "
-                       "floats (f32, f16, bf16) (a macro is a function of "
+                       "floats (f64, f32, f16, bf16) (a macro is a function of "
                        "values; memory, pointers and structs are later "
                        "work)");
   if (getResultTypes().empty())
@@ -3502,10 +3502,11 @@ LogicalResult LemmaOp::verifyRegions() {
   // floats are bits (docs/design/FloatingPoint.md, 5.1)
   auto isValue = [](Type t) { return t.isSignlessInteger() || isSeaFloat(t); };
   if (!llvm::all_of(args, isValue))
-    return emitOpError("arguments must be signless integers or floats (f32, "
-                       "f16, bf16) (a lemma is a fact over values; memory, "
-                       "pointers and structs are not supported) "
-                       "(lemma.signature)");
+    return emitOpError(
+        "arguments must be signless integers or floats (f64, "
+        "f32, f16, bf16) (a lemma is a fact over values; memory, "
+        "pointers and structs are not supported) "
+        "(lemma.signature)");
   if (getBody().front().getArgumentTypes() != args ||
       getPost().front().getArgumentTypes() != args)
     return emitOpError("requires, body and ensures must have the same "

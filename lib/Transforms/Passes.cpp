@@ -151,7 +151,7 @@
 // Each pass states its contract (accepted input, postcondition, errors) at
 // the top of its file.
 //
-// Float values (f32, f16, bf16; docs/design/FloatingPoint.md, 7.1 item 8):
+// Float values (f64, f32, f16, bf16; docs/design/FloatingPoint.md, 7.1 item 8):
 // every pass of this lowering, and the passes sea-vc runs around it, is
 // audited for them. Floats are bits; they appear only as operands of moves
 // (select, branches, struct leaves, seaimp get / set, prints, calls,

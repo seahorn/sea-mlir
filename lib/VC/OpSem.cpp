@@ -779,7 +779,7 @@ void SeaOpSem::addShadowRoot(Expr start) {
 }
 
 namespace {
-/// The format of a float type (f32, f16, bf16): e exponent bits, p bits of
+/// The format of a float type (f64, f32, f16, bf16): e exponent bits, p bits of
 /// precision with the implicit bit.
 op::fp::Format fpFormatOf(Type t) {
   const llvm::fltSemantics &sem = cast<FloatType>(t).getFloatSemantics();

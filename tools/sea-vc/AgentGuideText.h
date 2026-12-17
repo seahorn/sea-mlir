@@ -95,9 +95,9 @@ INPUT FORM (checked; anything else is an error, never approximated):
   nsw / nuw are trusted semantics; the VC encodes the wrapped value (an
   over-approximation, as SeaHorn) unless a range fold uses them
   (--range-fold=on, --check-inb's fold; counted wrap-flags=).
-  Floats (f32, f16, bf16; docs/design/FloatingPoint.md): the module's
+  Floats (f64, f32, f16, bf16; docs/design/FloatingPoint.md): the module's
   sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
-  conversions need z3 or --solver=bitwuzla (f32, f16): Yices and --terms
+  conversions need z3 or --solver=bitwuzla (not bf16): Yices and --terms
   refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
 
 COMBINATIONS (goal -> flags):

@@ -235,6 +235,8 @@ struct TermBuilder {
     }
     // the sea.fp encodings
     auto fmt = [](StringRef n) -> std::optional<fp::Format> {
+      if (n == "f64")
+        return fp::Format{11, 53};
       if (n == "f32")
         return fp::Format{8, 24};
       if (n == "f16")

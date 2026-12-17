@@ -156,14 +156,17 @@ FP marshalling of z3 or Bitwuzla) and before a release.
   formats and `to_si` / `to_ui` at 8, 16 and 32 bits under the five
   rounding modes, and through `class` with each single class; every `i16`
   through `from_si` / `from_ui` to f32, f16 and bf16 under the five modes:
-  8,519,680 cases in 130 batches of 2^16.
+  8,519,680 cases in 130 batches of 2^16. f64: four batches of the f64
+  cases of the default run with every pair of edge values (each a sample:
+  f64 has no exhaustive check), against the same references and the
+  host's double.
 - References: z3's simplification of the IEEE term with the canonical NaN,
   and the design's to-int formulas, written in the script (independent of
   the C++). Checked against them: sea-run (APFloat), the VC's encoding
   through `sea-expr-eval` with z3 (Yices and Bitwuzla on the class lines,
   Bitwuzla on a sample of the f32 and f16 lines, below), and the host's
   f32 / f16 conversions where they are exact.
-- Proofs: per format (f32, f16, bf16), one z3 query that the compare
+- Proofs: per format (f64, f32, f16, bf16), one z3 query that the compare
   encoding of every predicate equals its IEEE definition, and one that the
   class test of every mask equals the class predicates, for all operands.
   Each must be `unsat`, and `sat` without the negated claim.
@@ -176,7 +179,7 @@ times as long as the rest of the job together.
 line (for a release). On a loaded shared machine (load 8 to 13) the
 default took about 9.5 minutes and 5.2 GB in all, every line 25 minutes
 and 5.3 GB. A pass prints
-`proof: <format> cmp|class unsat` six times and `... 0 failures`, and exits
+`proof: <format> cmp|class unsat` eight times and `... 0 failures`, and exits
 0; a failure prints up to 20 `MISMATCH` lines and exits 1.
 `--exhaustive-stride N` checks every Nth input, for a quick look.
 

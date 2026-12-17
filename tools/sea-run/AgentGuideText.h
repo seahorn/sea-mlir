@@ -89,7 +89,7 @@ INPUT KEYS (--input, corpus lines; one value per site, context and cell):
   2@heap.3+8=7  a cell of an abstract memory: object + offset
   7@[3,0]=5     site 7 in loop context [3,0] only (7=5: every context)
   values: decimal, negative decimal, 0x-hex; each must fit its width.
-  A float site (f32, f16, bf16) takes the format's bits: 0x3FC00000 = 1.5.
+  A float site (f64, f32, f16, bf16) takes the format's bits: 0x3FC00000 = 1.5.
 
 COMBINATIONS (goal -> flags):
   the other sites 0, or random  --missing=zero | --missing=random --seed=7

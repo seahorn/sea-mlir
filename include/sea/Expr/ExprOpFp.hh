@@ -231,7 +231,8 @@ inline Expr fromBits(const Expr &b, Format f) {
 }
 
 /// The environment's NaN (`nan = canonical`): sign 0, exponent all ones,
-/// quiet bit 1, payload 0 (f32 0x7FC00000, f16 0x7E00, bf16 0x7FC0).
+/// quiet bit 1, payload 0 (f64 0x7FF8000000000000, f32 0x7FC00000, f16
+/// 0x7E00, bf16 0x7FC0).
 inline mpz_class canonicalNaN(Format f) {
   mpz_class exp = (mpz_class(1UL) << f.e) - 1;
   return (exp << (f.p - 1)) | (mpz_class(1UL) << (f.p - 2));

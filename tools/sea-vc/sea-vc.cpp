@@ -4847,7 +4847,7 @@ int main(int argc, char **argv) {
     return 1;
   // FP terms (docs/design/FloatingPoint.md, 7.3): the arithmetic ops and the
   // conversions of the sea.fp family are FP nodes, which the z3 and
-  // Bitwuzla marshallers and the type checker know (Bitwuzla: f32 and f16;
+  // Bitwuzla marshallers and the type checker know (Bitwuzla: f64, f32 and f16;
   // bf16 is experimental there, O18); compares, classes and bitcasts are
   // bit-vector logic and run everywhere. Refused before encoding.
   {
@@ -4884,7 +4884,7 @@ int main(int argc, char **argv) {
                 " is encoded with bf16 floating-point terms, which "
                 "--solver=bitwuzla does not take: bf16 is an experimental "
                 "format of Bitwuzla 0.11.1, enabled only by its build option "
-                "--fpexp (f32 and f16 need none; z3 takes bf16; "
+                "--fpexp (f64, f32 and f16 need none; z3 takes bf16; "
                 "docs/design/FloatingPoint.md, O18)",
             bf16Op->getLoc());
         return 1;

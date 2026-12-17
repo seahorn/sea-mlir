@@ -22,7 +22,7 @@ include "mlir/Interfaces/SideEffectInterfaces.td"
 defvar Sea_BV = AnySignlessInteger;
 // The floating-point formats (docs/design/FloatingPoint.md, D1 / D2): IEEE
 // encodings held as bits of the format's width (D18).
-def Sea_Float : AnyTypeOf<[F32, F16, BF16]>;
+def Sea_Float : AnyTypeOf<[F64, F32, F16, BF16]>;
 // A value the ops that move values take: a bit-vector or a float.
 def Sea_Value : AnyTypeOf<[Sea_BV, Sea_Float]>;
 def Sea_Addr : Type<CPred<"::llvm::isa<::sea::AddrType>($_self)">, "address",
@@ -1639,7 +1639,7 @@ def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterf
                                  SymbolVisibility]> {
   let summary = "A macro: a named expression over integer or float arguments";
   let description = [{
-    A pure function of integers and floats (f32, f16, bf16: their bits,
+    A pure function of integers and floats (f64, f32, f16, bf16: their bits,
     docs/design/FloatingPoint.md), called with `sea.call`. The first version
     is a macro facility (docs/design/PureFunctions.md): every call means
     the body with the arguments substituted.

@@ -30,7 +30,7 @@ body per iteration: a site in iteration n of a loop in context c reads
 --max-steps (step-limit, a cut-off, not a verdict).
 --input values are decimal, negative decimal, or 0x-hex, and must fit
 the nondet's width (a negative v means
-2^w + v); a float nondet (f32, f16, bf16) takes the bits of its format
+2^w + v); a float nondet (f64, f32, f16, bf16) takes the bits of its format
 (0x3FC00000 is 1.5 : f32; docs/design/FloatingPoint.md, 5.1), and float
 ops need the module's sea.fp_env (fp.env-missing; the run prints fp.env:). The key is the site number in `sea.nondet "<callee>" [<site>]`,
 or a callee that names exactly one value site (a cell key: a

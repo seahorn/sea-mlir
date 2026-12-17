@@ -85,7 +85,7 @@ by the rewriter's rules.
 `ExprOpFp.hh`: the floating-point family `FpOp` (sorts, rounding modes,
 `fp.to_fp` of bits, `fp.to_ieee_bv`, arithmetic, conversions, compares
 for the conversion bounds) and `op::fp`, the builders of the sea.fp
-encodings over bit-vectors; marshalled to z3 and to Bitwuzla (f32 / f16;
+encodings over bit-vectors; marshalled to z3 and to Bitwuzla (f64 / f32 / f16;
 `FP_TO_BITS` as fresh bits with a side constraint, `bz_fp_bits` in
 `Smt/MarshalBitwuzla.hh`; docs/design/FloatingPoint.md, 7.3).
 `SeaMRules.hh`: the SeaM rewrite rules (pointer normalization, object-aware

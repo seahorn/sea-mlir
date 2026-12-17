@@ -359,7 +359,7 @@ rules in docs/agents/rules.md, "IR handles").
 
 - Values are builtin signless `iN` bit-vectors. `i1` is a bv1; the VC
   encoding decides Bool vs `(_ BitVec 1)`.
-- Float values (`f32`, `f16`, `bf16`; docs/design/FloatingPoint.md) are
+- Float values (`f64`, `f32`, `f16`, `bf16`; docs/design/FloatingPoint.md) are
   the bits of their IEEE encoding: APInt in sea-run, a bit-vector of the
   width in the VC; moved by sea.const / nondet / select / block arguments,
   `sea.bitcast` to and from the integer of their width; the module
@@ -383,7 +383,7 @@ rules in docs/agents/rules.md, "IR handles").
   `include/sea/Expr/ExprOpFp.hh`; every float result
   `ite(isNaN r, canonical NaN, to_ieee_bv r)`, values stay bit-vectors) and
   the compares and classes over bits (every solver); Bitwuzla encodes the FP terms
-  too for f32 and f16 (`FP_TO_BITS` as fresh bits with the asserted side
+  too for f64, f32 and f16 (`FP_TO_BITS` as fresh bits with the asserted side
   constraint `to_fp(b) = r`, `bz_fp_bits`, `MarshalBitwuzla.hh`; bf16 is
   refused there, `vc.fp-solver`, Bitwuzla needs `--fpexp`); Yices, the
   arena and `--terms` refuse FP terms (`vc.fp-solver`), as does a

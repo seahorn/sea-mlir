@@ -86,6 +86,7 @@ most significant bit first.
 | f32 (IEEE binary32) | (8, 24) | 32 | 127 | about 3.40e38 | 2^-126 | 2^-149 | `0x7FC00000` |
 | f16 (IEEE binary16) | (5, 11) | 16 | 15 | 65504 (z3) | 2^-14 | 2^-24 | `0x7E00` |
 | bf16 (brain float) | (8, 8) | 16 | 127 | about 3.39e38 (z3) | 2^-126 | 2^-133 | `0x7FC0` |
+| f64 (IEEE binary64) | (11, 53) | 64 | 1023 | about 1.80e308 | 2^-1022 | 2^-1074 | `0x7FF8000000000000` |
 
 bf16 is f32 with the low 16 bits dropped: the same exponent range, much
 less precision. It is not an IEEE 754 interchange format; LLVM's LangRef
@@ -283,7 +284,7 @@ differs.
 | # | Decision | Options | Decision | Hard cases | Reason | Standard dialects |
 | --- | --- | --- | --- | --- | --- | --- |
 | D1 | Value types | (A) builtin `f32` / `f16` / `bf16` as sea value types; (B) FP ops over `iN` carriers with a format attribute, formats inferred later; (C) builtin float types admitted everywhere a bit-vector is | **A, typed SSA** | an op or pass not yet audited for float types refuses them with a kind (7.1) | the verifier distinguishes f16 from bf16, and analyses (a later FP range or rounding-error abstract interpretation) see the types without reconstruction. B gives up both: an f16 fed to a bf16 op is not caught, and an analysis must infer formats along def-use chains (a pass of its own, with ambiguous cases at bitcasts and memory). A costs a one-time audit of the places that assume `IntegerType` (7.1) and nothing at run time: values stay bits underneath (D18). arith-level MLIR FP optimizations stay unused: sea folds FP ops on constants only | arith uses float types, as sea now does; sea's ops differ in semantics (5.3) |
-| D2 | Formats | f32, f16, bf16 only; also f64 and others | **f32, f16, bf16**; anything else is a verifier error | refuse | Req1. f64 is cheap with APFloat and SMT FP (open item O1) | builtin `Float32Type`, `Float16Type`, `BFloat16Type` |
+| D2 | Formats | f32, f16, bf16 only; also f64 and others | **f32, f16, bf16**, and **f64** since the numerics stage; anything else is a verifier error | refuse | Req1. f64 is cheap with APFloat and SMT FP (O1, done: a reference format for runs) | builtin `Float64Type`, `Float32Type`, `Float16Type`, `BFloat16Type` |
 | D3 | Rounding mode attribute | required on every op that can round; optional with a default (arith); a rounding-mode operand (dynamic) | **required** attribute, arith spelling; also on conversions that are always exact (f16 or bf16 to f32, i8 to f32), where it is ignored | `round.dynamic` refuses (exporter) | Req2 asks for explicit modes; arith's default ("RNE for folding, target-defined at run time", `ArithBase.td:35`) is an implicit choice sea must not make. One syntax for every conversion keeps the exporter and the verifier simple. LLVM code without constrained intrinsics is RNE (`LangRef.md:4358`): the exporter writes `to_nearest_even` | arith `RoundingModeAttr` names and order (`ArithBase.td:176`); sea defines its own enum with the same spelling to avoid a dependency on the arith dialect |
 | D4 | Binary ops | add, sub, mul; also div, rem, sqrt, min / max | **add, sub, mul, fma** | div, sqrt, min / max: not offered (open O2); the exporter refuses `llvm.maxnum` / `minnum` / `maximum` / `minimum`; a front-end compare and select needs no op | Req2; div and sqrt are as easy as mul (APFloat, SMT), but not asked for | `arith.addf` / `subf` / `mulf`, `math.fma` |
 | D5 | fma | fused only; a parameter (fused or not) | **always fused** | none | fma is the single-rounding operation by definition (2.5). Whether a front end contracts `a*b+c` into an fma is the front end's choice (`llvm.fmuladd`, open O9), not an op parameter | `math.fma`, `llvm.fma` |
@@ -433,7 +434,7 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
 
 | key | supported value | meaning | values refused today (open item) |
 | --- | --- | --- | --- |
-| `nan` | `canonical` | every NaN result of an FP op is sign 0, quiet bit 1, payload 0 (f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`) | `x86` (first NaN operand quieted, invalid gives `0xFFC00000`), `propagate` (APFloat's rule) (O3) |
+| `nan` | `canonical` | every NaN result of an FP op is sign 0, quiet bit 1, payload 0 (f64 `0x7FF8000000000000`, f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`) | `x86` (first NaN operand quieted, invalid gives `0xFFC00000`), `propagate` (APFloat's rule) (O3) |
 | `denormal` | `ieee` | subnormal inputs and results as IEEE 754 | `preservesign`, `positivezero` per direction as LLVM (O5); `assume-none` (O4) |
 | `fp_to_int` | `saturate` | NaN gives 0, out of range gives the nearest bound | `x86` (`0x80...0` for every invalid case) (O6) |
 
@@ -918,6 +919,22 @@ what is easy and refuses the rest visibly.
   leaves a CFG loop carrying one as CFG (`lift.float-value`). The
   oracle `sea-inline-loops-test` draws integer programs only; float state
   is covered by the test above.
+- f64 (IEEE binary64, `(11, 53)`, canonical NaN `0x7FF8000000000000`) is
+  a float type wherever f32 is: moves, bitcast to and from `i64`, every
+  `sea.fp` op and conversion (to and from the other three formats), struct
+  leaves, function and lemma values. sea-run and the folders compute it
+  with APFloat (IEEEdouble); sea-vc encodes it with z3's and Bitwuzla's
+  Float64 (native in Bitwuzla 0.11.1, no `--fpexp`), so only bf16 stays
+  refused under Bitwuzla. `sea.fp_env` and its keys are unchanged.
+  check-semantics.py adds f64 cases after the others, drawn from a
+  generator of their own (the cases of the other formats are unchanged):
+  a sample of the edge pairs per mode for the arithmetic, every compare
+  predicate and class, the conversions to and from the other formats and
+  integers, against z3, the VC's encoding (z3 and Bitwuzla) and the
+  host's double (arithmetic, fma, compares and conversions under to
+  nearest even). The gate job adds four larger f64 batches (every edge
+  pair) and the compare and class proofs for f64; f64 has no exhaustive
+  check.
 
 ## 8. Every hard case
 
@@ -950,7 +967,7 @@ this design does with each.
 | status flags, traps | not modelled | over-define |
 | quiet-bit polarity (legacy MIPS) | IEEE 754-2008 polarity only | over-define |
 | x87 excess precision | not modelled; front end | out of scope |
-| f64, f80, f128, fp8 formats | verifier error | refuse |
+| f80, f128, fp8 formats | verifier error | refuse |
 | min / max written as a compare and a select | `sea.fp.cmp` and `sea.select` | exact |
 | `llvm.maxnum` / `minnum` / `maximum` / `minimum` | exporter refuses (O2) | refuse |
 | division, sqrt, remainder, rounding to integral | no op (O2) | refuse |
@@ -1114,7 +1131,8 @@ does; sea-mlir has no exporter of its own for them.
 ## 11. Open items
 
 - O1 `fp-f64`: f64 (and other builtin formats). APFloat and SMT FP have
-  them; cost is the tests.
+  them; cost is the tests. f64 done ("As implemented (numerics)"); the
+  other formats stay open.
 - O2 `fp-more-ops`: div, sqrt, rem, min / max (IEEE 754-2019 has several
   variants; arith has `maximumf` / `maxnumf` / `minimumf` / `minnumf`, LLVM
   `maxnum` / `minnum` / `maximum` / `minimum`), round to integral.

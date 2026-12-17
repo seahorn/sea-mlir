@@ -40,10 +40,10 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
-  sea.program @f64 {
+  sea.program @f80 {
     %a = sea.nondet "nd" [0] : f32
-    // expected-error@+1 {{result #0 must be 32-bit float or 16-bit float or bfloat16 type, but got 'f64'}}
-    %b = sea.fp.convert to_nearest_even %a : f32 to f64
+    // expected-error@+1 {{result #0 must be 64-bit float or 32-bit float or 16-bit float or bfloat16 type, but got 'f80'}}
+    %b = sea.fp.convert to_nearest_even %a : f32 to f80
     sea.halt
   }
 }
@@ -78,7 +78,7 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
   sea.program @int_input {
     %a = sea.nondet "nd" [0] : i32
-    // expected-error@+1 {{operand #0 must be 32-bit float or 16-bit float or bfloat16 type}}
+    // expected-error@+1 {{operand #0 must be 64-bit float or 32-bit float or 16-bit float or bfloat16 type}}
     %b = sea.fp.to_si toward_zero %a : i32 to i32
     sea.halt
   }

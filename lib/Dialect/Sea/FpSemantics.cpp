@@ -28,7 +28,8 @@ namespace sea {
 
 APInt canonicalNaNBits(const llvm::fltSemantics &sem) {
   // APFloat's default quiet NaN is sign 0, quiet bit 1, payload 0 for
-  // f32 / f16 / bf16 (0x7FC00000, 0x7E00, 0x7FC0; FloatingPoint.md, 6)
+  // f64 / f32 / f16 / bf16 (0x7FF8000000000000, 0x7FC00000, 0x7E00,
+  // 0x7FC0; FloatingPoint.md, 6)
   return APFloat::getQNaN(sem).bitcastToAPInt();
 }
 

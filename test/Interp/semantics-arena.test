@@ -5,6 +5,7 @@ RUN: %python %sea_src_root/utils/check-semantics.py --sea-run sea-run --sea-expr
 CHECK: checked {{[0-9]+}} cases, {{[0-9]+}} results from 4 implementations (sea-run, expanded, expr-z3, expr-arena), 0 mismatches
 CHECK: checked {{[1-9][0-9]*}} sea.fp cases against host f32 arithmetic, 0 mismatches
 CHECK-NEXT: checked {{[1-9][0-9]*}} sea.fp conversions against the host (f32, f16), 0 mismatches
+CHECK-NEXT: checked {{[1-9][0-9]*}} sea.fp f64 cases against the host's double, 0 mismatches
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
