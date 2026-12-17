@@ -269,11 +269,13 @@ An oracle checks meaning against an independent reference. Today:
   a manifest part dropped, a crashing split, wrong `rests_on`, engine,
   part names or `sea.lemmas`). The whole corpus, every
   lemma module of the tests, is the gate `just lemma-split-gate` (about 2
-  minutes; docs/agents/gates.md, "Lemma split oracle"): its OPEN outcomes
-  are expected only as listed, exactly, in `VC/lemma-split-gate.expected`
-  (`--expect`; an entry that no longer occurs as stated fails as STALE;
-  DISAGREE and BAD cannot be listed). `VC/lemma-split-expect.test` tests
-  that mechanism.
+  minutes; docs/agents/gates.md, "Lemma split oracle"): its OPEN (per
+  program) and REFUSED (per module, with the refusal kind) outcomes are
+  expected only as listed, exactly, in `VC/lemma-split-gate.expected`
+  (`--expect`; an entry that no longer occurs as stated fails as STALE, a
+  REFUSED module not listed as UNLISTED; DISAGREE and BAD cannot be
+  listed; no patterns). `VC/lemma-split-expect.test` tests that
+  mechanism.
 
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.

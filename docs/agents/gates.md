@@ -225,18 +225,23 @@ of `check-sea`, whose lit tests run a corpus of a few seconds, nor of
 verifier, and of the oracle. It took about 2 minutes (wall) on a Debug
 build at load 2.
 
-A pass ends `disagree=0 open=0 bad=0 ... stale=0` and exits 0. Three
-outcomes are OPEN on purpose, each listed in
-`test/VC/lemma-split-gate.expected` with the runs that have no answer
-and their verdicts (`--expect`): the one query of lemma-straddle-64
-(no answer within `--timeout=60`), the bf16 lemma of lemma-engine.test
-(its engine, Bitwuzla, refuses bf16), and the factoring assert of
-lemma-split-order.mlir's program `hard` under `--split-asserts`. An
-expected outcome that no longer occurs exactly as listed fails as
-`STALE`: update the file in the change that caused it, with the reason.
-DISAGREE and BAD cannot be listed. REFUSED outcomes (the verifier tests,
-modules needing `--unroll` or `--link`) and skipped files are counted,
-not listed.
+A pass ends `disagree=0 open=0 bad=0 ... stale=0 unlisted=0` and exits
+0. Every OPEN and every REFUSED outcome must be listed in
+`test/VC/lemma-split-gate.expected` (`--expect`), each with a reason. An
+OPEN entry names a program, the runs that have no answer and their exact
+verdicts; three are listed: the one query of lemma-straddle-64 (no answer
+within `--timeout=60`), the bf16 lemma of lemma-engine.test (its engine,
+Bitwuzla, refuses bf16), and the factoring assert of
+lemma-split-order.mlir's program `hard` under `--split-asserts`. A
+REFUSED entry names a module (file and member) and its refusal kinds:
+the `[kind]` of sea-vc's error, else the `(kind)` of a sea verifier
+message, else `verifier`; 26 are listed: the lemma verifier's negative
+tests, a module calling an undefined declaration, and a loop program that
+needs `--unroll`. An entry that no longer occurs exactly as listed fails
+as `STALE`, a REFUSED module without one as `UNLISTED`: update the file
+in the change that caused it, with the reason. DISAGREE and BAD cannot
+be listed, and entries hold no patterns. Skipped files (no `sea.lemma`
+op, no program) are counted, not listed.
 
 ## Benchmarks
 

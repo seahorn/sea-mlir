@@ -585,11 +585,15 @@ it outside a driver.
   What it finds on every lemma module of the tests (the gate `just
   lemma-split-gate`, docs/agents/gates.md, "Lemma split oracle"; about 2
   minutes at `-j 4`: 66 modules, 67 programs, 119 parts; 58 agree, no
-  disagreement, no BAD): three OPEN, all expected and listed in
-  `test/VC/lemma-split-gate.expected`, each with the runs that have no
-  answer and their verdicts (`--expect`; an entry whose outcome differs
-  in any way, or that the corpus no longer has, fails the gate as STALE;
-  DISAGREE and BAD cannot be listed). The 64-bit straddle module
+  disagreement, no BAD): three OPEN and 28 REFUSED (26 modules), all
+  expected and listed in `test/VC/lemma-split-gate.expected` (`--expect`):
+  an OPEN per program with the runs that have no answer and their exact
+  verdicts, a REFUSED per module with its refusal kinds (the `[kind]` of
+  sea-vc's error, else the `(kind)` of a sea verifier message, else
+  `verifier`). An entry whose outcome differs in any way, or that the
+  corpus no longer has, fails the gate as STALE, and a REFUSED module
+  without an entry as UNLISTED; DISAGREE and BAD cannot be listed, and
+  entries hold no patterns. The 64-bit straddle module
   (`test/VC/Inputs/lemma-straddle-64.mlir`) has no one-query answer
   within 60 s while main and its three lemma parts are each unsat, as are
   its asserts under `--split-asserts`: the case the split is for.
@@ -598,7 +602,8 @@ it outside a driver.
   and exits 1, so no side has an answer. `lemma-split-order.mlir`'s
   program `hard`: one query and main are sat (the easy assert `after`),
   but the factoring assert's part under `--split-asserts` has no answer
-  within 60 s, so main's disjunction is open. REFUSED (28, not listed):
+  within 60 s, so main's disjunction is open. REFUSED (28 outcomes of 26
+  modules):
   the modules of `test/Dialect/Sea/lemma-invalid.mlir` and
   `lemma-engine-invalid.mlir` that the verifier rejects (the split and
   sea-vc both exit 1), `split-asserts-unroll-ctx.mlir` without

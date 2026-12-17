@@ -269,9 +269,9 @@ Each item is described in full in its entry below.
   `rests_on`; engines are run as the manifest names them
   (test/VC/lemma-split-oracle.test, `-engines.test`). Over every lemma
   module of the tests it is a gate, `just lemma-split-gate` (about 2
-  minutes): its expected OPEN outcomes are listed, each exactly, in
-  test/VC/lemma-split-gate.expected (`--expect`), and one that no longer
-  occurs as listed fails.
+  minutes): its expected OPEN and REFUSED outcomes are listed, each
+  exactly, in test/VC/lemma-split-gate.expected (`--expect`); one that
+  no longer occurs as listed fails, as does a REFUSED module not listed.
 
 ### Fixes
 

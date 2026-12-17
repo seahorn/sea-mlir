@@ -1,15 +1,50 @@
-# The OPEN outcomes of the lemma split oracle's full corpus (`just
+# The expected outcomes of the lemma split oracle's full corpus (`just
 # lemma-split-gate`; utils/check-lemma-split.py --expect, docs/agents/gates.md,
-# "Lemma split oracle"). Each must occur exactly as stated: an outcome that
-# differs (it agrees now, or another run has no answer, or the verdict is
-# another) or that the corpus no longer has fails the gate as STALE.
-# FILE is relative to this directory. Only OPEN can be listed.
+# "Lemma split oracle"): OPEN per program, REFUSED per module. Each must
+# occur exactly as stated: an outcome that differs (it agrees now, another
+# run, verdict or refusal kind) or that the corpus no longer has fails the
+# gate as STALE; a REFUSED module not listed fails as UNLISTED. FILE is
+# relative to this directory. Verdicts and kinds are exact strings. DISAGREE
+# and BAD cannot be listed.
 #
-# FILE[:MEMBER] program=P OPEN RUN=GLOB ... -- WHY
+# FILE[:MEMBER] program=P OPEN RUN=VERDICT ... -- WHY
+# FILE[:MEMBER] REFUSED KIND[,KIND] -- WHY
 
+# OPEN
 Inputs/lemma-straddle-64.mlir program=main OPEN module=unknown:exit3 -- the one query has no answer within --timeout=60; every part is unsat (the reason to split)
 lemma-engine.test:bf16.mlir program=main OPEN split-asserts=unknown:exit1 lemma.dbl=error:vc.fp-solver -- the lemma's engine, Bitwuzla, refuses bf16 terms (needs its --fpexp build option)
 lemma-split-order.mlir program=hard OPEN asserts.main=unknown:exit3 -- the factoring assert has no answer within --timeout=60 under --split-asserts; the one query is sat at another assert
+
+# REFUSED: the lemma verifier's negative tests (the split and sea-vc both
+# reject the module; the kind is the verifier's)
+../Dialect/Sea/lemma-engine-invalid.mlir:0 REFUSED lemma.engine -- engine 'lean'
+../Dialect/Sea/lemma-engine-invalid.mlir:1 REFUSED lemma.engine-params -- z3_params with engine bitwuzla
+../Dialect/Sea/lemma-engine-invalid.mlir:2 REFUSED lemma.engine-params -- z3_params with engine yices
+../Dialect/Sea/lemma-invalid.mlir:0 REFUSED lemma.signature -- an argument that is not an integer or float
+../Dialect/Sea/lemma-invalid.mlir:1 REFUSED lemma.signature -- regions with different arguments
+../Dialect/Sea/lemma-invalid.mlir:2 REFUSED lemma.z3-params -- a z3_params entry without =
+../Dialect/Sea/lemma-invalid.mlir:3 REFUSED lemma.z3-params -- a z3_params entry with two =
+../Dialect/Sea/lemma-invalid.mlir:4 REFUSED lemma.region -- requires not ending in a yield of an i1
+../Dialect/Sea/lemma-invalid.mlir:5 REFUSED lemma.op -- a nondet in ensures
+../Dialect/Sea/lemma-invalid.mlir:6 REFUSED lemma.apply-place -- an apply in requires
+../Dialect/Sea/lemma-invalid.mlir:7 REFUSED lemma.op -- an assume in a lemma body
+../Dialect/Sea/lemma-invalid.mlir:8 REFUSED lemma.op -- a nondet in a lemma body
+../Dialect/Sea/lemma-invalid.mlir:9 REFUSED lemma.op -- a mem.nondet in a lemma body
+../Dialect/Sea/lemma-invalid.mlir:10 REFUSED verifier -- a halt in a lemma body (MLIR's parent check, no kind)
+../Dialect/Sea/lemma-invalid.mlir:11 REFUSED lemma.region -- a body block ending in a yield
+../Dialect/Sea/lemma-invalid.mlir:12 REFUSED lemma.body-cycle -- a CFG cycle in a lemma body
+../Dialect/Sea/lemma-invalid.mlir:16 REFUSED lemma.apply-types -- an apply with the wrong operand types
+../Dialect/Sea/lemma-invalid.mlir:17 REFUSED lemma.apply-place -- an apply in a sea.loop body
+../Dialect/Sea/lemma-invalid.mlir:18 REFUSED lemma.cycle -- a lemma applying itself
+../Dialect/Sea/lemma-invalid.mlir:19 REFUSED lemma.cycle -- two lemmas applying each other
+../Dialect/Sea/lemma-invalid.mlir:20 REFUSED lemma.label -- guide label ensures
+../Dialect/Sea/lemma-invalid.mlir:21 REFUSED lemma.label -- guide label requires
+../Dialect/Sea/lemma-invalid.mlir:22 REFUSED lemma.label -- guide label apply.k.requires
+../Dialect/Sea/lemma-invalid.mlir:23 REFUSED lemma.label -- guide label assert0
+
+# REFUSED: valid modules outside sea-vc's input without options
+../Transforms/split-lemmas.mlir REFUSED call.undefined -- lemma g calls a declaration with no definition; the split confines it to lemma.g's part, sea-vc refuses the module
+split-asserts-unroll-ctx.mlir REFUSED verifier -- a loop program: BMC form needs --unroll (lemma-split-oracle.test runs it with --vc-arg=--unroll=3)
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
