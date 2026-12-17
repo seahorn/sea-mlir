@@ -588,9 +588,11 @@ it outside a driver.
   disagreement, no BAD): three OPEN and 28 REFUSED (26 modules), all
   expected and listed in `test/VC/lemma-split-gate.expected` (`--expect`):
   an OPEN per program with the runs that have no answer and their exact
-  verdicts, a REFUSED per module with its refusal kinds (the `[kind]` of
-  sea-vc's error, else the `(kind)` of a sea verifier message, else
-  `verifier`). An entry whose outcome differs in any way, or that the
+  verdicts (`asserts.<role>`: one per unanswered assert), a REFUSED per
+  module with its refused programs and their refusal kinds (the `[kind]`
+  of sea-vc's error, else the `(kind)` of a sea verifier message, else
+  `no-kind`: an exit-1 refusal naming none, such as an MLIR verifier or
+  parse error or the lowering's BMC-form error). An entry whose outcome differs in any way, or that the
   corpus no longer has, fails the gate as STALE, and a REFUSED module
   without an entry as UNLISTED; DISAGREE and BAD cannot be listed, and
   entries hold no patterns. The 64-bit straddle module

@@ -233,9 +233,11 @@ verdicts; three are listed: the one query of lemma-straddle-64 (no answer
 within `--timeout=60`), the bf16 lemma of lemma-engine.test (its engine,
 Bitwuzla, refuses bf16), and the factoring assert of
 lemma-split-order.mlir's program `hard` under `--split-asserts`. A
-REFUSED entry names a module (file and member) and its refusal kinds:
-the `[kind]` of sea-vc's error, else the `(kind)` of a sea verifier
-message, else `verifier`; 26 are listed: the lemma verifier's negative
+REFUSED entry names a module (file and member), its refused programs
+(`-` for a module without one) and their refusal kinds: the `[kind]` of
+sea-vc's error, else the `(kind)` of a sea verifier message, else
+`no-kind` (any exit-1 refusal that names none: an MLIR verifier or parse
+error, the lowering's BMC-form error); 26 are listed: the lemma verifier's negative
 tests, a module calling an undefined declaration, and a loop program that
 needs `--unroll`. An entry that no longer occurs exactly as listed fails
 as `STALE`, a REFUSED module without one as `UNLISTED`: update the file

@@ -270,7 +270,8 @@ An oracle checks meaning against an independent reference. Today:
   part names or `sea.lemmas`). The whole corpus, every
   lemma module of the tests, is the gate `just lemma-split-gate` (about 2
   minutes; docs/agents/gates.md, "Lemma split oracle"): its OPEN (per
-  program) and REFUSED (per module, with the refusal kind) outcomes are
+  program) and REFUSED (per module, with the refused programs and their
+  refusal kinds) outcomes are
   expected only as listed, exactly, in `VC/lemma-split-gate.expected`
   (`--expect`; an entry that no longer occurs as stated fails as STALE, a
   REFUSED module not listed as UNLISTED; DISAGREE and BAD cannot be

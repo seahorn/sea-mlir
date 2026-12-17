@@ -76,7 +76,8 @@ names the part (or the module run) and prints every verdict. OPEN: some
 run has no answer (an unknown, a timeout, an error, a crash, a sat with
 a non-zero status, an engine this sea-vc lacks), of a part, of an
 assert of `--split-asserts` or of the module, even when another part is
-sat; a split that fails, unless REFUSED. It is never agreement. BAD: a
+sat; a split that fails, unless REFUSED. It is never agreement; an OPEN
+line also names the program's failed part checks (` bad: ...`). BAD: a
 failed part check (replay, ledger, property) or manifest check. REFUSED: every module run of the program exits 1
 before any `result:` line, with no bug kind in its output
 (`*.postcondition`, `smt.z3-internal`: docs/agents/sea-vc/status.md,
@@ -90,10 +91,11 @@ OPEN or BAD.
 
 `--expect FILE` lists the outcomes that are expected (class
 Expectation): OPEN per program, with its runs without an answer and their
-verdicts, and REFUSED per module, with its refusal kinds. One that occurs
-exactly as listed counts as `expected` (an OPEN no longer as `open`); a
-listed outcome that differs in any way (it agrees now, another run,
-verdict or kind, a failed part check, a DISAGREE) or that the corpus no
+verdicts, and REFUSED per module, with its refused programs and their
+refusal kinds. One that occurs exactly as listed counts as `expected` (an
+OPEN no longer as `open`); a listed outcome that differs in any way (it
+agrees now, another run, verdict, refused program or kind, a failed part
+check, a DISAGREE) or that the corpus no
 longer has is STALE; a REFUSED module without an entry is UNLISTED; both
 exit 1. DISAGREE and BAD cannot be listed; verdicts and kinds are exact
 strings. The summary then ends `expected=<e> stale=<s> unlisted=<u>`.
@@ -474,11 +476,12 @@ def part_lemmas(path):
 def refusal_kind(run):
     """The kind of a refused run: its last `[kind]` (a sea diagnostic);
     else the `(kind)` that ends its first MLIR `error:` line with one (the sea
-    verifiers' form); else `verifier` (an MLIR error naming none)."""
+    verifiers' form); else `no-kind` (any exit-1 refusal naming none: an
+    MLIR verifier or parse error, the lowering's BMC-form error)."""
     if run.kinds:
         return run.kinds[-1]
     m = VERIFIER_KIND.search(run.err)
-    return m.group(1) if m else "verifier"
+    return m.group(1) if m else "no-kind"
 
 
 def refused_split(args, label, text, src, r, outcomes):
@@ -536,7 +539,7 @@ class Expectation:
     """One line of an expectations file (--expect), one of
 
       FILE[:MEMBER] program=P OPEN RUN=VERDICT [RUN=VERDICT ...] -- WHY
-      FILE[:MEMBER] REFUSED KIND[,KIND ...] -- WHY
+      FILE[:MEMBER] REFUSED KIND[,KIND ...] programs=P[,Q ...] -- WHY
 
     FILE is relative to the expectations file's directory; MEMBER as on
     the command line (a split-file name or a chunk index).
@@ -546,14 +549,15 @@ class Expectation:
     its VERDICT. RUN is `module` (the one query), `split-asserts` (the
     run), `main` or `lemma.<L>` (the parts), `asserts.<role>` (the asserts
     of a part in the --split-asserts run: their verdicts without an
-    answer, sorted, joined by commas) or `asserts` (the run's part files
-    unreadable).
+    answer, one per assert, sorted, joined by commas) or `asserts` (the
+    run's part files unreadable).
 
-    REFUSED, per module (a refusal is the module's): the module has a
-    REFUSED outcome, and the refusal kinds of its REFUSED outcomes are
-    exactly the KINDs (refusal_kind: the `[kind]` of the module run, else
-    `verifier`). Under --expect a module with a REFUSED outcome and no
-    entry is UNLISTED: a failure.
+    REFUSED, per module (a refusal is the module's): the programs of the
+    module's REFUSED outcomes are exactly the Ps (`-` for a module without
+    a program), and their refusal kinds exactly the KINDs (refusal_kind:
+    the `[kind]` of the module run, else the `(kind)` ending its first
+    MLIR error line, else `no-kind`). Under --expect a module with a
+    REFUSED outcome and no entry is UNLISTED: a failure.
 
     Only OPEN and REFUSED can be expected: a DISAGREE or BAD is a wrong
     answer of the split or of a part. Verdicts and kinds are exact
@@ -570,11 +574,14 @@ class Expectation:
         if any(c in body for c in "*?["):
             raise ValueError("a pattern (`*`, `?`, `[`): verdicts are exact")
         self.why = why.strip()
-        if len(toks) == 3 and toks[1] == "REFUSED":
+        if len(toks) >= 2 and toks[1] == "REFUSED":
+            if len(toks) != 4 or not toks[3].startswith("programs="):
+                raise ValueError(
+                    "REFUSED takes one KIND[,KIND] and programs= (no spaces)"
+                )
             self.cls, self.program = "REFUSED", None
-            self.kinds = sorted(set(toks[2].split(",")))
-            if "" in self.kinds or len(self.kinds) != len(toks[2].split(",")):
-                raise ValueError(f"bad or repeated KIND in {toks[2]!r}")
+            self.kinds = self.names(toks[2], "KIND")
+            self.programs = self.names(toks[3][len("programs=") :], "program")
         elif len(toks) >= 3 and toks[1].startswith("program="):
             if toks[2] != "OPEN":
                 raise ValueError(f"{toks[2]} cannot be expected, only OPEN")
@@ -592,13 +599,21 @@ class Expectation:
         else:
             raise ValueError(
                 "not FILE[:MEMBER] program=P OPEN RUN=VERDICT ... -- WHY "
-                "or FILE[:MEMBER] REFUSED KIND[,KIND] -- WHY"
+                "or FILE[:MEMBER] REFUSED KIND[,KIND] programs=P[,Q] -- WHY"
             )
         self.label = toks[0]
         path, member = os.path.join(base, toks[0]), None
         if not os.path.exists(path) and ":" in toks[0]:
             path, member = path.rsplit(":", 1)
         self.key = (os.path.realpath(path), member)
+
+    @staticmethod
+    def names(text, what):
+        """A comma-separated list of distinct names, sorted."""
+        names = text.split(",")
+        if "" in names or len(set(names)) != len(names):
+            raise ValueError(f"bad or repeated {what} in {text!r}")
+        return sorted(names)
 
     def matches(self, o):
         """An OPEN entry against its program's outcome."""
@@ -611,9 +626,13 @@ class Expectation:
 
     def text(self):
         if self.cls == "REFUSED":
-            return "REFUSED " + ",".join(self.kinds)
+            return refused_text(self.kinds, self.programs)
         runs = " ".join(f"{r}={v}" for r, v in self.runs.items())
         return f"OPEN {runs}"
+
+
+def refused_text(kinds, programs):
+    return f"REFUSED {','.join(kinds)} programs={','.join(programs)}"
 
 
 def read_expectations(path):
@@ -846,7 +865,7 @@ def check_module_1(args, solvers, label, text, d, outcomes):
         if sa.answered and by_role is None:
             opens.append(("asserts", "unreadable"))
         for role, vs in sorted((by_role or {}).items()):
-            nos = sorted({v for _, v in vs if v not in ANSWERS})
+            nos = sorted(v for _, v in vs if v not in ANSWERS)
             if nos:
                 opens.append((f"asserts.{role}", ",".join(nos)))
         first = len(lines)
@@ -977,15 +996,16 @@ def apply_expectations(expect, key, lines, counts, outcomes):
             counts["stale"] = counts.get("stale", 0) + 1
     refused = [o for o in outcomes if o.cls == "REFUSED"]
     kinds = sorted({o.kind for o in refused})
+    programs = sorted({o.program for o in refused})
     e = expect.get(key)
     if e is not None:
         e.used = True
-        if refused and kinds == e.kinds:
+        if refused and kinds == e.kinds and programs == e.programs:
             for o in refused:
                 lines[o.line] += f" expected: {e.why}"
             counts["expected"] = counts.get("expected", 0) + 1
         else:
-            got = f"REFUSED {','.join(kinds)}" if refused else "no REFUSED outcome"
+            got = refused_text(kinds, programs) if refused else "no REFUSED outcome"
             where = refused[0].line if refused else 0
             lines[where] += f" STALE expected {e.text()} (line {e.where}), got {got}"
             counts["stale"] = counts.get("stale", 0) + 1

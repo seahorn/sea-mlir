@@ -1,41 +1,46 @@
 The expectations of the lemma split oracle (utils/check-lemma-split.py
 --expect; the gate's file is test/VC/lemma-split-gate.expected): an OPEN
-(per program) or a REFUSED (per module, with its refusal kind) listed
-exactly as it occurs counts as expected; an entry whose outcome differs
-(it agrees, another run or verdict has no answer, a DISAGREE) or that the
+(per program) or a REFUSED (per module, with its refused programs and
+refusal kinds) listed exactly as it occurs counts as expected; an entry
+whose outcome differs (it agrees, another run or verdict has no answer, a
+failed part check, a DISAGREE, another refused program) or that the
 corpus does not have is STALE and fails; a REFUSED module not listed is
 UNLISTED and fails; only OPEN and REFUSED can be listed, verdicts exactly
 (no patterns). --max-nodes=1 makes every run of the tiny module m.mlir
 stop unanswered (status 8); refused.input has a lemma the verifier
-rejects (not a .mlir member: the gate's corpus does not see it).
+rejects and two programs (not a .mlir member: the gate's corpus does not
+see it); fake/sea-vc wraps sea-vc to make one run of the oracle misbehave
+(FAKE_MODE).
 
 RUN: rm -rf %t && split-file %s %t
-RUN: cp %S/Inputs/lemma-split-oracle.mlir %t/
+RUN: chmod +x %t/fake/sea-vc && ln -s %sea_bin/sea-opt %t/fake/sea-opt
 
 A listed OPEN and a listed REFUSED, exactly as they occur: exit 0.
 RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --vc-arg=--max-nodes=1 --expect %t/listed.expected %t/m.mlir %t/refused.input \
 RUN:   | FileCheck %s --check-prefix=LISTED
 LISTED-DAG: program=p {{.*}} OPEN expected: every run stops at the node budget
-LISTED-DAG: refused.input program=- REFUSED {{.*}} expected: engine 'lean'
-LISTED: lemma-split-oracle: {{.*}} open=0 bad=0 refused=1 skip=0 expected=2 stale=0 unlisted=0 wall=
+LISTED-DAG: refused.input program=p REFUSED {{.*}} expected: engine 'lean'
+LISTED-DAG: refused.input program=q REFUSED {{.*}} expected: engine 'lean'
+LISTED: lemma-split-oracle: {{.*}} open=0 bad=0 refused=2 skip=0 expected=2 stale=0 unlisted=0 wall=
 
-A REFUSED module not listed fails (without --expect it does not).
+A REFUSED module not listed fails.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --vc-arg=--max-nodes=1 --expect %t/open.expected %t/m.mlir %t/refused.input \
 RUN:   | FileCheck %s --check-prefix=UNLISTED
-UNLISTED: refused.input program=- REFUSED {{.*}} UNLISTED refusal lemma.engine
+UNLISTED: refused.input program=p REFUSED {{.*}} UNLISTED refusal lemma.engine
 UNLISTED: lemma-split-oracle: {{.*}} expected=1 stale=0 unlisted=1 wall=
-RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
-RUN:   %t/refused.input | FileCheck %s --check-prefix=PLAIN
-PLAIN: lemma-split-oracle: {{.*}} refused=1 skip=0 wall=
 
-Stale: the module agrees now; a REFUSED of another kind.
+Stale: the module agrees now; a refused program the entry does not name
+(same kind); entries of a file or program the corpus does not have.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --expect %t/stale.expected %t/m.mlir %t/refused.input | FileCheck %s --check-prefix=STALE
 STALE-DAG: program=p {{.*}} ok STALE expected OPEN module=unknown:exit8 {{.*}}, got ok
-STALE-DAG: refused.input program=- REFUSED {{.*}} STALE expected REFUSED lemma.signature (line 2), got REFUSED lemma.engine
-STALE: lemma-split-oracle: {{.*}} agree=1 {{.*}} expected=0 stale=2 unlisted=0 wall=
+STALE-DAG: refused.input program=p REFUSED {{.*}} STALE expected REFUSED lemma.engine programs=p (line 2), got REFUSED lemma.engine programs=p,q
+STALE-DAG: stale.expected:3 gone.mlir program=p STALE expected OPEN module=timeout, no such outcome in the corpus
+STALE-DAG: stale.expected:4 m.mlir program=q STALE expected OPEN module=timeout, no such outcome in the corpus
+STALE-DAG: stale.expected:5 gone.mlir STALE expected REFUSED no-kind programs=-, no such outcome in the corpus
+STALE: lemma-split-oracle: {{.*}} agree=1 {{.*}} expected=0 stale=5 unlisted=0 wall=
 
 Stale: another verdict, and one run fewer than open, than the entries say.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
@@ -48,14 +53,21 @@ RUN:   --vc-arg=--max-nodes=1 --expect %t/fewer.expected %t/m.mlir \
 RUN:   | FileCheck %s --check-prefix=FEWER
 FEWER: program=p {{.*}} OPEN STALE expected OPEN module=unknown:exit8 (line 1), got OPEN module=unknown:exit8 split-asserts=unknown:exit8
 
-Stale: entries of a file or program the corpus does not have.
-RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
-RUN:   --vc-arg=--max-nodes=1 --expect %t/gone.expected %t/m.mlir \
-RUN:   | FileCheck %s --check-prefix=GONE
-GONE-DAG: gone.expected:1 gone.mlir program=p STALE expected OPEN module=timeout, no such outcome in the corpus
-GONE-DAG: gone.expected:2 m.mlir program=q STALE expected OPEN module=timeout, no such outcome in the corpus
-GONE-DAG: gone.expected:3 gone.mlir STALE expected REFUSED verifier, no such outcome in the corpus
-GONE: lemma-split-oracle: {{.*}} open=1 {{.*}} expected=0 stale=3 unlisted=0 wall=
+Stale: an OPEN with a failed part check (the module runs stop at the
+node budget; main's part prints a second ledger line).
+RUN: env FAKE_MODE=ledger REAL_SEA_VC=%sea_bin/sea-vc not %python \
+RUN:   %sea_src_root/utils/check-lemma-split.py --sea-bin %t/fake \
+RUN:   --expect %t/ledger.expected %t/m.mlir | FileCheck %s --check-prefix=LEDGER
+LEDGER: program=p {{.*}} OPEN bad: main: ledger=7 rests_on=1 STALE expected OPEN module=unknown:exit8 split-asserts=unknown:exit8 (line 1), got OPEN module=unknown:exit8 split-asserts=unknown:exit8 bad='main: ledger=7 rests_on=1'
+LEDGER: lemma-split-oracle: {{.*}} open=1 {{.*}} expected=0 stale=1 unlisted=0 wall=
+
+Stale: a second unanswered assert with the same verdict (every part of
+the --split-asserts run printed unknown; main has two asserts).
+RUN: env FAKE_MODE=asserts REAL_SEA_VC=%sea_bin/sea-vc not %python \
+RUN:   %sea_src_root/utils/check-lemma-split.py --sea-bin %t/fake \
+RUN:   --expect %t/asserts.expected %t/m.mlir | FileCheck %s --check-prefix=ASSERTS
+ASSERTS: program=p {{.*}} OPEN STALE expected {{.*}}, got OPEN asserts.lemma.rem=unknown:exit3 asserts.main=unknown:exit3,unknown:exit3
+ASSERTS: lemma-split-oracle: {{.*}} open=1 {{.*}} expected=0 stale=1 unlisted=0 wall=
 
 Only OPEN and REFUSED can be listed, and only exact verdicts.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
@@ -66,35 +78,81 @@ RUN:   --expect %t/glob.expected %t/m.mlir 2>&1 | FileCheck %s --check-prefix=GL
 GLOB: glob.expected:1: a pattern (`*`, `?`, `[`): verdicts are exact
 
 An OPEN entry does not hide a DISAGREE (a wrong split: the requires of
-main's application dropped, as in lemma-split-oracle.test).
+main's application dropped, as in lemma-split-oracle.test; fails.input
+fails that requires).
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt drop-requires-main" \
-RUN:   --expect %t/mask.expected %t/lemma-split-oracle.mlir:0 | FileCheck %s --check-prefix=MASK
-MASK: program=requires_fails {{.*}} DISAGREE main: part=unsat asserts=sat {{.*}} STALE expected OPEN main=unknown:exit8 {{.*}}, got DISAGREE
+RUN:   --expect %t/mask.expected %t/fails.input | FileCheck %s --check-prefix=MASK
+MASK: program=p {{.*}} DISAGREE main: part=unsat asserts=sat {{.*}} STALE expected OPEN main=unknown:exit8 {{.*}}, got DISAGREE
 MASK: lemma-split-oracle: {{.*}} disagree=1 {{.*}} expected=0 stale=1 unlisted=0 wall=
 
 //--- open.expected
 m.mlir program=p OPEN module=unknown:exit8 split-asserts=unknown:exit8 main=unknown:exit8 lemma.rem=unknown:exit8 -- every run stops at the node budget
 //--- listed.expected
 m.mlir program=p OPEN module=unknown:exit8 split-asserts=unknown:exit8 main=unknown:exit8 lemma.rem=unknown:exit8 -- every run stops at the node budget
-refused.input REFUSED lemma.engine -- engine 'lean'
+refused.input REFUSED lemma.engine programs=p,q -- engine 'lean'
 //--- stale.expected
 m.mlir program=p OPEN module=unknown:exit8 split-asserts=unknown:exit8 main=unknown:exit8 lemma.rem=unknown:exit8 -- every run stops at the node budget
-refused.input REFUSED lemma.signature -- another kind
+refused.input REFUSED lemma.engine programs=p -- program q refused too
+gone.mlir program=p OPEN module=timeout -- a file the corpus does not have
+m.mlir program=q OPEN module=timeout -- a program the module does not have
+gone.mlir REFUSED no-kind programs=- -- a file the corpus does not have
 //--- other.expected
 m.mlir program=p OPEN module=timeout split-asserts=unknown:exit8 main=unknown:exit8 lemma.rem=unknown:exit8 -- another verdict
 //--- fewer.expected
 m.mlir program=p OPEN module=unknown:exit8 -- one run named, four open
-//--- gone.expected
-gone.mlir program=p OPEN module=timeout -- a file the corpus does not have
-m.mlir program=q OPEN module=timeout -- a program the module does not have
-gone.mlir REFUSED verifier -- a file the corpus does not have
+//--- ledger.expected
+m.mlir program=p OPEN module=unknown:exit8 split-asserts=unknown:exit8 -- the module runs only
+//--- asserts.expected
+m.mlir program=p OPEN asserts.lemma.rem=unknown:exit3 asserts.main=unknown:exit3 -- one of main's asserts
 //--- disagree.expected
 m.mlir program=p DISAGREE -- never
 //--- glob.expected
 m.mlir program=p OPEN module=unknown:* -- a pattern
 //--- mask.expected
-lemma-split-oracle.mlir:0 program=requires_fails OPEN main=unknown:exit8 -- a DISAGREE is no OPEN
+fails.input program=p OPEN main=unknown:exit8 -- a DISAGREE is no OPEN
+//--- fake/sea-vc
+#!/usr/bin/env python3
+# sea-vc, with one kind of run changed (FAKE_MODE): ledger: the runs on the
+# module stop at --max-nodes=1, main's part prints a second ledger line;
+# asserts: every part of a --split-asserts run prints result=unknown.
+import os
+import subprocess
+import sys
+
+argv, mode = sys.argv[1:], os.environ.get("FAKE_MODE")
+src = os.path.basename(argv[0]) if argv else ""
+if mode == "ledger" and src == "module.mlir":
+    argv.append("--max-nodes=1")
+p = subprocess.run([os.environ["REAL_SEA_VC"]] + argv, capture_output=True, text=True)
+out = p.stdout
+if mode == "ledger" and src == "main.mlir":
+    out += "assume.lemma-obligations: lemmas=7\n"
+if mode == "asserts" and "--split-asserts" in argv:
+    out = out.replace("result=unsat status=0", "result=unknown status=3")
+sys.stdout.write(out)
+sys.stderr.write(p.stderr)
+sys.exit(p.returncode)
+//--- fails.input
+sea.lemma @small requires {
+^bb0(%x: i8):
+  %c = sea.const 100 : i8
+  %ok = sea.icmp ult, %x, %c : i8
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
+sea.program @p {
+  %x = sea.nondet "x" [0] : i8
+  sea.apply @small(%x : i8)
+  sea.halt
+}
 //--- refused.input
 sea.lemma @other engine "lean" requires {
 ^bb0(%x: i8):
@@ -107,6 +165,14 @@ sea.lemma @other engine "lean" requires {
 ^bb0(%x: i8):
   %ok = sea.const 1 : i1
   sea.yield %ok
+}
+
+sea.program @p {
+  sea.halt
+}
+
+sea.program @q {
+  sea.halt
 }
 //--- m.mlir
 sea.lemma @rem requires {
@@ -132,6 +198,9 @@ sea.program @p {
   %c5 = sea.const 5 : i8
   %ok = sea.icmp ult, %r, %c5 : i8
   sea.assert %ok loc("claim")
+  %c7 = sea.const 7 : i8
+  %ok2 = sea.icmp ne, %r, %c7 : i8
+  sea.assert %ok2 loc("claim2")
   sea.halt
 }
 

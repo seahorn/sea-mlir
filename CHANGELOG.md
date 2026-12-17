@@ -272,6 +272,8 @@ Each item is described in full in its entry below.
   minutes): its expected OPEN and REFUSED outcomes are listed, each
   exactly, in test/VC/lemma-split-gate.expected (`--expect`); one that
   no longer occurs as listed fails, as does a REFUSED module not listed.
+  Also without `--expect`, an OPEN line now names the failed part checks
+  of the program (` bad: ...`), which OPEN used to hide.
 
 ### Fixes
 
