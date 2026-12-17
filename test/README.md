@@ -228,20 +228,26 @@ An oracle checks meaning against an independent reference. Today:
 
 - `VC/lemma-split-oracle.test` (and `-engines.test`, Yices and Bitwuzla) +
   `utils/check-lemma-split.py`: the split by lemma is exact
-  (docs/design/LemmaJobs.md, section 3). For each lemma module of a corpus
-  and each program P, `sea-vc --lower --program=P` on the module (one
-  query, or `--split-asserts` when a lemma's engine is not the run's
-  solver) gives the verdict combined from the parts of `sea-split-lemmas`:
-  sat iff `main` (run for P) or some lemma part (run under its manifest
-  engine) is sat, unsat iff every one is unsat. A sat part must replay to
-  a failed assert without mismatch, and each part's
-  `assume.lemma-obligations` must count its manifest `rests_on`; the
-  program's property (main and the lemma parts reachable over `rests_on`)
-  must imply the module's verdict. An unknown, a timeout or an error is
-  OPEN and fails, never agreement; a module sea-vc refuses is listed as
-  REFUSED. The tests check that the oracle fails on a split whose parts
-  assume instead of assert. The whole corpus, every lemma module of the
-  tests, is the script's docstring command (minutes).
+  (docs/design/LemmaJobs.md, sections 3 and 7). For each lemma module of a
+  corpus and each program P: each part of `sea-split-lemmas` (main run for
+  P, a lemma part under its manifest engine) has the verdict of the
+  disjunction of its asserts' verdicts in `sea-vc --lower --program=P
+  --split-asserts` on the module (an assert belongs to `lemma.L` when its
+  part file has `sea.lemma = "L"`, else to main); the module's verdict
+  (one query, and `--split-asserts`; only the latter when a lemma's engine
+  is not the run's solver: then a cross-check of two splits) is sat iff
+  some part is sat; the manifest has a part per lemma and every program.
+  A sat part must replay to a failed assert with a `validate:` line
+  without mismatch, and each part's `assume.lemma-obligations` must count
+  its manifest `rests_on`; the program's property (main and the lemma
+  parts reachable over `rests_on`) must imply the one-query verdict. A
+  verdict needs exit status 0; any run without one (unknown, timeout,
+  error, crash) is OPEN and fails, even when another part is sat; a
+  module sea-vc refuses (exit 1 before a result, no bug kind) is listed
+  as REFUSED. The tests check that the oracle fails on wrong splits
+  (requires asserts or ensures assumes dropped in main or a lemma part,
+  a manifest part dropped, a crashing split). The whole corpus, every
+  lemma module of the tests, is the script's docstring command (minutes).
 
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.

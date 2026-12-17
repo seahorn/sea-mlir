@@ -6,24 +6,46 @@
 
 For each lemma module of the corpus and each of its programs P:
 
-  - the module's verdict: `sea-vc --lower --program=P` on the module, one
-    query, or `--split-asserts` when some lemma's engine is not the run's
-    solver (one query refuses that, `lemma.engine-mismatch`);
+  - the module: `sea-vc --lower --program=P` on the module, one query
+    (not when some lemma's engine is not the run's solver: one query
+    refuses that, `lemma.engine-mismatch`), and `--split-asserts` with
+    `--split-asserts-dir` (always);
   - the parts: `sea-opt --sea-split-lemmas` with `which=list manifest=`,
     then `which=main` and `which=lemma.<L>`; `main` run with
     `--program=P`, each lemma part once, under its manifest `engine`, else
     the run's solver.
 
-The module's verdict must equal the parts' combined verdict: sat iff
-main(P) is sat or some lemma part is sat, unsat iff main(P) and every
-lemma part are unsat. Also checked on every part: a sat answer replays to
-a failed assert with no validation mismatch, and the
-`assume.lemma-obligations: lemmas=<n>` line names as many lemmas as the
-part's manifest `rests_on` (no line when it is empty). Reported per
-program, not compared with a run of its own: the program's property, main
-(P) and the lemma parts reachable from P over `rests_on`; it implies the
-module's verdict (property sat: module sat; module unsat: property
-unsat), which is checked.
+Checked, per program:
+
+  - per part: each part's verdict equals the disjunction of the verdicts
+    of its asserts in the module's `--split-asserts` run. Each part of
+    that run checks one assert, the asserts before it on a path assumed;
+    an obligation branch is an execution of its own, so the first failing
+    assert of a failing run is a sat part, and the disjunction over a
+    branch is the branch's verdict. An assert belongs to part `lemma.<L>`
+    when its part file (in the run's directory) has `sea.lemma = "<L>"`
+    on its one `sea.assert` (sea-lower-lemmas tags every assert of L's
+    branch), else to `main`. An assert the lowering removed before the
+    split (`folded=split`) has no file and holds: it changes no
+    disjunction. A module assert whose lemma has no part is DISAGREE;
+  - the module: each module run's verdict (one query, `--split-asserts`)
+    equals the parts' combined verdict: sat iff main(P) or some lemma
+    part is sat, unsat iff all are unsat. Without the one query (mixed
+    engines) this is a cross-check of two split mechanisms
+    (`--split-asserts` against `sea-split-lemmas`), not against a
+    reference.
+  - the manifest, before any run: a part per `sea.lemma` of the text,
+    every `sea.program` of it in main, every `rests_on` naming a part;
+  - on every part: a sat answer replays (a `replay: assert-failed` line
+    and a `validate:` line with no mismatch), and the
+    `assume.lemma-obligations: lemmas=<n>` line names as many lemmas as
+    the part's manifest `rests_on` (no line when it is empty);
+  - the program's property, main(P) and the lemma parts reachable from P
+    over `rests_on`, is reported, and checked to imply the one-query
+    verdict (property sat: module sat; module unsat: property unsat).
+
+A verdict is sat or unsat with exit status 0 only: a `result: sat` with
+another status is `sat:exit<n>`, no answer.
 
 Corpus arguments are files; a file holding several modules is cut as lit
 does: at `//--- <name>` lines (split-file; the `.mlir` members) or at
@@ -39,20 +61,32 @@ Outcomes, one line per (module, program):
 
 then `lemma-split-oracle: modules=<m> programs=<p> parts=<q> agree=<a>
 disagree=<d> open=<o> bad=<b> refused=<r> skip=<s>`. A disagreement
-prints both verdicts and every part's. OPEN (an unknown, a timeout, an
-error of a part or of the split while the module has a verdict, a crash,
-an engine this sea-vc lacks) is never agreement; BAD is a failed part
-check (replay, ledger, property). REFUSED: sea-vc refuses the module
-(exit 1, an input outside its domain, e.g. a loop without `--unroll`);
-listed with the parts' verdicts, not agreement, not an error. Exit 1 on
-any DISAGREE, OPEN or BAD.
+names the part (or the module run) and prints every verdict. OPEN: some
+run has no answer (an unknown, a timeout, an error, a crash, a sat with
+a non-zero status, an engine this sea-vc lacks), of a part, of an
+assert of `--split-asserts` or of the module, even when another part is
+sat; a split that fails, unless REFUSED. It is never agreement. BAD: a
+failed part check (replay, ledger, property) or manifest check. REFUSED: every module run of the program exits 1
+before any `result:` line, with no bug kind in its output
+(`*.postcondition`, `smt.z3-internal`: docs/agents/sea-vc/status.md,
+"Which are bugs"), and every part answers or is refused so (a run that
+printed a result and then failed is OPEN, e.g. a `--split-asserts` part
+that its engine refuses); or the split exits 1 and
+`sea-vc --program=P` on the module is refused so for every program P of
+the text. A split status other than 0 or 1 is OPEN. Listed with the
+parts' verdicts, not agreement, not an error. Exit 1 on any DISAGREE,
+OPEN or BAD.
 
 The lit tests (test/VC/lemma-split-oracle.test, -engines.test) run a
 corpus of a few seconds. The whole corpus, every lemma module of the
-tests (minutes: lemma-straddle-64 has no one-query answer within the
-timeout and is OPEN, the reason to split; bf16.mlir is OPEN, its engine
-refuses it; split-asserts-unroll-ctx.mlir needs --unroll and is REFUSED
-here, the lit test runs it with --vc-arg=--unroll=3):
+tests (about 2 minutes; LemmaJobs.md, section 7, lists the outcomes):
+OPEN are lemma-straddle-64 (no one-query answer within the timeout, the
+reason to split), bf16.mlir (its engine refuses it) and
+lemma-split-order.mlir's program hard (its factoring assert has no
+answer under --split-asserts); REFUSED are the verifier tests, a .test
+file that is no module, split-lemmas.mlir (call.undefined) and
+split-asserts-unroll-ctx.mlir, which needs --unroll (the lit test runs
+it with --vc-arg=--unroll=3):
 
   utils/check-lemma-split.py --sea-bin build/bin $(git grep -l 'sea.lemma @' test)
 
@@ -75,12 +109,28 @@ import time
 RESULT = re.compile(r"^result: (\S+)", re.M)
 LEDGER = re.compile(r"^assume\.lemma-obligations: lemmas=(\d+)", re.M)
 REPLAY = re.compile(r"^replay: (assert-failed)", re.M)
-ASSERT_OP = re.compile(r"^replay: assert-op: .* name=(\S+)$", re.M)
 VALIDATE = re.compile(r"^validate: .*mismatches=(\d+)", re.M)
 KIND = re.compile(r"\[([a-z0-9]+(?:[.-][a-z0-9]+)+)\]")
 SPLIT_FILE = re.compile(r"^//--- (\S+)\s*$", re.M)
 CHUNK = re.compile(r"^// -----\s*$", re.M)
 SOLVER_LINE = re.compile(r"^  (z3|yices|bitwuzla)(:?) ", re.M)
+PROGRAM = re.compile(r"^\s*sea\.program @([\w.$-]+)", re.M)
+LEMMA = re.compile(r"^\s*sea\.lemma @([\w.$-]+)", re.M)
+# `split-asserts.part: <i> ... result=<r> status=<s> ... [folded=...]`
+SA_PART = re.compile(
+    r"^split-asserts\.part: (\d+) .*?result=(\S+)(?: status=(-?\d+))?", re.M
+)
+# the one assert of a --split-asserts part file, and its lemma
+SA_ASSERT = re.compile(r"^\s*sea\.assert\b(.*)$", re.M)
+SA_LEMMA = re.compile(r'\bsea\.lemma = "((?:[^"\\]|\\.)*)"')
+# exit 1 with one of these kinds is a bug, not a refusal
+# (docs/agents/sea-vc/status.md, "Which are bugs"; smt.z3-internal: z3
+# failed inside); searched anywhere in the output, as a pass's own
+# diagnostic or an MLIR one may carry it
+BUG_KIND = re.compile(
+    r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.postcondition\b|\bsmt\.z3-internal\b"
+)
+ANSWERS = ("sat", "unsat")
 
 
 def modules_of(path):
@@ -116,7 +166,10 @@ def built_solvers(sea_vc):
 
 
 class Run:
-    """One tool run: its verdict and the facts the oracle checks."""
+    """One tool run: its verdict and the facts the oracle checks.
+
+    The verdict is sat or unsat only with exit status 0 (unsat, or a sat
+    that replays); `sat:exit<n>` otherwise, never an answer."""
 
     def __init__(self, argv, timeout):
         self.argv = argv
@@ -128,21 +181,39 @@ class Run:
             self.out, self.err, self.code = "", "", None
         self.wall = time.monotonic() - t0
         m = RESULT.findall(self.out)
+        self.kinds = KIND.findall(self.err)
         if self.code is None:
             self.verdict = "timeout"
-        elif m and m[-1] in ("sat", "unsat"):
+        elif m and m[-1] in ANSWERS and self.code == 0:
             self.verdict = m[-1]
         elif m:
-            self.verdict = m[-1]
+            self.verdict = f"{m[-1]}:exit{self.code}"
         else:
-            k = KIND.findall(self.err)
+            k = self.kinds
             self.verdict = "error:" + (k[-1] if k else f"exit{self.code}")
         lines = LEDGER.findall(self.out)
         self.ledger = int(lines[-1]) if lines else 0
         self.ledger_lines = len(lines)
 
+    @property
+    def answered(self):
+        return self.verdict in ANSWERS
+
+    @property
+    def refused(self):
+        """Exit 1 before any answer, an input outside the tool's domain: no
+        `result:` line (a run that got to a result and then failed, e.g. a
+        --split-asserts part its engine refuses, is no refusal of the
+        input: OPEN) and no bug kind (an MLIR verifier error has no kind in
+        brackets, so none is required)."""
+        return (
+            self.code == 1
+            and not RESULT.search(self.out)
+            and not BUG_KIND.search(self.err + self.out)
+        )
+
     def why(self):
-        if self.verdict in ("sat", "unsat"):
+        if self.answered:
             return self.verdict
         lines = self.err.strip().splitlines() or [""]
         errs = [ln for ln in lines if "error" in ln.lower()]
@@ -173,21 +244,19 @@ def part_checks(run, rests_on):
     bad = []
     if run.verdict == "sat":
         v = VALIDATE.findall(run.out)
-        if not REPLAY.search(run.out) or (v and int(v[-1]) != 0):
+        if not REPLAY.search(run.out) or not v or int(v[-1]) != 0:
             bad.append("replay")
-    if run.verdict in ("sat", "unsat"):
+    if run.answered:
         if run.ledger != len(rests_on) or run.ledger_lines > 1:
             bad.append(f"ledger={run.ledger} rests_on={len(rests_on)}")
     return bad
 
 
 def combine(verdicts):
-    """Sat iff some is sat, unsat iff all are, else open."""
-    if "sat" in verdicts:
-        return "sat"
-    if all(v == "unsat" for v in verdicts):
-        return "unsat"
-    return "open"
+    """Open unless every verdict is an answer; then sat iff some is sat."""
+    if not all(v in ANSWERS for v in verdicts):
+        return "open"
+    return "sat" if "sat" in verdicts else "unsat"
 
 
 def reach(start, lemma_rests):
@@ -200,8 +269,71 @@ def reach(start, lemma_rests):
     return seen
 
 
+def per_assert(run, sa_dir):
+    """The verdicts of a `--split-asserts` run per part of the split by
+    lemma: {role: [verdict, ...]}, or (None, why).
+
+    Each part of the run checks one assert; its file in the run's
+    directory holds that assert, with `sea.lemma = "L"` when it is an
+    assert of L's obligation branch (sea-lower-lemmas tags every one):
+    role `lemma.L`, else `main`. A line's verdict counts only with
+    status 0. An assert settled before the solver (`folded=`) is unsat;
+    one the lowering removed (`folded=split`) has no file and no role
+    and changes no disjunction."""
+    lines = {int(m.group(1)): m for m in SA_PART.finditer(run.out)}
+    mpath = os.path.join(sa_dir, "manifest.json")
+    if not os.path.exists(mpath):
+        return None, "no split-asserts manifest"
+    with open(mpath) as f:
+        sam = json.load(f)
+    roles = {}
+    for p in sam.get("parts", []):
+        i = p["index"]
+        with open(os.path.join(sa_dir, p["mlir"])) as f:
+            asserts = SA_ASSERT.findall(f.read())
+        if len(asserts) != 1:
+            return None, f"split-asserts part {i}: {len(asserts)} asserts"
+        m = SA_LEMMA.search(asserts[0])
+        role = f"lemma.{m.group(1)}" if m else "main"
+        line = lines.get(i)
+        if line is None:
+            v = "missing"
+        elif line.group(3) == "0" and line.group(2) in ANSWERS:
+            v = line.group(2)
+        else:
+            v = f"{line.group(2)}:exit{line.group(3)}"
+        roles.setdefault(role, []).append((i, v))
+    return roles, None
+
+
+def refused_split(args, label, text, src, r):
+    """A failed split: REFUSED when it is refused (exit 1, no bug kind) and
+    sea-vc refuses every program of the module alike (`--program=P` for
+    each; one run without it when the text has no program), else OPEN."""
+    names = PROGRAM.findall(text)
+    if not r.refused:
+        return [f"lemma-split: {label} OPEN split={r.why()}"], {"open": 1}
+    runs = [(n, [f"--program={n}"]) for n in names] or [("-", [])]
+    mods = [(n, vc(args, src, a, args.hard_timeout)) for n, a in runs]
+    if all(m.refused for _, m in mods):
+        lines = [
+            f"lemma-split: {label} program={n} REFUSED split={r.why()} module={m.why()}"
+            for n, m in mods
+        ]
+        return lines, {"programs": len(names), "refused": len(mods)}
+    why = " ".join(f"{n}={m.why()}" for n, m in mods)
+    return [f"lemma-split: {label} OPEN split={r.why()} module {why}"], {"open": 1}
+
+
 def check_module(args, solvers, label, text, d):
-    """Lines for one module and its counts."""
+    """Lines for one module and its counts (modules=1 unless skipped)."""
+    lines, counts = check_module_1(args, solvers, label, text, d)
+    if "skip" not in counts:
+        counts["modules"] = 1
+    return lines, counts
+
+
+def check_module_1(args, solvers, label, text, d):
     src = os.path.join(d, "module.mlir")
     with open(src, "w") as f:
         f.write(text)
@@ -210,17 +342,34 @@ def check_module(args, solvers, label, text, d):
     man = os.path.join(d, "manifest.json")
     r = split(args, src, "list", os.devnull, man)
     if r.code != 0:
-        mod = vc(args, src, [], args.hard_timeout)
-        if mod.verdict.startswith("error:"):
-            msg = f"skip refused split={r.why()} module={mod.why()}"
-            return [f"lemma-split: {label} {msg}"], {"skip": 1}
-        line = f"lemma-split: {label} OPEN split={r.why()} module={mod.why()}"
-        return [line], {"open": 1}
-    with open(man) as f:
-        manifest = json.load(f)
-    main = manifest["parts"][0]
-    lemmas = manifest["parts"][1:]
-    if not main["programs"]:
+        return refused_split(args, label, text, src, r)
+    try:
+        with open(man) as f:
+            manifest = json.load(f)
+        main = manifest["parts"][0]
+        lemmas = manifest["parts"][1:]
+        roles = {p["role"] for p in lemmas}
+        progs = [p["name"] for p in main["programs"]]
+        rests = [u for p in [main] + main["programs"] + lemmas for u in p["rests_on"]]
+        if main["role"] != "main":
+            raise ValueError(f"first part {main['role']}, not main")
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        msg = f"BAD manifest: {type(e).__name__}: {e}"
+        return [f"lemma-split: {label} {msg}"], {"bad": 1}
+    # The manifest against the module's text: a part per lemma, every
+    # program, rests_on naming parts.
+    why = []
+    want = sorted(f"lemma.{n}" for n in LEMMA.findall(text))
+    if sorted(roles) != want or len(roles) != len(lemmas):
+        why.append(f"lemma parts {','.join(sorted(roles))} for lemmas {','.join(want)}")
+    if sorted(progs) != sorted(PROGRAM.findall(text)):
+        why.append(f"programs {','.join(progs)} for {','.join(PROGRAM.findall(text))}")
+    unknown = sorted({u for u in rests if u not in roles})
+    if unknown:
+        why.append("rests_on names no part: " + ",".join(unknown))
+    if why:
+        return [f"lemma-split: {label} BAD manifest: " + "; ".join(why)], {"bad": 1}
+    if not progs:
         return [f"lemma-split: {label} skip no program"], {"skip": 1}
     solver = args.solver
     engines = {p["role"]: p.get("engine", solver) for p in lemmas}
@@ -238,9 +387,8 @@ def check_module(args, solvers, label, text, d):
     for role, path in paths.items():
         r = split(args, src, role, path)
         if r.code != 0:
-            lines.append(f"lemma-split: {label} OPEN split {role}: {r.why()}")
-            counts["open"] = counts.get("open", 0) + 1
-            return lines, counts
+            ls, cs = refused_split(args, f"{label} split {role}", text, src, r)
+            return ls, {**cs, "parts": counts["parts"]}
 
     solver_arg = [f"--solver={solver}"]
     part_runs = {}
@@ -256,37 +404,92 @@ def check_module(args, solvers, label, text, d):
         name = prog["name"]
         counts["programs"] = counts.get("programs", 0) + 1
         pa = [f"--program={name}"] + solver_arg
-        mod = vc(
-            args, src, pa + (["--split-asserts"] if mixed else []), args.hard_timeout
+        # The module: one query when every engine is the run's solver,
+        # and always --split-asserts, whose parts give the per-part check.
+        mods = []
+        if not mixed:
+            mods.append(("module", vc(args, src, pa, args.hard_timeout)))
+        sa_dir = os.path.join(d, f"sa.{name}")
+        sa = vc(
+            args,
+            src,
+            pa + ["--split-asserts", f"--split-asserts-dir={sa_dir}"],
+            args.hard_timeout and 10 * args.hard_timeout,
         )
+        mods.append(("split-asserts", sa))
         mr = vc(args, paths["main"], pa, args.hard_timeout)
+        runs = {"main": mr, **part_runs}
         pbad = bad + [f"main: {b}" for b in part_checks(mr, prog["rests_on"])]
-        parts = combine([mr.verdict] + [r.verdict for r in part_runs.values()])
+        parts = combine([r.verdict for r in runs.values()])
         used = reach(prog["rests_on"], lemma_rests)
         prop = combine([mr.verdict] + [part_runs[u].verdict for u in used])
-        if prop == "sat" and mod.verdict != "sat":
-            pbad.append("property sat, module not sat")
-        if mod.verdict == "unsat" and prop != "unsat":
-            pbad.append("module unsat, property not unsat")
+        mod_v = mods[0][1].verdict
+        if mods[0][1].answered and prop in ANSWERS:
+            if prop == "sat" and mod_v != "sat":
+                pbad.append("property sat, module not sat")
+            if mod_v == "unsat" and prop != "unsat":
+                pbad.append("module unsat, property not unsat")
+
+        # Per part: its verdict is the disjunction of its asserts' verdicts
+        # in the module's --split-asserts run.
+        unanswered, disagree = [], []
+        by_role, why = (None, None)
+        if sa.answered:
+            by_role, why = per_assert(sa, sa_dir)
+            if by_role is None:
+                unanswered.append(f"split-asserts: {why}")
+        if by_role is not None:
+            for role in sorted(set(by_role) - set(runs)):
+                disagree.append(f"{role}: asserts of the module, no part")
+            for role, r in runs.items():
+                vs = [v for _, v in by_role.get(role, [])]
+                ors = combine(vs)
+                if ors == "open":
+                    nos = [f"{i}={v}" for i, v in by_role[role] if v not in ANSWERS]
+                    unanswered.append(f"{role}: asserts " + ",".join(nos))
+                elif r.answered and r.verdict != ors:
+                    disagree.append(
+                        f"{role}: part={r.verdict} asserts={ors} ({len(vs)} asserts)"
+                    )
+        for what, m in mods:
+            if m.answered and parts in ANSWERS and m.verdict != parts:
+                disagree.append(f"{what}={m.verdict} parts={parts}")
+
         how = " split-asserts" if mixed else ""
         head = (
-            f"lemma-split: {label} program={name} module={mod.verdict}{how} "
+            f"lemma-split: {label} program={name} module={mod_v}{how} "
             f"parts={parts} property={prop}"
         )
-        detail = [f"  module: {mod.why()}", f"  main: {mr.why()}"] + [
-            f"  {role}: {r.why()}"
-            + (f" engine={engines[role]}" if role in engines else "")
-            for role, r in part_runs.items()
-        ]
-        if mod.verdict.startswith("error:") and mod.code == 1:
-            lines += [head + " REFUSED"] + detail
-            counts["refused"] = counts.get("refused", 0) + 1
-        elif mod.verdict not in ("sat", "unsat") or parts == "open":
+        detail = (
+            [f"  {what}: {m.why()}" for what, m in mods]
+            + [f"  main: {mr.why()}"]
+            + [
+                f"  {role}: {r.why()}"
+                + (f" engine={engines[role]}" if role in engines else "")
+                for role, r in part_runs.items()
+            ]
+            + [f"  {u}" for u in unanswered + disagree]
+        )
+        all_answered = (
+            all(m.answered for _, m in mods)
+            and all(r.answered for r in runs.values())
+            and not unanswered
+        )
+        if all(m.refused for _, m in mods) and all(
+            r.answered or r.refused for r in runs.values()
+        ):
+            if pbad:
+                lines += [head + " BAD " + "; ".join(pbad)] + detail
+                counts["bad"] = counts.get("bad", 0) + 1
+            else:
+                lines += [head + " REFUSED"] + detail
+                counts["refused"] = counts.get("refused", 0) + 1
+        elif disagree:
+            lines += [head + " DISAGREE " + "; ".join(disagree)] + detail
+            counts["disagree"] = counts.get("disagree", 0) + 1
+        elif not all_answered:
             lines += [head + " OPEN"] + detail
             counts["open"] = counts.get("open", 0) + 1
-        elif mod.verdict != parts:
-            lines += [head + " DISAGREE"] + detail
-            counts["disagree"] = counts.get("disagree", 0) + 1
         elif pbad:
             lines += [head + " BAD " + "; ".join(pbad)] + detail
             counts["bad"] = counts.get("bad", 0) + 1

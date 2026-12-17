@@ -217,5 +217,45 @@ sea.program @uses {
   sea.halt
 }
 
+// -----
+// A lemma that rests on a false lemma it applies: the inner part is sat,
+// the outer part unsat (it assumes the inner ensures), main unsat. The
+// outer part's verdict depends on the assumed ensures, so a split that
+// drops it is seen per part (the module is sat either way).
+sea.lemma @false_inner requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c = sea.const 10 : i8
+  %ok = sea.icmp ult, %x, %c : i8
+  sea.yield %ok
+}
+
+sea.lemma @on_false requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.apply @false_inner(%x : i8)
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c = sea.const 20 : i8
+  %ok = sea.icmp ult, %x, %c : i8
+  sea.yield %ok
+}
+
+sea.program @top {
+  %x = sea.nondet "x" [0] : i8
+  sea.apply @on_false(%x : i8)
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

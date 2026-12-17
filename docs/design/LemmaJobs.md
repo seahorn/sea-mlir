@@ -472,35 +472,110 @@ it outside a driver.
   As implemented: `utils/check-lemma-split.py`, tests
   `test/VC/lemma-split-oracle.test` (z3) and
   `lemma-split-oracle-engines.test` (Yices and Bitwuzla engines), a few
-  seconds together. Beyond the above: each lemma part runs under its
-  manifest `engine`, and the module under `--split-asserts` when an
-  engine is not the run's solver (one query refuses it); every part's
-  `assume.lemma-obligations` count equals the size of its `rests_on`; the
-  program's property (main and the lemma parts reachable over `rests_on`)
-  is reported per program and must imply the module's verdict. An
-  unknown, a timeout or an error of a part while the module has a
-  verdict is OPEN and fails, never agreement; a module that sea-vc
-  refuses is listed, REFUSED. New corpus modules (test/VC/Inputs):
-  engines mixed along a chain (Yices under Bitwuzla under the run's z3),
-  float lemmas under Bitwuzla and z3, a false lemma under Yices that the
-  program applies (main unsat, module sat), a lemma failing the requires
-  of the lemma it applies, a failing guide, a program failing a
-  requires, an unused false lemma; also the existing lemma tests of
+  seconds together. Per (module, program P) it runs the module twice,
+  `sea-vc --lower --program=P` (one query) and the same with
+  `--split-asserts`, and the parts of `sea-split-lemmas`, each lemma part
+  under its manifest `engine`. Checks:
+
+  - Per part. Each part's verdict equals the disjunction of the verdicts
+    of its asserts in the module's `--split-asserts` run. A part of that
+    run checks one assert, the asserts before it on a path assumed; an
+    obligation branch is a separate execution, so a failing execution of
+    a branch fails a first assert of the branch, whose part is sat, and
+    the disjunction over the branch's asserts is the branch's verdict.
+    The mapping: the part file of each assert (`--split-asserts-dir`)
+    holds that one `sea.assert`, with `sea.lemma = "L"` when it is an
+    assert of L's branch (sea-lower-lemmas tags every one, guides and
+    the requires of applications in L's body too): part `lemma.L`; else
+    `main`. An assert the lowering removed before that split
+    (`folded=split`) has no file; it holds and changes no disjunction. A
+    module assert whose lemma has no part is a disagreement. Checking
+    only the disjunction of all parts (the module's verdict) misses a
+    wrong part whenever another part is sat.
+  - The module. The one-query verdict and the `--split-asserts` verdict
+    each equal the parts' combined verdict (sat iff main(P) or some lemma
+    part is sat).
+  - The manifest, before any run: a part per `sea.lemma` of the module's
+    text, every `sea.program` of it in `main`, every `rests_on` naming a
+    part; else BAD (as a manifest that does not parse).
+  - On every part: a sat answer replays (`replay: assert-failed` and a
+    `validate:` line with no mismatch); the `assume.lemma-obligations`
+    count equals the size of its `rests_on`. The program's property
+    (main and the lemma parts reachable over `rests_on`) is reported per
+    program and must imply the one-query verdict.
+
+  A verdict counts only with exit status 0. Any run without one (an
+  unknown, a timeout, an error, a crash, a sat whose status is not 0, an
+  assert of the `--split-asserts` run without one) makes the program
+  OPEN, even when another part is sat: never agreement. BAD: a failed
+  part or manifest check. REFUSED: every
+  module run exits 1 before any `result:` line and with no bug kind
+  (`*.postcondition`, `smt.z3-internal`; docs/agents/sea-vc/status.md,
+  "Which are bugs"), and every part answers or is refused alike (a run
+  that printed a result, then failed, is OPEN); a
+  split that fails is OPEN unless it exits 1 and `--program=P` on the
+  module is refused alike for every program of the text (REFUSED); a
+  split status other than 0 and 1 is OPEN.
+
+  Mixed engines (B2): on a module where some lemma's engine is not the
+  run's solver, one query refuses (`lemma.engine-mismatch`), so the
+  module side is the `--split-asserts` run only. There is no one-query
+  reference there: the check is a cross-check of two split mechanisms,
+  sea-vc's split by assert against sea-split-lemmas, which agree only if
+  both group the asserts as section 3 says.
+
+  The lit test runs the oracle on wrong splits
+  (`test/VC/Inputs/lemma-split-mutant.py`): the requires asserts of the
+  applications dropped in main and in a lemma part, the ensures assumes
+  dropped in main and in a lemma part (each on a module whose verdict
+  is sat with and without the mutation, so only the per-part check sees
+  it), the manifest's last part dropped (BAD, the manifest check), and
+  `which=list` crashing (OPEN). Limits, what the oracle cannot see in principle:
+
+  - Dropping the assume of the ensures of a valid lemma (or the assert of
+    a requires that holds at the application) leaves every part's
+    verdict as it was: the dropped assume is implied there. The oracle
+    compares verdicts; a part that lost such an assume is equisatisfiable
+    and may only be slower. The ensures of a false lemma are seen (a
+    corpus module per side).
+  - A part whose lemma's asserts all fold away in the module's lowering
+    (`folded=split`) is compared against unsat, the verdict of an
+    obligation that holds by folding.
+  - Verdicts only: two parts with the same verdict and different
+    counterexamples agree. A sat part's replay is checked, not that it
+    is a run of the module.
+
+  New corpus modules (test/VC/Inputs): engines mixed along a chain (Yices
+  under Bitwuzla under the run's z3), float lemmas under Bitwuzla and z3,
+  a false lemma under Yices that the program applies (main unsat, module
+  sat), a lemma failing the requires of the lemma it applies, a failing
+  guide, a program failing a requires, an unused false lemma, a lemma
+  resting on a false lemma it applies; also the existing lemma tests of
   test/VC, Interp, Transforms (float/func-lemma.mlir's split-file
   members) and Docs, and a loop program under `--unroll=3`.
 
-  What it found, on every lemma module of the tests (35 modules, 57
-  programs, 101 parts): no disagreement. Two OPEN, both expected: the
-  64-bit straddle module (`test/VC/Inputs/lemma-straddle-64.mlir`) has no
-  one-query answer within 60 s while main and its three lemma parts are
-  each unsat, the case the split is for; and `lemma-engine.test`'s bf16
-  module, whose engine refuses its lemma (`vc.fp-solver`), so neither side
-  has an answer. REFUSED: `test/Transforms/split-lemmas.mlir`, whose lemma
-  `g` calls a declaration with no definition (`call.undefined`): sea-vc
-  refuses the module, while the split confines the refusal to `lemma.g`'s
-  part and `main` answers (sat for program `main`, a failed requires that
-  rests on no lemma).
-
+  What it finds on every lemma module of the tests (the script's
+  docstring command, about 2 minutes at `-j 4`: 61 modules, 61 programs,
+  104 parts; 52 agree, no disagreement, no BAD): three OPEN, all
+  expected. The 64-bit straddle module
+  (`test/VC/Inputs/lemma-straddle-64.mlir`) has no one-query answer
+  within 60 s while main and its three lemma parts are each unsat, as are
+  its asserts under `--split-asserts`: the case the split is for.
+  `lemma-engine.test`'s bf16 module: its engine refuses its lemma
+  (`vc.fp-solver`), the `--split-asserts` run prints `result: unknown`
+  and exits 1, so no side has an answer. `lemma-split-order.mlir`'s
+  program `hard`: one query and main are sat (the easy assert `after`),
+  but the factoring assert's part under `--split-asserts` has no answer
+  within 60 s, so main's disjunction is open. REFUSED (29): the modules
+  of `test/Dialect/Sea/lemma-invalid.mlir` and `lemma-engine-invalid.mlir`
+  that the verifier rejects (the split and sea-vc both exit 1), a
+  `.test` file that is not a module (`test/Tools/install-scripts.test`
+  names `sea.lemma @`), `split-asserts-unroll-ctx.mlir` without
+  `--unroll` (the lit test runs it with `--unroll=3`), and
+  `test/Transforms/split-lemmas.mlir`, whose lemma `g` calls a
+  declaration with no definition (`call.undefined`): sea-vc refuses the
+  module, while the split confines the refusal to `lemma.g`'s part and
+  `main` answers.
 ## 8. Staging
 
 | stage | content | days |
