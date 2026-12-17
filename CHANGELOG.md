@@ -212,6 +212,15 @@ Each item is described in full in its entry below.
   `just fp-exhaustive` runs the exhaustive job; it is not part of
   `check-sea` and not of `just attest` (docs/agents/gates.md, "Floating
   point").
+- Validation. The loop oracle `sea-inline-loops-test` takes
+  `--float=f32|f64`: every `sea.loop` also carries a float accumulator
+  and a float `ins`, updated by `sea.fp` ops under random rounding modes
+  from float nondets with NaN payloads, infinities and subnormals, and the
+  interpreter's run of the loop is compared with its CFG form as before;
+  `--coverage` checks under `--seeds` that the generated programs reach
+  the intended cases. `check-sea` runs 10 seeds chosen to reach those
+  cases; the full sweep is a gate (test/README.md, docs/agents/gates.md,
+  "Floating point").
 
 - An engine per lemma. `sea.lemma @L engine "bitwuzla" ...` (`z3`,
   `yices` or `bitwuzla`; another name is the verifier's `lemma.engine`)
