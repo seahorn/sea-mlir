@@ -18,7 +18,12 @@
 // and it stays on the argv of the z3 parts.
 // RUN: sea-vc %t/main.mlir --lower --split-asserts --z3-tactic=qfbv --split-asserts-dir=%t/d 2>&1 | FileCheck %s --check-prefix=SPLIT
 // RUN: %python %t/show.py %t/d | FileCheck %s --check-prefix=ARGV
+// RUN: %python %t/show.py %t/d --cfg | FileCheck %s --check-prefix=CFG
 // RUN: sea-vc %t/main.mlir --lower --split-asserts --format=jsonl | FileCheck %s --check-prefix=JSONL
+// parts.cfg holds the options of every part: with engine parts it keeps
+// no z3 option (each z3 part has its own on the manifest's argv)
+// CFG: cfg: --ptr-mode=opaque
+// CFG-NOT: --z3-
 // SPLIT: Warning: the parts of lemmas with engine bitwuzla run that solver, which ignores --z3-tactic [lemma.engine-option-ignored]
 // SPLIT: split-asserts.part: {{[0-9]+}} {{.*}}name=lemma.k.ensures {{.*}}result=unsat {{.*}}solver=bitwuzla{{$}}
 // SPLIT: split-asserts.part: {{[0-9]+}} {{.*}}name=own {{.*}}result=unsat
@@ -59,10 +64,15 @@
 // REQUIRES: bitwuzla, yices
 
 //--- show.py
-# each part of a job directory: its assert's name, its own --solver= and
+# (--cfg: the lines of parts.cfg) each part of a job directory: its assert's name, its own --solver= and
 # (--mulo) whether its program keeps sea.umulo, else its solver options
 import json, os, sys
 d = sys.argv[1]
+if "--cfg" in sys.argv:
+    for l in open(os.path.join(d, "parts.cfg")):
+        if not l.startswith("#") and l.strip():
+            print("cfg: " + l.strip())
+    sys.exit(0)
 m = json.load(open(os.path.join(d, "manifest.json")))
 for p in m["parts"]:
     solver = [a[len("--solver="):] for a in p["argv"] if a.startswith("--solver=")]

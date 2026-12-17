@@ -2742,7 +2742,8 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
               ", which this sea-vc was built without (configure with " +
               (b == Backend::Yices
                    ? "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>"
-                   : "-DBITWUZLA_ROOT=<install>") +
+               : b == Backend::Bitwuzla ? "-DBITWUZLA_ROOT=<install>"
+                                        : "-DZ3_ROOT=<install>") +
               "); no other solver proves its obligation");
       return failure();
     }
@@ -2762,6 +2763,9 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
       llvm::any_of(uses, [](auto &u) { return !u.second.z3Params.empty(); });
   if (!anyZ3Params)
     return success();
+  // a part of --split-asserts is one query of the job that made it, which
+  // warned for all its parts and passed the lemma's parameters on argv
+  const bool isPart = program->hasAttr(sea::kSplitAssertAttr);
   if (splitAssertsOpt) {
     // the parts of a lemma with engine z3 run z3 whatever the job's solver
     if (!z3Family() && llvm::any_of(uses, [](auto &u) {
@@ -2774,18 +2778,20 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
   }
   // one query: the lemma's own when it holds every assert (D10)
   if (otherAssert || uses.size() != 1) {
-    sea::diag::warn("lemma.z3-params-unused",
-                    "a lemma has z3_params: they apply to its parts "
-                    "under --split-asserts, or to a query whose asserts are "
-                    "all its own; this one query runs with the command "
-                    "line's solver options");
+    if (!isPart)
+      sea::diag::warn("lemma.z3-params-unused",
+                      "a lemma has z3_params: they apply to its parts "
+                      "under --split-asserts, or to a query whose asserts are "
+                      "all its own; this one query runs with the command "
+                      "line's solver options");
     return success();
   }
   const std::vector<std::string> &lemmaParams = uses.front().second.z3Params;
   if (!z3Family()) {
-    sea::diag::warn("lemma.z3-params-ignored",
-                    "a lemma has z3_params, but the solver is not z3: "
-                    "they have no effect on its query");
+    if (!isPart)
+      sea::diag::warn("lemma.z3-params-ignored",
+                      "a lemma has z3_params, but the solver is not z3: "
+                      "they have no effect on its query");
     return success();
   }
   // z3 reads a name case-insensitively, `-` as `_`
@@ -4153,7 +4159,8 @@ int main(int argc, char **argv) {
     }
   // engines and z3 parameters of lemmas (docs/design/LemmaJobs.md, section
   // 5), read on the obligation asserts (sea.lemma) of the program before
-  // any pass: the same for a module, a lowered file and a part
+  // any pass: the same for a module, a file lowered by sea-lower-lemmas and a
+  // part
   if (program && failed(lemmaEngines(program, reach)))
     return 1;
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||

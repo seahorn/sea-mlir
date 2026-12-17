@@ -219,8 +219,10 @@ is `mode=obligations`, the lowering above.
   they are not used either (warning `lemma.z3-params-ignored`).
 - Engines (docs/design/LemmaJobs.md, section 5). An obligation assert's
   engine is its `sea.lemma_engine`, else the run's solver; the rules read
-  the assert attributes, so they hold the same for a module and a lowered
-  file. One query (no `--split-asserts`) with an obligation whose engine
+  the assert attributes, so they hold the same for a module, a file lowered
+  by `sea-lower-lemmas` and a part; a fully lowered file (`--print-lowered`)
+  merges the asserts, keeps no engine, and its answer rests on the
+  obligations (`assume.lemma-obligations`). One query (no `--split-asserts`) with an obligation whose engine
   is not `--solver` is refused, `lemma.engine-mismatch`: no other solver
   stands in for the lemma's. Under `--split-asserts` each part of such a
   lemma runs its engine (`--solver=<engine>` on the part's `argv`,

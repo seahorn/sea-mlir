@@ -321,8 +321,10 @@ sea.lemma @shift3 engine "z3" z3_params ["smt.bv.solver=2"] requires { ... } ...
 - `sea-lower-lemmas` copies the engine onto every assert of L's
   obligation branch as `sea.lemma_engine`, next to `sea.lemma` and
   `sea.lemma_z3_params`. The decisions below read the assert attributes,
-  so they hold the same for a module, a lowered file and a part of
-  `sea-split-lemmas`.
+  so they hold the same for a module, a file lowered by `sea-lower-lemmas`
+  (sea-opt) and a part of `sea-split-lemmas`; a fully lowered file
+  (`--print-lowered`) merges the asserts, keeps no engine, and its answer
+  rests on the obligations (`assume.lemma-obligations`).
 
 ### sea-vc
 
@@ -336,6 +338,9 @@ An **obligation assert** is an assert with `sea.lemma`. Its engine is its
   The jobs that check no obligation (`--check-inb`, `--check-align`,
   `--check-ptr-index`: no obligation branch; `--reach`: no assert is
   checked) do not use the engine and do not refuse.
+- `--smt2` and `--vcgen-only` also refuse a mismatch (conservative: they
+  write the query that one query would run, and no part of it runs the
+  engine).
 - `--split-asserts`: a part whose assert is an obligation assert with an
   engine runs with `--solver=<engine>` on its command line (the manifest's
   `argv`), as `--check-inb` gives a z3 solver to its FP parts. Its
@@ -451,7 +456,7 @@ it outside a driver.
 
 | stage | content | days |
 | --- | --- | --- |
-| S1 (done) | `engine` on `sea.lemma` (ODS, verifier, round trip), `sea.lemma_engine` in the lowering, sea-vc: `lemma.engine-mismatch`, `lemma.engine-unavailable`, per-part solver under `--split-asserts`, `lemma.engine-option-ignored`, the mul-overflow rule of section 5, D10; tests; Lemmas.md, `docs/agents/sea-vc/` (output and `--agent`), CHANGELOG | 2 |
+| S1 (done) | `engine` on `sea.lemma` (ODS, verifier, round trip), `sea.lemma_engine` in the lowering, sea-vc: `lemma.engine-mismatch`, `lemma.engine-unavailable`, per-part solver under `--split-asserts`, `lemma.engine-option-ignored`, the mul-overflow rule of section 5, D10; tests; Lemmas.md, `docs/agents/sea-vc/` (output and `--agent`) | 2 |
 | S2 | `sea-split-lemmas` (refactor of the branch builder, `which`, `manifest`, macros and module attributes of a lemma part, `sea.lemmas`, refusals, `no-debuginfo`); `split-asserts.lemma` in `sea-split-asserts`; tests | 2 |
 | S3 | the oracle and its corpus | 1 |
 | S4 | user docs: docs/guide/lemmas.md (lemmas as separate jobs, an FP lemma under Bitwuzla), docs/reference, FloatingPoint.md O19 marked done | 0.5 |
