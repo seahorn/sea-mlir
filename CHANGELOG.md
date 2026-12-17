@@ -1,5 +1,153 @@
 # Changelog
 
+## Unreleased
+
+Floating point, as an experiment: float values and ops in the dialect,
+the interpreter and the VC. New for users of 0.11.1: the types `f32`,
+`f16` and `bf16` and the `sea.fp` ops (rounding mode required), the module
+attribute `sea.fp_env` that fixes what the engines leave open (canonical
+NaN, IEEE subnormals, saturating float-to-int), `sea-run` on programs with
+floats, and `sea-vc` on them with z3 (all ops) and Bitwuzla (all but bf16
+arithmetic and conversions), also under `--seam`, `--simplify` and
+`--check-inb`. The over-definitions are counted in the assumption ledger,
+not discharged yet. Unsupported combinations are refused by name, never
+answered. No change to programs without floats beyond the output lines
+listed below. Floating point is not part of the stable surface: expect the
+options and the output to change as uses show what is needed
+(docs/design/FloatingPoint.md).
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- `fuzz.assumptions:` (`sea-run --fuzz`) and the `# assume:` header line of
+  a failure file or corpus entry have two more fields, after the existing
+  ones: `fp-nan-bits=<n>` and `fp-to-int-in-range=<n>` (`fuzz.assumptions:`
+  also `fp-nan-bits-runs=<n>` and `fp-to-int-in-range-runs=<n>`, after
+  each field's count in the same way as `addr0-is-null-runs=`). They are 0
+  on programs without floats; the lines are printed when any assumption was
+  used, as before. The `--fuzz-serve` response has the numbers `fp_nan_bits`
+  and `fp_to_int_in_range` next to `addr0_is_null` and
+  `memhavoc_null_noop`.
+- New `fp.env: nan=<v> denormal=<v> fp_to_int=<v>` line of `sea-vc` (a
+  `stat` record) on a program with an op of the `sea.fp` family, and a
+  record `fp.env` (field `env`, text `fp.env: ...`) of `sea-run` for a run
+  that executed an op whose value depends on the environment. Neither is
+  printed for a program without such an op.
+- New ledger lines `assume.fp-nan-bits: vc ops=<n>` and
+  `assume.fp-to-int-in-range: vc ops=<n>` in `sea-vc` on a program with
+  `sea.fp` arithmetic or conversions; `assume.fp-nan-bits: uses=<n>` and
+  `assume.fp-to-int-in-range: uses=<n>` after a replay or a `sea-run` that
+  relied on them (BRUNCH_STAT `assume.fp-nan-bits`, `-ops`, `-uses`, and
+  the same for `fp-to-int-in-range`).
+- `--mem=lambda` prints `lambda.simplify.fp-kept: <n>` among the simplify
+  counters (after `lambda.simplify.skipped`), 0 without floats.
+- `--check-inb` on a program whose parts hold FP terms: the line
+  `check-inb.solver:` ends with ` fp-parts=<n> fp-solver=z3
+  fp-ro-arrays=<mode>` (jsonl `fp_parts`, `fp_solver`, `fp_ro_arrays`
+  next to `solver`, `reason`, `ro_arrays`, `ro_arrays_reason`; printed
+  only when `fp-parts` > 0), each `check-inb.part:` line of such a part
+  ends with ` solver=z3` (jsonl `solver`), and the warning
+  `check-inb.yices-option-ignored` is printed when `--yices-param`,
+  `--yices-config` or `--yices-logic` meet such parts.
+- New error kinds: `fp.env-missing`, `fp.env-key`, `fp.env-unsupported`
+  (verifier), `link.fp-env-mismatch`, `vc.fp-solver`, `vc.fp-logic`,
+  `<pass>.float-value`, `loop.float-value`, `bitwuzla.encode` (a float
+  format Bitwuzla cannot take, as sea-expr-eval reports it); new warnings
+  `interp.fp-to-int-saturated` and `lift.float-value`.
+
+### Changes
+
+- Float values. `f32`, `f16` and `bf16` are value types of moves
+  (`sea.const 1.5 : f32`, `sea.select`, block arguments, `sea.nondet`,
+  prints, struct leaves, `seaimp` variables, `sea.func` / `sea.call`,
+  lemmas, `sea.box.all` / `sea.box.set` bodies). Memory cells stay
+  integers: a float store or load goes through `sea.bitcast` between `iN`
+  and the float type of the same width. A float prints as its bits in hex
+  and its value. `sea-run` takes and prints float inputs as bits
+  (`3=0x7FC00000`), and models give the bits.
+- The `sea.fp` ops: `add`, `sub`, `mul`, `fma`, `cmp` (the 16 predicates of
+  `arith.cmpf`), `class` (the class mask of `llvm.is.fpclass`), `convert`
+  (between formats), `from_si`, `from_ui`, `to_si`, `to_ui` (with a unit
+  attribute `saturating` for the sources that saturate by definition).
+  Every op that can round has a required rounding mode: `to_nearest_even`,
+  `to_nearest_away`, `upward`, `downward`, `toward_zero`. Negation, absolute
+  value and copysign are integer ops on the bits between two bitcasts.
+  The ops are total: no poison, no fast-math flags. The dialect reference
+  has the syntax and the semantics (docs/reference/dialect.md,
+  docs/design/FloatingPoint.md).
+- `sea.fp_env`, a dictionary attribute of the module, required by a module
+  with an op of the `sea.fp` family: `nan = "canonical"` (every NaN result
+  is the format's quiet NaN with sign 0 and payload 0: f32 `0x7FC00000`,
+  f16 `0x7E00`, bf16 `0x7FC0`), `denormal = "ieee"`, `fp_to_int =
+  "saturate"` (NaN gives 0, out of range gives the nearest bound). Other
+  values are refused (`fp.env-unsupported`), as are a missing key or an
+  unknown one. `sea-link` keeps the main module's environment and refuses
+  a side file with another one, or with FP ops when the main module has
+  none (`link.fp-env-mismatch`).
+- `sea-run` computes with `llvm::APFloat` and applies the environment. It
+  warns `interp.fp-to-int-saturated` when a `to_si` / `to_ui` without
+  `saturating` meets a NaN, an infinity or a value out of range (poison in
+  LLVM). Folders fold constants only, and neither a NaN result nor such a
+  conversion.
+- `sea-vc` encodes the arithmetic and conversion ops with the FP theory of
+  z3 (`--solver=z3`, the default) and, except for bf16, of Bitwuzla
+  (`--solver=bitwuzla`); the values stay bit-vectors, so memory, joins,
+  prints and the replay are unchanged, and every sat model is replayed
+  with every computed value compared. `sea.fp.cmp`, `sea.fp.class`,
+  bitcasts, selects and sign-bit operations are bit-vector logic and run
+  on every solver. Refusals before encoding: `vc.fp-solver` for FP
+  arithmetic or conversions under Yices, `--solver=arena` and `--terms`,
+  and for a bf16 one under Bitwuzla (it takes bf16 only when built with
+  `--fpexp`); `vc.fp-logic` for a `--z3-logic` without `FP` (`--z3-logic`
+  accepts `QF_FP`, `QF_BVFP` and `QF_ABVFP`). The `--smt2` dump under
+  Bitwuzla declares the fresh bit-vectors its encoding uses, so the file is
+  self-contained. `--check-align` and `--reach` work on programs with FP
+  ops like on any other. `sea-vc` promises nothing about solving time
+  on them: FP terms bit-blast to large circuits.
+- The assumption ledger counts what the environment over-defines where LLVM
+  leaves a value open or gives poison: `assume.fp-nan-bits` (ops whose
+  result can be a NaN: add, sub, mul, fma, convert) and
+  `assume.fp-to-int-in-range` (`to_si` / `to_ui` without `saturating`),
+  in the VC (`vc ops=<n>`) and in runs (`uses=<n>`). No discharge job
+  exists for either yet.
+- Passes that are not audited for floats refuse a float value instead of
+  guessing: `<pass>.float-value` for `promote`, `isolate`, `erase-mem-ssa`,
+  `summarize`, `instances` and `loop-writes`; `loop.float-value` from the
+  `sea.loop` verifier (state, inputs and results); `sea-lift-loops` leaves
+  a CFG loop with a float value as a CFG loop and warns `lift.float-value`.
+- `--seam` and `--simplify` take programs with FP arithmetic and
+  conversions. Their rewriter keeps FP terms opaque and rewrites the
+  bit-vector terms around and inside them, so no rule uses an IEEE
+  property. `--mem=lambda`'s z3 simplification keeps a term whose
+  simplified form has an FP subterm as written (counted in
+  `lambda.simplify.fp-kept`).
+- `--check-inb` on such programs. The part that holds an FP term runs with
+  z3 when the parts' solver is Yices by default (Yices takes no FP term),
+  with `--ro-arrays=uf` unless the command line gave a mode; other parts
+  keep their solver. A solver named on the command line is kept: Yices then
+  refuses the part (`vc.fp-solver`, `result=error`, the run unknown).
+  Only parts whose slice holds FP terms are affected; programs whose float
+  ops are compares, classes and bitcasts are checked as before.
+  `--split-asserts` parts use the command line's solver, as before.
+- `sea-expr-eval` reads the lines of the FP encodings (`fpbin`, `fpfma`,
+  `fpconv`, `fpfromint`, `fptoint`, `fpcmp`, `fpclass`), z3 for all and
+  Bitwuzla for all but bf16. An operand written `?<name>` is a free
+  bit-vector constant, and `--smt2` prints the assertions `x<n> = <line n>`
+  as SMT-LIB (z3 only) instead of solving them, to prove properties of an
+  encoding.
+- Validation. `utils/check-semantics.py` runs the FP ops against z3, the
+  host's f32 arithmetic and APFloat. New options:
+  `--bitwuzla-fp-stride <n>` (under `--bitwuzla`, every n-th line with FP
+  nodes goes to Bitwuzla; default 1, `check-sea` uses 8),
+  `--exhaustive-fp` (every 16-bit input of the unary f16 and bf16 ops and
+  the i16 conversions under the five rounding modes, and z3 proofs of the
+  compare and class encodings), `--exhaustive-stride <n>` (every n-th
+  input) and `--jobs <n>` (processes of `--exhaustive-fp`, default 4).
+  `just fp-exhaustive` runs the exhaustive job; it is not part of
+  `check-sea` and not of `just attest` (docs/agents/gates.md, "Floating
+  point").
+
 ## 0.11.1
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")
