@@ -97,8 +97,8 @@ INPUT FORM (checked; anything else is an error, never approximated):
   (--range-fold=on, --check-inb's fold; counted wrap-flags=).
   Floats (f32, f16, bf16; docs/design/FloatingPoint.md): the module's
   sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
-  conversions need z3 or --solver=bitwuzla (f32, f16): Yices, --terms
-  (vc.fp-solver), --seam, --simplify (vc.fp-rewrite) refuse them.
+  conversions need z3 or --solver=bitwuzla (f32, f16): Yices and --terms
+  refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -496,6 +496,7 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
      match or several: error (candidates listed), no part run
 
 READ (jsonl kind: fields):
+  check-inb.solver: [fp_parts]: FP parts on z3, not Yices
   check-inb.part: part, id, at, [at_inlined], [ctx], result, status, time
   check-inb.parts: total, unsat, sat, unknown, other, skipped, premise
   check-inb.discharges: premises, under
@@ -938,7 +939,7 @@ STATUS (code: condition -> meaning -> next step):
      -> read result:; sat: --agent=replay; unsat: --agent=reach (vacuity)
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
-        floats: vc.fp-solver, vc.fp-rewrite, vc.fp-logic, <pass>.float-value)
+        floats: vc.fp-solver, vc.fp-logic, <pass>.float-value)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit

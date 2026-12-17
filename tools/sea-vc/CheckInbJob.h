@@ -25,6 +25,7 @@
 #define SEA_VC_TOOL_CHECKINBJOB_H
 
 #include "sea/Dialect/Sea/FloatingPoint.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Expr/Smt/LogicGuard.h"
 #include "sea/Interp/Interpreter.h"
@@ -783,7 +784,21 @@ struct PartSpec {
   std::string mlir, stdoutFile, stderrFile;
   /// the exact command line (argv[0] the sea-vc binary; absolute paths)
   std::vector<std::string> argv;
+  /// the part's own solver when it is not the job's (fpPartSolver), else
+  /// empty
+  std::string solver;
 };
+
+/// The solver of a --check-inb part encoded with floating-point terms
+/// (sea::encodesFpTerms; docs/design/CheckInb.md, "The parts' solver"):
+/// z3 when the job's parts default to Yices, which takes no FP term; empty
+/// (the job's solver) otherwise. A solver the command line names is kept
+/// (Yices then refuses the part, vc.fp-solver), and so is z3 chosen for a
+/// z3-only option or a build without Yices.
+inline llvm::StringRef fpPartSolver(llvm::StringRef solver,
+                                    llvm::StringRef reason) {
+  return solver == "yices" && reason == "default" ? "z3" : "";
+}
 
 /// The manifest's format version: 1. Fields are only ever added.
 constexpr unsigned kManifestVersion = 1;
@@ -1274,6 +1289,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     std::string lemma;
     /// the unroll context of its assert (AssertWhere::ctx), else empty
     std::string ctx;
+    /// its first op encoded with floating-point terms
+    /// (sea::encodesFpTerms), after the part's optimize, else empty
+    std::string fpOp;
   };
   std::vector<PartCheck> partChecks;
   partChecks.reserve(nParts);
@@ -1483,6 +1501,13 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     });
     trivial.push_back(t);
     trivialN += t;
+    part.walk([&](mlir::Operation *op) {
+      if (sea::encodesFpTerms(op)) {
+        partChecks.back().fpOp = op->getName().getStringRef().str();
+        return mlir::WalkResult::interrupt();
+      }
+      return mlir::WalkResult::advance();
+    });
     if (t || skip(i) || selectionFailed)
       continue;
     // --split / --split-leaves: each part resolves the selectors on its
@@ -1579,7 +1604,18 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                 msg);
     return 1;
   }
+  // the parts encoded with FP terms that run with another solver than the
+  // job's (fpPartSolver): counted on the solver line, named on their part
+  // lines
+  const std::string fpSolver =
+      o.splitAsserts() ? "" : fpPartSolver(o.solverName, o.solverReason).str();
+  auto fpFallback = [&](unsigned i) {
+    return !fpSolver.empty() && !partChecks[i].fpOp.empty();
+  };
   if (!o.splitAsserts()) {
+    unsigned fpParts = 0;
+    for (unsigned i = 0; i < nParts; ++i)
+      fpParts += !trivial[i] && !skip(i) && fpFallback(i);
     out::Record rec("check-inb.solver");
     rec.str("solver", o.solverName)
         .str("reason", o.solverReason)
@@ -1590,6 +1626,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
             llvm::StringRef(o.roArraysNote).split(' ').second.trim("()").str());
     rec.text = ("check-inb.solver: " + o.solverName + " (" + o.solverReason +
                 ") ro-arrays=" + o.roArraysNote);
+    if (fpParts) {
+      rec.num("fp_parts", fpParts).str("fp_solver", fpSolver);
+      rec.text +=
+          " fp-parts=" + std::to_string(fpParts) + " fp-solver=" + fpSolver;
+    }
     out.emit(rec);
   }
   // the job's range fold, when it changed the program (or checks it):
@@ -1927,6 +1968,14 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           sp.argv.push_back("--z3-param=" + kv);
     } else
       sp.argv.push_back("--check-inb=false");
+    // a part with FP terms under the default Yices: z3, as the job picks it
+    // without Yices (--ro-arrays=uf unless the command line gave one)
+    if (fpFallback(i)) {
+      sp.solver = fpSolver;
+      sp.argv.push_back("--solver=" + fpSolver);
+      if (llvm::StringRef(o.roArraysNote).ends_with("(default)"))
+        sp.argv.push_back("--ro-arrays=uf");
+    }
     specs.push_back(std::move(sp));
   }
   {
@@ -2358,6 +2407,12 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       std::string kind = r.errorKind.empty() ? "-" : r.errorKind;
       rec.str("error", kind);
       text += " error=" + kind;
+    }
+    // a part that ran with its own solver (a part with FP terms,
+    // fpPartSolver)
+    if (!sp.solver.empty()) {
+      rec.str("solver", sp.solver);
+      text += " solver=" + sp.solver;
     }
     rec.text = text;
     out.emit(rec);

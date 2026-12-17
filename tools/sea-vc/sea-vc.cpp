@@ -4890,16 +4890,6 @@ int main(int argc, char **argv) {
             bf16Op->getLoc());
         return 1;
       }
-      if (seam || simplifyOpt) {
-        sea::diag::error(
-            "vc.fp-rewrite",
-            name + " is encoded with floating-point terms: --seam / "
-                   "--simplify do not take them yet (the rewriter is not "
-                   "shown to keep them opaque; docs/design/FloatingPoint.md, "
-                   "O17)",
-            fpOp->getLoc());
-        return 1;
-      }
       std::string why;
       if (!z3Logic.empty()) {
         std::optional<sea::solver::LogicTheories> L =

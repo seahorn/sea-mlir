@@ -385,9 +385,11 @@ rules in docs/agents/rules.md, "IR handles").
   too for f32 and f16 (`FP_TO_BITS` as fresh bits with the asserted side
   constraint `to_fp(b) = r`, `bz_fp_bits`, `MarshalBitwuzla.hh`; bf16 is
   refused there, `vc.fp-solver`, Bitwuzla needs `--fpexp`); Yices, the
-  arena and `--terms` refuse FP terms (`vc.fp-solver`), as do `--seam` / `--simplify`
-  (`vc.fp-rewrite`; so `--check-inb` parts with FP terms too) and a
-  `--z3-logic` without FP (`vc.fp-logic`); the VC
+  arena and `--terms` refuse FP terms (`vc.fp-solver`), as does a
+  `--z3-logic` without FP (`vc.fp-logic`); `--seam` / `--simplify` keep
+  them opaque (no rule for an FP node, an atom to the rules), and
+  `--check-inb` runs a part with FP terms with z3 when Yices is the
+  parts' default (`fp-parts=` on `check-inb.solver:`); the VC
   lines `assume.fp-nan-bits: vc ops=<n>` / `assume.fp-to-int-in-range: vc
   ops=<n>`. A z3 model value or simplification with an FP subterm is never
   read back (`z3HasFpTerm`, `Z3.hh`): replay / --reach take it as a

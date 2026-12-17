@@ -461,13 +461,13 @@ the program's.
 
 ```text
 check-inb: checks=<n> static=<n> left=<n> zero-length=<n>
-check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)
+check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>) [fp-parts=<n> fp-solver=z3]
 check-inb.range-fold: mode=<on|check> checks-folded=<n> icmp=<n> addr=<n> bool=<n> select=<n> assert-facts=<n> wrap-flags=<n> checks=<n>   (the job's range fold changed the program, or =check)
 check-inb.split: folded=<n> parts=<n> trivial=<n> to-solve=<n> [wrap-flags=<n>]
 check-inb.ptr-meta: addr=<off|check> checked=<n> unchecked=<n> aligned-ptr-writes=<n> [root=zero int-writes=<n> partial-ptr-writes=<n> intact=<syntax|assumed> unwritten-loads=<n>]   (--ptr-meta-addr=check, or unchecked queries with --ptr-meta-root=zero)
 check-inb-dir: <path>                       (a kept directory only)
 check-inb.manifest: <path> parts=<k>        (--vcgen-only only)
-check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] [ctx=[i,...]] result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]]
+check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] [ctx=[i,...]] result=<r> status=<exit> time=<s> [solve-time=<s>] [fail-at=<loc> [fail-at-inlined=<loc>,...]] [error=<kind>] [solver=z3]
 check-inb.part: <i> id=<check id> at=<loc> [inlined-at=<loc>,...] [ctx=[i,...]] result=skipped reason=max-time   (a part not started, --check-inb-max-time)
 premise.failed: <name> size=<n> room=<r> at=<loc> part=<i>   (a part that failed a premise assert)
 check-inb.parts: total=<n> unsat=<n> sat=<n> unknown=<n> other=<n> skipped=<n> premise=<n> median-time=<s> max-time=<s> solve-time=<s> time=<s>
@@ -790,7 +790,6 @@ about floats, and what they refuse:
 | error `fp.env-missing`, `fp.env-key`, `fp.env-unsupported` | every tool (verifier) | a float op without the module's environment, an unknown key, a value other than the supported one |
 | error `link.fp-env-mismatch` | sea-vc, sea-run `--link` | a side file whose environment differs from the module's, or one without an environment that has float ops |
 | error `vc.fp-solver` | sea-vc | `sea.fp` arithmetic or conversions (FP terms) under Yices, the arena backend or `--terms`, or a bf16 one under `--solver=bitwuzla` (Bitwuzla takes bf16 only when built with `--fpexp`); compares, classes and bitcasts need no FP term and run everywhere |
-| error `vc.fp-rewrite` | sea-vc | FP terms under `--seam` or `--simplify` (the rewriter is not shown to keep them opaque) |
 | error `vc.fp-logic` | sea-vc | FP terms under a `--z3-logic` without `FP` |
 | error `<pass>.float-value` | sea-opt, sea-vc (`--summarize-loops`) | a float value in a pass not audited for floats: `promote`, `isolate`, `erase-mem-ssa`, `summarize`, `instances`, `loop-writes` |
 | error `<op>.float-value` | every tool (verifier) | a float value where the op's verifier does not take one: `loop.float-value` (`sea.loop` state, inputs and results) |
@@ -823,7 +822,7 @@ The lines of `sea-vc` not in the tables above, by the area of the [sea-vc refere
 | line | meaning |
 |---|---|
 | `check-inb: checks= static= left= zero-length=` | `--check-inb`: the bounds checks, those proved statically, those left, ranges of constant length 0 |
-| `check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)` | `--check-inb`: the parts' solver: `--solver=` wins; else z3 if a z3-only option is given (`--z3-tactic` ...: reason is the option); else yices if the binary has it (default), else z3 (no yices in this build). z3 gets `--ro-arrays=uf` unless given; with `--z3-logic` without UF, `--ro-arrays=array` (reason `--z3-logic`), or the job is refused when the logic has no arrays either (check-inb.z3-logic). The lowering follows it. |
+| `check-inb.solver: <name> (<reason>) ro-arrays=<mode> (<reason>)` | `--check-inb`: the parts' solver: `--solver=` wins; else z3 if a z3-only option is given (`--z3-tactic` ...: reason is the option); else yices if the binary has it (default), else z3 (no yices in this build). z3 gets `--ro-arrays=uf` unless given; with `--z3-logic` without UF, `--ro-arrays=array` (reason `--z3-logic`), or the job is refused when the logic has no arrays either (check-inb.z3-logic). The lowering follows it. `fp-parts=<n> fp-solver=z3` (only when n > 0): with Yices as the default, the parts run whose program has `sea.fp` arithmetic or conversions (FP terms, which Yices does not take) run with z3 (and `--ro-arrays=uf` unless given); each says ` solver=z3` at the end of its `check-inb.part` line. An explicit `--solver=yices` is kept: such a part fails, `vc.fp-solver`. |
 | `check-inb.range-fold: mode= checks-folded= icmp= addr= bool= select= assert-facts= wrap-flags= checks=` | the job's range fold before the split (when it folded something, or `=check`): the checks it settled, its folds by kind, those that used an earlier check, those that used a trusted wrap flag, and with `=check` the asserts of the folds (the parts) |
 | `check-inb.split: folded= parts= trivial= to-solve= [wrap-flags=]` | checks the optimize stages removed before the split; parts; parts folded to true in their own optimize; parts run. `wrap-flags` (only when above 0, with `--range-fold=on`): the parts' lowering folds whose range walk passed an `nsw` / `nuw` flag, summed over the parts, an upper bound; `wrap-flags` in `under=`, `counters.wrap_flags` in the manifest |
 | `check-inb.ptr-meta: addr=check checked= unchecked= aligned-ptr-writes=` | `--ptr-meta-addr=check`: the bounds checks of loaded pointers that check the metadata's address; the program's own sea.ptr.base / dereferenceable of loaded pointers, which do not: under= then names ptr-meta-intact; the pointer stores and memmoves of pointer memory whose align (trusted) says they cover whole pointer cells; under= names ptr-int-copy-inb as in assume.ptr-int-copy-inb. `--ptr-meta-root=zero` (default): followed by root=zero int-writes= partial-ptr-writes= intact=syntax\|assumed (syntax when both are 0: the unchecked queries need no ptr-meta-intact) unwritten-loads= (the pointer loads warned fat.ptr-load-unwritten: a discharge that needs an assume about such a pointer is vacuous there); also with addr=off when there are unchecked queries |
@@ -959,13 +958,13 @@ The record kinds of `sea-vc`:
 | `ite-load-site` | `addr_kind` (the text's `kind=`), `loads`, `loc` |
 | `hint` | `topic` (`split`), `open_aliases`, [`ackermann_constraints`] (only with `open_aliases` 0), `option` (`--split-candidates`) |
 | `check-inb` | `checks`, `static`, `left`, `zero_length` (`--check-inb`) |
-| `check-inb.solver` | `solver`, `reason` (`default`\|`--solver`\|`--z3-<option>`\|`no yices in this build`), `ro_arrays` (`uf`\|`array`), `ro_arrays_reason` (`default`\|`--ro-arrays`\|`--z3-logic`) |
+| `check-inb.solver` | `solver`, `reason` (`default`\|`--solver`\|`--z3-<option>`\|`no yices in this build`), `ro_arrays` (`uf`\|`array`), `ro_arrays_reason` (`default`\|`--ro-arrays`\|`--z3-logic`), [`fp_parts`, `fp_solver`] (the parts with FP terms that run with `fp_solver`, z3, instead of the default Yices; only when there are some) |
 | `check-inb.range-fold` | `mode` (`on`\|`check`), `checks_folded`, `icmp`, `addr`, `bool`, `select`, `assert_facts`, `wrap_flags`, `checks` |
 | `check-inb.split` | `folded` (checks the optimize stages removed before the split), `parts`, `trivial` (folded to true in their own optimize: not run), `to_solve` |
 | `check-inb.ptr-meta` | `addr` (`off`\|`check`), `checked`, `unchecked`, `aligned_ptr_writes`, [`root`, `int_writes`, `partial_ptr_writes`, `intact`, `unwritten_loads`] (`--ptr-meta-addr=check`, or unchecked queries with `--ptr-meta-root=zero`) |
 | `check-inb-dir` | `path` (a kept job directory: `--check-inb-dir`, `--check-inb-keep`, `--vcgen-only`) |
 | `check-inb.manifest` | `path`, `parts` (`--check-inb --vcgen-only`: the parts and `manifest.json` written, none run; `result: none`) |
-| `check-inb.part` | `part`, `id`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined access only), [`ctx`] (a string, `[3,0]`: the unroll context of the part's assert, only when it has one), `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (a failed part: its error kind, `-` without one); one per part, as it ends. A part not started (`--check-inb-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
+| `check-inb.part` | `part`, `id`, `at`, [`at_inlined`] (an array of call sites, innermost caller first: an inlined access only), [`ctx`] (a string, `[3,0]`: the unroll context of the part's assert, only when it has one), `result`, `status`, `time`, [`solve_time`], [`fail_at`], [`fail_at_inlined`] (as `at_inlined`), [`error`] (a failed part: its error kind, `-` without one), [`solver`] (a part with FP terms run with z3 instead of the default Yices); one per part, as it ends. A part not started (`--check-inb-max-time`): `result` `skipped`, `reason` `max-time`, no `status` or `time` |
 | `check-inb.part-error` | `part`, and the fields of the failed part's first `diag` record of level error: `level`, [`tag`], `message`, [`loc`], [`notes`]; `message` only (its first stderr line naming an error) for a part without one |
 | `check-inb.parts` | `total`, `unsat`, `sat`, `unknown`, `other`, `skipped`, `premise`, `median_time`, `max_time`, `solve_time` (summed over the parts), `time` |
 | `check-inb.part-diags` | one field per diagnostic kind (tag) of the parts' `diag` records: the number of parts that reported it |

@@ -18,7 +18,10 @@ implemented (sea-vc with Bitwuzla on f32 and f16 FP terms, bf16 refused;
 7.3, "As implemented (S5)"); S6 implemented (the exhaustive f16 / bf16
 gate job and the proofs of the compare and class encodings, `just
 fp-exhaustive`; the agent guides and output docs; 9, "As implemented
-(S6)"); S7 not. An experiment: the first stages aim at a usable sea-run
+(S6)"); O17 implemented (FP terms under `--seam` / `--simplify`, opaque to
+the rewriter; `--check-inb` parts with FP terms run with z3 when Yices is
+the parts' default; 7.3, "As implemented (O17)"); O13 done in sea-bed;
+S7 dropped (10). An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
 or rests on a named assumption whose discharge job is designed later.
@@ -645,7 +648,8 @@ payload. An identity folder would need a z3 proof per environment (O12).
 - Refusals in the first VC stage, checked before encoding: Yices, the arena
   backend and `--terms` with FP nodes (`vc.fp-solver`); `--seam` /
   `--simplify` with FP nodes (`vc.fp-rewrite`) until the rewriter is shown
-  to treat them as opaque (O17). Expr's bit-vector handling spans about 18
+  to treat them as opaque (O17; lifted there, "As implemented (O17)").
+  Expr's bit-vector handling spans about 18
   files (the solver marshallers, the arena bridge, terms IO, the type
   checker, printers); the refusal keeps FP nodes out of all but the z3
   marshaller and the type checker. Programs whose float ops are only
@@ -661,7 +665,8 @@ payload. An identity folder would need a z3 proof per environment (O12).
   terms bit-blast to large circuits (an f32 fma most of all). No job is
   refused for size; jobs that do not look at values (`--check-align`,
   `--reach`) work on programs with FP ops like any other. `--check-inb`
-  needs `--seam`, which refuses FP terms until O17 ("As implemented").
+  needs `--seam`, which refused FP terms until O17 ("As implemented
+  (O17)").
 - An optimization, not in the first stages: `FP_FROM_BITS` of an op's
   result bits is the op's FP term `r` itself (the canonical NaN maps back to
   NaN), so chains of FP ops need no round trip through bits.
@@ -709,13 +714,14 @@ payload. An identity folder would need a z3 proof per environment (O12).
   `sea.fp` ops are encoded like any other (`test/Transforms/float/
   func-lemma.mlir`: a lemma whose obligation fails only at +inf, one over
   positive normals proved, also with `--split-asserts`).
-- `--check-inb` is not available with FP arithmetic or conversions until
-  O17: it runs with `--seam`, so a part whose slice keeps an FP term is
+- `--check-inb` was not available with FP arithmetic or conversions until
+  O17: it runs with `--seam`, so a part whose slice kept an FP term was
   refused, `vc.fp-rewrite` (or `vc.fp-solver` under the parts' default
-  solver, Yices), the part's `result=error`, and the run's result is
-  unknown. Parts without one run, so programs whose float ops are only
+  solver, Yices), the part's `result=error`, and the run's result was
+  unknown. Parts without one ran, so programs whose float ops are only
   compares, classes and bitcasts (or whose FP ops do not reach an access)
-  are checked as before (`test/VC/fp-env-jobs.mlir`).
+  were checked as before (`test/VC/fp-env-jobs.mlir`). Since O17 such parts
+  run ("As implemented (O17)").
 - Model read-back: when a model leaves the inputs of an FP op free, z3's
   evaluation of its term without completion is partial and holds FP forms
   that `ZToExpr` does not read back (the fp numerals of a float constant
@@ -798,6 +804,99 @@ payload. An identity folder would need a z3 proof per environment (O12).
   the fresh bits are what each check bit-blasts, one `to_fp` per result
   more than z3's `fp.to_ieee_bv`. Not measured.
 
+### As implemented (O17)
+
+Goal: `--seam`, `--simplify` and so `--check-inb` on programs with FP
+arithmetic and conversions, with the fewest mechanisms (FP is an
+experiment for a custom front-end; nothing new is built for it).
+
+- The rewriter keeps FP nodes opaque; `vc.fp-rewrite` is gone. The
+  argument, by reading the code (`SeaMRewriteConfig`,
+  `include/sea/Expr/SeaMRules.hh`, and the `BvRules.hh` rules it calls):
+  1. Dispatch is by operator, a fixed list of bit-vector, Boolean, array,
+     memory-term and pointer operators; an operator without rules is final
+     (`RW_DONE`). No rule, analysis or config of the rewriter names an
+     `FpOp` node (none of `SeaMRules.hh`, `BvRules.hh`, `ExprRewriter.hh`,
+     `MemOps.hh`, `StoreMap.hh`, `LinearForms.hh`, `BvRange.hh`,
+     `LowBits.hh` mentions the family), so no rule fires at an FP node.
+  2. The traversal rewrites every kid of a non-leaf node, so the operands
+     of `FP_FROM_BITS` and `FP_FROM_SBV` / `FP_FROM_UBV` (bit-vector terms)
+     are rewritten by the bit-vector rules, each an identity; replacing a
+     kid by an equal term under an FP operator is sound (congruence). The
+     sort arguments (`FP_TY` over two `UINT` leaves) and the rounding modes
+     (nullary, leaves) are never changed.
+  3. Above an FP node, a term with an FP node on top (`FP_TO_BITS`,
+     `FP_TO_SBV`, `FP_TO_UBV`, `FP_LEQ`, `FP_GEQ`, `FP_IS_NAN`) is an atom
+     of its sort: the analyses read terms by a list of operators and take
+     every other term as an atom (BvRanges: the full range at its width;
+     LowBits: an extract; LinearForms / DiffDecider: an atom; ARM: an
+     absolute term; widths come from the type checker, which knows the FP
+     nodes). The rules are identities of the bit-vector and Boolean
+     operators over arbitrary atoms (the BvRules unit test checks each
+     rule with no assumption, over free variables), so they hold whatever
+     the atom's value: no rule depends on what is inside an FP node, and
+     none sees through `FP_TO_BITS` / `FP_FROM_BITS` (`to_ieee_bv(to_fp a)`
+     is not `a` for a NaN `a`).
+  4. Hash-consing: FP nodes are built by `mk` like any node, so equal
+     terms are one node, and two terms that differ in a rounding mode or
+     an operand are two.
+  The `ite` of `resultBits` may be rewritten like any `ite` (pushed into an
+  extract or a compare), so a rewritten query can read `FP_TO_BITS r`
+  where the original read it only under `not FP_IS_NAN r`; both are equal
+  for every value of the atom, so the answer is the same. Bitwuzla's fresh
+  bits (S5) are such an atom, with a side constraint that every value of
+  the other symbols satisfies.
+- Tests that would catch a rule through an FP node: `sea-bv-rules-test`
+  (`test/Expr/bv-rules.test`), group `fp` (an FP sum, an fma and a to_si
+  term come back unchanged; a kid under `FP_FROM_BITS` is rewritten;
+  `to_ieee_bv(to_fp a) = a` is not decided, and z3 shows it is not valid;
+  the bytes of an `FP_TO_BITS` atom reassemble to it; hash-consing) and
+  `random-fp` (the seeded random terms of the BvRules test with FP atoms
+  in place of variables, over an 8-bit format, e = p = 4: x the result
+  bits of an FP sum, z a saturating to_si, p an `FP_LEQ`; every result
+  checked equal to its input with z3, a normal form, well typed; with and
+  without the memory rules). A rule added for `FP_TO_BITS(FP_FROM_BITS
+  x) -> x` makes the `fp` group fail (checked). `test/VC/fp/rewrite.mlir`:
+  answers that depend on IEEE semantics under `--seam` / `--simplify`
+  (x + +0 is not x: sat; an i16 through f16 and back: sat; x + -0 is x
+  for every non-NaN x: unsat; the bits of x + y stored and read back are
+  those of y + x through SeaM's memory rules: unsat), with replay of every
+  sat; Bitwuzla on two of them.
+- Where FP terms reach a query. The main query has no slice: the refusal
+  looked at every op of the lowered program, and the lowering only erases
+  unused ops (canonicalize). An FP op whose value feeds only a strong print
+  (which the VC does not encode) or an assume was refused before; both run
+  now. A `--check-inb` part is the cone of its check (sea-split-asserts),
+  which keeps the assumes on the path (checked) and the path conditions:
+  an FP op is in a part when it feeds the checked address (`test/VC/fp-env-jobs.mlir`, @r)
+  or an assume or branch on the path to the access, and out of it when its
+  value only reaches other accesses or the dropped asserts (@q). A finer
+  slice (dropping assumes over symbols the check does not read, sound when
+  such an assume is satisfiable) is not built.
+- `--check-inb`: a part whose program (after its optimize) has an op
+  encoded with FP terms (`sea::encodesFpTerms`) runs with z3 when the
+  parts' solver is Yices by default: the part's command line ends with
+  `--solver=z3` (and `--ro-arrays=uf`, as z3 parts get by default), the
+  `check-inb.solver:` line counts such parts (`fp-parts=<n>
+  fp-solver=z3`), and each such part's line ends with ` solver=z3`.
+  Rejected: refusing such parts (the goal is that the job works), and
+  switching the whole job to z3 when one part has an FP term (it changes
+  the solver of the parts that have none). A solver the command line
+  names, Yices included, is kept; Yices then refuses the part
+  (`vc.fp-solver`, `result=error`, the run unknown), visibly. z3 chosen for
+  a z3-only option and a build without Yices need nothing. A part that
+  had an FP op before its own lowering and loses it there still runs with
+  z3 (the test is on the written part): exact, possibly slower.
+  `--split-asserts` parts use the command line's solver (z3 by default):
+  unchanged.
+- Unchanged: Yices, `--solver=arena` and `--terms` refuse FP terms
+  (`vc.fp-solver`): the arena's term format and rules are bit-vector only,
+  and making them opaque there is work without a use. The hidden
+  measurement `--x-arena-compare` runs on the query as before (it decides
+  no answer).
+- Not measured: the time of `--seam` / `--simplify` on FP programs (no
+  corpus); the rewriter's work on an FP node is one visit.
+
 ## 8. Every hard case
 
 The IEEE choices (2.6) and the LLVM poison cases the ops meet, and what
@@ -834,7 +933,8 @@ this design does with each.
 | `llvm.maxnum` / `minnum` / `maximum` / `minimum` | exporter refuses (O2) | refuse |
 | division, sqrt, remainder, rounding to integral | no op (O2) | refuse |
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
-| FP nodes under Yices, arena, `--terms`, `--seam`, `--simplify` | `vc.fp-solver` / `vc.fp-rewrite` (O17) | refuse |
+| FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
+| FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
 | a pass not audited for float types | `<pass>.float-value` (S3: sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes; sea-lift-loops per loop) | refuse |
 | an op whose verifier is not audited for float types | `<op>.float-value` (S3: `loop.float-value` only) | refuse |
 
@@ -882,6 +982,11 @@ this design does with each.
   model, the ledger lines, a cmp / class program on Yices, and
   `vc.fp-solver` for FP nodes on Yices.
 - A sea-bed (Lean) counterpart is not planned for the first stages (O13).
+  Done since in [sea-bed](https://github.com/seahorn/sea-bed) (PR #22; its
+  manual's Dialect chapter, section "Floats"): floats are bit-vectors, and
+  the `sea.fp` ops go through an uninterpreted interpretation `FPInterp`,
+  so its transformation theorems hold for every interpretation of the FP
+  ops (none depends on IEEE arithmetic).
 
 ### As implemented (S6)
 
@@ -940,14 +1045,20 @@ there yet.
 | S4 | sea-vc with z3: sort mapping, `ExprOpFp.hh`, type checker, z3 marshalling, `intOpTerm` cases, cmp / class over bits, the ledger lines, `vc.fp-solver` / `vc.fp-logic` / `vc.fp-rewrite`, the SMT-LIB dump entry, `--sea-expr-eval` in check-semantics.py, VC lemma and replay tests | 5 |
 | S5 (implemented) | Bitwuzla (fresh-bits form, bf16 refused), its check-semantics.py run | 1.5 |
 | S6 (implemented) | the exhaustive f16 / bf16 gate job and the compare proofs; agent guide and output docs for `fp.env:`, the warning and the ledger lines | 1 |
-| S7 | exporter mapping in SeaHorn (a separate repository and PR): the ops of 5.3, `sea.fp_env`, the refusals of section 8 | 2 to 3 (not verified: the exporter's source was not read) |
+| S7 (dropped) | exporter mapping in SeaHorn (a separate repository and PR): the ops of 5.3, `sea.fp_env`, the refusals of section 8 | 2 to 3 (not verified: the exporter's source was not read) |
 
 Usable sea-run on typed f32 / f16 / bf16 after S1: 4.5 days; with the
 conversions after S2: 6.5 days. sea-vc on small lemmas with z3 after S4:
 14.5 to 16.5 days; with Bitwuzla after S5: 16 to 18 days; with the gate
 job after S6: 17 to 19 days, then the exporter. The likely first
 follow-up after S5 is O17 (FP nodes under `--seam` / `--simplify`), since
-the first VC stage refuses them.
+the first VC stage refuses them (implemented: 7.3, "As implemented
+(O17)").
+
+S7 is dropped: SeaHorn does not support floats, and the programs with
+floats come from a custom front-end that emits sea floats itself. The
+exporter rows of section 8 and O9 / O10 describe what such a front-end
+does; sea-mlir has no exporter of its own for them.
 
 ### 10.1 Deviations in S3
 
@@ -976,7 +1087,7 @@ the first VC stage refuses them.
 - For S4: FP ops can now reach the VC inside inlined `sea.func` bodies,
   lemma obligations and applications, and `sea.box.set` bodies kept as
   terms (`--mem=lambda`, and the `mgen` term under `--seam`, where
-  `vc.fp-rewrite` applies).
+  `vc.fp-rewrite` applied until O17).
 
 ## 11. Open items
 
@@ -1020,7 +1131,10 @@ the first VC stage refuses them.
   `fp.cmp uno x, x` is `class nan`), each proved with z3 per environment
   and checked by `check-semantics.py --fold`.
 - O13 `fp-sea-bed`: a Lean model of the FP ops in sea-bed, probably over
-  an existing IEEE formalization.
+  an existing IEEE formalization. Done in sea-bed (9): floats as
+  bit-vectors, the `sea.fp` ops through an uninterpreted interpretation
+  (`FPInterp`), not an IEEE model; transformation theorems hold for every
+  interpretation.
 - O14 `fp-rounding-operand`: a rounding-mode operand for programs that
   change the mode at run time (SMT has a RoundingMode sort), replacing the
   `round.dynamic` refusal.
@@ -1031,7 +1145,9 @@ the first VC stage refuses them.
   no NaN result reaches a bitcast, a store or a print), or the other `nan`
   values of O3.
 - O17 `fp-rewrite`: FP nodes under `--seam` / `--simplify` (opaque to the
-  rewriter, tested), the arena backend and `--terms`.
+  rewriter, tested), the arena backend and `--terms`. Done for `--seam` /
+  `--simplify` and the `--check-inb` parts (7.3, "As implemented (O17)");
+  the arena backend and `--terms` stay refused (no use).
 - O18 `fp-bitwuzla-bf16`: bf16 under Bitwuzla once its FP formats beyond
   Float16 / Float32 / Float64 / Float128 leave the experimental option.
 - O19 `lemma-engine`: an engine chosen per `sea.lemma`. Today a lemma

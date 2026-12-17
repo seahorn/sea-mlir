@@ -49,8 +49,12 @@
   FP_TO_BITS as fresh bits with a side constraint, bz_fp_bits; formats
   Float16 / 32 / 64 / 128 only, so no bf16) marshal these nodes. sea-vc
   refuses them before encoding for Yices, the arena rewriter and --terms,
-  and bf16 ones for Bitwuzla (vc.fp-solver), and under --seam / --simplify
-  (vc.fp-rewrite).
+  and bf16 ones for Bitwuzla (vc.fp-solver). The rewriter of --seam /
+  --simplify (SeaMRewriteConfig) keeps them opaque: it has no rule for an
+  FP node (an operator without rules is final), it rewrites the
+  bit-vector kids of one (FP_FROM_BITS's operand), and its rules and
+  analyses take a term with an FP node on top as an atom of its sort
+  (unit test: sea-bv-rules-test, fp and random-fp).
 
   The encodings of the sea.fp ops over bits are the functions of namespace
   op::fp below, shared by the VC (SeaOpSem) and tools/sea-expr-eval (so
