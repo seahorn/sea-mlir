@@ -455,8 +455,10 @@ Verifier errors name their kind:
 - Explicit instantiation only: a lemma holds where it is applied, with the
   terms given. There are no quantifiers and no triggers.
 - `z3_params` apply to split parts only; another solver per lemma is not
-  built.
+  built (designed in docs/design/LemmaJobs.md: an `engine` per lemma, and
+  `sea-split-lemmas`, the obligations as separate jobs).
 - Each program of a module gets every lemma's obligation; sea-vc checks one
-  program per run, so each run checks the lemmas again.
+  program per run, so each run checks the lemmas again (LemmaJobs.md:
+  one part per lemma for the module).
 - An application in a `sea.loop` body is refused: lemma lowering runs
   before loops are inlined, and nothing needs it yet.

@@ -1274,7 +1274,8 @@ does; sea-mlir has no exporter of its own for them.
   refuses the lemma's content (bf16 under Bitwuzla), is a refusal of the
   lemma, not a fallback. `lemma.float-value` is lifted in S3 (float
   arguments too, 10.1); the VC of the `sea.fp` ops in a lemma comes with
-  S4 (z3) and S5 (Bitwuzla).
+  S4 (z3) and S5 (Bitwuzla). Design: docs/design/LemmaJobs.md (it keeps
+  `z3_params` and adds no parameters for other engines until a use, D2).
 - O20 `lemma-lean`: Lean as a lemma engine, for custom arithmetic lemmas
   that no solver proves: nonlinear integer and bit-vector facts (products,
   division and remainder bounds), not FP. Lean has no mature IEEE 754
