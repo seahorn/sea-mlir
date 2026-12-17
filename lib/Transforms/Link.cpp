@@ -19,8 +19,15 @@
 //     (another one, or one where the module has none), or with an op that
 //     depends on the environment (the sea.fp ops) but no environment of
 //     its own, is refused.
+//   Other module attributes: the module keeps its own. A side file's
+//     discardable module attribute must be the module's (the same name
+//     with an equal value); one the module lacks or has with another
+//     value is refused, never carried: a module attribute holds for every
+//     program of the merged module. The side module's inherent attributes,
+//     its name and visibility, are not linked.
 //   Errors: link.side-op (a side file's top-level op other than sea.func),
 //     link.fp-env-mismatch (the FP environment rule above),
+//     link.module-attr-mismatch (the module attribute rule above),
 //     link.symbol-clash (a symbol defined twice), link.signature-mismatch
 //     (a declaration and a definition, or two declarations, of one name
 //     with different signatures); parse and verifier
@@ -64,11 +71,8 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
     }
   if (!ok)
     return failure();
-  // the FP environment: the module's; a side file states the same one or,
-  // without FP ops, none
-  Attribute env = dst->getAttr(kFpEnvAttrName);
-  Attribute sideEnv = (*side)->getAttr(kFpEnvAttrName);
-  auto envText = [](Attribute a) {
+  // an attribute's text, "none" for a missing one
+  auto attrText = [](Attribute a) {
     if (!a)
       return std::string("none");
     std::string t;
@@ -76,10 +80,14 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
     a.print(os);
     return t;
   };
+  // the FP environment: the module's; a side file states the same one or,
+  // without FP ops, none
+  Attribute env = dst->getAttr(kFpEnvAttrName);
+  Attribute sideEnv = (*side)->getAttr(kFpEnvAttrName);
   if (sideEnv && sideEnv != env) {
     diag::error("link.fp-env-mismatch",
                 "side file '" + file + "' has the FP environment " +
-                    envText(sideEnv) + ", the module " + envText(env) +
+                    attrText(sideEnv) + ", the module " + attrText(env) +
                     " (a side file states the module's sea.fp_env or none; "
                     "docs/design/FloatingPoint.md, section 6)",
                 side->getLoc());
@@ -99,11 +107,32 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
           "'" + fp->getName().getStringRef() + "' in side file '" + file +
               "' depends on the FP environment, and the side "
               "file has no sea.fp_env (the module's: " +
-              envText(env) + "; docs/design/FloatingPoint.md, section 6)",
+              attrText(env) + "; docs/design/FloatingPoint.md, section 6)",
           fp->getLoc());
       return failure();
     }
   }
+  // the other module attributes (discardable ones; the side module's name
+  // and visibility are its own and stay behind): each must be the
+  // module's, as the FP environment, since a module attribute holds for
+  // every program of the merged module
+  for (NamedAttribute a : (*side)->getDiscardableAttrs()) {
+    if (a.getName() == kFpEnvAttrName)
+      continue;
+    Attribute mine = dst->getDiscardableAttr(a.getName());
+    if (mine == a.getValue())
+      continue;
+    diag::error("link.module-attr-mismatch",
+                "side file '" + file + "' has the module attribute " +
+                    a.getName().getValue() + " = " + attrText(a.getValue()) +
+                    ", the module " + attrText(mine) +
+                    " (a side file states the module's attributes or "
+                    "none; docs/design/PureFunctions.md, section 4)",
+                side->getLoc());
+    ok = false;
+  }
+  if (!ok)
+    return failure();
   // the symbols defined so far: the module's (programs included), then
   // the side file's own, in order
   llvm::StringMap<Operation *> defined;

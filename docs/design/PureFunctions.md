@@ -341,6 +341,14 @@ Rules of the first version:
   (`link.symbol-clash`, naming both positions). No override, no weak
   definitions, no renaming; visibility (`private`) has no linking meaning
   yet.
+- Module attributes: the merged module keeps the main module's. A side
+  file states each of its module attributes with the main module's value
+  (`link.module-attr-mismatch` otherwise, naming the attribute and both
+  values); none is carried into the module, since a module attribute
+  holds for every program of the merged module. `sea.fp_env` has its own
+  form of the rule ([FloatingPoint.md](FloatingPoint.md), section 6,
+  `link.fp-env-mismatch`). The side module's name and visibility (the
+  inherent attributes of `builtin.module`) are not linked.
 - Unused functions stay and are verified like the rest.
 - The merged module is verified once more (calls resolved, recursion
   refused across files).
