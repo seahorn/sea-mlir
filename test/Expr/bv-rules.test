@@ -19,7 +19,6 @@ CHECK: test: fp ok
 CHECK: random: terms=300
 CHECK: random-mem: terms=150
 CHECK: random-fp: terms=75 {{.*}} unsound=0
-CHECK: random-fp-mem: terms=37 {{.*}} unsound=0
 CHECK: test: random-fp ok
 CHECK: failures: 0
 

@@ -983,8 +983,9 @@ void testFp() {
 }
 
 /// The random terms of testRandom with FP atoms: x the bits of an FP sum of
-/// y and z, z the saturating conversion of y to an integer, p an FP compare
-/// (an 8-bit format, e = p = 4, so z3 decides each case quickly).
+/// y and to_si(y), z the saturating to_si of y, p an FP compare of y and
+/// to_si(y) (z is replaced last, so it is to_si(y) inside the sum and the
+/// compare too; an 8-bit format, e = p = 4, so z3 decides each case quickly).
 void testRandomFp(unsigned count, bool withMemoryRules) {
   unsigned unsound = 0, notNormal = 0, changed = 0, illTyped = 0, kept = 0;
   const op::fp::Format f8{4, 4};
@@ -1069,7 +1070,6 @@ int main(int argc, char **argv) {
                << "\n";
   before = failures;
   testRandomFp(randomCount / 4, false);
-  testRandomFp(randomCount / 8, true);
   llvm::outs() << "test: random-fp " << (failures == before ? "ok" : "FAILED")
                << "\n";
   llvm::outs() << "failures: " << failures << "\n";

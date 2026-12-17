@@ -854,8 +854,7 @@ experiment for a custom front-end; nothing new is built for it).
   `random-fp` (the seeded random terms of the BvRules test with FP atoms
   in place of variables, over an 8-bit format, e = p = 4: x the result
   bits of an FP sum, z a saturating to_si, p an `FP_LEQ`; every result
-  checked equal to its input with z3, a normal form, well typed; with and
-  without the memory rules). A rule added for `FP_TO_BITS(FP_FROM_BITS
+  checked equal to its input with z3, a normal form, well typed). A rule added for `FP_TO_BITS(FP_FROM_BITS
   x) -> x` makes the `fp` group fail (checked). `test/VC/fp/rewrite.mlir`:
   answers that depend on IEEE semantics under `--seam` / `--simplify`
   (x + +0 is not x: sat; an i16 through f16 and back: sat; x + -0 is x
@@ -868,17 +867,19 @@ experiment for a custom front-end; nothing new is built for it).
   (which the VC does not encode) or an assume was refused before; both run
   now. A `--check-inb` part is the cone of its check (sea-split-asserts),
   which keeps the assumes on the path (checked) and the path conditions:
-  an FP op is in a part when it feeds the checked address (`test/VC/fp-env-jobs.mlir`, @r)
-  or an assume or branch on the path to the access, and out of it when its
-  value only reaches other accesses or the dropped asserts (@q). A finer
-  slice (dropping assumes over symbols the check does not read, sound when
-  such an assume is satisfiable) is not built.
+  an FP op is in a part when it feeds the checked address
+  (`test/VC/fp-env-jobs.mlir`, @r) or an assume or branch on the path to
+  the access, and out of it when its value only reaches other accesses or
+  the dropped asserts (@q). A finer slice (dropping assumes over symbols
+  the check does not read, sound when such an assume is satisfiable) is
+  not built.
 - `--check-inb`: a part whose program (after its optimize) has an op
   encoded with FP terms (`sea::encodesFpTerms`) runs with z3 when the
   parts' solver is Yices by default: the part's command line ends with
   `--solver=z3` (and `--ro-arrays=uf`, as z3 parts get by default), the
   `check-inb.solver:` line counts such parts (`fp-parts=<n>
-  fp-solver=z3`), and each such part's line ends with ` solver=z3`.
+  fp-solver=z3 fp-ro-arrays=<mode>`), and each such part's line ends with
+  ` solver=z3`.
   Rejected: refusing such parts (the goal is that the job works), and
   switching the whole job to z3 when one part has an FP term (it changes
   the solver of the parts that have none). A solver the command line

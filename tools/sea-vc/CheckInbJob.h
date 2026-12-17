@@ -1627,9 +1627,28 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     rec.text = ("check-inb.solver: " + o.solverName + " (" + o.solverReason +
                 ") ro-arrays=" + o.roArraysNote);
     if (fpParts) {
-      rec.num("fp_parts", fpParts).str("fp_solver", fpSolver);
-      rec.text +=
-          " fp-parts=" + std::to_string(fpParts) + " fp-solver=" + fpSolver;
+      // the array mode of those parts: uf unless the command line gave one
+      std::string fpRo = "uf";
+      if (!llvm::StringRef(o.roArraysNote).ends_with("(default)"))
+        fpRo = llvm::StringRef(o.roArraysNote).split(' ').first.str();
+      rec.num("fp_parts", fpParts)
+          .str("fp_solver", fpSolver)
+          .str("fp_ro_arrays", fpRo);
+      rec.text += " fp-parts=" + std::to_string(fpParts) +
+                  " fp-solver=" + fpSolver + " fp-ro-arrays=" + fpRo;
+      // the Yices options do not reach those parts (z3 takes none of them)
+      std::vector<std::string> yicesOpts;
+      for (const std::string &a : o.partArgs) {
+        llvm::StringRef opt = llvm::StringRef(a).split('=').first;
+        if (llvm::is_contained(
+                {"--yices-param", "--yices-config", "--yices-logic"}, opt) &&
+            !llvm::is_contained(yicesOpts, opt.str()))
+          yicesOpts.push_back(opt.str());
+      }
+      if (!yicesOpts.empty())
+        diag::warn("check-inb.yices-option-ignored",
+                   "the parts with floating-point terms run " + fpSolver +
+                       ", which ignores " + llvm::join(yicesOpts, ", "));
     }
     out.emit(rec);
   }

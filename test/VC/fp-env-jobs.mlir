@@ -8,6 +8,11 @@
 // RUN: FileCheck %s --check-prefix=INB-Z3 < %t.inb-z3
 // RUN: %if yices %{ sea-vc %s --program=s --lower --seam --ackermannize=off --check-inb > %t.inb-s 2>&1 %}
 // RUN: %if yices %{ FileCheck %s --check-prefix=INB-S < %t.inb-s %}
+// RUN: rm -rf %t.dir
+// RUN: %if yices %{ sea-vc %s --program=s --lower --seam --ackermannize=off --check-inb --vcgen-only --check-inb-dir=%t.dir > %t.inb-d 2>&1 %}
+// RUN: %if yices %{ FileCheck %s --check-prefix=INB-D < %t.dir/manifest.json %}
+// RUN: %if yices %{ sea-vc %s --program=r --lower --seam --ackermannize=off --check-inb --vcgen-only --yices-param=random-seed=1 --yices-logic=QF_BV > %t.inb-w 2>&1 %}
+// RUN: %if yices %{ FileCheck %s --check-prefix=INB-W < %t.inb-w %}
 // RUN: %if yices %{ not sea-vc %s --program=r --lower --seam --ackermannize=off --check-inb --solver=yices > %t.inb-y 2>&1 %}
 // RUN: %if yices %{ FileCheck %s --check-prefix=INB-Y < %t.inb-y %}
 
@@ -34,9 +39,12 @@
 // that part runs with z3, said on the solver line and the part's line
 // (docs/design/CheckInb.md, "The parts' solver"). A solver the command
 // line names is kept: Yices refuses the part.
-// INB-FP: check-inb.solver: yices (default) {{.*}} fp-parts=1 fp-solver=z3
+// INB-FP: check-inb.solver: yices (default) {{.*}} fp-parts=1 fp-solver=z3 fp-ro-arrays=uf
 // INB-FP: check-inb.part: 0 {{.*}} result=sat {{.*}} solver=z3
 // INB-FP: result: sat
+// The Yices options do not reach a part that runs z3: one warning.
+// INB-W: Warning: the parts with floating-point terms run z3, which ignores --yices-param, --yices-logic [check-inb.yices-option-ignored]
+// INB-W-NOT: check-inb.yices-option-ignored
 // INB-Z3: check-inb.solver: z3 (--solver)
 // INB-Z3-NOT: fp-parts
 // INB-Z3: check-inb.part: 0 {{.*}} result=sat
@@ -49,9 +57,12 @@
 // In @s the offset is in bounds only by FP reasoning (x in [0, 8], so
 // to_ui(x) <= 8 and the word at it is in the 16 bytes): the z3 part
 // proves it.
-// INB-S: check-inb.solver: yices (default) {{.*}} fp-parts=1 fp-solver=z3
+// INB-S: check-inb.solver: yices (default) {{.*}} fp-parts=1 fp-solver=z3 fp-ro-arrays=uf
 // INB-S: check-inb.part: 0 {{.*}} result=unsat {{.*}} solver=z3
 // INB-S: result: unsat
+// The part's command line in the manifest (--vcgen-only: not run).
+// INB-D: "--solver=z3"
+// INB-D: "--ro-arrays=uf"
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
