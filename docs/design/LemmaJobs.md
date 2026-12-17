@@ -4,7 +4,9 @@ Status: the split by lemma (section 4: `sea-split-lemmas` and its
 manifest) is implemented, with the ledger count of section 3, and so is
 an engine per lemma (section 5), D10 included; `split-asserts.lemma` is
 a refusal of `sea-split-asserts` (section 4); and so is the oracle
-(section 7, `utils/check-lemma-split.py`). Builds on docs/design/Lemmas.md (the
+(section 7, `utils/check-lemma-split.py`); the user docs are
+docs/guide/lemmas.md ("An engine per lemma", "Lemmas as separate
+jobs"). Builds on docs/design/Lemmas.md (the
 lemma ops, their lowering and the `assume.lemma-obligations` ledger name)
 and answers FloatingPoint.md O19 (an engine per lemma). O20 (Lean as an
 engine) uses the same split and keeps its own design.
@@ -609,7 +611,7 @@ it outside a driver.
 | S1 (done) | `engine` on `sea.lemma` (ODS, verifier, round trip), `sea.lemma_engine` in the lowering, sea-vc: `lemma.engine-mismatch`, `lemma.engine-unavailable`, per-part solver under `--split-asserts`, `lemma.engine-option-ignored`, the mul-overflow rule of section 5, D10; tests; Lemmas.md, `docs/agents/sea-vc/` (output and `--agent`) | 2 |
 | S2 (done) | `sea-split-lemmas` (refactor of the branch builder, `which`, `manifest`, macros and module attributes of a lemma part, `sea.lemmas`, refusals, `no-debuginfo`); `split-asserts.lemma` in `sea-split-asserts`; tests | 2 |
 | S3 (done) | the oracle and its corpus (section 7, "As implemented") | 1 |
-| S4 | user docs: docs/guide/lemmas.md (lemmas as separate jobs, an FP lemma under Bitwuzla), docs/reference, FloatingPoint.md O19 marked done | 0.5 |
+| S4 (done) | user docs: docs/guide/lemmas.md (lemmas as separate jobs, an FP lemma under Bitwuzla), docs/reference, FloatingPoint.md O19 marked done | 0.5 |
 
 About 5.5 days. S1 and S2 are independent (S2 copies the engine
 attribute once S1 has it, a one-line merge); S3 needs both. Gates: lint

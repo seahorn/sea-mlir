@@ -22,7 +22,8 @@ fp-exhaustive`; the agent guides and output docs; 9, "As implemented
 the rewriter; `--check-inb` parts with FP terms run with z3 when Yices is
 the parts' default; 7.3, "As implemented (O17)"); runtime numerics implemented (float `sea.loop` state, f64, `sea.fp.div`,
 the IEEE 754-2019 max / min, a correctly rounded `sea.fp.exp` in sea-run;
-"As implemented (numerics)"); O13 done in sea-bed;
+"As implemented (numerics)"); O13 done in sea-bed; O19 done (an engine
+per lemma, docs/design/LemmaJobs.md);
 S7 dropped (10). An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
@@ -1259,8 +1260,12 @@ does; sea-mlir has no exporter of its own for them.
   the arena backend and `--terms` stay refused (no use).
 - O18 `fp-bitwuzla-bf16`: bf16 under Bitwuzla once its FP formats beyond
   Float16 / Float32 / Float64 / Float128 leave the experimental option.
-- O19 `lemma-engine`: an engine chosen per `sea.lemma`. Today a lemma
-  carries only `z3_params`; the command line's solver proves every lemma,
+- O19 `lemma-engine`: an engine chosen per `sea.lemma`. Done: `engine`
+  on `sea.lemma`, its parts under `--split-asserts` run that solver, and
+  `sea-split-lemmas` writes a part per lemma for a driver
+  (docs/design/LemmaJobs.md; docs/guide/lemmas.md, "An engine per
+  lemma"). The sketch as written before: a lemma
+  carried only `z3_params`; the command line's solver proved every lemma,
   and the params apply only to its parts under `--split-asserts`
   (`lemma.z3-params-unused`, `lemma.z3-params-ignored`). Bitwuzla is
   expected to be stronger than z3 on FP, but supports fewer formats (no

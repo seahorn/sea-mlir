@@ -1,6 +1,8 @@
 # docs/guide/lemmas.md runs as written (Inputs/doc-source-check.py): the
 # page shows Inputs/div-mono.mlir verbatim (source), every `$ ` command of
-# the page is a RUN line below (commands), its one-line change is what the
+# the page is a RUN line below or in lemma-jobs.test (commands; that
+# test runs the page's sections on engines and separate jobs, which need
+# Bitwuzla), its one-line change is what the
 # sed below makes (variant), and the checks pin the output lines the page
 # shows and explains.
 REQUIRES: z3
@@ -8,7 +10,7 @@ REQUIRES: z3
 RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/div-mono.mlir %t/
 RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/lemmas.md div-mono.mlir %S/Inputs/div-mono.mlir | FileCheck %s --check-prefix=SRC
 SRC: doc-source: div-mono.mlir ok
-RUN: %python %S/Inputs/doc-source-check.py commands %sea_src_root/docs/guide/lemmas.md %s | FileCheck %s --check-prefix=CMDS
+RUN: %python %S/Inputs/doc-source-check.py commands %sea_src_root/docs/guide/lemmas.md %s %S/lemma-jobs.test | FileCheck %s --check-prefix=CMDS
 CMDS: doc-commands: {{[0-9]+}} ok
 RUN: cd %t
 
@@ -99,7 +101,7 @@ GEN: {{^}}result: unsat
 # The checks find drift: a page command no RUN line has, a variant line
 # the sed does not make.
 RUN: sed 's/--split-asserts-only=claim/--split-asserts-only=lemma.div_mono.ensures/' %sea_src_root/docs/guide/lemmas.md > drift.md
-RUN: not %python %S/Inputs/doc-source-check.py commands drift.md %s | FileCheck %s --check-prefix=DRIFT
+RUN: not %python %S/Inputs/doc-source-check.py commands drift.md %s %S/lemma-jobs.test | FileCheck %s --check-prefix=DRIFT
 DRIFT: doc-commands.missing: sea-vc div-mono.mlir --lower --split-asserts --split-asserts-only=lemma.div_mono.ensures
 RUN: sed 's/  %%ok = sea.icmp ult, %%qx, %%qy : i16/  %%ok = sea.icmp ugt, %%qx, %%qy : i16/' %sea_src_root/docs/guide/lemmas.md > drift2.md
 RUN: not %python %S/Inputs/doc-source-check.py variant drift2.md div-mono-bad.mlir div-mono.mlir div-mono-bad.mlir | FileCheck %s --check-prefix=DRIFT2

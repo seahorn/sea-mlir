@@ -5,7 +5,8 @@
 
 usage: doc-source-check.py source PAGE NAME FILE
        doc-source-check.py variant PAGE NAME BASE VARIANT
-       doc-source-check.py commands PAGE TEST
+       doc-source-check.py commands PAGE TEST...
+       doc-source-check.py output PAGE NEEDLE FILE
 
 source: the page introduces FILE with a line containing "`NAME`" followed
 by a fenced code block (the first fence after that line, before the next
@@ -19,10 +20,16 @@ exactly that line. Prints `doc-variant: NAME ok` or
 `doc-variant.mismatch: NAME (...)`.
 
 commands: every `$ ` line of the page's console blocks is the command of a
-RUN line of TEST (lit substitutions `%python ` and `%sea_src_root/` read
+RUN line of one of the TESTs (lit substitutions `%python ` and `%sea_src_root/` read
 as `python3 ` and the source root, `%%` as `%`; a leading `not `, and on
 both sides what follows the command, a pipe or a redirection, ignored). Prints
 `doc-commands: <n> ok` or `doc-commands.missing: <command>` per miss.
+
+output: the lines the page shows after the first console line `$ ...`
+that contains NEEDLE (not a whole command: lit would substitute a tool
+name in it), up to the next `$ ` line or the end of the block, equal FILE
+(the command's output, written by the test). Prints `doc-output: FILE ok`, else a
+unified diff and `doc-output.mismatch: FILE`.
 
 Exit 1 on any mismatch, miss or missing block.
 """
@@ -113,7 +120,41 @@ def run_commands(test):
     return out
 
 
-def check_commands(page, test):
+def check_output(page, needle, path):
+    lines = open(page).read().splitlines()
+    shown, fence = None, None
+    for line in lines:
+        if line.startswith("```"):
+            if fence is not None and shown is not None:
+                break
+            fence = None if fence is not None else line[3:].strip()
+            continue
+        if fence != "console":
+            continue
+        if line.startswith("$ "):
+            if shown is not None:
+                break
+            if needle in line[2:]:
+                shown = []
+            continue
+        if shown is not None:
+            shown.append(line)
+    if shown is None:
+        print(f"doc-output.missing: no console line with `{needle}` in {page}")
+        return 1
+    body = open(path).read().splitlines()
+    if shown == body:
+        print(f"doc-output: {path} ok")
+        return 0
+    sys.stdout.writelines(
+        line + "\n"
+        for line in difflib.unified_diff(body, shown, path, page, lineterm="")
+    )
+    print(f"doc-output.mismatch: {path}")
+    return 1
+
+
+def check_commands(page, *tests):
     lines = open(page).read().splitlines()
     shown, fence = [], None
     for line in lines:
@@ -124,7 +165,7 @@ def check_commands(page, test):
             cmd = line[2:]
             t = TAIL.search(cmd)
             shown.append(cmd[: t.start()] if t else cmd)
-    runs = set(run_commands(test))
+    runs = {c for test in tests for c in run_commands(test)}
     missing = [c for c in shown if c not in runs]
     for c in missing:
         print(f"doc-commands.missing: {c}")
@@ -145,6 +186,8 @@ def main():
         return check_variant(*args)
     if mode == "commands":
         return check_commands(*args)
+    if mode == "output":
+        return check_output(*args)
     print(f"doc-source-check: unknown mode {mode}")
     return 1
 

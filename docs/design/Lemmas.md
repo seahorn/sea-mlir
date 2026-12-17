@@ -15,7 +15,7 @@ proof at 64 bits, not run by the suite:
 `utils/gen-straddle-lemmas.py` (`test/VC/straddle-lemmas.test`).
 
 Status: implemented (first cut). Pure lemmas over integers and floats
-(`f32`, `f16`, `bf16`: their bits, docs/design/FloatingPoint.md) only.
+(`f64`, `f32`, `f16`, `bf16`: their bits, docs/design/FloatingPoint.md) only.
 
 ## Why
 
