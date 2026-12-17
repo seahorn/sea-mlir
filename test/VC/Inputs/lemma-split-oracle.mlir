@@ -340,5 +340,46 @@ sea.program @relies {
   sea.halt
 }
 
+// -----
+// Names that print escaped (a quote, a backslash): the oracle reads them
+// as MLIR does, one lemma applying the other.
+sea.lemma @"q\22b" requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c = sea.const 0 : i8
+  %ok = sea.icmp uge, %x, %c : i8
+  sea.yield %ok
+}
+
+sea.lemma @"s\\t" requires {
+^bb0(%x: i8):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} body {
+^bb0(%x: i8):
+  sea.apply @"q\22b"(%x : i8)
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c = sea.const 0 : i8
+  %ok = sea.icmp uge, %x, %c : i8
+  sea.yield %ok
+}
+
+sea.program @escaped {
+  %x = sea.nondet "x" [0] : i8
+  sea.apply @"s\\t"(%x : i8)
+  %c = sea.const 0 : i8
+  %ok = sea.icmp uge, %x, %c : i8
+  sea.assert %ok loc("claim")
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -318,7 +318,10 @@ def per_assert(run, sa_dir):
         if len(asserts) != 1:
             return None, f"split-asserts part {i}: {len(asserts)} asserts"
         m = SA_LEMMA.search(asserts[0])
-        role = f"lemma.{m.group(1)}" if m else "main"
+        try:
+            role = f"lemma.{unescape(m.group(1))}" if m else "main"
+        except ValueError as e:
+            return None, f"split-asserts part {i}: {e}"
         line = lines.get(i)
         if line is None:
             v = "missing"
@@ -339,8 +342,41 @@ PART_PROGRAM = re.compile(r"^\s*sea\.program @" + SYM + r"(.*)$", re.M)
 LEMMAS_ATTR = re.compile(r"\bsea\.lemmas = \[([^\]]*)\]")
 
 
+def unescape(body):
+    """The text of an MLIR string literal's body (between its quotes) as
+    the MLIR lexer reads it: a backslash before a backslash, a quote, `n`,
+    `t`, or two hex digits (one byte; a quote prints as `\\22`). Not
+    JSON. A malformed body (another escape, bytes that are not UTF-8) is a
+    ValueError."""
+    raw, out, i = body.encode(), bytearray(), 0
+    while i < len(raw):
+        c = raw[i]
+        if c != 0x5C:
+            out.append(c)
+            i += 1
+            continue
+        n = raw[i + 1 : i + 2]
+        if n in (b"\\", b'"'):
+            out += n
+            i += 2
+        elif n == b"n":
+            out.append(10)
+            i += 2
+        elif n == b"t":
+            out.append(9)
+            i += 2
+        elif re.fullmatch(rb"[0-9a-fA-F]{2}", raw[i + 1 : i + 3]):
+            out.append(int(raw[i + 1 : i + 3], 16))
+            i += 3
+        else:
+            raise ValueError(f"bad escape in MLIR string {body!r}")
+    return out.decode()
+
+
 def unquote(sym):
-    return json.loads(sym) if sym.startswith('"') else sym
+    """A symbol as printed (`@name` or `@"..."`, without the `@`) -> its
+    name."""
+    return unescape(sym[1:-1]) if sym.startswith('"') else sym
 
 
 class Facts:
@@ -357,8 +393,14 @@ class Facts:
         if self.run.code != 0:
             self.error = f"sea-opt {self.run.why()}"
             return
+        try:
+            self.read(self.run.out)
+        except ValueError as e:
+            self.error = f"a name sea-opt printed: {e}"
+
+    def read(self, out):
         cur = None
-        for ln in self.run.out.splitlines():
+        for ln in out.splitlines():
             m = TOP_OP.match(ln)
             if m:
                 kind, name = m.group(1), unquote(m.group(2))
@@ -390,6 +432,7 @@ def part_lemmas(path):
     for m in PART_PROGRAM.finditer(text):
         a = LEMMAS_ATTR.search(m.group(2))
         names = re.findall(r'"((?:[^"\\]|\\.)*)"', a.group(1)) if a else []
+        names = [unescape(n) for n in names]
         out[unquote(m.group(1))] = names
     return out
 
@@ -515,7 +558,11 @@ def check_module_1(args, solvers, label, text, d):
             p["role"]: [n] + [a[len("lemma.") :] for a in facts.lemmas[n]]
         }
     for role, path in paths.items():
-        got = part_lemmas(path)
+        try:
+            got = part_lemmas(path)
+        except ValueError as e:
+            why.append(f"{role}: sea.lemmas: {e}")
+            continue
         exp = want[role]
         if role == "main":
             exp = {k: [a[len("lemma.") :] for a in v] for k, v in exp.items()}

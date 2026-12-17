@@ -9,8 +9,9 @@ corpus: the new modules (a lemma applying a lemma, an unused false lemma,
 a used false lemma, a failing requires in main, a lemma failing the
 requires of the one it applies, a failing guide, a lemma resting on a
 false lemma, a program resting on a false lemma next to a valid one, two
-valid lemmas), the lemma tests of VC, Interp and Transforms (float lemmas
-under sea.fp_env among them), and a loop program under --unroll. The
+valid lemmas, names that print escaped), the lemma tests of VC, Interp
+and Transforms (float lemmas under sea.fp_env among them), and a loop
+program under --unroll. The
 engines are in lemma-split-oracle-engines.test; the whole corpus (minutes:
 one module times out in one query) is the script's docstring command, not
 run here.
@@ -22,7 +23,7 @@ RUN:   %S/lemma-z3-params-query.mlir %S/lemma-refuse.mlir %S/../Interp/lemma.mli
 RUN:   %S/../Transforms/lower-lemmas.mlir %S/../Transforms/float/func-lemma.mlir \
 RUN:   %S/../Docs/Inputs/div-mono.mlir | FileCheck %s
 CHECK-NOT: {{DISAGREE|OPEN|BAD|REFUSED}}
-CHECK: lemma-split-oracle: modules=19 programs=29 parts=53 agree=29 disagree=0 open=0 bad=0 refused=0 skip=0 wall=
+CHECK: lemma-split-oracle: modules=20 programs=30 parts=56 agree=30 disagree=0 open=0 bad=0 refused=0 skip=0 wall=
 
 RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --vc-arg=--unroll=3 %S/split-asserts-unroll-ctx.mlir | FileCheck %s --check-prefix=UNROLL
