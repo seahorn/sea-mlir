@@ -44,6 +44,19 @@ release-check build="build-rc" *cmake_args="":
       utils/release-check.sh "$build"
     fi
 
+# the exhaustive floating-point gate (docs/agents/gates.md, "Floating point"): every 16-bit input of the unary f16 / bf16 ops and i16 conversions against z3 and the host, and the z3 proofs of the compare and class encodings; not in check-sea; solvers from BUILD
+fp-exhaustive build="build-release" *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    z3=$(sed -n 's/^SEA_Z3:FILEPATH=//p' {{build}}/CMakeCache.txt)
+    [ -n "$z3" ] || { echo "SEA_Z3 not set in {{build}}/CMakeCache.txt" >&2; exit 1; }
+    opts=()
+    # Bitwuzla on every 8th FP line: all of them take 3 times the rest of the job
+    if grep -q '^config.bitwuzla = "ON"' {{build}}/test/lit.site.cfg.py; then opts+=(--bitwuzla --bitwuzla-fp-stride 8); fi
+    if ! grep -q '^config.yices = "ON"' {{build}}/test/lit.site.cfg.py; then opts+=(--no-yices); fi
+    python3 utils/check-semantics.py --exhaustive-fp --sea-run {{build}}/bin/sea-run \
+      --sea-expr-eval {{build}}/bin/sea-expr-eval --z3 "$z3" "${opts[@]}" {{args}}
+
 # the documentation site (mkdocs.yml; needs `pip install -r docs/requirements.txt`): build site/ with warnings as errors
 docs:
     mkdocs build --strict

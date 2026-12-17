@@ -95,6 +95,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   nsw / nuw are trusted semantics; the VC encodes the wrapped value (an
   over-approximation, as SeaHorn) unless a range fold uses them
   (--range-fold=on, --check-inb's fold; counted wrap-flags=).
+  Floats (f32, f16, bf16; docs/design/FloatingPoint.md): the module's
+  sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
+  conversions need z3 or --solver=bitwuzla (f32, f16): Yices, --terms
+  (vc.fp-solver), --seam, --simplify (vc.fp-rewrite) refuse them.
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -431,6 +435,7 @@ LEDGER (lines an answer rests on; read them after every unsat):
   assume.symbolic-size-bound: allocs=<n> room=<r>   sizes <= room
   assume.ptr-meta-intact / ptr-int-copy-inb / ptrint-provenance /
   memhavoc-null-noop / addr0-is-null: pointer-model assumptions
+  assume.fp-nan-bits / fp-to-int-in-range: vc ops=<n>  float over-definitions
   (docs/agents/sea-vc/checks.md says when each appears)
 
 JOBS (premise -> command -> unsat means):
@@ -932,7 +937,8 @@ STATUS (code: condition -> meaning -> next step):
         concrete failing run
      -> read result:; sat: --agent=replay; unsat: --agent=reach (vacuity)
   1  error: bad input or flags, unsupported op, replay impossible
-     -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...)
+     -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
+        floats: vc.fp-solver, vc.fp-rewrite, vc.fp-logic, <pass>.float-value)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit

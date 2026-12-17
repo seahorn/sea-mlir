@@ -89,6 +89,7 @@ INPUT KEYS (--input, corpus lines; one value per site, context and cell):
   2@heap.3+8=7  a cell of an abstract memory: object + offset
   7@[3,0]=5     site 7 in loop context [3,0] only (7=5: every context)
   values: decimal, negative decimal, 0x-hex; each must fit its width.
+  A float site (f32, f16, bf16) takes the format's bits: 0x3FC00000 = 1.5.
 
 COMBINATIONS (goal -> flags):
   the other sites 0, or random  --missing=zero | --missing=random --seed=7
@@ -117,6 +118,10 @@ FOOT-GUNS:
   - A site in a loop has one value per iteration context (ctx=[i,j],
     outermost loop first); a site given twice is an error.
   - Every memory update must be `inplace` and consume the current version.
+  - Float ops need the module's sea.fp_env (fp.env-missing); `fp.env:` names
+    it. A to_si / to_ui without `saturating` given a NaN or a value out of
+    range saturates: warning interp.fp-to-int-saturated, counted in
+    assume.fp-to-int-in-range: uses=<n> (docs/design/FloatingPoint.md).
 
 MORE: docs/agents/sea-run/run.md (inputs, contexts, keys),
 docs/agents/sea-run/memory.md, docs/reference/semantics.md;

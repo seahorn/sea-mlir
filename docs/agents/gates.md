@@ -16,6 +16,7 @@ checks below test the verifier and its distribution.
 | lit | do the regression tests and the oracles pass? | `ninja -C <build> check-sea` |
 | release check | does an installed build work? | `just release-check` |
 | fuzz | do the query, SeaM and placement agree with the interpreter on random programs? | `utils/fuzz-vc.py`, `utils/fuzz-seam.py`, `utils/fuzz-place.py` |
+| floating point | do sea-run and the VC's encoding agree with z3 on every 16-bit input of the unary FP ops, and are the compare and class encodings proved? | `just fp-exhaustive` |
 | benchmarks | do the applications keep their expected verdicts and counter bounds? | `just bench-smoke`, `just bench-canary`, `just bench-gate quick` |
 | query diff | does a change that must not change queries keep them? | `utils/query-diff.py` |
 | pass validation | does a lowering change keep which check sites can be reached? | `utils/cover-diff.py` |
@@ -140,6 +141,44 @@ that every `unsat` survives random interpreter runs. `fuzz-seam` compares
 SeaM with the plain encoding. Its `addr-forms` mode checks completeness:
 the SeaM counters must not depend on how an address is written. A failure
 is a bug; reduce it ([Minimizing a problem](minimizing.md)).
+
+## Floating point
+
+`just fp-exhaustive [build] [args]` (`utils/check-semantics.py
+--exhaustive-fp`) is the exhaustive gate of the floating-point ops
+([FloatingPoint.md](../design/FloatingPoint.md), 9). It is not part of
+`check-sea`, whose semantics oracle checks edge and random values only,
+and not of `just attest`: run it on a change of the FP semantics
+(`lib/Dialect/Sea/Semantics.cpp`), of the encodings (`ExprOpFp.hh`, the
+FP marshalling of z3 or Bitwuzla) and before a release.
+
+- Every 16-bit input of f16 and bf16 through `convert` to the two other
+  formats and `to_si` / `to_ui` at 8, 16 and 32 bits under the five
+  rounding modes, and through `class` with each single class; every `i16`
+  through `from_si` / `from_ui` to f32, f16 and bf16 under the five modes:
+  8,519,680 cases in 130 batches of 2^16.
+- References: z3's simplification of the IEEE term with the canonical NaN,
+  and the design's to-int formulas, written in the script (independent of
+  the C++). Checked against them: sea-run (APFloat), the VC's encoding
+  through `sea-expr-eval` with z3 (Yices and Bitwuzla on the class lines,
+  Bitwuzla on a sample of the f32 and f16 lines, below), and the host's
+  f32 / f16 conversions where they are exact.
+- Proofs: per format (f32, f16, bf16), one z3 query that the compare
+  encoding of every predicate equals its IEEE definition, and one that the
+  class test of every mask equals the class predicates, for all operands.
+  Each must be `unsat`, and `sat` without the negated claim.
+
+The recipe takes z3, Yices and Bitwuzla from the build (`build-release` by
+default) and runs 4 processes (`--jobs`). Bitwuzla checks every 8th line
+with FP nodes (`--bitwuzla-fp-stride 8`): all of them take about three
+times as long as the rest of the job together.
+`just fp-exhaustive build-release --bitwuzla-fp-stride 1` checks every
+line (for a release). On a loaded shared machine (load 8 to 13) the
+default took about 9.5 minutes and 5.2 GB in all, every line 25 minutes
+and 5.3 GB. A pass prints
+`proof: <format> cmp|class unsat` six times and `... 0 failures`, and exits
+0; a failure prints up to 20 `MISMATCH` lines and exits 1.
+`--exhaustive-stride N` checks every Nth input, for a quick look.
 
 ## Benchmarks
 
@@ -598,7 +637,8 @@ for pull requests that have no second reviewer. Agents never merge.
 ## Which gates for which change
 
 - Operation semantics, the interpreter or a folder: lit (the semantics
-  oracle) and fuzz.
+  oracle) and fuzz; for a floating-point op or its encoding, also
+  `just fp-exhaustive`.
 - The query or SeaM: lit, `fuzz-vc` and `fuzz-seam`, the benchmark canary
   and smoke gates.
 - A refactoring that must not change output: `utils/output-diff.py`

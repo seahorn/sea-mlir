@@ -30,7 +30,12 @@
 //   fpcmp <outcomes> <fmt> <a> <b>   outcomes: the set, bit 0 less, 1 equal,
 //                                    2 greater, 3 unordered; result 0/1
 //   fpclass <mask> <fmt> <a>         the llvm.is.fpclass mask; result 0/1
-// Output: one unsigned decimal value per input line, in order.
+// An operand written ?<name> is a free bit-vector constant <name> of the
+// operand's width (names other than x<n>, the line results).
+// Output: one unsigned decimal value per input line, in order; with --smt2,
+// the assertions x<n> = <term of line n> as SMT-LIB (z3 only), not solved
+// (utils/check-semantics.py --exhaustive-fp proves the compare and class
+// encodings over free operands with it).
 //
 //===----------------------------------------------------------------------===//
 
@@ -77,6 +82,12 @@ static cl::opt<bool> agent("agent",
                            cl::desc("Print a terse guide for agents and exit"),
                            cl::init(false));
 
+static cl::opt<bool>
+    smt2("smt2",
+         cl::desc("Print the assertions x<n> = <line n> as SMT-LIB and exit "
+                  "without solving (z3 only)"),
+         cl::init(false));
+
 static const char *const agentGuide =
     R"(sea-expr-eval agent guide (plain, terse)
 
@@ -99,8 +110,10 @@ INPUT (one term per line, unsigned decimal values):
   fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv, fpfromint, fptoint,
   fpcmp <outcomes> <fmt> <a> <b>,
   fpclass <mask> <fmt> <a>  (see the source header)
+  an operand ?<name>: a free constant (then use --smt2)
 
 OUTPUT: one unsigned decimal value per input line, in order (stdout).
+--smt2: the assertions x<n> = <line n> as SMT-LIB instead (z3 only).
 stderr: `tool.version: ...` first, then diagnostics.
 STATUS CODES: 0 ok; 1 bad input or solver did not return sat.
 )";
@@ -114,11 +127,31 @@ namespace {
 struct TermBuilder {
   ExprFactory &efac;
   Expr trueE, falseE;
+  /// Width of each free constant; a name reused at another width is an error.
+  StringMap<unsigned> freeWidth;
+  bool hasFree = false;
+  /// Set by num() on a bad operand; build() callers check it.
+  bool bad = false;
 
   explicit TermBuilder(ExprFactory &efac)
       : efac(efac), trueE(mk<TRUE>(efac)), falseE(mk<FALSE>(efac)) {}
 
+  /// A numeral, or for ?<name> the free constant <name>.
   Expr num(StringRef text, unsigned w) {
+    if (text.consume_front("?")) {
+      // x<n> names the result constants; a free name must not collide.
+      bool clash = text.empty();
+      if (text.size() > 1 && text[0] == 'x' &&
+          text.drop_front().find_first_not_of("0123456789") == StringRef::npos)
+        clash = true;
+      auto ins = freeWidth.try_emplace(text, w);
+      if (clash || ins.first->second != w) {
+        bad = true;
+        return bv::bvnum(mpz_class(std::string("0")), w, efac);
+      }
+      hasFree = true;
+      return bv::bvConst(mkTerm<std::string>(text.str(), efac), w);
+    }
     return bv::bvnum(mpz_class(text.str()), w, efac);
   }
 
@@ -316,6 +349,9 @@ int main(int argc, char **argv) {
   if (!buf)
     return fail("cannot read " + inputFilename);
 
+  if (smt2 && backend != Backend::Z3)
+    return fail("--smt2 needs --solver=z3");
+
   ExprFactory efac;
   TermBuilder tb(efac);
   // null after an error (a backend this build lacks)
@@ -327,8 +363,9 @@ int main(int argc, char **argv) {
   ExprVector vars;
   for (line_iterator it(**buf, /*SkipBlanks=*/true); !it.is_at_eof(); ++it) {
     unsigned width = 0;
+    tb.bad = false;
     Expr t = tb.build(*it, width);
-    if (!t || width == 0)
+    if (!t || width == 0 || tb.bad)
       return fail("bad input line " + Twine(it.line_number()) + ": " + *it);
     Expr x = bv::bvConst(
         mkTerm<std::string>("x" + std::to_string(vars.size()), efac), width);
@@ -345,6 +382,12 @@ int main(int argc, char **argv) {
       return fail("the solver cannot encode line " + Twine(it.line_number()));
   }
 
+  if (smt2) {
+    solver->to_smt_lib(outs());
+    return 0;
+  }
+  if (tb.hasFree)
+    return fail("a free operand ?<name> needs --smt2");
   if (solver->check() != sea::solver::SolverResult::SAT)
     return fail("solver did not return sat");
   auto model = solver->get_model();

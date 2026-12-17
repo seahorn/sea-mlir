@@ -110,6 +110,19 @@ sea.cond_br, sea.box.all, and sea.loop with sea.loop.next / sea.loop.exit
 (docs/design/PureLoops.md), whose oracle is the differential test against
 its CFG form, test/Transforms/inline-loops-random.test.
 Any difference is a bug in the checked side.
+--exhaustive-fp is the gate job of FloatingPoint.md, 9 (not run by
+check-sea; `just fp-exhaustive`, docs/agents/gates.md): instead of the
+cases above, every 16-bit input of f16 and bf16 through convert (to the two
+other formats) and to_si / to_ui (8, 16, 32 bits) under the five modes and
+through class (each single class), and every i16 through from_si / from_ui
+to f32, f16 and bf16 under the five modes, in batches of 2^16 run on
+--jobs processes; the references, sea-run, sea-expr-eval (z3; Yices on the
+class lines; Bitwuzla under --bitwuzla, not bf16) and the host as above.
+First it proves the encodings over bits with z3: per format, the compare
+of every predicate (so U is isNaN a or isNaN b, E fp.eq, L fp.lt) and the
+class test of every mask equal their definitions here (FP_CMPS,
+FP_CLASSES) for all operands, on sea-expr-eval --smt2's terms over free
+operands; each query must be unsat, and sat without the negated claim.
 
 ORACLE (see test/README.md): changing what it accepts needs sign-off.
 """
@@ -125,6 +138,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from fractions import Fraction
 
 BINOPS = {
@@ -2125,6 +2139,338 @@ def check_box_set(args, tmp, rng):
     return total, bad, list(got)
 
 
+# The exhaustive gate job (FloatingPoint.md, 9; --exhaustive-fp): every one
+# of the 2^16 inputs of the unary f16 and bf16 ops, and of the integer to
+# float conversions from i16, against the same references as above (z3's
+# simplification, the design's to-int formulas, the host where it is
+# exact), in batches of one op, format, width and mode; and the proofs of
+# the compare and class encodings over free operands.
+EXH_FORMATS = ("f16", "bf16")
+EXH_TO_INT_WIDTHS = (8, 16, 32)
+EXH_FROM_INT_WIDTH = 16
+
+
+def exhaustive_batches():
+    """The batches of --exhaustive-fp, each 2^16 inputs: per f16 / bf16,
+    convert to the two other formats and to_si / to_ui at 8, 16, 32 bits
+    under the five modes, and class with each single class (the quiet bit
+    and every class predicate, ten cases per input); from_si / from_ui of
+    every i16 to f32, f16 and bf16 under the five modes."""
+    out = []
+    for src in EXH_FORMATS:
+        for dst, _, _ in FP_FORMATS:
+            if dst != src:
+                out += [("sea.fp.convert", src, dst, m) for m in FP_MODES]
+        for name in FP_TO_INT:
+            for w in EXH_TO_INT_WIDTHS:
+                out += [(name, src, w, m) for m in FP_MODES]
+        out += [("sea.fp.class", src, i, None) for i in range(len(FP_CLASSES))]
+    for name in ("sea.fp.from_si", "sea.fp.from_ui"):
+        for ft, _, _ in FP_FORMATS:
+            out += [(name, ft, EXH_FROM_INT_WIDTH, m) for m in FP_MODES]
+    return out
+
+
+def exhaustive_cases(batch, stride):
+    """The cases of a batch, in the tuples of build_fp_conv_cases: every
+    stride-th 16-bit input."""
+    name, ft, arg, mode = batch
+    cases = []
+    for a in range(0, 1 << 16, stride):
+        if name == "sea.fp.convert":
+            (e, p), (e2, p2) = FP_E_P[ft], FP_E_P[arg]
+            rm = FP_MODES[mode]
+            r = f"((_ to_fp {e2} {p2}) {rm} {fp_term(a, e, p)})"
+            cases.append(
+                (
+                    name,
+                    e2 + p2,
+                    [(a, ft)],
+                    f"{mode} {{0}} : {ft} to {arg}",
+                    fp_bits_ref(r, e2, p2),
+                    (fp_expr_solvers(ft, arg), f"fpconv {rm} {ft} {arg} {a}"),
+                )
+            )
+        elif name in FP_TO_INT:
+            e, p = FP_E_P[ft]
+            rm = FP_MODES[mode]
+            cases.append(
+                (
+                    name,
+                    arg,
+                    [(a, ft)],
+                    f"{mode} {{0}} : {ft} to i{arg}",
+                    fp_to_int_ref(name, a, rm, e, p, arg),
+                    (
+                        fp_expr_solvers(ft),
+                        f"fptoint {'s' if name == 'sea.fp.to_si' else 'u'} {rm} "
+                        f"{ft} {arg} {a}",
+                    ),
+                )
+            )
+        elif name == "sea.fp.class":
+            e, p = FP_E_P[ft]
+            mask = 1 << arg
+            cases.append(
+                (
+                    name,
+                    e + p,
+                    [(a, ft)],
+                    f"{{0}} [{fp_mask_text(mask)}] : {ft}",
+                    fp_class_ref(a, mask, e, p),
+                    f"fpclass {mask} {ft} {a}",
+                )
+            )
+        else:  # from_si / from_ui of an i<arg>
+            e, p = FP_E_P[ft]
+            rm = FP_MODES[mode]
+            signed = name == "sea.fp.from_si"
+            conv = f"(_ to_fp {e} {p})" if signed else f"(_ to_fp_unsigned {e} {p})"
+            cases.append(
+                (
+                    name,
+                    e + p,
+                    [(a, arg)],
+                    f"{mode} {{0}} : i{arg} to {ft}",
+                    fp_bits_ref(f"({conv} {rm} {bv(a, arg)})", e, p),
+                    (
+                        fp_expr_solvers(ft),
+                        f"fpfromint {'s' if signed else 'u'} {rm} {arg} {ft} {a}",
+                    ),
+                )
+            )
+    return cases
+
+
+def exhaustive_solvers(args):
+    """The sea-expr-eval solvers of --exhaustive-fp: z3, Yices (the class
+    lines, bit-vector logic), Bitwuzla under --bitwuzla."""
+    return (
+        ["z3"]
+        + ([] if args.no_yices else ["yices"])
+        + (["bitwuzla"] if args.bitwuzla else [])
+    )
+
+
+def run_exhaustive_batch(args, batch):
+    """Checks one batch: z3's reference against sea-run, sea-expr-eval (each
+    solver that takes the batch's lines; Bitwuzla every
+    --bitwuzla-fp-stride-th FP line) and the host. Returns (batch, cases,
+    {implementation: results}, mismatches as (implementation, smt,
+    expected, got), {implementation: seconds})."""
+    cases = exhaustive_cases(batch, args.exhaustive_stride)
+    counts, bad, secs = {}, [], {}
+    t0 = time.monotonic()
+
+    def lap(impl):
+        nonlocal t0
+        t = time.monotonic()
+        secs[impl] = secs.get(impl, 0.0) + t - t0
+        t0 = t
+
+    def compare(impl, idx, vals):
+        counts[impl] = counts.get(impl, 0) + len(idx)
+        for i, g in zip(idx, vals):
+            if g != expected[i]:
+                bad.append((impl, cases[i][4], expected[i], g))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        smt = os.path.join(tmp, "q.smt2")
+        with open(smt, "w") as f:
+            for case in cases:
+                f.write(f"(simplify {case[4]})\n")
+        out = subprocess.run(
+            [args.z3, smt], cwd=tmp, capture_output=True, text=True, check=True
+        ).stdout.split()
+        if len(out) != len(cases):
+            sys.exit(f"z3 returned {len(out)} results for {len(cases)} cases")
+        expected = [parse_z3(t) for t in out]
+        lap("z3-reference")
+
+        prog = os.path.join(tmp, "p.mlir")
+        result_lines = []
+        with open(prog, "w") as f:
+            f.write(FP_ENV)
+            f.write("sea.program @exhaustive {\n")
+            line = 3
+            for i, case in enumerate(cases):
+                n = emit_case(f, i, case)
+                result_lines.append(line + n - 1)
+                line += n
+            f.write("  sea.halt\n}\n}\n")
+        run = subprocess.run(
+            [args.sea_run, prog, "--trace", "--max-steps=100000000"],
+            capture_output=True,
+            text=True,
+        )
+        if run.returncode != 0:
+            sys.exit(f"sea-run failed on {batch}:\n{run.stdout}{run.stderr}")
+        at = {}
+        for t in run.stdout.splitlines():
+            m = re.match(r'value: \S+ loc\("[^"]*":(\d+):\d+\) .* = (\d+)$', t)
+            if m:
+                at[int(m.group(1))] = int(m.group(2))
+        missing = [l for l in result_lines if l not in at]
+        if missing:
+            sys.exit(f"sea-run on {batch}: no traced value at lines {missing[:5]}")
+        compare("sea-run", range(len(cases)), [at[l] for l in result_lines])
+        lap("sea-run")
+
+        if args.sea_expr_eval:
+            terms = os.path.join(tmp, "terms.txt")
+            for solver in exhaustive_solvers(args):
+                idx = [
+                    i
+                    for i, c in enumerate(cases)
+                    if isinstance(c[5], str) or solver in c[5][0]
+                ]
+                if solver == "bitwuzla":
+                    idx = [
+                        i
+                        for k, i in enumerate(idx)
+                        if isinstance(cases[i][5], str)
+                        or k % args.bitwuzla_fp_stride == 0
+                    ]
+                vals = []
+                for k in range(0, len(idx), EXPR_EVAL_CHUNK):
+                    with open(terms, "w") as f:
+                        for i in idx[k : k + EXPR_EVAL_CHUNK]:
+                            c = cases[i][5]
+                            f.write((c if isinstance(c, str) else c[1]) + "\n")
+                    ev = subprocess.run(
+                        [args.sea_expr_eval, f"--solver={solver}", terms],
+                        cwd=tmp,
+                        capture_output=True,
+                        text=True,
+                    )
+                    if ev.returncode != 0:
+                        sys.exit(
+                            f"sea-expr-eval --solver={solver} failed on {batch}:\n"
+                            f"{ev.stderr}"
+                        )
+                    vals += [int(v) for v in ev.stdout.split()]
+                if len(vals) != len(idx):
+                    sys.exit(
+                        f"sea-expr-eval --solver={solver} returned {len(vals)} "
+                        f"values for {len(idx)} cases of {batch}"
+                    )
+                if idx:
+                    compare(f"expr-{solver}", idx, vals)
+                lap(f"expr-{solver}")
+
+    # the host (f32, f16 conversions; FloatingPoint.md, 9)
+    host = [(i, h) for i, c in enumerate(cases) if (h := host_conv(c)) is not None]
+    if host:
+        compare("host", [i for i, _ in host], [h for _, h in host])
+    lap("host")
+    return batch, len(cases), counts, bad, secs
+
+
+def prove_fp_encodings(args, tmp):
+    """The proofs of the encodings over bits (FloatingPoint.md, 7.3, 9): per
+    format, one z3 validity query that the VC's compare (every predicate,
+    so U, E, L and G) equals its IEEE definition on all pairs of bit
+    patterns, and one that the class test (every mask) equals the class
+    predicates. The encodings are sea-expr-eval's terms over free operands
+    (--smt2: what the VC builds); the definitions are this file's
+    FP_CMPS / FP_CLASSES. Returns [(format, what, z3's answer)]."""
+    out = []
+    for ft, e, p in FP_FORMATS:
+        a, b = f"((_ to_fp {e} {p}) a)", f"((_ to_fp {e} {p}) b)"
+        q = f"((_ extract {p - 2} {p - 2}) a)"
+        cmp_lines, cmp_refs = [], []
+        for pred, cond in FP_CMPS.items():
+            cmp_lines.append(f"fpcmp {FP_CMP_OUTCOMES[pred]} {ft} ?a ?b")
+            cmp_refs.append(cond.replace("A", a).replace("B", b))
+        cls_lines, cls_refs = [], []
+        for mask in range(1, 1 << len(FP_CLASSES)):
+            cls_lines.append(f"fpclass {mask} {ft} ?a")
+            terms = [
+                t.replace("A", a).replace("Q", q)
+                for i, (_, t) in enumerate(FP_CLASSES)
+                if mask >> i & 1
+            ]
+            cls_refs.append("(or " + " ".join(terms) + ")")
+        for what, lines, refs in (
+            ("cmp", cmp_lines, cmp_refs),
+            ("class", cls_lines, cls_refs),
+        ):
+            terms = os.path.join(tmp, f"proof-{ft}-{what}.txt")
+            with open(terms, "w") as f:
+                f.write("\n".join(lines) + "\n")
+            ev = subprocess.run(
+                [args.sea_expr_eval, "--solver=z3", "--smt2", terms],
+                capture_output=True,
+                text=True,
+            )
+            if ev.returncode != 0:
+                sys.exit(f"sea-expr-eval --smt2 failed:\n{ev.stderr}")
+            enc = [t for t in ev.stdout.splitlines() if t.strip() != "(check-sat)"]
+            eqs = " ".join(f"(= x{i} (ite {r} #b1 #b0))" for i, r in enumerate(refs))
+            query = os.path.join(tmp, f"proof-{ft}-{what}.smt2")
+            # then the encoding alone: sat, so the unsat is not vacuous
+            with open(query, "w") as f:
+                f.write("\n".join(enc) + "\n")
+                f.write(f"(push)\n(assert (not (and {eqs})))\n(check-sat)\n(pop)\n")
+                f.write("(check-sat)\n")
+            z = subprocess.run([args.z3, query], capture_output=True, text=True)
+            ans = z.stdout.split()
+            if ans == ["unsat", "sat"]:
+                out.append((ft, what, "unsat"))
+            else:
+                out.append((ft, what, " ".join(ans) or z.stderr.strip()))
+    return out
+
+
+def exhaustive_fp(args):
+    """--exhaustive-fp: the proofs, then every batch on args.jobs processes.
+    Returns the exit status: 0 when every proof is unsat and nothing
+    mismatches."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    bad = 0
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory() as tmp:
+        for ft, what, ans in prove_fp_encodings(args, tmp):
+            print(f"proof: {ft} {what} {ans}")
+            bad += ans != "unsat"
+    batches = exhaustive_batches()
+    print(f"proofs: {time.monotonic() - start:.1f}s")
+    total = results = 0
+    per_impl, per_secs, shown = {}, {}, 0
+    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+        futs = [pool.submit(run_exhaustive_batch, args, b) for b in batches]
+        for fut in futs:
+            try:
+                batch, n, counts, mism, secs = fut.result()
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+            total += n
+            for impl, s in secs.items():
+                per_secs[impl] = per_secs.get(impl, 0.0) + s
+            for impl, k in counts.items():
+                per_impl[impl] = per_impl.get(impl, 0) + k
+                results += k
+            for impl, smt, e, g in mism:
+                bad += 1
+                if shown < 20:
+                    shown += 1
+                    print(f"MISMATCH {impl} {smt}: z3={e} {impl}={g}")
+    impls = ", ".join(f"{k} {v}" for k, v in per_impl.items())
+    print(
+        f"checked {total} cases in {len(batches)} batches (stride "
+        f"{args.exhaustive_stride}), {results} results ({impls}), {bad} failures"
+    )
+    # the time of each step, summed over the batches (processes' seconds)
+    print(
+        "time: "
+        + " ".join(f"{k}={v:.0f}s" for k, v in per_secs.items())
+        + f" wall={time.monotonic() - start:.0f}s"
+    )
+    return 1 if bad else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sea-run", default="sea-run")
@@ -2164,12 +2510,39 @@ def main():
     ap.add_argument(
         "--random", type=int, default=10, help="random values/pairs per width"
     )
+    ap.add_argument(
+        "--exhaustive-fp",
+        action="store_true",
+        help="the exhaustive f16 / bf16 gate job instead of the cases above "
+        "(FloatingPoint.md, 9): every 16-bit input of convert, to_si / to_ui "
+        "(8, 16, 32 bits), class and from_si / from_ui of i16, under the five "
+        "modes, and the z3 proofs of the compare and class encodings; not in "
+        "check-sea",
+    )
+    ap.add_argument(
+        "--exhaustive-stride",
+        type=int,
+        default=1,
+        help="under --exhaustive-fp, every Nth input only (default 1: all)",
+    )
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=4,
+        help="processes of --exhaustive-fp (each runs one tool at a time)",
+    )
     args = ap.parse_args()
     # Tools run from a temporary directory: make relative paths absolute.
     for attr in ("sea_run", "sea_expr_eval", "sea_opt", "sea_vc", "z3"):
         v = getattr(args, attr)
         if v and os.sep in v:
             setattr(args, attr, os.path.abspath(v))
+    if args.exhaustive_fp:
+        if not args.sea_expr_eval:
+            ap.error("--exhaustive-fp needs --sea-expr-eval")
+        if args.exhaustive_stride < 1 or args.jobs < 1:
+            ap.error("--exhaustive-stride and --jobs must be >= 1")
+        sys.exit(exhaustive_fp(args))
 
     rng = random.Random(args.seed)
     cases = build_cases(rng, args.random)
