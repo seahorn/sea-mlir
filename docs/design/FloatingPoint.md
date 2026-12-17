@@ -1176,7 +1176,7 @@ does; sea-mlir has no exporter of its own for them.
   work and the `sea.fp` ops are the VC's `vc.unsupported-op` until S4.
   Lemma arguments may be floats as well: O19 assumed they stay
   bit-vectors; a float argument is a float nondet in the obligation.
-- `loop.float-value` and `lift.float-value` stay: the `sea.loop` passes
+- `loop.float-value` (lifted later, "As implemented (numerics)") and `lift.float-value` stayed: the `sea.loop` passes
   are not audited (7.1 item 2). The summary regions of a `sea.loop` (`inv`,
   `post`) follow the `sea.func` body rule (`sea::macroBodyRefusal`), so
   they admit float values computed from the integer state; sea-run ignores

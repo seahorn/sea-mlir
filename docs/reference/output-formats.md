@@ -789,7 +789,7 @@ about floats, and what they refuse:
 | warning `interp.fp-to-int-saturated` | sea-run, replays | a `to_si` / `to_ui` without `saturating` given a NaN, an infinity or a value out of the integer's range: the value saturates (NaN gives 0), where LLVM gives poison |
 | error `fp.env-missing`, `fp.env-key`, `fp.env-unsupported` | every tool (verifier) | a float op without the module's environment, an unknown key, a value other than the supported one |
 | error `link.fp-env-mismatch` | sea-vc, sea-run `--link` | a side file whose environment differs from the module's, or one without an environment that has float ops |
-| error `vc.fp-solver` | sea-vc | `sea.fp` arithmetic or conversions (FP terms) under Yices, the arena backend or `--terms`, or a bf16 one under `--solver=bitwuzla` (Bitwuzla takes bf16 only when built with `--fpexp`); compares, classes and bitcasts need no FP term and run everywhere |
+| error `vc.fp-solver` | sea-vc | `sea.fp` arithmetic or conversions (FP terms) under Yices, the arena backend or `--terms`, or a bf16 one under `--solver=bitwuzla` (Bitwuzla takes bf16 only when built with `--fpexp`); compares, classes, max / min and bitcasts need no FP term and run everywhere |
 | error `vc.fp-logic` | sea-vc | FP terms under a `--z3-logic` without `FP` |
 | error `vc.fp-op-unsupported` | sea-vc | a `sea.fp` op the VC does not encode, whatever the solver: `sea.fp.exp` (computed by sea-run only) |
 | error `fp.exp-rounding-mode` | every tool (verifier) | `sea.fp.exp` with a rounding mode other than `to_nearest_even` (correct rounding is implemented to nearest even only) |

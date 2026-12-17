@@ -4848,8 +4848,8 @@ int main(int argc, char **argv) {
   // FP terms (docs/design/FloatingPoint.md, 7.3): the arithmetic ops and the
   // conversions of the sea.fp family are FP nodes, which the z3 and
   // Bitwuzla marshallers and the type checker know (Bitwuzla: f64, f32 and f16;
-  // bf16 is experimental there, O18); compares, classes and bitcasts are
-  // bit-vector logic and run everywhere. Refused before encoding.
+  // bf16 is experimental there, O18); compares, classes, max / min and bitcasts
+  // are bit-vector logic and run everywhere. Refused before encoding.
   // sea.fp.exp is sea-run only (D24): refused whatever the solver
   {
     Operation *expOp = nullptr;
@@ -4888,7 +4888,8 @@ int main(int argc, char **argv) {
             "vc.fp-solver",
             name + " is encoded with floating-point terms, which " + who +
                 " does not take: only z3 and Bitwuzla encode them "
-                "(sea.fp.cmp, sea.fp.class and sea.bitcast need none; "
+                "(sea.fp.cmp, sea.fp.class, the max / min ops and sea.bitcast "
+                "need none; "
                 "docs/design/FloatingPoint.md, D19)",
             fpOp->getLoc());
         return 1;

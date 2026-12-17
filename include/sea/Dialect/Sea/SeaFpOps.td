@@ -64,7 +64,8 @@ class Sea_FpBinOp<string mnemonic, string what> :
     rounded once by the required rounding mode (arith's names:
     `to_nearest_even`, `downward`, `upward`, `toward_zero`,
     `to_nearest_away`). A NaN result is the environment's pattern
-    (`nan = canonical`: f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`),
+    (`nan = canonical`: f64 `0x7FF8000000000000`, f32 `0x7FC00000`,
+    f16 `0x7E00`, bf16 `0x7FC0`),
     whatever the inputs' payloads; signalling NaN inputs are not told apart
     (docs/design/FloatingPoint.md, 5.2, D11, D12). Folds constants, never
     to a NaN (7.2).

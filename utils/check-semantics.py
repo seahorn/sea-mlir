@@ -1326,7 +1326,7 @@ def fp_exp_bits(a, e, p, exact_exp=None):
 
 def exp_decimal(x):
     """e^x for a rational x with a binary denominator, from the decimal
-    module at EXP_DECIMAL_PREC digits (x converts exactly)."""
+    module at EXP_DECIMAL_PREC digits (x converts to far more digits than the reference needs)."""
     with decimal.localcontext() as ctx:
         ctx.Emax = 10**6
         ctx.Emin = -(10**6)

@@ -4,6 +4,8 @@
 // RUN: sea-run --program=sum '--input=3=0x3F000000' %t.cfg.mlir | FileCheck %s --check-prefix=EXEC
 // RUN: sea-vc --lower --unroll=4 --program=sum_ok %s | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc --lower --unroll=4 --program=sum_bad %s | FileCheck %s --check-prefix=SAT
+// RUN: sea-run --program=pair '--input=3=0x3F000000' %s | FileCheck %s --check-prefix=PAIR
+// RUN: sea-vc --lower --unroll=4 --program=pair %s | FileCheck %s --check-prefix=SAT
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-summarize-loops)' 2>&1 | FileCheck %s --check-prefix=SUMMARIZE
 
 // Float state, inputs and results of sea.loop (docs/design/FloatingPoint.md,
@@ -17,6 +19,10 @@
 // 0 + x + x + x with x = 0.5 (0x3F000000): 1.5
 // EXEC: print: s = 1.5 : f32 (0x3fc00000)
 // EXEC: status: halted
+
+// A float in a struct state: 3 additions of 0.5, counted in the struct
+// PAIR: print: p = 1.5 : f32 (0x3fc00000)
+// PAIR: status: assert-failed
 
 // UNSAT: result: unsat
 // SAT: validate: {{.*}} mismatches=0
@@ -92,6 +98,36 @@ sea.program @sum_bad {
   }
 ^done(%r: f32):
   %want = sea.const 1.5 : f32
+  %eq = sea.fp.cmp oeq, %r, %want : f32
+  sea.assert %eq
+  sea.halt
+}
+
+// the state is a struct of a float and a counter; the assert fails (1.5 != 1.0)
+sea.program @pair {
+  %f0 = sea.const 0.0 : f32
+  %c0 = sea.const 0 : i8
+  %s0 = sea.struct.create %f0, %c0 : f32, i8 -> !sea.struct<f32, i8>
+  %x = sea.nondet "x" [3] : f32
+  sea.loop iter(%s0 : !sea.struct<f32, i8>) ins(%x : f32) exits [^done] {
+  ^h(%s: !sea.struct<f32, i8>, %y: f32):
+    %c = sea.struct.extract %s[1] : !sea.struct<f32, i8> -> i8
+    %acc = sea.struct.extract %s[0] : !sea.struct<f32, i8> -> f32
+    %three = sea.const 3 : i8
+    %lt = sea.icmp ult, %c, %three : i8
+    sea.cond_br %lt, ^b, ^o
+  ^b:
+    %one = sea.const 1 : i8
+    %c1 = sea.add %c, %one : i8
+    %a1 = sea.fp.add to_nearest_even %acc, %y : f32
+    %s1 = sea.struct.create %a1, %c1 : f32, i8 -> !sea.struct<f32, i8>
+    sea.loop.next %s1 : !sea.struct<f32, i8>
+  ^o:
+    sea.loop.exit 0 (%acc : f32)
+  }
+^done(%r: f32):
+  sea.print "p" %r : f32
+  %want = sea.const 1.0 : f32
   %eq = sea.fp.cmp oeq, %r, %want : f32
   sea.assert %eq
   sea.halt
