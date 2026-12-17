@@ -1204,6 +1204,15 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
       continue;
     }
 
+    // sea.fp.exp: sea-run only (FloatingPoint.md, D24); sea-vc refuses it
+    // before encoding, this is the backstop of the other callers
+    if (isa<FpExpOp>(op)) {
+      diag::error("vc.fp-op-unsupported",
+                  "sea.fp.exp is computed by sea-run only; the VC does not "
+                  "encode it (docs/design/FloatingPoint.md, D24)",
+                  op.getLoc());
+      return failure();
+    }
     Expr val = intOpTerm(op, in);
     if (!val)
       val = fpOpTerm(op, in);

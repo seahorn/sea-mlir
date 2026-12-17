@@ -602,7 +602,7 @@ operation ::= `seaimp.var` $name (` ` `[` $site^ `]`)? (`init` $init^)? (`shadow
 
 A variable holding one value of type `T`, read and written whole. A
 read before any write gives the variable's initial value: integers
-and floats (f32, f16, bf16) start nondet, named by `name` and `site`
+and floats (f64, f32, f16, bf16) start nondet, named by `name` and `site`
 (`sea.nondet "<name>" [<site>]`);
 memories (regions) start with nondet contents
 (`sea.mem.nondet "<name>" [<site>]`); pointers start null

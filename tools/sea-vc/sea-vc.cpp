@@ -4850,6 +4850,22 @@ int main(int argc, char **argv) {
   // Bitwuzla marshallers and the type checker know (Bitwuzla: f64, f32 and f16;
   // bf16 is experimental there, O18); compares, classes and bitcasts are
   // bit-vector logic and run everywhere. Refused before encoding.
+  // sea.fp.exp is sea-run only (D24): refused whatever the solver
+  {
+    Operation *expOp = nullptr;
+    program.walk([&](sea::FpExpOp op) {
+      expOp = op;
+      return WalkResult::interrupt();
+    });
+    if (expOp) {
+      sea::diag::error(
+          "vc.fp-op-unsupported",
+          "sea.fp.exp is computed by sea-run only; sea-vc does not encode "
+          "it (docs/design/FloatingPoint.md, D24)",
+          expOp->getLoc());
+      return 1;
+    }
+  }
   {
     Operation *fpOp = nullptr, *bf16Op = nullptr;
     auto isBf16 = [](Type t) { return isa<BFloat16Type>(t); };

@@ -36,7 +36,10 @@ An oracle checks meaning against an independent reference. Today:
   overflow and tie) against z3, to_si / to_ui against the design's
   saturation formula, a convert with a NaN result and a saturating
   conversion without `saturating` never folding, and the f32 / f16 cases
-  the host computes exactly against the host.
+  the host computes exactly against the host; f64 cases (a sample, also
+  against the host's double), div, the IEEE 754-2019 max / min against
+  their definition (not z3's fp.max), and exp against Python's decimal
+  module (docs/design/FloatingPoint.md, "As implemented (numerics)").
 - `Transforms/bool-normal-forms-exhaustive.test` +
   `utils/check-bool-normal-forms.py`: the i1 normal forms
   (docs/design/FactFolds.md, K8) that are not folds to a constant or the

@@ -99,6 +99,7 @@ INPUT FORM (checked; anything else is an error, never approximated):
   sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
   conversions need z3 or --solver=bitwuzla (not bf16): Yices and --terms
   refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
+  sea.fp.exp is refused (vc.fp-op-unsupported: sea-run only).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -939,7 +940,8 @@ STATUS (code: condition -> meaning -> next step):
      -> read result:; sat: --agent=replay; unsat: --agent=reach (vacuity)
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
-        floats: vc.fp-solver, vc.fp-logic, <pass>.float-value)
+        floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
+        <pass>.float-value)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit

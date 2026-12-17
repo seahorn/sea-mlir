@@ -102,6 +102,13 @@ fp.isNegative / fp.isNaN selecting an operand's bits or the canonical NaN
 (not z3's fp.max / fp.min, which leave +0 against -0 open); the VC's
 encoding is bit-vector logic, checked with every solver; --exhaustive-fp
 proves it equal to the definition for all operands, per format.
+`sea.fp.exp` (to nearest even only; FloatingPoint.md, D24), on every
+format, last, from a generator of its own: the reference is Python's
+decimal exp at 60 digits rounded once to the format (independent of LLVM
+libc and of the host's libm, which is not correctly rounded); edge values,
+inputs around the overflow and underflow thresholds and 0, random values.
+No sea-expr-eval line (the VC refuses exp). --exhaustive-fp checks every
+f16 and bf16 input and 2^16 inputs of f32 and of f64, also against mpmath.
 `sea.ptr.index` (docs/design/PtrIndex.md) is checked on address bases of
 widths 1..64: its base is made by `sea.addr.from_int` and its result read
 by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
@@ -146,6 +153,7 @@ ORACLE (see test/README.md): changing what it accepts needs sign-off.
 import argparse
 import ctypes
 import ctypes.util
+import decimal
 import math
 import os
 import random
@@ -546,6 +554,8 @@ def build_cases(rng, nrandom, seed=0):
     cases += build_f64_cases(random.Random(f"f64-{seed}"), nrandom)
     # maximum / minimum / maximumnum / minimumnum (FloatingPoint.md, D23)
     cases += build_fp_minmax_cases(random.Random(f"minmax-{seed}"), nrandom)
+    # exp (FloatingPoint.md, D24)
+    cases += build_fp_exp_cases(random.Random(f"exp-{seed}"), nrandom)
     return cases
 
 
@@ -821,6 +831,7 @@ FP_FLOAT_RESULT = (
     set(FP_ARITH)
     | set(FP_MINMAX)
     | {
+        "sea.fp.exp",
         "sea.fp.fma",
         "sea.fp.convert",
         "sea.fp.from_si",
@@ -828,7 +839,15 @@ FP_FLOAT_RESULT = (
     }
 )
 # ops whose result can be a NaN: a NaN result must not fold (7.2)
-FP_NAN_RESULT = set(FP_ARITH) | set(FP_MINMAX) | {"sea.fp.fma", "sea.fp.convert"}
+FP_NAN_RESULT = (
+    set(FP_ARITH)
+    | set(FP_MINMAX)
+    | {
+        "sea.fp.fma",
+        "sea.fp.convert",
+        "sea.fp.exp",
+    }
+)
 FP_TO_INT = ("sea.fp.to_si", "sea.fp.to_ui")
 FP_TO_INT_WIDTHS = (1, 2, 8, 16, 17, 32, 33, 64, 65)
 FP_FROM_INT_WIDTHS = (1, 2, 8, 11, 12, 16, 17, 24, 25, 32, 64, 65, 128)
@@ -1223,6 +1242,170 @@ def build_fp_minmax_cases(rng, nrandom):
                         f"{'num' if number else 'nan'} {ft} {a} {b}",
                     )
                 )
+    return cases
+
+
+# sea.fp.exp (FloatingPoint.md, D24): e^x correctly rounded to nearest even.
+# The reference is Python's decimal module (exp correctly rounded to the
+# context's precision, ROUND_HALF_EVEN), independent of LLVM libc, then one
+# rounding to the format; --exhaustive-fp checks it against mpmath too.
+EXP_DECIMAL_PREC = 60
+
+
+def fp_value(a, e, p):
+    """The value of finite float bits a of the format (e, p), as a
+    Fraction."""
+    bias, frac = (1 << (e - 1)) - 1, p - 1
+    neg = a >> (e + p - 1) & 1
+    ex = a >> frac & ((1 << e) - 1)
+    m = a & ((1 << frac) - 1)
+    if ex == 0:
+        v = Fraction(m) * Fraction(2) ** (1 - bias - frac)
+    else:
+        v = Fraction(m + (1 << frac)) * Fraction(2) ** (ex - bias - frac)
+    return -v if neg else v
+
+
+def fp_round_nearest_even(y, e, p, tie_margin):
+    """The bits of the positive rational y rounded to nearest even to the
+    format (e, p), +inf above its range. y is the reference's value, whose
+    error is far below tie_margin ulp: a value whose distance to a midpoint
+    is below tie_margin ulp could round either way, an error (no such input
+    is known for exp, whose values at nonzero rationals are
+    transcendental)."""
+    bias, frac = (1 << (e - 1)) - 1, p - 1
+    emin, emax = 1 - bias, bias
+    k = y.numerator.bit_length() - y.denominator.bit_length()
+    while Fraction(2) ** k > y:
+        k -= 1
+    while Fraction(2) ** (k + 1) <= y:
+        k += 1
+    E = max(k, emin)
+    ulp = Fraction(2) ** (E - frac)
+    q = y / ulp
+    r = q.numerator // q.denominator
+    rest = q - r
+    if abs(rest - Fraction(1, 2)) < tie_margin:
+        raise ValueError(f"exp reference too close to a midpoint: {y}")
+    if rest > Fraction(1, 2):
+        r += 1
+    if r == 1 << p:  # carried into the next binade
+        r >>= 1
+        E += 1
+    if E > emax:
+        return ((1 << e) - 1) << frac
+    if r < 1 << frac:  # subnormal (E == emin)
+        return r
+    return ((E + bias) << frac) | (r - (1 << frac))
+
+
+def fp_exp_bits(a, e, p, exact_exp=None):
+    """The bits of sea.fp.exp of bits a in the format (e, p): NaN in,
+    canonical NaN out; exp(+-inf) = +inf / +0; otherwise e^x rounded to
+    nearest even. `exact_exp(x)` (x a Fraction) is a high-precision value
+    of e^x as a Fraction; the default is the decimal module's."""
+    w = e + p
+    exp_mask = ((1 << e) - 1) << (p - 1)
+    sign = 1 << (w - 1)
+    if a & exp_mask == exp_mask:
+        if a & ((1 << (p - 1)) - 1):
+            return fp_canonical_nan(e, p)
+        return 0 if a & sign else exp_mask
+    x = fp_value(a, e, p)
+    if x == 0:
+        return ((1 << (e - 1)) - 1) << (p - 1)  # 1
+    bias = (1 << (e - 1)) - 1
+    # far outside the range: certainly an overflow or a zero (ln 2 > 0.69)
+    if x > Fraction(7, 10) * (bias + 2):
+        return exp_mask
+    if x < -Fraction(7, 10) * (bias + p + 2) - 1:
+        return 0
+    y = (exact_exp or exp_decimal)(x)
+    return fp_round_nearest_even(y, e, p, Fraction(1, 10**40))
+
+
+def exp_decimal(x):
+    """e^x for a rational x with a binary denominator, from the decimal
+    module at EXP_DECIMAL_PREC digits (x converts exactly)."""
+    with decimal.localcontext() as ctx:
+        ctx.Emax = 10**6
+        ctx.Emin = -(10**6)
+        ctx.prec = (
+            EXP_DECIMAL_PREC + 5 + len(str(x.denominator)) + len(str(x.numerator))
+        )
+        dx = decimal.Decimal(x.numerator) / decimal.Decimal(x.denominator)
+        ctx.prec = EXP_DECIMAL_PREC
+        return Fraction(dx.exp())
+
+
+def exp_mpmath(x):
+    """e^x from mpmath at 256 bits (the cross-check of --exhaustive-fp)."""
+    import mpmath
+
+    with mpmath.workprec(256):
+        y = mpmath.exp(mpmath.mpf(x.numerator) / x.denominator)
+        man, ex = y.man_exp
+        return Fraction(man) * Fraction(2) ** ex
+
+
+def fp_exp_specials(e, p):
+    """Inputs where exp is hard to get right: around the overflow and
+    underflow thresholds, around 0 (where e^x rounds to 1 or its
+    neighbours), and +-1, +-ln 2 multiples."""
+    bias = (1 << (e - 1)) - 1
+    ln2 = Fraction(6931471805599453094, 10**19)
+    xs = [
+        (bias + 1) * ln2,  # overflow
+        (1 - bias) * ln2,  # smallest normal
+        (2 - bias - p) * ln2,  # smallest subnormal
+        (1 - bias - p) * ln2,  # half of it
+        Fraction(1, 2**p),
+        Fraction(1, 2 ** (p + 1)),
+        Fraction(1),
+        ln2,
+        10 * ln2,
+        Fraction(1, 3),
+    ]
+    xs += [-x for x in xs]
+    return fp_around(xs, e, p)
+
+
+def build_fp_exp_cases(rng, nrandom):
+    """The sea.fp.exp cases of every format (to nearest even only), last,
+    from a generator of their own: edge values, the hard inputs of
+    fp_exp_specials, random values in the format's range of exp and around
+    0. The reference is a constant (fp_exp_bits), no sea-expr-eval line:
+    the VC does not encode exp."""
+    cases = []
+    for ft, e, p in FP_FORMATS + (FP_F64,):
+        w = e + p
+        vals = fp_edge_values(e, p) + fp_exp_specials(e, p)
+        if ft == "f16":
+            # the f16 inputs whose correctly rounded f32 exp, rounded again
+            # to f16, is not the correctly rounded f16 one (sea-run goes
+            # through f64; FloatingPoint.md, D24)
+            vals += [0x1F79, 0x25CF]
+        bias = (1 << (e - 1)) - 1
+        for _ in range(4 * nrandom):
+            # an exponent field from 2^-(p+2) to the overflow threshold
+            ex = rng.randint(max(1, bias - p - 2), bias + (e - 1).bit_length() + 2)
+            vals.append(
+                (rng.getrandbits(1) << (w - 1))
+                | (ex << (p - 1))
+                | rng.getrandbits(p - 1)
+            )
+        vals += [fp_random(rng, e, p) for _ in range(nrandom)]
+        for a in vals:
+            cases.append(
+                (
+                    "sea.fp.exp",
+                    w,
+                    [(a, ft)],
+                    f"to_nearest_even {{0}} : {ft}",
+                    bv(fp_exp_bits(a, e, p), w),
+                    None,
+                )
+            )
     return cases
 
 
@@ -2495,6 +2678,10 @@ EXH_FROM_INT_WIDTH = 16
 # f64 batches: build_f64_cases with every edge pair and 64 random values,
 # one seed each (FloatingPoint.md, "As implemented (numerics)")
 EXH_F64_SAMPLES = 4
+# exp batches: every input of f16 and bf16; for f32 and f64 2^16 inputs, the
+# exponent fields where e^x is finite and not 0 or 1, all significands
+# alike (EXH_EXP_SAMPLE)
+EXH_EXP_FORMATS = ("f16", "bf16", "f32", "f64")
 
 
 def exhaustive_batches():
@@ -2517,6 +2704,8 @@ def exhaustive_batches():
             out += [(name, ft, EXH_FROM_INT_WIDTH, m) for m in FP_MODES]
     # f64: larger samples of the cases of build_f64_cases (every edge pair)
     out += [("f64", "f64", k, None) for k in range(EXH_F64_SAMPLES)]
+    # exp (D24): every f16 and bf16 input; 2^16 inputs of f32 and of f64
+    out += [("sea.fp.exp", ft, None, "to_nearest_even") for ft in EXH_EXP_FORMATS]
     return out
 
 
@@ -2524,6 +2713,25 @@ def exhaustive_cases(batch, stride):
     """The cases of a batch, in the tuples of build_fp_conv_cases: every
     stride-th 16-bit input."""
     name, ft, arg, mode = batch
+    if name == "sea.fp.exp":
+        e, p = FP_E_P[ft]
+        w = e + p
+        if w == 16:
+            inputs = range(0, 1 << 16, stride)
+        else:
+            rng = random.Random(f"exh-exp-{ft}")
+            inputs = [exh_exp_sample(rng, e, p) for _ in range(0, 1 << 16, stride)]
+        return [
+            (
+                name,
+                w,
+                [(a, ft)],
+                f"to_nearest_even {{0}} : {ft}",
+                bv(fp_exp_bits(a, e, p), w),
+                None,
+            )
+            for a in inputs
+        ]
     if name == "f64":
         cases = build_f64_cases(random.Random(f"exh-f64-{arg}"), 64, full=True)
         return cases[::stride]
@@ -2592,6 +2800,18 @@ def exhaustive_cases(batch, stride):
                 )
             )
     return cases
+
+
+def exh_exp_sample(rng, e, p):
+    """A random input of exp in the format (e, p) whose result is finite
+    and neither 0 nor 1 (exponent fields from 2^-(p+2) to the overflow
+    threshold), either sign; every tenth one any bit pattern."""
+    w = e + p
+    if rng.random() < 0.1:
+        return rng.getrandbits(w)
+    bias = (1 << (e - 1)) - 1
+    ex = rng.randint(bias - p - 2, bias + (e - 1).bit_length())
+    return (rng.getrandbits(1) << (w - 1)) | (ex << (p - 1)) | rng.getrandbits(p - 1)
 
 
 def exhaustive_solvers(args):
@@ -2710,6 +2930,19 @@ def run_exhaustive_batch(args, batch):
                     compare(f"expr-{solver}", idx, vals)
                 lap(f"expr-{solver}")
 
+    # exp: the decimal reference against mpmath's, a second high-precision
+    # reference (D24)
+    if batch[0] == "sea.fp.exp":
+        e, p = FP_E_P[batch[1]]
+        try:
+            import mpmath  # noqa: F401
+        except ImportError:
+            bad.append(("mpmath", "exp batches need mpmath", "", "not installed"))
+            mpmath = None
+        if mpmath is not None:
+            ref = [fp_exp_bits(c[2][0][0], e, p, exp_mpmath) for c in cases]
+            compare("mpmath", range(len(cases)), ref)
+        lap("mpmath")
     # the host (f32, f16 conversions; FloatingPoint.md, 9; f64)
     host = [(i, h) for i, c in enumerate(cases) if (h := host_value(c)) is not None]
     if host:

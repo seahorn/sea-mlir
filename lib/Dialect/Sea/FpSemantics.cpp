@@ -132,6 +132,36 @@ static FpResult rounded(const APFloat &r, APFloat::opStatus st) {
   return {r.bitcastToAPInt(), st, false};
 }
 
+/// e^x correctly rounded to nearest even (FloatingPoint.md, D24):
+/// llvm::exp, LLVM libc's correctly rounded expf / exp (APFloat.cpp), for
+/// f32 and f64; f16 and bf16 through f64: the input is exact in f64, and
+/// the correctly rounded f64 result is rounded once more to the format.
+/// That second rounding could differ from a direct one only if the f64
+/// result were a midpoint of the format; utils/check-semantics.py
+/// --exhaustive-fp checks every f16 and bf16 input against a
+/// high-precision reference. std::nullopt if llvm::exp has no value
+/// (another format or mode: the verifier admits neither).
+static std::optional<FpResult> expNearestEven(const APFloat &x) {
+  const llvm::fltSemantics &sem = x.getSemantics();
+  APFloat::Semantics k = APFloat::SemanticsToEnum(sem);
+  APFloat::opStatus st = APFloat::opOK;
+  if (k == APFloat::S_IEEEsingle || k == APFloat::S_IEEEdouble) {
+    std::optional<APFloat> r = llvm::exp(x, APFloat::rmNearestTiesToEven, &st);
+    if (!r)
+      return std::nullopt;
+    return rounded(*r, st);
+  }
+  APFloat d = x;
+  bool losesInfo = false;
+  d.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &losesInfo);
+  std::optional<APFloat> r = llvm::exp(d, APFloat::rmNearestTiesToEven, &st);
+  if (!r)
+    return std::nullopt;
+  st = static_cast<APFloat::opStatus>(
+      st | r->convert(sem, APFloat::rmNearestTiesToEven, &losesInfo));
+  return rounded(*r, st);
+}
+
 std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
   auto arg = [&](unsigned i) {
     return APFloat(semOf(op->getOperand(i)), v[i]);
@@ -200,6 +230,7 @@ std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
       .Case([&](FpMinimumNumOp) {
         return rounded(llvm::minimumnum(arg(0), arg(1)), APFloat::opOK);
       })
+      .Case([&](FpExpOp) { return expNearestEven(arg(0)); })
       .Case([&](FpFmaOp o) {
         APFloat r = arg(0);
         APFloat::opStatus st =

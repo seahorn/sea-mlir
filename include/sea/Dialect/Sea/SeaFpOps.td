@@ -122,6 +122,31 @@ def Sea_FpMinimumNumOp : Sea_FpMinMaxOp<"minimumnum", "minimumNumber",
     "A NaN operand, quiet or signalling, loses: the other operand is the "
     "result; two NaNs give a NaN.">;
 
+def Sea_FpExpOp : Sea_FpOp<"exp", [SameOperandsAndResultType]> {
+  let summary = "The exponential function e^x, correctly rounded";
+  let description = [{
+    `R(e^F(input))`: the exact exponential rounded once to the format,
+    correctly rounded (docs/design/FloatingPoint.md, D24). The rounding mode
+    must be `to_nearest_even` (other modes are a verifier error,
+    `fp.exp-rounding-mode`). `exp(+-0) = 1`, `exp(-inf) = +0`,
+    `exp(+inf) = +inf`; a NaN input gives the environment's NaN. sea-run and
+    the folders compute it with LLVM libc's correctly rounded `expf` / `exp`
+    (through `llvm::exp`, APFloat.h); f16 and bf16 through the binary64
+    result, rounded once more (checked exhaustively to be correctly
+    rounded). sea-vc does not encode it (`vc.fp-op-unsupported`).
+
+    ```mlir
+    %y = sea.fp.exp to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$roundingmode $input attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
 def Sea_FpFmaOp : Sea_FpOp<"fma", [SameOperandsAndResultType]> {
   let summary = "Fused multiply-add: a * b + c, rounded once";
   let description = [{

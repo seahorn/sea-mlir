@@ -1304,6 +1304,9 @@ OpFoldResult FpSubOp::fold(FoldAdaptor a) {
 OpFoldResult FpMulOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
+OpFoldResult FpExpOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
 OpFoldResult FpDivOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }

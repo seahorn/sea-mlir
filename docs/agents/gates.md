@@ -159,7 +159,9 @@ FP marshalling of z3 or Bitwuzla) and before a release.
   8,519,680 cases in 130 batches of 2^16. f64: four batches of the f64
   cases of the default run with every pair of edge values (each a sample:
   f64 has no exhaustive check), against the same references and the
-  host's double.
+  host's double. exp: every f16 and bf16 input and 2^16 inputs of f32 and
+  of f64 through `sea.fp.exp`, against Python's `decimal` at 60 digits and
+  mpmath at 256 bits (the exp batches need mpmath; without it they fail).
 - References: z3's simplification of the IEEE term with the canonical NaN,
   and the design's to-int formulas, written in the script (independent of
   the C++). Checked against them: sea-run (APFloat), the VC's encoding

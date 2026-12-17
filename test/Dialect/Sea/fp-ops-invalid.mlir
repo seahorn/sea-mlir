@@ -146,5 +146,18 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
   }
 }
 
+// -----
+
+// sea.fp.exp is correctly rounded to nearest even only (D24).
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @exp_mode {
+    %a = sea.nondet "nd" [0] : f32
+    // expected-error@+1 {{rounding mode upward is not supported: sea.fp.exp is correctly rounded to nearest even only (docs/design/FloatingPoint.md, D24) (fp.exp-rounding-mode)}}
+    %e = sea.fp.exp upward %a : f32
+    sea.halt
+  }
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

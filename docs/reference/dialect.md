@@ -452,7 +452,7 @@ Interfaces: `SymbolUserOpInterface`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `args` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| `args` | variadic of signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -562,13 +562,13 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `input` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| `input` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| `result` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -802,13 +802,13 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `operands` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| `operands` | variadic of signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| &laquo;unnamed&raquo; | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| &laquo;unnamed&raquo; | variadic of signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -919,7 +919,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| `result` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1067,14 +1067,14 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
-| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | 32-bit float or 16-bit float or bfloat16 type |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1116,7 +1116,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `input` | 32-bit float or 16-bit float or bfloat16 type |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
@@ -1163,8 +1163,8 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
-| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
@@ -1213,13 +1213,115 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `input` | 32-bit float or 16-bit float or bfloat16 type |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | 32-bit float or 16-bit float or bfloat16 type |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.div` (::sea::FpDivOp)
+
+_Floating-point division, rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.div` $roundingmode $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+The IEEE result of the operation on the operands' values, correctly
+rounded once by the required rounding mode (arith's names:
+`to_nearest_even`, `downward`, `upward`, `toward_zero`,
+`to_nearest_away`). A NaN result is the environment's pattern
+(`nan = canonical`: f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`),
+whatever the inputs' payloads; signalling NaN inputs are not told apart
+(docs/design/FloatingPoint.md, 5.2, D11, D12). Folds constants, never
+to a NaN (7.2).
+
+```mlir
+%s = sea.fp.add to_nearest_even %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.exp` (::sea::FpExpOp)
+
+_The exponential function e^x, correctly rounded_
+
+Syntax:
+
+```
+operation ::= `sea.fp.exp` $roundingmode $input attr-dict `:` type($result)
+```
+
+`R(e^F(input))`: the exact exponential rounded once to the format,
+correctly rounded (docs/design/FloatingPoint.md, D24). The rounding mode
+must be `to_nearest_even` (other modes are a verifier error,
+`fp.exp-rounding-mode`). `exp(+-0) = 1`, `exp(-inf) = +0`,
+`exp(+inf) = +inf`; a NaN input gives the environment's NaN. sea-run and
+the folders compute it with LLVM libc's correctly rounded `expf` / `exp`
+(through `llvm::exp`, APFloat.h); f16 and bf16 through the binary64
+result, rounded once more (checked exhaustively to be correctly
+rounded). sea-vc does not encode it (`vc.fp-op-unsupported`).
+
+```mlir
+%y = sea.fp.exp to_nearest_even %x : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1258,15 +1360,15 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `a` | 32-bit float or 16-bit float or bfloat16 type |
-| `b` | 32-bit float or 16-bit float or bfloat16 type |
-| `c` | 32-bit float or 16-bit float or bfloat16 type |
+| `a` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `b` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `c` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | 32-bit float or 16-bit float or bfloat16 type |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1316,7 +1418,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | 32-bit float or 16-bit float or bfloat16 type |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1366,7 +1468,183 @@ Effects: `MemoryEffects::Effect{}`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | 32-bit float or 16-bit float or bfloat16 type |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.maximum` (::sea::FpMaximumOp)
+
+_IEEE 754-2019 maximum of two floats_
+
+Syntax:
+
+```
+operation ::= `sea.fp.maximum` $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+IEEE 754-2019 maximum: the larger (maximum) or smaller (minimum)
+of the operands, with -0 ordered below +0. A NaN operand, quiet or signalling, gives a NaN. A NaN result
+is the environment's pattern (`nan = canonical`). The value is one of
+the operands or that NaN: no rounding, so no rounding mode. LLVM's
+`llvm.maximum`; arith's `maxnumf` / `minnumf` (IEEE
+754-2008 maxNum / minNum, which differ on signalling NaNs) have no sea
+counterpart (docs/design/FloatingPoint.md, D23). Folds constants, never
+to a NaN.
+
+```mlir
+%m = sea.fp.maximum %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.maximumnum` (::sea::FpMaximumNumOp)
+
+_IEEE 754-2019 maximumNumber of two floats_
+
+Syntax:
+
+```
+operation ::= `sea.fp.maximumnum` $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+IEEE 754-2019 maximumNumber: the larger (maximum) or smaller (minimum)
+of the operands, with -0 ordered below +0. A NaN operand, quiet or signalling, loses: the other operand is the result; two NaNs give a NaN. A NaN result
+is the environment's pattern (`nan = canonical`). The value is one of
+the operands or that NaN: no rounding, so no rounding mode. LLVM's
+`llvm.maximumnum`; arith's `maxnumf` / `minnumf` (IEEE
+754-2008 maxNum / minNum, which differ on signalling NaNs) have no sea
+counterpart (docs/design/FloatingPoint.md, D23). Folds constants, never
+to a NaN.
+
+```mlir
+%m = sea.fp.maximumnum %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.minimum` (::sea::FpMinimumOp)
+
+_IEEE 754-2019 minimum of two floats_
+
+Syntax:
+
+```
+operation ::= `sea.fp.minimum` $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+IEEE 754-2019 minimum: the larger (maximum) or smaller (minimum)
+of the operands, with -0 ordered below +0. A NaN operand, quiet or signalling, gives a NaN. A NaN result
+is the environment's pattern (`nan = canonical`). The value is one of
+the operands or that NaN: no rounding, so no rounding mode. LLVM's
+`llvm.minimum`; arith's `maxnumf` / `minnumf` (IEEE
+754-2008 maxNum / minNum, which differ on signalling NaNs) have no sea
+counterpart (docs/design/FloatingPoint.md, D23). Folds constants, never
+to a NaN.
+
+```mlir
+%m = sea.fp.minimum %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.minimumnum` (::sea::FpMinimumNumOp)
+
+_IEEE 754-2019 minimumNumber of two floats_
+
+Syntax:
+
+```
+operation ::= `sea.fp.minimumnum` $lhs `,` $rhs attr-dict `:` type($result)
+```
+
+IEEE 754-2019 minimumNumber: the larger (maximum) or smaller (minimum)
+of the operands, with -0 ordered below +0. A NaN operand, quiet or signalling, loses: the other operand is the result; two NaNs give a NaN. A NaN result
+is the environment's pattern (`nan = canonical`). The value is one of
+the operands or that NaN: no rounding, so no rounding mode. LLVM's
+`llvm.minimumnum`; arith's `maxnumf` / `minnumf` (IEEE
+754-2008 maxNum / minNum, which differ on signalling NaNs) have no sea
+counterpart (docs/design/FloatingPoint.md, D23). Folds constants, never
+to a NaN.
+
+```mlir
+%m = sea.fp.minimumnum %a, %b : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1410,14 +1688,14 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
-| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | 32-bit float or 16-bit float or bfloat16 type |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1461,14 +1739,14 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `lhs` | 32-bit float or 16-bit float or bfloat16 type |
-| `rhs` | 32-bit float or 16-bit float or bfloat16 type |
+| `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+| `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | 32-bit float or 16-bit float or bfloat16 type |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -1519,7 +1797,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `input` | 32-bit float or 16-bit float or bfloat16 type |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
@@ -1576,7 +1854,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `input` | 32-bit float or 16-bit float or bfloat16 type |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
@@ -1680,7 +1958,7 @@ Effects: `MemoryEffects::Effect{}`
 
 _A macro: a named expression over integer or float arguments_
 
-A pure function of integers and floats (f32, f16, bf16: their bits,
+A pure function of integers and floats (f64, f32, f16, bf16: their bits,
 docs/design/FloatingPoint.md), called with `sea.call`. The first version
 is a macro facility (docs/design/PureFunctions.md): every call means
 the body with the arguments substituted.
@@ -2794,7 +3072,7 @@ Interfaces: `Sea_NondetSiteOpInterface`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| `result` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -2871,7 +3149,7 @@ Effects: `MemoryEffects::Effect{MemoryEffects::Write on ::sea::PrintResource}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `args` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `args` | variadic of signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 
 
@@ -3417,7 +3695,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `values` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type |
+| `values` | variadic of signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 
 
@@ -3605,14 +3883,14 @@ Effects: `MemoryEffects::Effect{}`
 | Operand | Description |
 | :-----: | ----------- |
 | `condition` | 1-bit signless integer |
-| `trueValue` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
-| `falseValue` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `trueValue` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `falseValue` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 #### Results:
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `result` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 
 
@@ -3977,7 +4255,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `fields` | variadic of signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `fields` | variadic of signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 #### Results:
 
@@ -4025,7 +4303,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Result | Description |
 | :----: | ----------- |
-| `result` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `result` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 
 
 
@@ -4061,7 +4339,7 @@ Effects: `MemoryEffects::Effect{}`
 
 | Operand | Description |
 | :-----: | ----------- |
-| `value` | signless integer or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
+| `value` | signless integer or 64-bit float or 32-bit float or 16-bit float or bfloat16 type or address or pointer or struct |
 | `input` | struct |
 
 #### Results:
@@ -4704,7 +4982,7 @@ Syntax:
 
 LLVM's first-class aggregates (structs and arrays as values: insertvalue,
 extractvalue, aggregate phis and selects). Fields are bit-vectors,
-floats (f32, f16, bf16), addresses, pointers or structs; at least one. A struct has no memory
+floats (f64, f32, f16, bf16), addresses, pointers or structs; at least one. A struct has no memory
 layout: it lives in registers only (`sea-scalarize-structs` replaces it
 by its fields).
 ```mlir
