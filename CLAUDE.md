@@ -200,7 +200,8 @@ rules in docs/agents/rules.md, "IR handles").
   check, `sea.ptr.dereferenceable`, before every access of an abstract
   program, the program's asserts dropped, tier (a) static discharge) and
   `sea-split-asserts` (the counterpart of sea-merge-asserts: one program
-  per assert, the other asserts assumed, pruned to its cone),
+  per assert, the other asserts assumed, pruned to its cone; refuses a
+  module with `sea.lemma` / `sea.apply`: `split-asserts.lemma`, lower first),
   `sea-split-covers` / `sea-erase-covers` (`sea.cover %c`, a cover goal
   that changes nothing: under `sea-vc --reach` (kind covers) a branch on
   %c to its reach-site marker, a target; otherwise erased first, `covers:

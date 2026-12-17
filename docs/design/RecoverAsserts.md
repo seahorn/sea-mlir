@@ -324,6 +324,10 @@ On the exported program, before everything else:
   first), as merge-asserts does. Run it before `--unroll`: `sea-unroll`
   copies asserts with their contexts. `sea-split-asserts` needs the
   unrolled, loop-free program (`split-asserts.cycle`).
+  It also refuses a module with `sea.lemma` or `sea.apply`
+  (`split-asserts.lemma`): an application after a program's last assert is
+  in no part, so its requires would be checked by none. Lower the lemmas
+  first (`sea-lower-lemmas`; `sea-vc --split-asserts` does).
 - **--lower.** `sea-merge-asserts` in the lowering merges the recovered
   asserts again. `sea-assume-fold`, which runs before the merge, uses the
   recovered asserts as facts. An edge site gives the same fact that the
