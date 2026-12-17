@@ -1231,9 +1231,9 @@ does; sea-mlir has no exporter of its own for them.
 - O7 `fp-fastmath`: `nnan`, `ninf`, `nsz` as named promises (nsw-style:
   the value is the IEEE one, the interpreter warns, a job asserts them).
 - O8 `fp-exceptions`: status flags, if a user needs `fetestexcept`.
-- O9 `fp-fmuladd`: how the exporter maps `llvm.fmuladd` (fused, unfused, or
+- O9 `fp-fmuladd` (dropped with S7: no exporter): how the exporter maps `llvm.fmuladd` (fused, unfused, or
   a nondeterministic choice). An exporter option, printed with the export.
-- O10 `fp-int-to-bf16-path`: whether the exporter's choice of path (2.6 item
+- O10 `fp-int-to-bf16-path` (dropped with S7: no exporter): whether the exporter's choice of path (2.6 item
   9) becomes an option printed with the export, for engines the exporter
   does not know.
 - O11 `fp-env-cli`: a `--fp-env` override once a key has a second value.
