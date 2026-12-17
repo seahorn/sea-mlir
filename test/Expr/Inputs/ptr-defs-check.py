@@ -9,7 +9,9 @@ run) and arith (PtrIndexExpander's own arithmetic, the boundary without a
 rewriter; include/sea/Expr/ExprOpPtr.hh).
 
   gen <dir>          writes <dir>/cases (the grid, one term per line) and
-                     <dir>/reject.cases (overlap widths below 1)
+                     <dir>/reject.cases (overlap sizes below 1; the driver
+                     must refuse each, Expr's type checker does)
+                     <dir>/rj.<i>.in.terms (the same, as term files)
   check <checker> <terms> <cases> --z3 <z3> [--rlimit N]
                      for each case i, roots R_i (the term as written), F_i
                      and E_i (its flat and arith erasures): the integer
@@ -121,13 +123,19 @@ def gen(d):
         )
     with open(os.path.join(d, "cases"), "w") as f:
         f.write("\n".join(cases) + "\n")
-    # outside the domain of PTR_DEFS (Expr's type checker accepts them)
-    rej = [
-        "(overlap p:8:p %d p:8:q %d)" % nm
-        for nm in ((0, 1), (1, 0), (0, 0), (-1, 2), (2, -5))
-    ]
+    # outside the domain of PTR_DEFS and refused by Expr's type checker, so
+    # the driver cannot build them: the term files are written here
+    sizes = ((0, 1), (1, 0), (0, 0), (-1, 2), (2, -5))
+    rej = ["(overlap p:8:p %d p:8:q %d)" % nm for nm in sizes]
     with open(os.path.join(d, "reject.cases"), "w") as f:
         f.write("\n".join(rej) + "\n")
+    for i, (n, m) in enumerate(sizes):
+        with open(os.path.join(d, "rj.%d.in.terms" % i), "w") as f:
+            f.write(
+                'sea-terms 2 bv ptr-erasure\n0 atom bv8 "p"\n'
+                '1 atom other "%d"\n2 atom bv8 "q"\n3 atom other "%d"\n'
+                '4 app bool "overlap" 0 1 2 3\nassert 4\n' % (n, m)
+            )
     print("generated: %d cases, %d reject cases" % (len(cases), len(rej)))
 
 

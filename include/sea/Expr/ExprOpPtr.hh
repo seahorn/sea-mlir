@@ -142,6 +142,9 @@ struct IsOverlap : public TypeCheckBase {
     if (exp->arity() != 4 || !isOpX<MPZ>(exp->arg(1)) ||
         !isOpX<MPZ>(exp->arg(3)))
       return sort::errorTy(exp->efac());
+    if (getTerm<expr::mpz_class>(exp->arg(1)).sgn() <= 0 ||
+        getTerm<expr::mpz_class>(exp->arg(3)).sgn() <= 0)
+      return sort::errorTy(exp->efac());
     Expr t = tc.typeOf(exp->arg(0));
     if (!isOpX<PTRSORT>(t) || t != tc.typeOf(exp->arg(2)))
       return sort::errorTy(exp->efac());

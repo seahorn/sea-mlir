@@ -20,10 +20,12 @@
 //    (check(): culprit + why), cached failures replayed, state reset between
 //    queries, reset(); a 200000-deep term without stack overflow. The
 //    checker prints nothing (the lit test checks stderr).
+//    overlap(p, n, q, m) refuses n or m below 1.
 //
 //===----------------------------------------------------------------------===//
 
 #include "sea/Expr/Expr.hh"
+#include "sea/Expr/ExprOpPtr.hh"
 #include "sea/Expr/TypeChecker.hh"
 #include <boost/functional/hash.hpp>
 
@@ -292,6 +294,29 @@ void testTcDeep() {
     llvm::outs() << "test: tc-deep ok\n";
 }
 
+/// overlap(p, n, q, m): the sizes n and m are integers of at least 1.
+void testOverlapSizes() {
+  int before = failures;
+  Env E;
+  TypeChecker tc;
+  Expr p = ptr::ptrConst(mkTerm<std::string>("p", E.efac), 8);
+  Expr q = ptr::ptrConst(mkTerm<std::string>("q", E.efac), 8);
+  auto sort = [&](long n, long m) {
+    Expr a = mkTerm<mpz_class>(mpz_class(n), E.efac);
+    Expr b = mkTerm<mpz_class>(mpz_class(m), E.efac);
+    ExprVector args = {p, a, q, b};
+    return tc.typeOf(mknary<IS_OVERLAP>(args.begin(), args.end()));
+  };
+  const long bad[][2] = {{0, 1}, {1, 0}, {0, 0}, {-1, 2}, {2, -5}};
+  for (const auto &nm : bad)
+    CHECK(isOpX<ERROR_TY>(sort(nm[0], nm[1])),
+          "overlap refuses sizes " << nm[0] << ", " << nm[1]);
+  CHECK(isOpX<BOOL_TY>(sort(1, 1)), "overlap accepts sizes 1, 1");
+  CHECK(isOpX<BOOL_TY>(sort(2, 3)), "overlap accepts sizes 2, 3");
+  if (failures == before)
+    llvm::outs() << "test: overlap-sizes ok\n";
+}
+
 /// cases (experimental, sea-vc --vc-join-cases): the constructor's checks
 /// (arity, null, Boolean conditions, one sort), the sort, and the expansion
 /// to the lite chain.
@@ -389,6 +414,7 @@ int main(int argc, char **argv) {
   testTcFunctions();
   testTcWidthsAndErrors();
   testTcDeep();
+  testOverlapSizes();
   testCases();
   testOverflowNames();
   llvm::outs() << "failures: " << failures << "\n";
