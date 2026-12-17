@@ -267,7 +267,11 @@ Each item is described in full in its entry below.
   one-query verdict equals the verdict combined from the parts, a sat part
   replays, and each part's `assume.lemma-obligations` matches its
   `rests_on`; engines are run as the manifest names them
-  (test/VC/lemma-split-oracle.test, `-engines.test`).
+  (test/VC/lemma-split-oracle.test, `-engines.test`). Over every lemma
+  module of the tests it is a gate, `just lemma-split-gate` (about 2
+  minutes): its expected OPEN outcomes are listed, each exactly, in
+  test/VC/lemma-split-gate.expected (`--expect`), and one that no longer
+  occurs as listed fails.
 
 ### Fixes
 
