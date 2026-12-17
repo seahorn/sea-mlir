@@ -13,8 +13,8 @@ valid lemmas, names that print escaped), the lemma tests of VC, Interp
 and Transforms (float lemmas under sea.fp_env among them), and a loop
 program under --unroll. The
 engines are in lemma-split-oracle-engines.test; the whole corpus (minutes:
-one module times out in one query) is the script's docstring command, not
-run here.
+one module times out in one query) is the gate `just lemma-split-gate`
+(test/VC/lemma-split-gate.expected), not run here.
 
 RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin -j 4 \
 RUN:   %S/Inputs/lemma-split-oracle.mlir %S/lemma-split-verdicts.mlir \

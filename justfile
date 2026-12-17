@@ -64,6 +64,10 @@ fp-exhaustive build="build-release" *args="":
     "${sem[@]}" "${opts[@]}" --fold --seed 1 --random 8
     "${sem[@]}" "${opts[@]}" --arena --seed 2 --random 3
 
+# the lemma split oracle over every lemma module of the tests (utils/check-lemma-split.py; docs/agents/gates.md, "Lemma split oracle"): exit 0 when nothing disagrees and every OPEN is listed, exactly, in test/VC/lemma-split-gate.expected; about 2 minutes, 4 solver jobs; not in check-sea
+lemma-split-gate build="build" *args="":
+    python3 utils/check-lemma-split.py --sea-bin {{build}}/bin -j 4 --expect test/VC/lemma-split-gate.expected {{args}} $(git grep -l 'sea.lemma @' -- test)
+
 # the documentation site (mkdocs.yml; needs `pip install -r docs/requirements.txt`): build site/ with warnings as errors
 docs:
     mkdocs build --strict

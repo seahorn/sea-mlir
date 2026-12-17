@@ -16,6 +16,7 @@ checks below test the verifier and its distribution.
 | lit | do the regression tests and the oracles pass? | `ninja -C <build> check-sea` |
 | release check | does an installed build work? | `just release-check` |
 | fuzz | do the query, SeaM and placement agree with the interpreter on random programs? | `utils/fuzz-vc.py`, `utils/fuzz-seam.py`, `utils/fuzz-place.py` |
+| lemma split | is the split by lemma exact on every lemma module of the tests? | `just lemma-split-gate` |
 | floating point | do sea-run and the VC's encoding agree with z3 on every 16-bit input of the unary FP ops, and are the compare and class encodings proved? | `just fp-exhaustive` |
 | benchmarks | do the applications keep their expected verdicts and counter bounds? | `just bench-smoke`, `just bench-canary`, `just bench-gate quick` |
 | query diff | does a change that must not change queries keep them? | `utils/query-diff.py` |
@@ -211,6 +212,31 @@ for f in f32 f64; do for l in placed abstract; do for o in cfg loop none; do
 ```
 
 Each of the 12 lines must end in `failures: 0`.
+
+## Lemma split oracle
+
+`just lemma-split-gate [build] [args]` runs the lemma split oracle
+(`utils/check-lemma-split.py`, test/README.md) over every lemma module of
+the tests (`git grep -l 'sea.lemma @' -- test`), with the solvers of
+`build` (default `build`) and 4 sea-vc processes at once. It is not part
+of `check-sea`, whose lit tests run a corpus of a few seconds, nor of
+`just attest`: run it on a change of the lemma lowering or split
+(`lib/Transforms/LowerLemmas.cpp`), of `--split-asserts`, of the lemma
+verifier, and of the oracle. It took about 2 minutes (wall) on a Debug
+build at load 2.
+
+A pass ends `disagree=0 open=0 bad=0 ... stale=0` and exits 0. Three
+outcomes are OPEN on purpose, each listed in
+`test/VC/lemma-split-gate.expected` with the runs that have no answer
+and their verdicts (`--expect`): the one query of lemma-straddle-64
+(no answer within `--timeout=60`), the bf16 lemma of lemma-engine.test
+(its engine, Bitwuzla, refuses bf16), and the factoring assert of
+lemma-split-order.mlir's program `hard` under `--split-asserts`. An
+expected outcome that no longer occurs exactly as listed fails as
+`STALE`: update the file in the change that caused it, with the reason.
+DISAGREE and BAD cannot be listed. REFUSED outcomes (the verifier tests,
+modules needing `--unroll` or `--link`) and skipped files are counted,
+not listed.
 
 ## Benchmarks
 
@@ -677,6 +703,8 @@ for pull requests that have no second reviewer. Agents never merge.
   against the base build, and `utils/query-diff.py` for the queries.
 - Performance: the benchmark gate at the tier where the effect shows, with
   counters, and an explanation for any slowdown.
+- Lemmas (`sea.lemma` / `sea.apply`, their lowering, the split by
+  lemma, `--split-asserts`): lit and `just lemma-split-gate`.
 - An arena rule program, lemma or instruction (`include/sea/Expr/Arena/`,
   `lib/Expr/ArenaBvRules.cpp`): lit and the arena obligations, with the
   status table regenerated (`--emit-table lib/Expr/ArenaObligations.def`);

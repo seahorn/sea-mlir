@@ -60,7 +60,8 @@ another status is `sat:exit<n>`, no answer.
 Corpus arguments are files; a file holding several modules is cut as lit
 does: at `//--- <name>` lines (split-file; the `.mlir` members) or at
 `// -----` lines. `<file>:<member>` takes one member (a split-file name or
-a chunk index from 0). Modules without a `sea.lemma` or without a program
+a chunk index from 0). Modules without a `sea.lemma` op (at the start of
+a line: a test that only prints one is no module) or without a program
 are listed as `skip` and are not counted.
 
 Outcomes, one line per (module, program):
@@ -87,25 +88,39 @@ the text. A split status other than 0 or 1 is OPEN. Listed with the
 parts' verdicts, not agreement, not an error. Exit 1 on any DISAGREE,
 OPEN or BAD.
 
-The lit tests (test/VC/lemma-split-oracle.test, -engines.test) run a
-corpus of a few seconds. The whole corpus, every lemma module of the
-tests (about 2 minutes; LemmaJobs.md, section 7, lists the outcomes):
-OPEN are lemma-straddle-64 (no one-query answer within the timeout, the
-reason to split), bf16.mlir (its engine refuses it) and
-lemma-split-order.mlir's program hard (its factoring assert has no
-answer under --split-asserts); REFUSED are the verifier tests, a .test
-file that is no module, split-lemmas.mlir (call.undefined) and
-split-asserts-unroll-ctx.mlir, which needs --unroll (the lit test runs
-it with --vc-arg=--unroll=3):
+`--expect FILE` lists OPEN outcomes that are expected (class
+Expectation): an OPEN that occurs exactly as listed counts as `expected`,
+not `open`; a listed outcome that differs in any way (it agrees now,
+another run or verdict has no answer, a failed part check, a DISAGREE)
+or that the corpus no longer has is STALE, and exit 1. DISAGREE and BAD
+cannot be listed; REFUSED and skip need no entry and keep the rules
+above. The summary then ends `expected=<e> stale=<s>`.
 
-  utils/check-lemma-split.py --sea-bin build/bin $(git grep -l 'sea.lemma @' test)
+The lit tests (test/VC/lemma-split-oracle.test, -engines.test,
+lemma-split-expect.test) run a corpus of a few seconds. The gate is the
+whole corpus, every lemma module of the tests, with its expectations
+(`just lemma-split-gate [build]`, about 2 minutes at -j 4; LemmaJobs.md,
+section 7, lists the outcomes):
+
+  utils/check-lemma-split.py --sea-bin build/bin -j 4 \\
+    --expect test/VC/lemma-split-gate.expected $(git grep -l 'sea.lemma @' -- test)
+
+Its expected OPENs are lemma-straddle-64 (no one-query answer within the
+timeout, the reason to split), bf16.mlir (its engine refuses it) and
+lemma-split-order.mlir's program hard (its factoring assert has no answer
+under --split-asserts); REFUSED are the verifier tests, split-lemmas.mlir
+(call.undefined) and split-asserts-unroll-ctx.mlir, which needs --unroll
+(the lit test runs it with --vc-arg=--unroll=3); skipped, among others,
+install-scripts.test, which only prints a lemma.
 
 Usage: check-lemma-split.py --sea-bin build/bin [-j 4] [--solver z3]
-         [--timeout 60] [--vc-arg=--unroll=3 ...] [--keep DIR] FILE...
+         [--timeout 60] [--vc-arg=--unroll=3 ...] [--expect FILE]
+         [--keep DIR] FILE...
 """
 
 import argparse
 import concurrent.futures as cf
+import fnmatch
 import json
 import os
 import re
@@ -126,6 +141,9 @@ SPLIT_FILE = re.compile(r"^//--- (\S+)\s*$", re.M)
 CHUNK = re.compile(r"^// -----\s*$", re.M)
 SOLVER_LINE = re.compile(r"^  (z3|yices|bitwuzla)(:?) ", re.M)
 PROGRAM = re.compile(r"^\s*sea\.program @([\w.$-]+)", re.M)
+# a sea.lemma op: the text of a test that only mentions one (a shell
+# script's output) is no lemma module
+LEMMA_OP = re.compile(r"^\s*sea\.lemma @", re.M)
 # `split-asserts.part: <i> ... result=<r> status=<s> ... [folded=...]`
 SA_PART = re.compile(
     r"^split-asserts\.part: (\d+) .*?result=(\S+)(?: status=(-?\d+))?", re.M
@@ -141,6 +159,14 @@ BUG_KIND = re.compile(
     r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.postcondition\b|\bsmt\.z3-internal\b"
 )
 ANSWERS = ("sat", "unsat")
+# an outcome's count key -> its class
+CLASS = {
+    "agree": "ok",
+    "disagree": "DISAGREE",
+    "open": "OPEN",
+    "bad": "BAD",
+    "refused": "REFUSED",
+}
 
 
 def modules_of(path):
@@ -165,7 +191,8 @@ def modules_of(path):
         mods = [(k, t) for k, t in mods if k == member]
         if not mods:
             sys.exit(f"check-lemma-split: {path}: no member {member}")
-    return [(path if k is None else f"{path}:{k}", t) for k, t in mods]
+    real = os.path.realpath(path)
+    return [(path if k is None else f"{path}:{k}", t, (real, k)) for k, t in mods]
 
 
 def built_solvers(sea_vc):
@@ -457,18 +484,115 @@ def refused_split(args, label, text, src, r):
 
 
 def check_module(args, solvers, label, text, d):
-    """Lines for one module and its counts (modules=1 unless skipped)."""
-    lines, counts = check_module_1(args, solvers, label, text, d)
+    """Lines for one module, its counts (modules=1 unless skipped) and its
+    per-program outcomes (Outcome)."""
+    outcomes = []
+    lines, counts = check_module_1(args, solvers, label, text, d, outcomes)
     if "skip" not in counts:
         counts["modules"] = 1
-    return lines, counts
+    return lines, counts, outcomes
 
 
-def check_module_1(args, solvers, label, text, d):
+class Outcome:
+    """The outcome of one (module, program), for the expectations: its
+    class (ok, DISAGREE, OPEN, BAD, REFUSED), the runs without an answer
+    ([(run, verdict)], see Expectation), the failed part checks, and the
+    index of its line in the module's lines."""
+
+    def __init__(self, program, cls, opens, bad, line):
+        self.program, self.cls, self.opens = program, cls, opens
+        self.bad, self.line = bad, line
+
+    def text(self):
+        opens = [f"{r}={v}" for r, v in self.opens]
+        return " ".join([self.cls] + opens + [f"bad={b!r}" for b in self.bad])
+
+
+class Expectation:
+    """One line of an expectations file (--expect):
+
+      FILE[:MEMBER] program=P OPEN RUN=GLOB [RUN=GLOB ...] -- WHY
+
+    FILE is relative to the expectations file's directory; MEMBER as on
+    the command line (a split-file name or a chunk index). The program's
+    outcome must be OPEN with no failed part check, the runs without an
+    answer exactly the RUNs named, each run's verdict matching its GLOB
+    (fnmatch, case-sensitive). RUN is `module` (the one query),
+    `split-asserts` (the run), `main` or `lemma.<L>` (the parts),
+    `asserts.<role>` (the asserts of a part in the --split-asserts run: its
+    verdicts without an answer, sorted, joined by commas) or `asserts`
+    (the run's part files unreadable). Only OPEN can be expected: a
+    DISAGREE or BAD is a wrong answer of the split or of a part, and an
+    ok or REFUSED outcome needs no entry. An entry whose outcome differs
+    in any way, or that no outcome of the corpus has, is STALE: a
+    failure."""
+
+    def __init__(self, base, lineno, line):
+        self.where = lineno
+        body, sep, why = line.partition(" -- ")
+        toks = body.split()
+        if not sep or not why.strip():
+            raise ValueError("no ` -- <why>`")
+        if len(toks) < 3 or not toks[1].startswith("program="):
+            raise ValueError("not FILE[:MEMBER] program=P OPEN RUN=GLOB ... -- WHY")
+        if toks[2] != "OPEN":
+            raise ValueError(f"{toks[2]} cannot be expected, only OPEN")
+        self.label, self.program = toks[0], toks[1][len("program=") :]
+        path, member = os.path.join(base, toks[0]), None
+        if not os.path.exists(path) and ":" in toks[0]:
+            path, member = path.rsplit(":", 1)
+        self.key = (os.path.realpath(path), member)
+        self.runs, self.why, self.used = {}, why.strip(), False
+        for t in toks[3:]:
+            run, eq, glob = t.rpartition("=")
+            if not eq or not run or not glob or run in self.runs:
+                raise ValueError(f"bad or repeated RUN=GLOB {t!r}")
+            self.runs[run] = glob
+        if not self.runs:
+            raise ValueError("OPEN with no RUN=GLOB")
+
+    def matches(self, o):
+        got = dict(o.opens)
+        return (
+            o.cls == "OPEN"
+            and not o.bad
+            and len(got) == len(o.opens)
+            and set(got) == set(self.runs)
+            and all(fnmatch.fnmatchcase(got[r], g) for r, g in self.runs.items())
+        )
+
+    def text(self):
+        runs = " ".join(f"{r}={g}" for r, g in self.runs.items())
+        return f"OPEN {runs}"
+
+
+def read_expectations(path):
+    """{(realpath, member, program): Expectation} of an expectations file;
+    an error stops the run."""
+    out = {}
+    with open(path) as f:
+        for i, ln in enumerate(f, 1):
+            ln = ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            try:
+                e = Expectation(os.path.dirname(os.path.abspath(path)), i, ln)
+            except ValueError as err:
+                sys.exit(f"check-lemma-split: {path}:{i}: {err}")
+            k = e.key + (e.program,)
+            if k in out:
+                sys.exit(
+                    f"check-lemma-split: {path}:{i}: {e.label} program={e.program} listed twice"
+                )
+            out[k] = e
+    return out
+
+
+def check_module_1(args, solvers, label, text, d, outcomes):
     src = os.path.join(d, "module.mlir")
     with open(src, "w") as f:
         f.write(text)
-    if "sea.lemma @" not in text:
+    if not LEMMA_OP.search(text):
         return [f"lemma-split: {label} skip no lemma"], {"skip": 1}
     man = os.path.join(d, "manifest.json")
     r = split(args, src, "list", os.devnull, man)
@@ -662,29 +786,45 @@ def check_module_1(args, solvers, label, text, d):
             and all(r.answered for r in runs.values())
             and not unanswered
         )
+        # The runs without an answer, `<run>=<verdict>`: what an
+        # expectation of OPEN names.
+        opens = [(what, m.verdict) for what, m in mods if not m.answered]
+        opens += [(role, r.verdict) for role, r in runs.items() if not r.answered]
+        if sa.answered and by_role is None:
+            opens.append(("asserts", "unreadable"))
+        for role, vs in sorted((by_role or {}).items()):
+            nos = sorted({v for _, v in vs if v not in ANSWERS})
+            if nos:
+                opens.append((f"asserts.{role}", ",".join(nos)))
+        first = len(lines)
         if all(m.refused for _, m in mods) and all(
             r.answered or r.refused for r in runs.values()
         ):
             if pbad:
                 lines += [head + " BAD " + "; ".join(pbad)] + detail
-                counts["bad"] = counts.get("bad", 0) + 1
+                cls = "bad"
             else:
                 lines += [head + " REFUSED"] + detail
-                counts["refused"] = counts.get("refused", 0) + 1
+                cls = "refused"
         elif disagree:
             lines += [head + " DISAGREE " + "; ".join(disagree)] + detail
-            counts["disagree"] = counts.get("disagree", 0) + 1
+            cls = "disagree"
         elif not all_answered:
-            lines += [head + " OPEN"] + detail
-            counts["open"] = counts.get("open", 0) + 1
+            # A failed part check next to a run without an answer is
+            # named on the OPEN line (an expectation of OPEN then fails).
+            more = (" bad: " + "; ".join(pbad)) if pbad else ""
+            lines += [head + " OPEN" + more] + detail
+            cls = "open"
         elif pbad:
             lines += [head + " BAD " + "; ".join(pbad)] + detail
-            counts["bad"] = counts.get("bad", 0) + 1
+            cls = "bad"
         else:
             lines.append(head + " ok")
-            counts["agree"] = counts.get("agree", 0) + 1
+            cls = "agree"
             if args.verbose:
                 lines += detail
+        counts[cls] = counts.get(cls, 0) + 1
+        outcomes.append(Outcome(name, CLASS[cls], opens, pbad, first))
     return lines, counts
 
 
@@ -709,6 +849,11 @@ def main():
     )
     ap.add_argument("--keep", help="keep the modules and parts under this directory")
     ap.add_argument("--verbose", action="store_true", help="every part's verdict")
+    ap.add_argument(
+        "--expect",
+        help="expectations file: the OPEN outcomes expected, each exactly "
+        "(see Expectation); an outcome it lists that differs is STALE",
+    )
     ap.add_argument("files", nargs="+", help="corpus: FILE or FILE:MEMBER")
     args = ap.parse_args()
     args.hard_timeout = 2 * args.timeout + 60 if args.timeout else None
@@ -716,6 +861,7 @@ def main():
     solvers = built_solvers(tool(args, "sea-vc"))
     if args.solver not in solvers:
         sys.exit(f"check-lemma-split: --solver={args.solver}: not built")
+    expect = read_expectations(args.expect) if args.expect else None
     mods = [m for f in args.files for m in modules_of(f)]
     root = args.keep or tempfile.mkdtemp(prefix="lemma-split-")
     t0 = time.monotonic()
@@ -723,12 +869,14 @@ def main():
     try:
         with cf.ThreadPoolExecutor(max_workers=args.j) as ex:
             futs = []
-            for i, (label, text) in enumerate(mods):
+            for i, (label, text, _) in enumerate(mods):
                 d = os.path.join(root, f"m{i}")
                 os.makedirs(d, exist_ok=True)
                 futs.append(ex.submit(check_module, args, solvers, label, text, d))
-            for fut in futs:
-                lines, counts = fut.result()
+            for (_, _, key), fut in zip(mods, futs):
+                lines, counts, outcomes = fut.result()
+                if expect is not None:
+                    apply_expectations(expect, key, lines, counts, outcomes)
                 print("\n".join(lines), flush=True)
                 for k, v in counts.items():
                     total[k] = total.get(k, 0) + v
@@ -736,9 +884,40 @@ def main():
         if not args.keep:
             shutil.rmtree(root, ignore_errors=True)
     keys = "modules programs parts agree disagree open bad refused skip".split()
+    if expect is not None:
+        for e in expect.values():
+            if not e.used:
+                print(
+                    f"lemma-split: {args.expect}:{e.where} {e.label} "
+                    f"program={e.program} STALE expected {e.text()}, "
+                    "no such outcome in the corpus"
+                )
+                total["stale"] = total.get("stale", 0) + 1
+        keys += ["expected", "stale"]
     summary = " ".join(f"{k}={total.get(k, 0)}" for k in keys)
     print(f"lemma-split-oracle: {summary} wall={time.monotonic() - t0:.1f}")
-    return 1 if any(total.get(k) for k in ("disagree", "open", "bad")) else 0
+    fail = ("disagree", "open", "bad", "stale")
+    return 1 if any(total.get(k) for k in fail) else 0
+
+
+def apply_expectations(expect, key, lines, counts, outcomes):
+    """An expected OPEN that occurs as stated counts as `expected`, not
+    `open`; an expectation of this module's program whose outcome differs
+    is `stale` (the outcome keeps its class)."""
+    for o in outcomes:
+        e = expect.get(key + (o.program,))
+        if e is None:
+            continue
+        e.used = True
+        if e.matches(o):
+            lines[o.line] += f" expected: {e.why}"
+            counts["open"] -= 1
+            counts["expected"] = counts.get("expected", 0) + 1
+        else:
+            lines[o.line] += (
+                f" STALE expected {e.text()} (line {e.where}), got {o.text()}"
+            )
+            counts["stale"] = counts.get("stale", 0) + 1
 
 
 if __name__ == "__main__":
