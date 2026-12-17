@@ -55,5 +55,22 @@ BZ-NEXT: {{^}}0{{$}}
 BZ-BF16: bf16 (_ FloatingPoint 8 8) is an experimental format in Bitwuzla: it needs a Bitwuzla built with --fpexp{{.*}}[bitwuzla.encode]
 BZ-BF16: line 5
 
+An operand ?<name> is a free constant; --smt2 prints the assertions
+x<n> = <line n> instead of solving, so z3 can prove an encoding against
+its IEEE definition over every operand (check-semantics.py --exhaustive-fp
+does so for every predicate, class mask and format): f16 olt is fp.lt
+(unsat), ole is not (sat).
+RUN: printf 'fpcmp 1 f16 ?a ?b\nfpcmp 3 f16 ?a ?b\n' | sea-expr-eval --smt2 - 2>/dev/null | grep -v check-sat > %t.enc
+RUN: cp %t.enc %t.lt.smt2
+RUN: echo '(assert (not (= x0 (ite (fp.lt ((_ to_fp 5 11) a) ((_ to_fp 5 11) b)) #b1 #b0))))(check-sat)' >> %t.lt.smt2
+RUN: %z3 %t.lt.smt2 | FileCheck %s --check-prefix=PROVED
+PROVED: {{^}}unsat{{$}}
+RUN: cp %t.enc %t.le.smt2
+RUN: echo '(assert (not (= x1 (ite (fp.lt ((_ to_fp 5 11) a) ((_ to_fp 5 11) b)) #b1 #b0))))(check-sat)' >> %t.le.smt2
+RUN: %z3 %t.le.smt2 | FileCheck %s --check-prefix=DIFFERS
+DIFFERS: {{^}}sat{{$}}
+RUN: %if yices %{ not sea-expr-eval --solver=yices --smt2 %t.bits 2>&1 | FileCheck %s --check-prefix=SMT2-Z3 %}
+SMT2-Z3: --smt2 needs --solver=z3
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
