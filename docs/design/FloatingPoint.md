@@ -15,7 +15,10 @@ stays refused; deviations in 10.1); S4 implemented (sea-vc encodes every
 `sea.fp` op with z3's FP theory, the compares and classes over bits for
 every solver; refusals and deviations in 7.3, "As implemented"); S5
 implemented (sea-vc with Bitwuzla on f32 and f16 FP terms, bf16 refused;
-7.3, "As implemented (S5)"); S6 and later not. An experiment: the first stages aim at a usable sea-run
+7.3, "As implemented (S5)"); S6 implemented (the exhaustive f16 / bf16
+gate job and the proofs of the compare and class encodings, `just
+fp-exhaustive`; the agent guides and output docs; 9, "As implemented
+(S6)"); S7 not. An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
 or rests on a named assumption whose discharge job is designed later.
@@ -880,6 +883,48 @@ this design does with each.
   `vc.fp-solver` for FP nodes on Yices.
 - A sea-bed (Lean) counterpart is not planned for the first stages (O13).
 
+### As implemented (S6)
+
+- The gate job is a mode of the semantics oracle,
+  `utils/check-semantics.py --exhaustive-fp`, run by `just fp-exhaustive`
+  (docs/agents/gates.md, "Floating point"): an opt-in gate, not in
+  `check-sea` and not in `just attest`. Its references are the oracle's
+  own (`fp_bits_ref`, `fp_to_int_ref`, `fp_class_ref`, the host
+  conversions); the cases of the other modes are unchanged.
+- Batches of 2^16 inputs, one op, format, width and mode each, on 4
+  processes (`--jobs`); per batch one z3 `simplify` file, one sea-run
+  program (`--trace`), sea-expr-eval in chunks of 4,000 lines per solver.
+  Implementations: sea-run, sea-expr-eval with z3 on every line, with
+  Yices on the class lines, with Bitwuzla (when built) on the class lines
+  and every 8th line with FP nodes and no bf16 by default (below), and the host's f32 / f16 conversions where they are exact
+  (to nearest even; to-int in range). The to-int cases are without
+  `saturating` (the same values; the fold rules are not checked here).
+- The proofs use sea-expr-eval's terms over free operands: an operand
+  `?<name>` is a free constant, and `--smt2` prints the assertions
+  `x<n> = <line n>` instead of solving them. So the proved terms are what
+  `op::fp::cmpBits` / `classBits` build, and the definitions they are
+  proved equal to are the oracle's (`FP_CMPS`, `FP_CLASSES`). Per format
+  two queries: every one of the 16 predicates (so U, E, L and G by `uno`,
+  `oeq`, `olt`, `ogt`), and every class mask 1..1023. Each is `unsat`, and
+  the encoding alone is `sat` (not vacuous). Mutating one definition
+  (`olt` as `fp.leq`, `pzero` without the sign) makes each query `sat`.
+  No bound is needed: the six queries take about a second together.
+- Deviation: `class` is ten cases per input (each single class), not one:
+  a single mask per input would test one class predicate of it. In all
+  8,519,680 cases in 130 batches, not 7,340,032.
+- Measured (Release build, 4 processes, z3 5.5.0, Bitwuzla 0.11.1, a
+  shared machine with a load of 8 to 13): with Bitwuzla on every line
+  with FP nodes and no bf16 (3,604,480) and every class line (1,310,720),
+  1,481 s wall, a peak of 5.3 GB over all
+  processes, 0 failures. Process seconds: z3 reference 488, sea-run 379,
+  sea-expr-eval z3 620, Yices 100, Bitwuzla 4,104, host 12. Bitwuzla
+  takes about 12 times z3's time per line (its fresh bits per result,
+  7.3, "As implemented (S5)"; not analysed further), so `just
+  fp-exhaustive` gives it every 8th line (`--bitwuzla-fp-stride 8`, as
+  check-sea does on its sample; the class lines all): 568 s wall, 5.2 GB,
+  Bitwuzla 632 process seconds, 0 failures. The run with every line is
+  `just fp-exhaustive build-release --bitwuzla-fp-stride 1`.
+
 ## 10. Staging
 
 Estimates in working days for one implementer who knows the code base.
@@ -894,7 +939,7 @@ there yet.
 | S3 (implemented) | typed SSA breadth: struct leaves and sea-scalarize-structs, seaimp float variables, `sea-link` environments, the `lib/Transforms` audit for the VC lowering with the `<pass>.float-value` helper for the rest | 3 to 5 |
 | S4 | sea-vc with z3: sort mapping, `ExprOpFp.hh`, type checker, z3 marshalling, `intOpTerm` cases, cmp / class over bits, the ledger lines, `vc.fp-solver` / `vc.fp-logic` / `vc.fp-rewrite`, the SMT-LIB dump entry, `--sea-expr-eval` in check-semantics.py, VC lemma and replay tests | 5 |
 | S5 (implemented) | Bitwuzla (fresh-bits form, bf16 refused), its check-semantics.py run | 1.5 |
-| S6 | the exhaustive f16 / bf16 gate job and the compare proofs; agent guide and output docs for `fp.env:`, the warning and the ledger lines | 1 |
+| S6 (implemented) | the exhaustive f16 / bf16 gate job and the compare proofs; agent guide and output docs for `fp.env:`, the warning and the ledger lines | 1 |
 | S7 | exporter mapping in SeaHorn (a separate repository and PR): the ops of 5.3, `sea.fp_env`, the refusals of section 8 | 2 to 3 (not verified: the exporter's source was not read) |
 
 Usable sea-run on typed f32 / f16 / bf16 after S1: 4.5 days; with the
