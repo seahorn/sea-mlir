@@ -84,6 +84,43 @@ class Sea_FpBinOp<string mnemonic, string what> :
 def Sea_FpAddOp : Sea_FpBinOp<"add", "addition">;
 def Sea_FpSubOp : Sea_FpBinOp<"sub", "subtraction">;
 def Sea_FpMulOp : Sea_FpBinOp<"mul", "multiplication">;
+def Sea_FpDivOp : Sea_FpBinOp<"div", "division">;
+
+// maximum / minimum / maximumnum / minimumnum: IEEE 754-2019's operations of
+// those names (docs/design/FloatingPoint.md, D23); exact, no rounding mode.
+class Sea_FpMinMaxOp<string mnemonic, string what, string nan> :
+    Sea_FpOp<mnemonic, [SameOperandsAndResultType]> {
+  let summary = "IEEE 754-2019 " # what # " of two floats";
+  let description = [{
+    IEEE 754-2019 }] # what # [{: the larger (maximum) or smaller (minimum)
+    of the operands, with -0 ordered below +0. }] # nan # [{ A NaN result
+    is the environment's pattern (`nan = canonical`). The value is one of
+    the operands or that NaN: no rounding, so no rounding mode. LLVM's
+    `llvm.}] # mnemonic # [{`; arith's `maxnumf` / `minnumf` (IEEE
+    754-2008 maxNum / minNum, which differ on signalling NaNs) have no sea
+    counterpart (docs/design/FloatingPoint.md, D23). Folds constants, never
+    to a NaN.
+
+    ```mlir
+    %m = sea.fp.}] # mnemonic # [{ %a, %b : f32
+    ```
+  }];
+  let arguments = (ins Sea_Float:$lhs, Sea_Float:$rhs);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+  let hasFolder = 1;
+}
+
+def Sea_FpMaximumOp : Sea_FpMinMaxOp<"maximum", "maximum",
+    "A NaN operand, quiet or signalling, gives a NaN.">;
+def Sea_FpMinimumOp : Sea_FpMinMaxOp<"minimum", "minimum",
+    "A NaN operand, quiet or signalling, gives a NaN.">;
+def Sea_FpMaximumNumOp : Sea_FpMinMaxOp<"maximumnum", "maximumNumber",
+    "A NaN operand, quiet or signalling, loses: the other operand is the "
+    "result; two NaNs give a NaN.">;
+def Sea_FpMinimumNumOp : Sea_FpMinMaxOp<"minimumnum", "minimumNumber",
+    "A NaN operand, quiet or signalling, loses: the other operand is the "
+    "result; two NaNs give a NaN.">;
 
 def Sea_FpFmaOp : Sea_FpOp<"fma", [SameOperandsAndResultType]> {
   let summary = "Fused multiply-add: a * b + c, rounded once";

@@ -110,8 +110,8 @@ LogicalResult FpConvertOp::verify() {
 }
 
 bool encodesFpTerms(Operation *op) {
-  return isa<FpAddOp, FpSubOp, FpMulOp, FpFmaOp, FpConvertOp, FpFromSIOp,
-             FpFromUIOp, FpToSIOp, FpToUIOp>(op);
+  return isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpConvertOp,
+             FpFromSIOp, FpFromUIOp, FpToSIOp, FpToUIOp>(op);
 }
 
 bool isSaturatingFpToInt(Operation *op) {

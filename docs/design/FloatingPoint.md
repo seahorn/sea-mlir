@@ -286,7 +286,7 @@ differs.
 | D1 | Value types | (A) builtin `f32` / `f16` / `bf16` as sea value types; (B) FP ops over `iN` carriers with a format attribute, formats inferred later; (C) builtin float types admitted everywhere a bit-vector is | **A, typed SSA** | an op or pass not yet audited for float types refuses them with a kind (7.1) | the verifier distinguishes f16 from bf16, and analyses (a later FP range or rounding-error abstract interpretation) see the types without reconstruction. B gives up both: an f16 fed to a bf16 op is not caught, and an analysis must infer formats along def-use chains (a pass of its own, with ambiguous cases at bitcasts and memory). A costs a one-time audit of the places that assume `IntegerType` (7.1) and nothing at run time: values stay bits underneath (D18). arith-level MLIR FP optimizations stay unused: sea folds FP ops on constants only | arith uses float types, as sea now does; sea's ops differ in semantics (5.3) |
 | D2 | Formats | f32, f16, bf16 only; also f64 and others | **f32, f16, bf16**, and **f64** since the numerics stage; anything else is a verifier error | refuse | Req1. f64 is cheap with APFloat and SMT FP (O1, done: a reference format for runs) | builtin `Float64Type`, `Float32Type`, `Float16Type`, `BFloat16Type` |
 | D3 | Rounding mode attribute | required on every op that can round; optional with a default (arith); a rounding-mode operand (dynamic) | **required** attribute, arith spelling; also on conversions that are always exact (f16 or bf16 to f32, i8 to f32), where it is ignored | `round.dynamic` refuses (exporter) | Req2 asks for explicit modes; arith's default ("RNE for folding, target-defined at run time", `ArithBase.td:35`) is an implicit choice sea must not make. One syntax for every conversion keeps the exporter and the verifier simple. LLVM code without constrained intrinsics is RNE (`LangRef.md:4358`): the exporter writes `to_nearest_even` | arith `RoundingModeAttr` names and order (`ArithBase.td:176`); sea defines its own enum with the same spelling to avoid a dependency on the arith dialect |
-| D4 | Binary ops | add, sub, mul; also div, rem, sqrt, min / max | **add, sub, mul, fma** | div, sqrt, min / max: not offered (open O2); the exporter refuses `llvm.maxnum` / `minnum` / `maximum` / `minimum`; a front-end compare and select needs no op | Req2; div and sqrt are as easy as mul (APFloat, SMT), but not asked for | `arith.addf` / `subf` / `mulf`, `math.fma` |
+| D4 | Binary ops | add, sub, mul; also div, rem, sqrt, min / max | **add, sub, mul, fma**; **div** and the min / max of D23 since the numerics stage | sqrt, rem: not offered (O2); `llvm.maxnum` / `minnum` (IEEE 754-2008) have no op | Req2; div is as easy as mul (APFloat `divide`, SMT `fp.div`) and was asked for with the runtime numerics | `arith.addf` / `subf` / `mulf` / `divf`, `math.fma` |
 | D5 | fma | fused only; a parameter (fused or not) | **always fused** | none | fma is the single-rounding operation by definition (2.5). Whether a front end contracts `a*b+c` into an fma is the front end's choice (`llvm.fmuladd`, open O9), not an op parameter | `math.fma`, `llvm.fma` |
 | D6 | Compare predicates | the 16 of `arith.cmpf`; a minimal set (oeq, olt, ole, uno) | **all 16** | none | free: APFloat's `compare` returns one of four outcomes (less, equal, greater, unordered), and each predicate is a set of outcomes, so one table serves the interpreter, the folders and the VC. A minimal set would make the exporter lower 12 predicates instead | `arith.cmpf` predicate names and order (`ArithBase.td:49`), LLVM `fcmp` |
 | D7 | Classify | three ops (isnan, isinf, issubnormal); one op with a class mask | **one op `sea.fp.class` with a mask**, the 10 classes of `llvm.is.fpclass` | none | one op, one table, and every class test is bit-vector logic on the exponent and significand fields (no FP theory, exact in every solver). Covers Req3 and also `math.isfinite` / `isnormal` and `llvm.is.fpclass` 1:1 | `llvm.is.fpclass` bit order (`LangRef.md`, is.fpclass); `math.isnan` / `isinf` / `isfinite` / `isnormal` map to masks |
@@ -304,6 +304,7 @@ differs.
 | D19 | Solvers | z3; Bitwuzla; Yices; arena | **z3 first, Bitwuzla right after**, before other backend work; **Yices, the arena backend and `--terms` refuse FP nodes** (`vc.fp-solver`); Bitwuzla refuses bf16 | refuse | z3 has `fp.to_ieee_bv`, the shortest path to a working VC. Bitwuzla is the stronger FP solver (Bitwuzla 0.11.1 vs z3 5.5.0: f32 fma commutativity 0.00 s vs 12.8 s; f32 add monotone 85 s vs a z3 timeout). Bitwuzla 0.11.1 refuses `(_ FloatingPoint 8 8)` unless built with its `--fpexp` option, which warns of known issues: bf16 under Bitwuzla is refused, z3 handles it. Yices 2 has no FP theory; the arena backend has no FP rules. Compares and classes are bit-vector logic (D22), so they run everywhere | |
 | D20 | Floats in memory | (A) integer cells, explicit `sea.bitcast` at loads and stores; (B) typed loads and stores of float type | **A, bitcast** | none | one new op, the identity in sea-run and in the VC. Memory types, cells, SeaM, sea-widen-memory, fat pointers and the memory passes stay as they are. B touches every consumer of a load or store's type | LLVM loads and stores float types directly; the exporter writes an integer load and a bitcast |
 | D21 | Negation, absolute value, copysign | (A) integer ops between two bitcasts; (B) small `sea.fp.neg` / `abs` / `copysign` ops with bit semantics | **A, integer ops via bitcast** | none | no new op, no new semantics, folder or VC case: the integer ops exist. It is exactly LLVM's semantics (`fneg`, `fabs`, `copysign` change only the sign bit, NaNs included, `LangRef.md`, NaN section). An FP analysis that needs to see them as float ops gets B later (O15) | `arith.negf`, `math.absf`, `math.copysign`, LLVM `fneg`, `llvm.fabs`, `llvm.copysign` |
+| D23 | min / max | IEEE 754-2008 maxNum / minNum (arith `maxnumf` / `minnumf`, LLVM `maxnum` / `minnum`); IEEE 754-2019 maximum / minimum (NaN propagates) and maximumNumber / minimumNumber (NaN loses); z3's `fp.max` / `fp.min` | **the four IEEE 754-2019 operations**, `sea.fp.maximum` / `minimum` / `maximumnum` / `minimumnum` (LLVM's intrinsic names); -0 below +0 in all four; no rounding mode (the result is an operand or the NaN); a NaN result is canonical | none | the 2019 operations are total orders on non-NaN values with -0 < +0, so the result is fixed; 2008's maxNum treats a signalling NaN differently from a quiet one, and SMT-LIB's `fp.max` / `fp.min` leave +0 against -0 open (z3 returns either). APFloat implements exactly these four (`llvm::maximum`, `minimum`, `maximumnum`, `minimumnum`, APFloat.h). The VC encodes them over bits (D22's reason: every solver) | LLVM `llvm.maximum` / `minimum` / `maximumnum` / `minimumnum`; arith `maximumf` / `minimumf` (2019 maximum / minimum); arith `maxnumf` / `minnumf` (2008) have no sea op |
 | D22 | VC of compare and classify | FP terms (`fp.lt`, `fp.isNaN`, ...); bit-vector logic on the fields | **bit-vector logic** | none | proved equal to the FP-theory predicates with z3 for all three formats (7.3). Programs with only compares, classes, bitcasts, selects and sign-bit ops then run on Yices, the arena backend and under `--seam` with no FP node | |
 
 ## 5. Values and ops
@@ -354,6 +355,8 @@ is one of `to_nearest_even`, `to_nearest_away`, `upward`, `downward`,
 %s = sea.fp.add to_nearest_even %a, %b : f32
 %d = sea.fp.sub toward_zero %a, %b : bf16
 %p = sea.fp.mul upward %a, %b : f16
+%q = sea.fp.div to_nearest_even %a, %b : f64
+%m = sea.fp.maximum %a, %b : f32                       // IEEE 754-2019 maximum
 %f = sea.fp.fma to_nearest_even %a, %b, %c : f32       // a * b + c, rounded once
 %lt = sea.fp.cmp olt, %a, %b : f32                     // i1
 %n = sea.fp.class %x [nan, inf] : f16                  // i1
@@ -373,6 +376,9 @@ every NaN replaced by the environment's pattern.
 | op | value | notes |
 | --- | --- | --- |
 | `sea.fp.add` / `sub` / `mul` | `R(F(a) op F(b))` | IEEE specials: `inf - inf`, `0 * inf` give NaN; the sign of an exact zero sum depends on the mode (2.2) |
+| `sea.fp.div` | `R(F(a) / F(b))` | `x / 0` is an infinity of the sign of the quotient, `0 / 0` and `inf / inf` NaN |
+| `sea.fp.maximum` / `minimum` | the larger / smaller of `F(a)`, `F(b)`, -0 below +0; NaN if either is NaN | exact: an operand's bits or the canonical NaN (D23) |
+| `sea.fp.maximumnum` / `minimumnum` | the same, but a NaN operand loses to a number; NaN if both are NaN | exact (D23) |
 | `sea.fp.fma` | `R(F(a) * F(b) + F(c))` | one rounding |
 | `sea.fp.cmp p` | 1 if the outcome of comparing `F(a)` with `F(b)` (less, equal, greater, unordered) is in `p`'s set | +0 equals -0; any NaN gives unordered. `o*` predicates are false on unordered, `u*` true; `false` and `true` are constant |
 | `sea.fp.class [c...]` | 1 if `a`'s class is one of the listed ones | a bit test, independent of the environment (also of a future DAZ, as `llvm.is.fpclass`) |
@@ -400,6 +406,9 @@ unordered): `false` {}, `oeq` {E}, `ogt` {G}, `oge` {G, E}, `olt` {L},
 | `sea.fp.add rm` | `arith.addf` (optional `roundingmode`) | `fadd` (RNE); `constrained.fadd` | `fp.add` | `add(rhs, rm)` |
 | `sea.fp.sub rm` | `arith.subf` | `fsub`; `constrained.fsub` | `fp.sub` | `subtract` |
 | `sea.fp.mul rm` | `arith.mulf` | `fmul`; `constrained.fmul` | `fp.mul` | `multiply` |
+| `sea.fp.div rm` | `arith.divf` | `fdiv`; `constrained.fdiv` | `fp.div` | `divide` |
+| `sea.fp.maximum` / `minimum` | `arith.maximumf` / `minimumf` | `llvm.maximum` / `minimum` | bit-vector logic (D23) | `maximum` / `minimum` |
+| `sea.fp.maximumnum` / `minimumnum` | none | `llvm.maximumnum` / `minimumnum` | bit-vector logic (D23) | `maximumnum` / `minimumnum` |
 | `sea.fp.fma rm` | `math.fma` (optional `roundingmode`) | `llvm.fma`; `constrained.fma` | `fp.fma` | `fusedMultiplyAdd` |
 | `sea.fp.cmp p` | `arith.cmpf p` | `fcmp p` | bit-vector logic on the fields (7.3) | `compare` |
 | `sea.fp.class m` | `math.isnan` / `isinf` / `isfinite` / `isnormal` | `llvm.is.fpclass` | bit-vector tests on fields | `isNaN`, `isSignaling`, `isDenormal`, ... |
@@ -935,6 +944,29 @@ what is easy and refuses the rest visibly.
   nearest even). The gate job adds four larger f64 batches (every edge
   pair) and the compare and class proofs for f64; f64 has no exhaustive
   check.
+- `sea.fp.div` (D4): `R(F(a) / F(b))`, one rounding by the required mode,
+  as add / sub / mul: APFloat `divide` in sea-run and the folders, an
+  `FP_DIV` node in the VC (z3 `fp.div`, Bitwuzla `FP_DIV`), counted in
+  `assume.fp-nan-bits`. The host oracle of check-semantics.py checks f32
+  division as a double quotient rounded once to f32 (exact: 53 >= 2 * 24
+  + 2 holds for division too) and f64 division directly.
+- `sea.fp.maximum` / `minimum` / `maximumnum` / `minimumnum` (D23):
+  APFloat's functions of those names in sea-run and the folders (read at
+  the pin: `maximum` / `minimum` return a quiet NaN for any NaN operand,
+  `maximumnum` / `minimumnum` the other operand when one is a NaN, quiet
+  or signalling, and a NaN for two; all four order -0 below +0); the NaN
+  is then the canonical one. The VC encodes them over bits, no FP node
+  (`op::fp::minMaxBits`): two non-NaN operands are ordered by the
+  totalOrder key (the bits as unsigned, the sign bit flipped for a
+  positive value, every bit flipped for a negative one), and the result
+  is an operand's bits; so they run on every solver (Yices included) and
+  under `--seam`. Each counts in `assume.fp-nan-bits` (LLVM leaves the NaN
+  of `llvm.maximum` open). check-semantics.py checks them against a
+  definition over `fp.lt` / `fp.isZero` / `fp.isNegative` / `fp.isNaN`
+  (not z3's `fp.max`, which leaves +0 against -0 open), on every format,
+  with a generator of their own; the gate job proves the encoding equal to
+  that definition for all operands, per format (`proof: <format> minmax
+  unsat`).
 
 ## 8. Every hard case
 
@@ -969,8 +1001,10 @@ this design does with each.
 | x87 excess precision | not modelled; front end | out of scope |
 | f80, f128, fp8 formats | verifier error | refuse |
 | min / max written as a compare and a select | `sea.fp.cmp` and `sea.select` | exact |
-| `llvm.maxnum` / `minnum` / `maximum` / `minimum` | exporter refuses (O2) | refuse |
-| division, sqrt, remainder, rounding to integral | no op (O2) | refuse |
+| `llvm.maximum` / `minimum` / `maximumnum` / `minimumnum` | `sea.fp.maximum` / `minimum` / `maximumnum` / `minimumnum` (D23) | exact |
+| `llvm.maxnum` / `minnum` (IEEE 754-2008) | no op (D23) | refuse |
+| division | `sea.fp.div` | exact |
+| sqrt, remainder, rounding to integral | no op (O2) | refuse |
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
@@ -1135,7 +1169,10 @@ does; sea-mlir has no exporter of its own for them.
   other formats stay open.
 - O2 `fp-more-ops`: div, sqrt, rem, min / max (IEEE 754-2019 has several
   variants; arith has `maximumf` / `maxnumf` / `minimumf` / `minnumf`, LLVM
-  `maxnum` / `minnum` / `maximum` / `minimum`), round to integral.
+  `maxnum` / `minnum` / `maximum` / `minimum`), round to integral. div and
+  the four IEEE 754-2019 min / max done (D23, "As implemented
+  (numerics)"); sqrt, rem, round to integral and the 2008 maxNum / minNum
+  stay open.
 - O3 `fp-nan-propagate`: `nan = x86` / `propagate`. Expressible over bits
   in the VC (the inputs are bits); needs per-engine rules and a reference
   (APFloat implements one rule; Berkeley SoftFloat's specialization

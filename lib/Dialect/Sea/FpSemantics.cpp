@@ -180,6 +180,26 @@ std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
           return r.multiply(b, m);
         });
       })
+      .Case([&](FpDivOp o) {
+        return binary(o, [](APFloat &r, const APFloat &b, RM m) {
+          return r.divide(b, m);
+        });
+      })
+      // IEEE 754-2019 maximum / minimum (a NaN operand gives a NaN) and
+      // maximumNumber / minimumNumber (a NaN operand loses); -0 < +0 in
+      // all four (APFloat.h, llvm::maximum & co.); exact
+      .Case([&](FpMaximumOp) {
+        return rounded(llvm::maximum(arg(0), arg(1)), APFloat::opOK);
+      })
+      .Case([&](FpMinimumOp) {
+        return rounded(llvm::minimum(arg(0), arg(1)), APFloat::opOK);
+      })
+      .Case([&](FpMaximumNumOp) {
+        return rounded(llvm::maximumnum(arg(0), arg(1)), APFloat::opOK);
+      })
+      .Case([&](FpMinimumNumOp) {
+        return rounded(llvm::minimumnum(arg(0), arg(1)), APFloat::opOK);
+      })
       .Case([&](FpFmaOp o) {
         APFloat r = arg(0);
         APFloat::opStatus st =

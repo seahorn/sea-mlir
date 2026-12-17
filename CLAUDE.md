@@ -372,7 +372,8 @@ rules in docs/agents/rules.md, "IR handles").
   (`<pass>.float-value`, `refuseFloatValues`, lib/Transforms/PassUtils.h;
   docs/design/FloatingPoint.md, 7.1 item 8); sea-link requires a side
   file's `sea.fp_env` to be the module's (`link.fp-env-mismatch`).
-  `sea.fp.add` / `sub` / `mul` / `fma` / `cmp` / `class` and the
+  `sea.fp.add` / `sub` / `mul` / `div` / `fma` / `cmp` / `class`, the IEEE
+  754-2019 `maximum` / `minimum` / `maximumnum` / `minimumnum` and the
   conversions `sea.fp.convert` / `from_si` / `from_ui` / `to_si` / `to_ui`
   are computed in sea-run and the folders with APFloat
   (`lib/Dialect/Sea/FpSemantics.cpp`); every NaN result is canonical;
@@ -382,7 +383,7 @@ rules in docs/agents/rules.md, "IR handles").
   conversions with z3's FP theory (Expr `FpOp` nodes,
   `include/sea/Expr/ExprOpFp.hh`; every float result
   `ite(isNaN r, canonical NaN, to_ieee_bv r)`, values stay bit-vectors) and
-  the compares and classes over bits (every solver); Bitwuzla encodes the FP terms
+  the compares, classes and max / min over bits (every solver); Bitwuzla encodes the FP terms
   too for f64, f32 and f16 (`FP_TO_BITS` as fresh bits with the asserted side
   constraint `to_fp(b) = r`, `bz_fp_bits`, `MarshalBitwuzla.hh`; bf16 is
   refused there, `vc.fp-solver`, Bitwuzla needs `--fpexp`); Yices, the

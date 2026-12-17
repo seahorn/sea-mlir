@@ -1304,6 +1304,21 @@ OpFoldResult FpSubOp::fold(FoldAdaptor a) {
 OpFoldResult FpMulOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
+OpFoldResult FpDivOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMaximumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMinimumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMaximumNumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMinimumNumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
 OpFoldResult FpFmaOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }

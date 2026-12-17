@@ -167,8 +167,10 @@ FP marshalling of z3 or Bitwuzla) and before a release.
   Bitwuzla on a sample of the f32 and f16 lines, below), and the host's
   f32 / f16 conversions where they are exact.
 - Proofs: per format (f64, f32, f16, bf16), one z3 query that the compare
-  encoding of every predicate equals its IEEE definition, and one that the
-  class test of every mask equals the class predicates, for all operands.
+  encoding of every predicate equals its IEEE definition, one that the
+  class test of every mask equals the class predicates, and one that the
+  max / min encodings equal their IEEE 754-2019 definitions, for all
+  operands.
   Each must be `unsat`, and `sat` without the negated claim.
 
 The recipe takes z3, Yices and Bitwuzla from the build (`build-release` by
@@ -179,7 +181,7 @@ times as long as the rest of the job together.
 line (for a release). On a loaded shared machine (load 8 to 13) the
 default took about 9.5 minutes and 5.2 GB in all, every line 25 minutes
 and 5.3 GB. A pass prints
-`proof: <format> cmp|class unsat` eight times and `... 0 failures`, and exits
+`proof: <format> cmp|class|minmax unsat` twelve times and `... 0 failures`, and exits
 0; a failure prints up to 20 `MISMATCH` lines and exits 1.
 `--exhaustive-stride N` checks every Nth input, for a quick look.
 

@@ -248,6 +248,8 @@ Term encode_fp(Expr e, TermManager &tm, bzcache_t &cache, bz_fp_bits *fpBits) {
     return tm.mk_term(Kind::FP_SUB, {arg(0), arg(1), arg(2)});
   case FpOpKind::FP_MUL:
     return tm.mk_term(Kind::FP_MUL, {arg(0), arg(1), arg(2)});
+  case FpOpKind::FP_DIV:
+    return tm.mk_term(Kind::FP_DIV, {arg(0), arg(1), arg(2)});
   case FpOpKind::FP_FMA:
     return tm.mk_term(Kind::FP_FMA, {arg(0), arg(1), arg(2), arg(3)});
   case FpOpKind::FP_LEQ:

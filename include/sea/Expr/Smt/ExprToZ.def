@@ -351,6 +351,8 @@ inline Z3_ast mk_fpop_core(z3::context &ctx, const expr::Operator &op,
     return Z3_mk_fpa_sub(ctx, zargs[0], zargs[1], zargs[2]);
   case FpOpKind::FP_MUL:
     return Z3_mk_fpa_mul(ctx, zargs[0], zargs[1], zargs[2]);
+  case FpOpKind::FP_DIV:
+    return Z3_mk_fpa_div(ctx, zargs[0], zargs[1], zargs[2]);
   case FpOpKind::FP_FMA:
     return Z3_mk_fpa_fma(ctx, zargs[0], zargs[1], zargs[2], zargs[3]);
   case FpOpKind::FP_LEQ:

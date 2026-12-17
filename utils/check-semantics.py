@@ -93,6 +93,15 @@ modes on a sample of the edge pairs, fma, every compare and class, the
 conversions to and from the other formats and the integers; references as
 above, and the host's double (Python floats, the C library's fma) for the
 arithmetic, compares and conversions under to nearest even.
+`sea.fp.div` is one of the arithmetic ops above (FP_ARITH; the host's f32
+quotient is the double quotient rounded once). `sea.fp.maximum` /
+`minimum` / `maximumnum` / `minimumnum` (IEEE 754-2019, -0 below +0;
+FloatingPoint.md, D23), on every format, last, from a generator of their
+own: the reference is their definition over fp.lt / fp.isZero /
+fp.isNegative / fp.isNaN selecting an operand's bits or the canonical NaN
+(not z3's fp.max / fp.min, which leave +0 against -0 open); the VC's
+encoding is bit-vector logic, checked with every solver; --exhaustive-fp
+proves it equal to the definition for all operands, per format.
 `sea.ptr.index` (docs/design/PtrIndex.md) is checked on address bases of
 widths 1..64: its base is made by `sea.addr.from_int` and its result read
 by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
@@ -535,6 +544,8 @@ def build_cases(rng, nrandom, seed=0):
     # f64 (FloatingPoint.md, "As implemented (numerics)"): a sample of the
     # cases above, from a generator of its own
     cases += build_f64_cases(random.Random(f"f64-{seed}"), nrandom)
+    # maximum / minimum / maximumnum / minimumnum (FloatingPoint.md, D23)
+    cases += build_fp_minmax_cases(random.Random(f"minmax-{seed}"), nrandom)
     return cases
 
 
@@ -548,7 +559,21 @@ FP_MODES = {
     "toward_zero": "RTZ",
     "to_nearest_away": "RNA",
 }
-FP_ARITH = {"sea.fp.add": "fp.add", "sea.fp.sub": "fp.sub", "sea.fp.mul": "fp.mul"}
+FP_ARITH = {
+    "sea.fp.add": "fp.add",
+    "sea.fp.sub": "fp.sub",
+    "sea.fp.mul": "fp.mul",
+    "sea.fp.div": "fp.div",
+}
+# IEEE 754-2019 maximum / minimum (a NaN operand gives a NaN) and
+# maximumNumber / minimumNumber (a NaN operand loses), -0 below +0
+# (FloatingPoint.md, D23): (is max, NaN loses), the sea-expr-eval line's words
+FP_MINMAX = {
+    "sea.fp.maximum": (True, False),
+    "sea.fp.minimum": (False, False),
+    "sea.fp.maximumnum": (True, True),
+    "sea.fp.minimumnum": (False, True),
+}
 # compare predicates over the outcomes of IEEE 754 (5.2): the ordered ones
 # are false on NaN, the unordered ones true
 FP_CMPS = {
@@ -792,14 +817,18 @@ def build_fp_cases(rng, nrandom):
 
 # The conversions (FloatingPoint.md, 5.2, 7.3, 9; stage S2).
 # ops with a float result (read as bits by a bitcast on the op's line)
-FP_FLOAT_RESULT = set(FP_ARITH) | {
-    "sea.fp.fma",
-    "sea.fp.convert",
-    "sea.fp.from_si",
-    "sea.fp.from_ui",
-}
+FP_FLOAT_RESULT = (
+    set(FP_ARITH)
+    | set(FP_MINMAX)
+    | {
+        "sea.fp.fma",
+        "sea.fp.convert",
+        "sea.fp.from_si",
+        "sea.fp.from_ui",
+    }
+)
 # ops whose result can be a NaN: a NaN result must not fold (7.2)
-FP_NAN_RESULT = set(FP_ARITH) | {"sea.fp.fma", "sea.fp.convert"}
+FP_NAN_RESULT = set(FP_ARITH) | set(FP_MINMAX) | {"sea.fp.fma", "sea.fp.convert"}
 FP_TO_INT = ("sea.fp.to_si", "sea.fp.to_ui")
 FP_TO_INT_WIDTHS = (1, 2, 8, 16, 17, 32, 33, 64, 65)
 FP_FROM_INT_WIDTHS = (1, 2, 8, 11, 12, 16, 17, 24, 25, 32, 64, 65, 128)
@@ -1133,6 +1162,70 @@ def build_f64_cases(rng, nrandom, full=False):
     return cases
 
 
+def fp_minmax_ref(name, a, b, e, p):
+    """The value of a max / min case (FloatingPoint.md, D23), from IEEE 754-
+    2019's definitions over the FP predicates (not z3's fp.max / fp.min,
+    which leave +0 against -0 open): NaN cases first, then two zeros of
+    different signs ordered -0 < +0, else fp.lt; the result is an
+    operand's bits or the canonical NaN."""
+    return fp_minmax_term(
+        name, fp_term(a, e, p), fp_term(b, e, p), bv(a, e + p), bv(b, e + p), e, p
+    )
+
+
+def fp_minmax_term(name, A, B, ba, bb, e, p):
+    """fp_minmax_ref over the FP terms A, B of the operands and their bits
+    ba, bb (constants, or the free bit-vectors of the proofs)."""
+    is_max, number = FP_MINMAX[name]
+    canon = bv(fp_canonical_nan(e, p), e + p)
+    # the operand that wins when both are numbers
+    if is_max:
+        zeros = f"(ite (fp.isNegative {A}) {bb} {ba})"
+        order = f"(ite (fp.lt {A} {B}) {bb} {ba})"
+    else:
+        zeros = f"(ite (fp.isNegative {A}) {ba} {bb})"
+        order = f"(ite (fp.lt {B} {A}) {bb} {ba})"
+    num = f"(ite (and (fp.isZero {A}) (fp.isZero {B})) {zeros} {order})"
+    if number:
+        return (
+            f"(ite (fp.isNaN {A}) (ite (fp.isNaN {B}) {canon} {bb}) "
+            f"(ite (fp.isNaN {B}) {ba} {num}))"
+        )
+    return f"(ite (or (fp.isNaN {A}) (fp.isNaN {B})) {canon} {num})"
+
+
+def build_fp_minmax_cases(rng, nrandom):
+    """The max / min cases of every format (f64 included), last, from a
+    generator of their own: a sample of the edge pairs, every pair of
+    zeros and NaNs of both kinds and signs against numbers, random pairs."""
+    cases = []
+    for ft, e, p in FP_FORMATS + (FP_F64,):
+        w = e + p
+        edges = fp_edge_values(e, p)
+        sign = 1 << (w - 1)
+        exp = ((1 << e) - 1) << (p - 1)
+        quiet = 1 << (p - 2)
+        specials = [0, sign, exp | quiet, sign | exp | quiet | 1, exp | 1]
+        pairs = [(a, b) for a in specials for b in specials + edges[12:16]]
+        pairs += [(b, a) for a, b in pairs]
+        pairs += rng.sample([(a, b) for a in edges for b in edges], 40)
+        pairs += [(fp_random(rng, e, p), fp_random(rng, e, p)) for _ in range(nrandom)]
+        for name, (is_max, number) in FP_MINMAX.items():
+            for a, b in pairs:
+                cases.append(
+                    (
+                        name,
+                        w,
+                        [(a, ft), (b, ft)],
+                        f"{{0}}, {{1}} : {ft}",
+                        fp_minmax_ref(name, a, b, e, p),
+                        f"fpminmax {'max' if is_max else 'min'} "
+                        f"{'num' if number else 'nan'} {ft} {a} {b}",
+                    )
+                )
+    return cases
+
+
 def fp_width(ft):
     """The width of a float type."""
     return {"f64": 64, "f32": 32, "f16": 16, "bf16": 16}[ft]
@@ -1195,6 +1288,15 @@ def host_f32(case):
         return bits(x[0] - x[1])
     if name == "sea.fp.mul":
         return bits(x[0] * x[1])
+    if name == "sea.fp.div":
+        # one rounding of the double quotient to f32 (exact, 53 >= 2 * 24
+        # + 2); Python raises on a zero divisor: IEEE's value instead
+        if x[1] == 0:
+            if x[0] != x[0] or x[0] == 0:
+                return bits(math.nan)
+            neg = (math.copysign(1, x[0]) < 0) != (math.copysign(1, x[1]) < 0)
+            return bits(-math.inf if neg else math.inf)
+        return bits(x[0] / x[1])
     if name == "sea.fp.fma":
         return bits(LIBM.fmaf(*x))
     a, b = x
@@ -2628,6 +2730,13 @@ def host_value(case):
     return h
 
 
+def fp_minmax_proof_ref(name, e, p):
+    """fp_minmax_ref over the free bit-vectors a and b (the proof's
+    operands)."""
+    A, B = f"((_ to_fp {e} {p}) a)", f"((_ to_fp {e} {p}) b)"
+    return fp_minmax_term(name, A, B, "a", "b", e, p)
+
+
 def prove_fp_encodings(args, tmp):
     """The proofs of the encodings over bits (FloatingPoint.md, 7.3, 9): per
     format, one z3 validity query that the VC's compare (every predicate,
@@ -2653,9 +2762,18 @@ def prove_fp_encodings(args, tmp):
                 if mask >> i & 1
             ]
             cls_refs.append("(or " + " ".join(terms) + ")")
+        # max / min (D23): the result bits equal the definition's
+        mm_lines, mm_refs = [], []
+        for name, (is_max, number) in FP_MINMAX.items():
+            mm_lines.append(
+                f"fpminmax {'max' if is_max else 'min'} "
+                f"{'num' if number else 'nan'} {ft} ?a ?b"
+            )
+            mm_refs.append(fp_minmax_proof_ref(name, e, p))
         for what, lines, refs in (
             ("cmp", cmp_lines, cmp_refs),
             ("class", cls_lines, cls_refs),
+            ("minmax", mm_lines, mm_refs),
         ):
             terms = os.path.join(tmp, f"proof-{ft}-{what}.txt")
             with open(terms, "w") as f:
@@ -2668,7 +2786,12 @@ def prove_fp_encodings(args, tmp):
             if ev.returncode != 0:
                 sys.exit(f"sea-expr-eval --smt2 failed:\n{ev.stderr}")
             enc = [t for t in ev.stdout.splitlines() if t.strip() != "(check-sat)"]
-            eqs = " ".join(f"(= x{i} (ite {r} #b1 #b0))" for i, r in enumerate(refs))
+            if what == "minmax":  # bit-vector valued
+                eqs = " ".join(f"(= x{i} {r})" for i, r in enumerate(refs))
+            else:
+                eqs = " ".join(
+                    f"(= x{i} (ite {r} #b1 #b0))" for i, r in enumerate(refs)
+                )
             query = os.path.join(tmp, f"proof-{ft}-{what}.smt2")
             # then the encoding alone: sat, so the unsat is not vacuous
             with open(query, "w") as f:

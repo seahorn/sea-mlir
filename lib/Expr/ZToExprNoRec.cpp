@@ -793,6 +793,9 @@ private:
       case Z3_OP_FPA_MUL:
         res = mknary<FP_MUL>(kids_it, kids_it_end);
         break;
+      case Z3_OP_FPA_DIV:
+        res = mknary<FP_DIV>(kids_it, kids_it_end);
+        break;
       case Z3_OP_FPA_FMA:
         res = mknary<FP_FMA>(kids_it, kids_it_end);
         break;
