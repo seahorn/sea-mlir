@@ -28,6 +28,10 @@ LIST-NEXT: main - ['lemma.twice'] [('main', ['lemma.twice'])]
 LIST-NEXT: lemma.twice bitwuzla [] []
 RUN: %python %S/Inputs/doc-source-check.py output %sea_src_root/docs/guide/lemmas.md "which=list manifest=-" manifest.json | FileCheck %s --check-prefix=SHOWN
 SHOWN: doc-output: manifest.json ok
+# the check fails when the manifest drifts from the page
+RUN: sed 's/bitwuzla/z3/' manifest.json > manifest-drift.json
+RUN: not %python %S/Inputs/doc-source-check.py output %sea_src_root/docs/guide/lemmas.md "which=list manifest=-" manifest-drift.json | FileCheck %s --check-prefix=SHOWN-DRIFT
+SHOWN-DRIFT: doc-output.mismatch: manifest-drift.json
 RUN: sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=main twice.mlir -o main.mlir
 RUN: sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=lemma.twice twice.mlir -o lemma.twice.mlir
 RUN: sea-vc main.mlir --lower | FileCheck %s --check-prefix=MAIN
