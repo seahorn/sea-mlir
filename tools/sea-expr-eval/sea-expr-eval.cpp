@@ -127,14 +127,31 @@ namespace {
 struct TermBuilder {
   ExprFactory &efac;
   Expr trueE, falseE;
+  /// Width of each free constant; a name reused at another width is an error.
+  StringMap<unsigned> freeWidth;
+  bool hasFree = false;
+  /// Set by num() on a bad operand; build() callers check it.
+  bool bad = false;
 
   explicit TermBuilder(ExprFactory &efac)
       : efac(efac), trueE(mk<TRUE>(efac)), falseE(mk<FALSE>(efac)) {}
 
   /// A numeral, or for ?<name> the free constant <name>.
   Expr num(StringRef text, unsigned w) {
-    if (text.consume_front("?"))
+    if (text.consume_front("?")) {
+      // x<n> names the result constants; a free name must not collide.
+      bool clash = text.empty();
+      if (text.size() > 1 && text[0] == 'x' &&
+          text.drop_front().find_first_not_of("0123456789") == StringRef::npos)
+        clash = true;
+      auto ins = freeWidth.try_emplace(text, w);
+      if (clash || ins.first->second != w) {
+        bad = true;
+        return bv::bvnum(mpz_class(std::string("0")), w, efac);
+      }
+      hasFree = true;
       return bv::bvConst(mkTerm<std::string>(text.str(), efac), w);
+    }
     return bv::bvnum(mpz_class(text.str()), w, efac);
   }
 
@@ -346,8 +363,9 @@ int main(int argc, char **argv) {
   ExprVector vars;
   for (line_iterator it(**buf, /*SkipBlanks=*/true); !it.is_at_eof(); ++it) {
     unsigned width = 0;
+    tb.bad = false;
     Expr t = tb.build(*it, width);
-    if (!t || width == 0)
+    if (!t || width == 0 || tb.bad)
       return fail("bad input line " + Twine(it.line_number()) + ": " + *it);
     Expr x = bv::bvConst(
         mkTerm<std::string>("x" + std::to_string(vars.size()), efac), width);
@@ -368,6 +386,8 @@ int main(int argc, char **argv) {
     solver->to_smt_lib(outs());
     return 0;
   }
+  if (tb.hasFree)
+    return fail("a free operand ?<name> needs --smt2");
   if (solver->check() != sea::solver::SolverResult::SAT)
     return fail("solver did not return sat");
   auto model = solver->get_model();

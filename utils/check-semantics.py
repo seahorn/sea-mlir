@@ -2441,7 +2441,11 @@ def exhaustive_fp(args):
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         futs = [pool.submit(run_exhaustive_batch, args, b) for b in batches]
         for fut in futs:
-            batch, n, counts, mism, secs = fut.result()
+            try:
+                batch, n, counts, mism, secs = fut.result()
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
             total += n
             for impl, s in secs.items():
                 per_secs[impl] = per_secs.get(impl, 0.0) + s
@@ -2534,6 +2538,10 @@ def main():
         if v and os.sep in v:
             setattr(args, attr, os.path.abspath(v))
     if args.exhaustive_fp:
+        if not args.sea_expr_eval:
+            ap.error("--exhaustive-fp needs --sea-expr-eval")
+        if args.exhaustive_stride < 1 or args.jobs < 1:
+            ap.error("--exhaustive-stride and --jobs must be >= 1")
         sys.exit(exhaustive_fp(args))
 
     rng = random.Random(args.seed)

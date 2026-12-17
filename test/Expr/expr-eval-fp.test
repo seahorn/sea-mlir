@@ -74,3 +74,11 @@ SMT2-Z3: --smt2 needs --solver=z3
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+RUN: printf 'bin bvadd 8 ?x0 1\n' | not sea-expr-eval --smt2 - 2>&1 | FileCheck %s --check-prefix=FREE-X0
+FREE-X0: bad input line 1
+RUN: printf 'bin bvadd 8 ? 1\n' | not sea-expr-eval --smt2 - 2>&1 | FileCheck %s --check-prefix=FREE-EMPTY
+FREE-EMPTY: bad input line 1
+RUN: printf 'bin bvadd 8 ?a 1\nbin bvadd 16 ?a 1\n' | not sea-expr-eval --smt2 - 2>&1 | FileCheck %s --check-prefix=FREE-WIDTH
+FREE-WIDTH: bad input line 2
+RUN: printf 'bin bvadd 8 ?a 1\n' | not sea-expr-eval - 2>&1 | FileCheck %s --check-prefix=FREE-SOLVE
+FREE-SOLVE: a free operand ?<name> needs --smt2
