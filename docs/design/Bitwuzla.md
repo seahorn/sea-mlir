@@ -19,6 +19,16 @@ BitwuzlaModelImpl}.cpp`, mirroring the Yices backend.
   Integers, reals, quantifiers, lambdas and `ARRAY_DEFAULT` are rejected
   with an error (`sea::diag`, kind `bitwuzla.encode`); the formula is not
   asserted and `Solver::add` returns false (sea-vc exits 1).
+- The FP nodes of `ExprOpFp.hh` (the `sea.fp` arithmetic and conversions,
+  docs/design/FloatingPoint.md, 7.3 and "As implemented (S5)") in the
+  formats Float16 / 32 / 64 / 128; other formats (bf16) need a Bitwuzla
+  built with `--fpexp` and are rejected (`bitwuzla.encode`; sea-vc refuses
+  them first, `vc.fp-solver`). Bitwuzla has no `fp.to_ieee_bv`: each
+  `FP_TO_BITS(r)` is a fresh constant `fp.bits!<n>` with the side
+  constraint `to_fp(b) = r` (`bz_fp_bits`), which the solver asserts in
+  every context before a check; a model value whose fresh bits had no
+  constraint in the check is not read back (unevaluated, NONDET with
+  completion), nor is an FP- or rounding-mode-sorted value.
 - Bitwuzla reports errors by exceptions, which LLVM builds disable: the
   three Bitwuzla sources are compiled with `-fexceptions -frtti` and catch
   everything at the solver / model boundary. No exception escapes.

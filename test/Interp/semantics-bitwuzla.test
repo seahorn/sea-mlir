@@ -1,7 +1,7 @@
 ORACLE: op semantics vs z3, for the Bitwuzla backend (see test/README.md).
 REQUIRES: z3, bitwuzla
-RUN: %if yices %{ %python %sea_src_root/utils/check-semantics.py --sea-run sea-run --sea-expr-eval sea-expr-eval --sea-opt sea-opt --z3 %z3 --bitwuzla --seed 2 --random 3 | FileCheck %s --check-prefix=YICES %}
-RUN: %if !yices %{ %python %sea_src_root/utils/check-semantics.py --sea-run sea-run --sea-expr-eval sea-expr-eval --sea-opt sea-opt --z3 %z3 --no-yices --bitwuzla --seed 2 --random 3 | FileCheck %s --check-prefix=NOYICES %}
+RUN: %if yices %{ %python %sea_src_root/utils/check-semantics.py --sea-run sea-run --sea-expr-eval sea-expr-eval --sea-opt sea-opt --z3 %z3 --bitwuzla --bitwuzla-fp-stride 8 --seed 2 --random 3 | FileCheck %s --check-prefix=YICES %}
+RUN: %if !yices %{ %python %sea_src_root/utils/check-semantics.py --sea-run sea-run --sea-expr-eval sea-expr-eval --sea-opt sea-opt --z3 %z3 --no-yices --bitwuzla --bitwuzla-fp-stride 8 --seed 2 --random 3 | FileCheck %s --check-prefix=NOYICES %}
 YICES: checked {{[0-9]+}} cases, {{[0-9]+}} results from 5 implementations (sea-run, expanded, expr-z3, expr-yices, expr-bitwuzla), 0 mismatches
 YICES: checked {{[1-9][0-9]*}} sea.fp cases against host f32 arithmetic, 0 mismatches
 YICES-NEXT: checked {{[1-9][0-9]*}} sea.fp conversions against the host (f32, f16), 0 mismatches

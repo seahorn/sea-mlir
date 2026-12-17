@@ -4847,29 +4847,47 @@ int main(int argc, char **argv) {
   if (failed(sea::verifyBmcForm(program)))
     return 1;
   // FP terms (docs/design/FloatingPoint.md, 7.3): the arithmetic ops and the
-  // conversions of the sea.fp family are FP nodes, which only the z3
-  // marshaller and the type checker know; compares, classes and bitcasts are
+  // conversions of the sea.fp family are FP nodes, which the z3 and
+  // Bitwuzla marshallers and the type checker know (Bitwuzla: f32 and f16;
+  // bf16 is experimental there, O18); compares, classes and bitcasts are
   // bit-vector logic and run everywhere. Refused before encoding.
   {
-    Operation *fpOp = nullptr;
+    Operation *fpOp = nullptr, *bf16Op = nullptr;
+    auto isBf16 = [](Type t) { return isa<BFloat16Type>(t); };
     program.walk([&](Operation *op) {
-      if (!fpOp && sea::encodesFpTerms(op))
+      if (!sea::encodesFpTerms(op))
+        return;
+      if (!fpOp)
         fpOp = op;
+      if (!bf16Op && (llvm::any_of(op->getOperandTypes(), isBf16) ||
+                      llvm::any_of(op->getResultTypes(), isBf16)))
+        bf16Op = op;
     });
     if (fpOp) {
       std::string name = fpOp->getName().getStringRef().str();
-      if (terms || backend != Backend::Z3) {
+      if (terms || (backend != Backend::Z3 && backend != Backend::Bitwuzla)) {
         std::string who = terms                       ? "--terms"
                           : backend == Backend::Yices ? "--solver=yices"
-                          : backend == Backend::Arena ? "--solver=arena"
-                                                      : "--solver=bitwuzla";
+                                                      : "--solver=arena";
         sea::diag::error(
             "vc.fp-solver",
             name + " is encoded with floating-point terms, which " + who +
-                " does not take: only z3 encodes them (sea.fp.cmp, "
-                "sea.fp.class and sea.bitcast need none; "
+                " does not take: only z3 and Bitwuzla encode them "
+                "(sea.fp.cmp, sea.fp.class and sea.bitcast need none; "
                 "docs/design/FloatingPoint.md, D19)",
             fpOp->getLoc());
+        return 1;
+      }
+      if (backend == Backend::Bitwuzla && bf16Op) {
+        sea::diag::error(
+            "vc.fp-solver",
+            bf16Op->getName().getStringRef().str() +
+                " is encoded with bf16 floating-point terms, which "
+                "--solver=bitwuzla does not take: bf16 is an experimental "
+                "format of Bitwuzla 0.11.1, enabled only by its build option "
+                "--fpexp (f32 and f16 need none; z3 takes bf16; "
+                "docs/design/FloatingPoint.md, O18)",
+            bf16Op->getLoc());
         return 1;
       }
       if (seam || simplifyOpt) {

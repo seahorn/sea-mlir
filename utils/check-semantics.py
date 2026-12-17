@@ -60,8 +60,10 @@ cases under to_nearest_even; a NaN result is compared by NaN-ness only
 (the host's NaN bits follow the host, not the environment).
 With --sea-expr-eval, every sea.fp case is also the VC's encoding of the op
 over bits (ExprOpFp.hh, op::fp; stage S4) built as an Expr and solved: the
-arithmetic ops and the conversions (FP nodes) with z3 only, the compares
-and classes (bit-vector logic, no FP node) with every solver; a compare's
+arithmetic ops and the conversions (FP nodes) with z3, and with Bitwuzla
+(under --bitwuzla) when no format of the line is bf16 (Bitwuzla takes bf16
+only when built with --fpexp), the compares and classes (bit-vector logic,
+no FP node) with every solver; a compare's
 line gives its predicate's outcome set from this file's own table.
 The conversions (FloatingPoint.md, 5.2, 7.3; stage S2): `sea.fp.convert`
 between every pair of distinct formats, `sea.fp.from_si` / `from_ui` from
@@ -561,9 +563,20 @@ FP_CMP_OUTCOMES = {
     "uno": 8,
     "true": 15,
 }
-# the solvers of an Expr line with FP nodes (z3 only, FloatingPoint.md 7.3);
-# compares and classes are bit-vector logic, every solver
-FP_EXPR_SOLVERS = ("z3",)
+# the solvers of an Expr line with FP nodes (z3 and Bitwuzla, FloatingPoint.md
+# 7.3); compares and classes are bit-vector logic, every solver
+FP_EXPR_SOLVERS = ("z3", "bitwuzla")
+# lines per sea-expr-eval process (each solves its lines as one query)
+EXPR_EVAL_CHUNK = 4000
+
+
+def fp_expr_solvers(*formats):
+    """The solvers of an Expr line with FP nodes over these formats: z3
+    alone for bf16, which Bitwuzla 0.11.1 takes only when built with
+    --fpexp (FloatingPoint.md, O18)."""
+    return ("z3",) if "bf16" in formats else FP_EXPR_SOLVERS
+
+
 # the classes of llvm.is.fpclass, bit i = FP_CLASSES[i]; Q is the quiet bit
 FP_CLASSES = (
     ("snan", "(and (fp.isNaN A) (= Q #b0))"),
@@ -693,7 +706,7 @@ def build_fp_cases(rng, nrandom):
                             [(a, ft), (b, ft)],
                             f"{mode} {{0}}, {{1}} : {ft}",
                             fp_bits_ref(r, e, p),
-                            (FP_EXPR_SOLVERS, f"fpbin {smt} {ft} {rm} {a} {b}"),
+                            (fp_expr_solvers(ft), f"fpbin {smt} {ft} {rm} {a} {b}"),
                         )
                     )
             triples = [tuple(rng.choice(edges) for _ in range(3)) for _ in range(40)]
@@ -715,7 +728,7 @@ def build_fp_cases(rng, nrandom):
                         [(a, ft), (b, ft), (c, ft)],
                         f"{mode} {{0}}, {{1}}, {{2}} : {ft}",
                         fp_bits_ref(r, e, p),
-                        (FP_EXPR_SOLVERS, f"fpfma {ft} {rm} {a} {b} {c}"),
+                        (fp_expr_solvers(ft), f"fpfma {ft} {rm} {a} {b} {c}"),
                     )
                 )
         for pred, smt in FP_CMPS.items():
@@ -897,7 +910,10 @@ def build_fp_conv_cases(rng, nrandom):
                             [(a, src)],
                             f"{mode} {{0}} : {src} to {dst}",
                             fp_bits_ref(r, e2, p2),
-                            (FP_EXPR_SOLVERS, f"fpconv {rm} {src} {dst} {a}"),
+                            (
+                                fp_expr_solvers(src, dst),
+                                f"fpconv {rm} {src} {dst} {a}",
+                            ),
                         )
                     )
     # from_si / from_ui: every width, each format's ties and overflow
@@ -940,7 +956,7 @@ def build_fp_conv_cases(rng, nrandom):
                                 f"{mode} {{0}} : i{w} to {ft}",
                                 fp_bits_ref(f"({conv} {rm} {bv(a, w)})", e, p),
                                 (
-                                    FP_EXPR_SOLVERS,
+                                    fp_expr_solvers(ft),
                                     f"fpfromint {'s' if signed else 'u'} {rm} "
                                     f"{w} {ft} {a}",
                                 ),
@@ -975,7 +991,7 @@ def build_fp_conv_cases(rng, nrandom):
                                 f"{mode} {{0}}{sat} : {ft} to i{w}",
                                 fp_to_int_ref(name, a, rm, e, p, w),
                                 (
-                                    FP_EXPR_SOLVERS,
+                                    fp_expr_solvers(ft),
                                     f"fptoint {'s' if name == 'sea.fp.to_si' else 'u'}"
                                     f" {rm} {ft} {w} {a}",
                                 ),
@@ -2125,6 +2141,14 @@ def main():
         help="also check Expr -> Bitwuzla (needs --sea-expr-eval built with Bitwuzla)",
     )
     ap.add_argument(
+        "--bitwuzla-fp-stride",
+        type=int,
+        default=1,
+        help="under --bitwuzla, run every Nth Expr line with FP nodes through "
+        "Bitwuzla (default 1: all; the reduced run of check-sea). z3 and the "
+        "bit-vector lines are not thinned",
+    )
+    ap.add_argument(
         "--arena",
         action="store_true",
         help="also check Expr -> the arena backend (the arena rewrite, then z3)",
@@ -2266,19 +2290,36 @@ def main():
                     for i, c in enumerate(cases)
                     if c[5] and (isinstance(c[5], str) or solver in c[5][0])
                 ]
-                with open(terms, "w") as f:
+                if solver == "bitwuzla" and args.bitwuzla_fp_stride > 1:
+                    # the FP lines (tuples) thinned to every Nth of them
+                    fp = 0
+                    kept = []
                     for i in expr_cases:
-                        c = cases[i][5]
-                        f.write((c if isinstance(c, str) else c[1]) + "\n")
-                ev = subprocess.run(
-                    [args.sea_expr_eval, f"--solver={solver}", terms],
-                    cwd=tmp,
-                    capture_output=True,
-                    text=True,
-                )
-                if ev.returncode != 0:
-                    sys.exit(f"sea-expr-eval --solver={solver} failed:\n{ev.stderr}")
-                vals = [int(v) for v in ev.stdout.split()]
+                        if not isinstance(cases[i][5], str):
+                            fp += 1
+                            if (fp - 1) % args.bitwuzla_fp_stride:
+                                continue
+                        kept.append(i)
+                    expr_cases = kept
+                # in chunks: one process solves its lines as one query, and
+                # Bitwuzla's fresh bits of each FP result cost about 200 KB
+                vals = []
+                for k in range(0, len(expr_cases), EXPR_EVAL_CHUNK):
+                    with open(terms, "w") as f:
+                        for i in expr_cases[k : k + EXPR_EVAL_CHUNK]:
+                            c = cases[i][5]
+                            f.write((c if isinstance(c, str) else c[1]) + "\n")
+                    ev = subprocess.run(
+                        [args.sea_expr_eval, f"--solver={solver}", terms],
+                        cwd=tmp,
+                        capture_output=True,
+                        text=True,
+                    )
+                    if ev.returncode != 0:
+                        sys.exit(
+                            f"sea-expr-eval --solver={solver} failed:\n{ev.stderr}"
+                        )
+                    vals += [int(v) for v in ev.stdout.split()]
                 if len(vals) != len(expr_cases):
                     sys.exit(
                         f"sea-expr-eval --solver={solver} returned "

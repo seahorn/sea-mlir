@@ -1,7 +1,8 @@
 // The solver factory (sea/Expr/Smt/SolverFactory.h): limits each backend
 // honours, the warning for one it cannot, the error (and null solver) for a
 // backend this build lacks or a configuration Yices rejects; the z3 logic
-// guard: a term outside the logic of a z3 solver is refused; n-ary
+// guard: a term outside the logic of a z3 solver is refused; Bitwuzla's
+// FP_TO_BITS side constraints in every context a check sees; n-ary
 // bit-vector terms (--solver-nary-sums): one z3 app, and the printed query
 // reads back as the same term; deep terms on a small stack; the arena
 // backend (rewrite in front of z3): frames, assumptions, models of removed
@@ -16,6 +17,7 @@ CHECK: z3 logic: ok
 CHECK: yices: ok
 CHECK: bitwuzla: ok
 CHECK: bitwuzla cores: ok
+CHECK: bitwuzla fp: ok
 CHECK: arena: ok
 CHECK: nary: ok
 CHECK: deep: ok

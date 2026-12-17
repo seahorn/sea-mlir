@@ -10,10 +10,12 @@
 namespace sea {
 namespace solver {
 
-/* a view of the solver's current model: no state of its own */
+/* a view of the solver's current model: no state of its own but a memo */
 class bitwuzla_model_impl : public Model {
 
   bitwuzla_solver_impl &d_solver;
+  /// bitwuzla_solver_impl::fp_bits_asserted, per model
+  bitwuzla_solver_impl::fp_memo_t d_fpMemo;
 
   expr::ExprFactory &d_efac;
 

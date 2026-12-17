@@ -5,8 +5,14 @@
 // RUN: sea-vc %s --program=convert_round | FileCheck %s
 // RUN: sea-vc %s --program=from_si_round | FileCheck %s
 // RUN: sea-vc %s --program=to_ui_to_si | FileCheck %s
+// RUN: %if bitwuzla %{ sea-vc %s --program=add_assoc --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=sub_zero --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=fma_unfused --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=convert_round --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=from_si_round --solver=bitwuzla | FileCheck %s %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=to_ui_to_si --solver=bitwuzla | FileCheck %s %}
 // One false IEEE fact per sea.fp op (docs/design/FloatingPoint.md, 9):
-// sat under z3, and the model replays in the interpreter with every
+// sat under z3 (and Bitwuzla: f32 and f16 programs), and the model replays in the interpreter with every
 // computed value equal to the model's (validate: mismatches=0; a mismatch
 // is exit 2).
 // CHECK: replay: assert-failed

@@ -1,7 +1,8 @@
 REQUIRES: z3
 The VC's encodings of the sea.fp ops over bits (ExprOpFp.hh, op::fp),
-built as Expr by sea-expr-eval and solved: FP terms with z3 only, compares
-and classes (bit-vector logic) with every solver. utils/check-semantics.py
+built as Expr by sea-expr-eval and solved: FP terms with z3 and Bitwuzla
+(not bf16 there: it needs a Bitwuzla built with --fpexp), compares and
+classes (bit-vector logic) with every solver. utils/check-semantics.py
 --sea-expr-eval checks them on many values; these are a few fixed ones.
 
 RUN: printf 'fpbin fp.add f32 RNE 1065353216 1073741824\nfpbin fp.sub f32 RNE 2139095040 2139095040\nfpfma f16 RNE 15360 15360 15360\nfpconv RNE f32 f16 1065353216\nfpfromint s RNE 8 bf16 255\nfptoint s RTZ f16 32 64512\nfptoint u RNE f32 8 1132462080\nfptoint s RNE f16 8 32256\nfpcmp 1 f32 1065353216 1073741824\nfpclass 3 f32 2143289344\nfpclass 1 f32 2143289344\n' > %t.in
@@ -34,7 +35,25 @@ RUN: %if yices %{ not sea-expr-eval --solver=yices %t.in 2>&1 | FileCheck %s --c
 BITS: {{^}}1{{$}}
 BITS-NEXT: {{^}}1{{$}}
 BITS-NEXT: {{^}}0{{$}}
-REFUSE: line 1 has FP terms: only --solver=z3 encodes them
+REFUSE: line 1 has FP terms: only --solver=z3 and --solver=bitwuzla encode them
+
+Bitwuzla: the same lines but the bf16 one, the same values; a bf16 line
+is refused when encoded.
+RUN: %if bitwuzla %{ grep -v bf16 %t.in > %t.bz %}
+RUN: %if bitwuzla %{ sea-expr-eval --solver=bitwuzla %t.bz 2>/dev/null | FileCheck %s --check-prefix=BZ %}
+RUN: %if bitwuzla %{ not sea-expr-eval --solver=bitwuzla %t.in 2>&1 | FileCheck %s --check-prefix=BZ-BF16 %}
+BZ: {{^}}1077936128{{$}}
+BZ-NEXT: {{^}}2143289344{{$}}
+BZ-NEXT: {{^}}16384{{$}}
+BZ-NEXT: {{^}}15360{{$}}
+BZ-NEXT: {{^}}2147483648{{$}}
+BZ-NEXT: {{^}}255{{$}}
+BZ-NEXT: {{^}}0{{$}}
+BZ-NEXT: {{^}}1{{$}}
+BZ-NEXT: {{^}}1{{$}}
+BZ-NEXT: {{^}}0{{$}}
+BZ-BF16: bf16 (_ FloatingPoint 8 8) is an experimental format in Bitwuzla: it needs a Bitwuzla built with --fpexp{{.*}}[bitwuzla.encode]
+BZ-BF16: line 5
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

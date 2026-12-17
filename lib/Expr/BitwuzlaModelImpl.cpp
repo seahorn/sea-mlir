@@ -19,9 +19,16 @@ bitwuzla_model_impl::bitwuzla_model_impl(bitwuzla_solver_impl &solver,
 
 expr::Expr bitwuzla_model_impl::eval(expr::Expr exp, bool complete) {
   try {
-    return marshal_bitwuzla::eval(d_solver.inline_defs(exp), d_efac,
-                                  d_solver.term_mgr(), d_solver.get_cache(),
-                                  complete, d_solver.bitwuzla());
+    expr::Expr e = d_solver.inline_defs(exp);
+    // a term with FP bits whose side constraint the check did not see
+    // (bz_fp_bits: a term outside the query, or popped): the model does not
+    // fix it; unevaluated, as z3's model returns a term it does not fix
+    // (NONDET with completion; Z3.hh, ZModel::eval)
+    if (!d_solver.fp_bits_asserted(e, d_fpMemo))
+      return complete ? expr::mk<expr::NONDET>(d_efac) : exp;
+    return marshal_bitwuzla::eval(e, d_efac, d_solver.term_mgr(),
+                                  d_solver.get_cache(), complete,
+                                  d_solver.bitwuzla());
   } catch (const std::exception &ex) {
     // the Model interface has no error return
     diag::error("bitwuzla.eval", ex.what());
