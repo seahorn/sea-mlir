@@ -813,9 +813,10 @@ payload. An identity folder would need a z3 proof per environment (O12).
 - check-semantics.py `--sea-expr-eval --bitwuzla` solves the arithmetic
   and conversion lines with Bitwuzla when none of their formats is bf16;
   the references are unchanged (z3's simplification, the design's
-  formulas, the host). check-sea runs a reduced Bitwuzla FP sample
-  (`--bitwuzla-fp-stride 8`: every 8th such line); the gates'
-  check-semantics seeds run all of them (the default stride is 1).
+  formulas, the host). check-sea runs the sampled FP cases (`--fp-sample 16`)
+  and Bitwuzla solves every sampled line; the gate (`just fp-exhaustive`)
+  runs every case and gives Bitwuzla every 8th FP line
+  (`--bitwuzla-fp-stride 8`).
 - Deviation: nothing in this stage measures Bitwuzla against z3 on the
   VC's FP lemmas (D19 cites two queries); the `ite` of `resultBits` and
   the fresh bits are what each check bit-blasts, one `to_fp` per result

@@ -148,7 +148,8 @@ is a bug; reduce it ([Minimizing a problem](minimizing.md)).
 --exhaustive-fp`) is the exhaustive gate of the floating-point ops
 ([FloatingPoint.md](../design/FloatingPoint.md), 9). It is not part of
 `check-sea`, whose semantics oracle checks edge and random values only
-(and a sample of the FP cases, `--fp-sample 16`), and not of `just attest`: run it on a change of the FP semantics
+(and a sample of the FP cases, `--fp-sample 16`), and not of `just
+attest`: run it on a change of the FP semantics
 (`lib/Dialect/Sea/Semantics.cpp`), of the encodings (`ExprOpFp.hh`, the
 FP marshalling of z3 or Bitwuzla) and before a release.
 
@@ -191,7 +192,9 @@ After the exhaustive batches the recipe runs `utils/check-semantics.py`
 with the arguments of the semantics lit tests (`--fold --seed 1 --random
 8`, then `--arena --seed 2 --random 3`, with Bitwuzla when built) and
 without `--fp-sample`: every FP case of the default run, which `check-sea`
-checks only in a sample. It adds about two minutes.
+checks only in a sample. Bitwuzla gets every 8th FP line there (the
+stride of the recipe); `check-sea` gives it every sampled line. It adds
+about two minutes.
 
 ## Benchmarks
 

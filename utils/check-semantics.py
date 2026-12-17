@@ -3091,22 +3091,38 @@ def exhaustive_fp(args):
 
 def fp_sample(cases, n):
     """--fp-sample N: of the sea.fp cases, every Nth of each (op, type) group
-    (by index in the group, so every op and every format keeps cases), and all
-    of the pinned ones: sea.fp.exp (its hard inputs, 0x1F79 and 0x25CF among
-    them) and the cases whose operands are all special values (zeros,
-    infinities, NaNs) under to_nearest_even or no mode. Other cases and the
-    order are kept; n = 1 keeps all."""
+    (by index in the group, so every op and every format keeps cases); these
+    are kept besides, under every rounding mode unless said otherwise:
+    sea.fp.exp (its hard inputs, 0x1F79 and 0x25CF among them); a case with
+    a float operand and only special float operands (zeros, infinities,
+    NaNs), under to_nearest_even or no mode; add / sub / mul / div with two
+    zero operands; fma (x, 1, -x), whose result is an exact zero. Integer
+    operands do not count. Other cases and the order are kept; n = 1 keeps
+    all."""
     modes = set(FP_MODES) - {"to_nearest_even"}
     fmts = {ft: (e, p) for ft, e, p in FP_FORMATS}
     fmts["f64"] = FP_F64[1:]
     special = {ft: fp_edge_values(*ep)[:8] for ft, ep in fmts.items()}
+    arith = ("sea.fp.add", "sea.fp.sub", "sea.fp.mul", "sea.fp.div")
     seen = {}
     kept = []
     for c in cases:
         if c[0].startswith("sea.fp.") and c[0] != "sea.fp.exp":
-            if c[3].split(" ", 1)[0] in modes or not all(
-                v in special[t] for v, t in c[2] if t in special
-            ):
+            fl = [(v, t) for v, t in c[2] if t in fmts]
+            pinned = False
+            if fl and c[3].split(" ", 1)[0] not in modes:
+                pinned = all(v in special[t] for v, t in fl)
+            if fl and c[0] in arith:
+                e, p = fmts[fl[0][1]]
+                zeros = (0, 1 << (e + p - 1))
+                pinned |= all(v in zeros for v, _ in fl)
+            if fl and c[0] == "sea.fp.fma":
+                e, p = fmts[fl[0][1]]
+                a, b, d = (v for v, _ in fl)
+                pinned |= b == ((1 << (e - 1)) - 1) << (p - 1) and d == a ^ (
+                    1 << (e + p - 1)
+                )
+            if not pinned:
                 k = (c[0], c[3].rsplit(" : ", 1)[-1])
                 i = seen[k] = seen.get(k, -1) + 1
                 if i % n:
@@ -3143,9 +3159,11 @@ def main():
         type=int,
         default=1,
         metavar="N",
-        help="keep every Nth sea.fp case of each op and type, and the pinned "
-        "ones (exp, all-special operands under to_nearest_even); default 1: "
-        "all (the gate; check-sea uses a sample)",
+        help="keep every Nth sea.fp case of each op and type, and always: "
+        "sea.fp.exp; cases with only special float operands (zeros, "
+        "infinities, NaNs) under to_nearest_even; add / sub / mul / div of "
+        "two zeros and fma (x, 1, -x) under every mode. Default 1: all (the "
+        "gate; check-sea samples)",
     )
     ap.add_argument(
         "--arena",
