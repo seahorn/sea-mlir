@@ -2991,7 +2991,7 @@ RunResult Interpreter::run() {
         // One bit-vector for the integer / float / address leaves, low bits
         // first; pointer leaves are null.
         APInt bits;
-        if (unsigned w = sn.getBitsWidth()) {
+        if (sn.getBitsWidth()) {
           std::string origin;
           SmallVector<int64_t, 4> ctx;
           if (failed(siteCtxOf(&op, ctx, error)))

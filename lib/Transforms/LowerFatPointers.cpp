@@ -204,7 +204,7 @@ private:
 /// not loaded from memory, and ptr.add / ptr.index of one). `loaded`: the
 /// pointer's metadata may come from memory (any mode).
 struct Pair {
-  Value off, size, addr;
+  Value off, size, addr = {};
   bool loaded = false;
 };
 

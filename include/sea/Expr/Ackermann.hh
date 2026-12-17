@@ -579,8 +579,8 @@ public:
     /// --narrow-offsets: the low k bits of the offset (a k-bit term; null:
     /// not narrowed) and the object base; index is then
     /// base + zext(low) (base + low's value for a numeral)
-    Expr low;
-    Expr nbase;
+    Expr low = Expr();
+    Expr nbase = Expr();
     /// --ack-own: the object every index term merged into this read is in
     /// (the own table's base); null if one is not in the table or two
     /// disagree
@@ -588,7 +588,7 @@ public:
     /// when the read executes (setAccessOrigins): it does iff one of the
     /// conditions in exec is true; execAlways: unknown, taken as always
     /// (no origins, an index without an entry, or one with execAlways)
-    std::vector<Expr> exec;
+    std::vector<Expr> exec = {};
     bool execAlways = true;
     /// a narrowed read: its offset before narrowing (index = nbase + rest
     /// at w bits; null otherwise: the index itself is base + rest). The

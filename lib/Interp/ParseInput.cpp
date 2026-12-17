@@ -136,10 +136,13 @@ static void lookUpNames(const AsmParserState &state, InputNameQuery &query) {
       add(
           text(def.definition.loc), parent, [] { return std::string("block"); },
           b->front().getLoc());
-    for (auto [arg, adef] : llvm::zip(b->getArguments(), def.arguments))
+    for (auto ad : llvm::zip(b->getArguments(), def.arguments)) {
+      mlir::BlockArgument arg = std::get<0>(ad);
+      const auto &adef = std::get<1>(ad);
       add(
           text(adef.loc), parent, [&] { return describeValue(arg); },
           arg.getLoc());
+    }
   }
 }
 

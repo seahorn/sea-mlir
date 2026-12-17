@@ -28,7 +28,7 @@ inline bool inWideByteDomain(MemType memTy, unsigned bits) {
   // A shadow-key index (2w + 1 bits of key, stepped with a carry check by
   // the passes that split an access) is not a byte address: not in the
   // domain, so the access splits and shadow.key-step applies.
-  if (isa<KeyType>(memTy.getIndex()))
+  if (mlir::isa<KeyType>(memTy.getIndex()))
     return false;
   unsigned n = memTy.getIndexWidth();
   return n >= 32 || uint64_t(bits / 8) <= (uint64_t(1) << n);

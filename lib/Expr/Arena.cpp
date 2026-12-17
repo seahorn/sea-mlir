@@ -2276,10 +2276,10 @@ void ArenaLog::weaken(NodeId a, NodeId b,
       j.attribute("var", defs[0].second.v);
     } else {
       j.attributeArray("defs", [&] {
-        for (auto [e, x] : defs)
+        for (const auto &d : defs)
           j.array([&] {
-            j.value(e.v);
-            j.value(x.v);
+            j.value(d.first.v);
+            j.value(d.second.v);
           });
       });
     }

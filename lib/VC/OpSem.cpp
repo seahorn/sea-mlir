@@ -1371,10 +1371,12 @@ void SeaOpSem::settleKeyed(OpSemContext &ctx) {
     if (!(write ? blockStoreAddrs : blockLoadAddrs).count(p)) {
       bool violated = false;
       fallback(seamRw->rules().inBounds(p, 1, violated), loc);
-      if (violated)
+      if (violated) {
+        const auto &pe = p;
         noteInbViolation(
             loc, "companion", write, seamRw->rules().outOfObjectSpans(p, 1),
-            [&] { return seamRw->rules().explainViolation(p, 1, false); });
+            [&] { return seamRw->rules().explainViolation(pe, 1, false); });
+      }
     }
   for (const auto &[dv, nv, write, loc] : pendingKeyedRanges)
     if (!(write ? blockWriteRanges : blockReadRanges).count({dv, nv})) {

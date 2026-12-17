@@ -3331,11 +3331,10 @@ int main(int argc, char **argv) {
     if (memWatchStep == 0)
       return fail("--mem-watch-step: a number > 0");
     mo.step = memWatchStep;
-    memWatch.emplace(logMem, mo,
-                     [&memWatch](sea::MemWatch::Budget b, uint64_t limit,
-                                 const sea::MemWatch::Census &c) {
-                       budgetHit(b, limit, c);
-                     });
+    memWatch.emplace(
+        logMem, mo,
+        [](sea::MemWatch::Budget b, uint64_t limit,
+           const sea::MemWatch::Census &c) { budgetHit(b, limit, c); });
     gMemWatch = &*memWatch;
   }
   struct ClearWatch {

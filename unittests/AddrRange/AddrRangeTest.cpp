@@ -59,12 +59,6 @@ int failures = 0;
     }                                                                          \
   } while (0)
 
-std::string str(const AddrRange &r) {
-  std::string s;
-  llvm::raw_string_ostream os(s);
-  r.print(os);
-  return s;
-}
 std::string str(const AddrRangeMap &r) {
   std::string s;
   llvm::raw_string_ostream os(s);
