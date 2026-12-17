@@ -111,7 +111,15 @@ An oracle checks meaning against an independent reference. Today:
   `sea.ptr.index` accesses; each printed value is also tested by a
   `sea.assert` against a constant), `--level=abstract --outer=loop` (the
   CFG loop is a `sea.loop` too: no CFG cycle, contexts `[k, i, ...]`), and
-  `--outer=none`. `--dump <dir>` writes the corpus (program, per-input
+  `--outer=none`. `--float=f32|f64` (two small runs; the larger sweep is
+  a gate, docs/agents/gates.md, "Floating point"): every sea.loop also
+  carries a float accumulator and a float `ins`, updated by sea.fp ops
+  (add, sub, mul, div, fma, maximum / minimum and their `num` forms)
+  under random rounding modes, from float nondets that include NaNs with
+  payloads, infinities and subnormals, and flowing into the integer
+  accumulator (saturating to_si / to_ui), asserts and assumes, prints
+  (bits) and every exit; the integer draws are those of the default run,
+  whose programs this option leaves unchanged. `--dump <dir>` writes the corpus (program, per-input
   `--input-file` and expected status/reads) for an external checker; in
   abstract mode the dumped program has no `sea.print` (prints read nothing
   and change no status), and the test replays it on the written inputs

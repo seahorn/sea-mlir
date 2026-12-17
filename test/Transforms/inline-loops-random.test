@@ -30,5 +30,24 @@ same coverage checks and a run that fails at outer index 1 or later.
 RUN: sea-inline-loops-test --level=abstract --outer=loop --programs=100 | FileCheck %s --check-prefix=LOOP
 LOOP: failures: 0
 
+With --float=f32|f64 every sea.loop also carries a float accumulator (and a
+float `ins`), updated by sea.fp ops (add, sub, mul, div, fma, the four max /
+min) under random rounding modes from float nondets (zeros, infinities,
+NaNs with payloads, extremes, subnormals, halves, random bits), the `ins` or
+the integer nondet converted; it flows into the integer accumulator (a
+saturating to_si / to_ui), into asserts and assumes, prints (value and bits)
+and every exit. The same checks, prints and reads compared by bits, and
+coverage of assert failures and assume blocks on a float compare and of
+NaN and non-NaN prints. A few seeds here; the gate's sweep is larger
+(docs/agents/gates.md).
+
+RUN: sea-inline-loops-test --float=f32 --programs=20 | FileCheck %s --check-prefix=F32
+F32: runs-float-assert-failed:
+F32: failures: 0
+
+RUN: sea-inline-loops-test --float=f64 --level=abstract --outer=loop --programs=15 | FileCheck %s --check-prefix=F64
+F64: runs-float-assert-failed:
+F64: failures: 0
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

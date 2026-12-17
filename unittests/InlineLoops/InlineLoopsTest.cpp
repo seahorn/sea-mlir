@@ -56,6 +56,14 @@
 // [k, i, ...]); --outer=none: no outer loop (contexts [i, ...]). Either
 // with both levels; in these runs the first context entry is the outer
 // loop's (or, with none, the first sea.loop's) index.
+// --float=f32|f64: every sea.loop also carries a float accumulator (state)
+// and a float `ins`, updated by sea.fp ops under random rounding modes from
+// float nondets (special values, halves, random bits), the `ins` or the
+// integer nondet converted; the value flows into the integer accumulator,
+// asserts, assumes, prints (with their bits) and every exit. Float draws
+// come from a generator of their own: without the option the programs are
+// the ones before it, byte for byte. Coverage adds assert failures and
+// assume blocks on a float compare, NaN and non-NaN prints.
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -73,6 +81,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/CommandLine.h"
@@ -113,18 +122,33 @@ public:
   /// asserts: the same program, the same random draws, so the program of
   /// `prints = false` is the first one without its prints). Placed programs
   /// always print.
+  /// `fl`: "" (integer state only) or a float type, "f32" / "f64": every
+  /// sea.loop also carries a float accumulator (and a float `ins`), updated
+  /// by sea.fp ops under random rounding modes, flowing into the integer
+  /// accumulator, asserts and assumes, prints and the exit values. Its
+  /// draws come from a generator of their own, so the integer shape of a
+  /// seed is the one of `fl = ""`, whose text this option leaves unchanged.
   Gen(unsigned seed, bool abstract, std::string outer = "cfg",
-      bool prints = true)
-      : rng(seed), abstract(abstract), outer(std::move(outer)),
-        prints(prints || !abstract) {}
+      bool prints = true, std::string fl = "")
+      : rng(seed), frng(seed ^ 0xF10A7u), abstract(abstract),
+        outer(std::move(outer)), prints(prints || !abstract),
+        fl(std::move(fl)) {}
 
   std::string program() {
     std::string s = std::string("!m = !sea.mem<!sea.") +
-                    (abstract ? "ptr" : "addr") +
-                    "<64>, i8>\nsea.program @p {\n";
+                    (abstract ? "ptr" : "addr") + "<64>, i8>\n";
+    if (!fl.empty())
+      s += "module attributes {sea.fp_env = {nan = \"canonical\", "
+           "denormal = \"ieee\", fp_to_int = \"saturate\"}} {\n";
+    s += "sea.program @p {\n";
     s += "  %mstart = sea.mem.nondet \"m\" [1] : !m\n";
     s += "  %inm = sea.mem.nondet \"in\" [2] : !m\n";
     s += "  %z = sea.const 0 : i32\n";
+    if (!fl.empty()) {
+      // the float state's initial value and the float `ins`
+      s += "  %fs0 = sea.nondet \"f\" [" + site() + "] : " + fl + "\n";
+      s += "  %fin = sea.nondet \"g\" [" + site() + "] : " + fl + "\n";
+    }
     if (abstract) {
       s += "  %osz = sea.const 8 : i64\n";
       s += std::string("  %pa = sea.") + (coin(2) ? "malloc" : "alloca") +
@@ -134,47 +158,61 @@ public:
     unsigned cfgTrips = 1 + rng() % 2;
     if (outer == "none") {
       s += loop(0, "%z", "%mstart", "%inm", "%z", "%pa", "^nx",
-                brk ? "^brk" : "");
-      s += "^nx(%nk: i32, %na: i32, %nm: !m):\n"
-           "  sea.br ^done(%na, %nm : i32, !m)\n";
+                brk ? "^brk" : "", "%fs0", "%fin");
+      s += "^nx(%nk: i32, %na: i32, %nm: !m" + FA("%nf") +
+           "):\n"
+           "  sea.br ^done(%na, %nm" +
+           FV("%nf") + " : i32, !m" + FT() + ")\n";
     } else if (outer == "loop") {
       // the outer sea.loop (state k, acc, mem); the inner one exits into a
       // block that continues it, its break into one that leaves it
-      s += "  sea.loop iter(%z, %z, %mstart : i32, i32, !m) ins(%inm";
+      s += "  sea.loop iter(%z, %z, %mstart" + FV("%fs0") + " : i32, i32, !m" +
+           FT() + ") ins(%inm";
       if (abstract)
         s += ", %pa";
-      s += std::string(" : !m") + (abstract ? ", !sea.ptr<64>" : "") +
-           ") exits [^done" + (brk ? ", ^brk" : "") + "] {\n";
-      s += "^oh(%k: i32, %cacc: i32, %cm: !m, %oin: !m";
+      s += FV("%fin") + std::string(" : !m") +
+           (abstract ? ", !sea.ptr<64>" : "") + FT() + ") exits [^done" +
+           (brk ? ", ^brk" : "") + "] {\n";
+      s += "^oh(%k: i32, %cacc: i32, %cm: !m" + FA("%cf") + ", %oin: !m";
       if (abstract)
         s += ", %opa: !sea.ptr<64>";
-      s += "):\n";
+      s += FA("%ofin") + "):\n";
       s += "  %ck = sea.const " + std::to_string(cfgTrips) + " : i32\n";
       s += "  %clt = sea.icmp ult, %k, %ck : i32\n";
       s += "  sea.cond_br %clt, ^cb, ^oexit\n";
       s += "^cb:\n";
       s += loop(0, "%cacc", "%cm", "%oin", "%k", "%opa", "^onext",
-                brk ? "^obrk" : "");
-      s += "^onext(%nk: i32, %na: i32, %nm: !m):\n"
-           "  sea.loop.next %nk, %na, %nm : i32, i32, !m\n"
+                brk ? "^obrk" : "", "%cf", "%ofin");
+      s += "^onext(%nk: i32, %na: i32, %nm: !m" + FA("%nf") +
+           "):\n"
+           "  sea.loop.next %nk, %na, %nm" +
+           FV("%nf") + " : i32, i32, !m" + FT() +
+           "\n"
            "^oexit:\n"
-           "  sea.loop.exit 0 (%cacc, %cm : i32, !m)\n";
+           "  sea.loop.exit 0 (%cacc, %cm" +
+           FV("%cf") + " : i32, !m" + FT() + ")\n";
       if (brk)
-        s += "^obrk(%ba: i32, %bm: !m):\n"
-             "  sea.loop.exit 1 (%ba, %bm : i32, !m)\n";
+        s += "^obrk(%ba: i32, %bm: !m" + FA("%bf") +
+             "):\n"
+             "  sea.loop.exit 1 (%ba, %bm" +
+             FV("%bf") + " : i32, !m" + FT() + ")\n";
       s += "  }\n";
     } else {
-      s += "  sea.br ^ch(%z, %z, %mstart : i32, i32, !m)\n";
-      s += "^ch(%k: i32, %cacc: i32, %cm: !m):\n";
+      s += "  sea.br ^ch(%z, %z, %mstart" + FV("%fs0") + " : i32, i32, !m" +
+           FT() + ")\n";
+      s += "^ch(%k: i32, %cacc: i32, %cm: !m" + FA("%cf") + "):\n";
       s += "  %ck = sea.const " + std::to_string(cfgTrips) + " : i32\n";
       s += "  %clt = sea.icmp ult, %k, %ck : i32\n";
-      s += "  sea.cond_br %clt, ^cb, ^done(%cacc, %cm : i32, !m)\n";
+      s += "  sea.cond_br %clt, ^cb, ^done(%cacc, %cm" + FV("%cf") +
+           " : i32, !m" + FT() + ")\n";
       s += "^cb:\n";
       s += loop(0, "%cacc", "%cm", "%inm", "%k", "%pa", "^ch",
-                brk ? "^brk" : "");
+                brk ? "^brk" : "", "%cf", "%fin");
     }
-    s += "^done(%da: i32, %dm: !m):\n";
+    s += "^done(%da: i32, %dm: !m" + FA("%df") + "):\n";
     s += show("done", "%da", "i32");
+    if (!fl.empty())
+      s += showF("fdone", "%df");
     for (unsigned a = 0; a < 4; ++a) {
       std::string n = std::to_string(a);
       s += "  %dk" + n + " = sea.const " + n + " : i64\n";
@@ -189,7 +227,9 @@ public:
     }
     s += "  sea.halt\n";
     if (brk) {
-      s += "^brk(%ba: i32, %bm: !m):\n";
+      s += "^brk(%ba: i32, %bm: !m" + FA("%bf") + "):\n";
+      if (!fl.empty())
+        s += showF("fbrk", "%bf");
       if (abstract)
         // the only read of cell 6 of the object: marks a halt by the break
         s += "  %bk6 = sea.const 6 : i64\n"
@@ -199,14 +239,16 @@ public:
       s += show("brk", "%ba", "i32");
       s += "  sea.halt\n";
     }
-    return s + "}\n";
+    return s + (fl.empty() ? "}\n" : "}\n}\n");
   }
 
 private:
   std::mt19937 rng;
+  std::mt19937 frng; ///< the float draws only
   bool abstract;
   std::string outer;
   bool prints;
+  std::string fl;
   unsigned ids = 0, shows = 0;
   unsigned sites = 10;
 
@@ -229,14 +271,117 @@ private:
   }
   std::string site() { return std::to_string(sites++); }
 
+  // The float state's text: empty without `fl`.
+  /// ", <fl>": the float component of a type list
+  std::string FT() const { return fl.empty() ? "" : ", " + fl; }
+  /// ", v": the float component of a value list
+  std::string FV(const std::string &v) const {
+    return fl.empty() ? "" : ", " + v;
+  }
+  /// ", v: <fl>": the float component of a block's arguments
+  std::string FA(const std::string &v) const {
+    return fl.empty() ? "" : ", " + v + ": " + fl;
+  }
+  bool fcoin(unsigned n) { return frng() % n == 0; }
+  std::string pick(ArrayRef<const char *> xs) { return xs[frng() % xs.size()]; }
+  std::string rounding() {
+    return pick({"to_nearest_even", "downward", "upward", "toward_zero",
+                 "to_nearest_away"});
+  }
+  /// A float constant that a computed value may well compare to.
+  std::string fconst() {
+    return pick({"0.0", "-0.0", "1.0", "-1.0", "0.5", "3.0", "-2.5", "100.0"});
+  }
+  /// The float version of `show`: a print (the value and its bits); in
+  /// abstract mode also an assert that the value is not equal to a constant
+  /// (`une`) or that it is not a NaN (`ord`), so the value matters to the
+  /// status without the print. Draws from `frng` only.
+  std::string showF(const char *tag, const std::string &v,
+                    const std::string &ind = "  ") {
+    std::string pr =
+        prints ? ind + "sea.print \"" + tag + "\" " + v + " : " + fl + "\n"
+               : "";
+    if (!abstract)
+      return pr;
+    std::string n = std::to_string(shows++);
+    return pr + ind + "%fc" + n + " = sea.const " + fconst() + " : " + fl +
+           "\n" + ind + "%fn" + n + " = sea.fp.cmp " + pick({"une", "ord"}) +
+           ", " + v + ", %fc" + n + " : " + fl + "\n" + ind + "sea.assert %fn" +
+           n + "\n";
+  }
+  /// The float update of one iteration of loop `id`, from state `f`, the
+  /// float `ins` `fi` and the integer nondet `x`: one or two sea.fp ops
+  /// (add, sub, mul, div, fma, maximum, minimum, maximumnum, minimumnum)
+  /// under random rounding modes, whose second operand is a float nondet,
+  /// the `ins`, or `x` converted; sometimes an assert or an assume on the
+  /// result, sometimes the result converted to i32 and added to the integer
+  /// accumulator `acc` (updated in place). Returns the new float value.
+  std::string floatStep(std::string &s, const std::string &id,
+                        const std::string &f, const std::string &fi,
+                        const std::string &x, std::string &acc) {
+    auto v = [&](const std::string &n) { return "%" + n + id; };
+    std::string cur = f;
+    unsigned steps = 1 + frng() % 2;
+    for (unsigned k = 0; k < steps; ++k) {
+      std::string kk = std::to_string(k);
+      std::string y = v("fy" + kk + "_");
+      switch (frng() % 3) {
+      case 0:
+        s += "  " + y + " = sea.nondet \"y\" [" + site() + "] : " + fl + "\n";
+        break;
+      case 1:
+        y = fi;
+        break;
+      default:
+        s += "  " + y + " = sea.fp." + pick({"from_si", "from_ui"}) + " " +
+             rounding() + " " + x + " : i32 to " + fl + "\n";
+      }
+      std::string r = v("fr" + kk + "_");
+      std::string op = pick({"add", "sub", "mul", "div", "fma", "maximum",
+                             "minimum", "maximumnum", "minimumnum"});
+      if (op == "fma")
+        s += "  " + r + " = sea.fp.fma " + rounding() + " " + cur + ", " + y +
+             ", " + fi + " : " + fl + "\n";
+      else if (StringRef(op).starts_with("max") ||
+               StringRef(op).starts_with("min"))
+        s += "  " + r + " = sea.fp." + op + " " + cur + ", " + y + " : " + fl +
+             "\n";
+      else
+        s += "  " + r + " = sea.fp." + op + " " + rounding() + " " + cur +
+             ", " + y + " : " + fl + "\n";
+      cur = r;
+    }
+    if (fcoin(3)) {
+      // fails (or blocks) in some iterations: NaN, or an ordering
+      std::string c = v("fq"), t = v("ft");
+      s += "  " + c + " = sea.const " + fconst() + " : " + fl + "\n";
+      s += "  " + t + " = sea.fp.cmp " +
+           pick({"ord", "olt", "ole", "ogt", "uge", "une", "oeq"}) + ", " +
+           cur + ", " + c + " : " + fl + "\n";
+      s +=
+          std::string("  sea.") + (fcoin(2) ? "assert " : "assume ") + t + "\n";
+    }
+    if (fcoin(2)) {
+      std::string k = v("fk"), a = v("fa");
+      s += "  " + k + " = sea.fp." + pick({"to_si", "to_ui"}) + " " +
+           rounding() + " " + cur + " saturating : " + fl + " to i32\n";
+      s += "  " + a + " = sea.add " + acc + ", " + k + " : i32\n";
+      acc = a;
+    }
+    return cur;
+  }
+
   /// A sea.loop (a terminator) with state (0, acc, mem), inputs `in` (a
   /// memory) and `kin` (an i32), exit 0 to `normal`, exit 1 to `brk` if
   /// not empty. Exit 1 takes (i32, !m); so does exit 0, except at depth 0,
-  /// where it goes to the CFG loop's head with (kin + 1, acc, mem).
+  /// where it goes to the CFG loop's head with (kin + 1, acc, mem). With
+  /// `fl`, the state ends in the float `facc`, the inputs in the float `fin`,
+  /// and each exit takes the float last.
   std::string loop(unsigned depth, const std::string &acc,
                    const std::string &mem, const std::string &in,
                    const std::string &kin, const std::string &pin,
-                   const std::string &normal, const std::string &brk) {
+                   const std::string &normal, const std::string &brk,
+                   const std::string &facc, const std::string &fin) {
     std::string id = std::to_string(ids++);
     auto v = [&](const char *n) { return "%" + std::string(n) + id; };
     auto b = [&](const char *n) { return "^" + std::string(n) + id; };
@@ -244,12 +389,14 @@ private:
     std::string s;
     s += ind + v("c0_") + " = sea.const 0 : i32\n";
     s += ind + "sea.loop iter(" + v("c0_") + ", " + acc + ", " + mem +
-         " : i32, i32, !m) ins(" + in + ", " + kin +
-         (abstract ? ", " + pin + " : !m, i32, !sea.ptr<64>" : " : !m, i32") +
+         FV(facc) + " : i32, i32, !m" + FT() + ") ins(" + in + ", " + kin +
+         (abstract ? ", " + pin : "") + FV(fin) +
+         (abstract ? " : !m, i32, !sea.ptr<64>" : " : !m, i32") + FT() +
          ") exits [" + normal + (brk.empty() ? "" : ", " + brk) + "] {\n";
     s += b("h") + "(" + v("i") + ": i32, " + v("a") + ": i32, " + v("m") +
-         ": !m, " + v("in") + ": !m, " + v("kin") + ": i32" +
-         (abstract ? ", " + v("pa") + ": !sea.ptr<64>" : "") + "):\n";
+         ": !m" + FA(v("f")) + ", " + v("in") + ": !m, " + v("kin") + ": i32" +
+         (abstract ? ", " + v("pa") + ": !sea.ptr<64>" : "") + FA(v("fi")) +
+         "):\n";
     unsigned trips = 1 + rng() % 3;
     s += "  " + v("K") + " = sea.const " + std::to_string(trips) + " : i32\n";
     s += "  " + v("lt") + " = sea.icmp ult, " + v("i") + ", " + v("K") +
@@ -285,6 +432,8 @@ private:
         "  " + v("s") + " = sea.add " + v("s0_") + ", " + v("kin") + " : i32\n";
     std::string accNow = v("acc");
     s += "  " + accNow + " = sea.add " + v("s") + ", " + v("oldw") + " : i32\n";
+    std::string fNow =
+        fl.empty() ? "" : floatStep(s, id, v("f"), v("fi"), v("x"), accNow);
     s += "  " + v("t") + " = sea.trunc " + accNow + " : i32 to i8\n";
     std::string memNow = v("ms");
     s += "  " + memNow + " = sea.store " + v("m") + "[" + v("ad") + "], " +
@@ -317,54 +466,61 @@ private:
       if (prints)
         s += "  sea.print \"edge\" " + v("ip") + " : i32\n";
       s += "  sea.loop.next " + v("ip") + ", " + accNow + ", " + v("pm2_") +
-           " : i32, i32, !m\n";
+           FV(fNow) + " : i32, i32, !m" + FT() + "\n";
       s += b("q") + ":\n";
     }
     s += show("acc", accNow, "i32");
+    if (!fl.empty())
+      s += showF("f", fNow);
     if (depth < 2 && coin(2)) {
       // a nested loop; its break exit leaves this loop by its break exit
       // (if it has one) or continues it
       bool inner = coin(2);
       s += loop(depth + 1, accNow, memNow, v("in"), v("i"), v("pa"), b("c"),
-                inner ? b("nb") : "");
+                inner ? b("nb") : "", fNow, v("fi"));
       if (inner) {
-        s += b("nb") + "(" + v("ba") + ": i32, " + v("bm") + ": !m):\n";
+        s += b("nb") + "(" + v("ba") + ": i32, " + v("bm") + ": !m" +
+             FA(v("bf")) + "):\n";
         if (!brk.empty() && coin(2)) {
-          s += "  sea.loop.exit 1 (" + v("ba") + ", " + v("bm") +
-               " : i32, !m)\n";
+          s += "  sea.loop.exit 1 (" + v("ba") + ", " + v("bm") + FV(v("bf")) +
+               " : i32, !m" + FT() + ")\n";
         } else {
           s += "  " + v("one_b") + " = sea.const 1 : i32\n";
           s += "  " + v("ib") + " = sea.add " + v("i") + ", " + v("one_b") +
                " : i32\n";
           s += "  sea.loop.next " + v("ib") + ", " + v("ba") + ", " + v("bm") +
-               " : i32, i32, !m\n";
+               FV(v("bf")) + " : i32, i32, !m" + FT() + "\n";
         }
       }
-      s += b("c") + "(" + v("ca") + ": i32, " + v("cm") + ": !m):\n";
+      s += b("c") + "(" + v("ca") + ": i32, " + v("cm") + ": !m" + FA(v("cf")) +
+           "):\n";
       accNow = v("ca");
       memNow = v("cm");
+      if (!fl.empty())
+        fNow = v("cf");
     }
     if (!brk.empty() && coin(2)) {
       s += "  " + v("bc") + " = sea.nondet \"c\" [" + site() + "] : i1\n";
       s += "  sea.cond_br " + v("bc") + ", " + b("x") + ", " + b("n") + "\n";
       s += b("x") + ":\n  sea.loop.exit 1 (" + accNow + ", " + memNow +
-           " : i32, !m)\n";
+           FV(fNow) + " : i32, !m" + FT() + ")\n";
       s += b("n") + ":\n";
     }
     s += "  " + v("one") + " = sea.const 1 : i32\n";
     s +=
         "  " + v("i1_") + " = sea.add " + v("i") + ", " + v("one") + " : i32\n";
     s += "  sea.loop.next " + v("i1_") + ", " + accNow + ", " + memNow +
-         " : i32, i32, !m\n";
+         FV(fNow) + " : i32, i32, !m" + FT() + "\n";
     s += b("o") + ":\n";
     if (depth == 0) {
       s += "  " + v("one_k") + " = sea.const 1 : i32\n";
       s += "  " + v("kn") + " = sea.add " + v("kin") + ", " + v("one_k") +
            " : i32\n";
       s += "  sea.loop.exit 0 (" + v("kn") + ", " + v("a") + ", " + v("m") +
-           " : i32, i32, !m)\n";
+           FV(v("f")) + " : i32, i32, !m" + FT() + ")\n";
     } else {
-      s += "  sea.loop.exit 0 (" + v("a") + ", " + v("m") + " : i32, !m)\n";
+      s += "  sea.loop.exit 0 (" + v("a") + ", " + v("m") + FV(v("f")) +
+           " : i32, !m" + FT() + ")\n";
     }
     s += ind + "}\n";
     return s;
@@ -382,6 +538,8 @@ public:
     unsigned w = op.getType().getIntOrFloatBitWidth();
     // nondet i32 in 0..7 (the asserts / assumes test 7 / 6), bits fair
     uint64_t h = hash(op.getSite(), ctx, 0);
+    if (auto ft = dyn_cast<FloatType>(op.getType()))
+      return floatValue(ft.getFloatSemantics(), h);
     return llvm::APInt(w, w == 1 ? h & 1 : h % 8);
   }
   FailureOr<llvm::APInt> getCell(Operation *siteOp, sea::SiteCtx ctx,
@@ -399,6 +557,39 @@ public:
 
 private:
   uint64_t seed;
+  /// A float nondet's bits: a special value (zeros, infinities, NaNs
+  /// quiet and signalling, with and without payload and sign, the largest,
+  /// the smallest normal and subnormal), a small integer or half-integer,
+  /// or random bits.
+  static llvm::APInt floatValue(const llvm::fltSemantics &sem, uint64_t h) {
+    using llvm::APFloat;
+    unsigned w = APFloat::getSizeInBits(sem);
+    uint64_t r = h >> 8;
+    bool neg = r & 1;
+    switch (h % 4) {
+    case 0: {
+      APFloat specials[] = {APFloat::getZero(sem, neg),
+                            APFloat::getInf(sem, neg),
+                            APFloat::getQNaN(sem, neg),
+                            APFloat::getSNaN(sem, neg),
+                            APFloat::getNaN(sem, neg, 5),
+                            APFloat::getLargest(sem, neg),
+                            APFloat::getSmallestNormalized(sem, neg),
+                            APFloat::getSmallest(sem, neg)};
+      return specials[(r >> 1) % std::size(specials)].bitcastToAPInt();
+    }
+    case 1:
+    case 2: {
+      APFloat f(sem, (r >> 1) % 16);
+      f.divide(APFloat(sem, 2), APFloat::rmNearestTiesToEven); // k / 2, exact
+      if (neg)
+        f.changeSign();
+      return f.bitcastToAPInt();
+    }
+    default:
+      return llvm::APInt(64, r * 0x9E3779B97F4A7C15ull ^ h).trunc(w);
+    }
+  }
   uint64_t hash(uint64_t site, sea::SiteCtx ctx, uint64_t addr) const {
     uint64_t h =
         seed * 0x9E3779B97F4A7C15ull ^ (site + 1) * 0xBF58476D1CE4E5B9ull;
@@ -428,8 +619,11 @@ struct Run {
   int64_t maxCfgIndex = 0; ///< the CFG loop's index (the first entry)
   bool edge = false;       ///< ran the one-edge memory branch
   bool havocRead = false;
-  bool brkRead = false;  ///< read cell 6: only the abstract break block does
-  bool atInLoop = false; ///< the op that ended the run is in a sea.loop
+  bool brkRead = false;    ///< read cell 6: only the abstract break block does
+  bool atInLoop = false;   ///< the op that ended the run is in a sea.loop
+  bool atFloat = false;    ///< ended at an assert / assume on a sea.fp.cmp
+  bool nanPrint = false;   ///< printed a NaN
+  bool floatPrint = false; ///< printed a float that is not a NaN
   bool operator==(const Run &o) const {
     return status == o.status && prints == o.prints && reads == o.reads;
   }
@@ -444,9 +638,16 @@ Run runOn(sea::ProgramOp p, sea::NondetSource &src, bool keys) {
   Run out;
   out.status = sea::stringifyRunStatus(r.status).str();
   out.atInLoop = r.at && r.at->getParentOfType<sea::LoopOp>();
+  if (r.at && isa<sea::AssertOp, sea::AssumeOp>(r.at) &&
+      r.at->getNumOperands() == 1)
+    out.atFloat =
+        isa_and_nonnull<sea::FpCmpOp>(r.at->getOperand(0).getDefiningOp());
   for (const sea::PrintRecord &pr : r.prints) {
     out.prints.push_back(pr.text);
     out.edge |= StringRef(pr.text).starts_with("edge");
+    bool isFloat = StringRef(pr.text).contains(" : f");
+    out.nanPrint |= isFloat && StringRef(pr.text).contains("= nan :");
+    out.floatPrint |= isFloat && !StringRef(pr.text).contains("= nan :");
   }
   auto note = [&](ArrayRef<int64_t> ctx) {
     out.maxDepth = std::max<unsigned>(out.maxDepth, ctx.size());
@@ -569,7 +770,16 @@ int main(int argc, char **argv) {
       "level", llvm::cl::init("placed"),
       llvm::cl::desc("placed (addresses, prints) or abstract (objects, "
                      "pointers; --dump drops the prints)"));
+  llvm::cl::opt<std::string> floatTy(
+      "float", llvm::cl::init("none"),
+      llvm::cl::desc("a float accumulator in every sea.loop's state: none "
+                     "(default), f32 or f64"));
   llvm::cl::ParseCommandLineOptions(argc, argv, "sea.loop random oracle\n");
+  if (floatTy != "none" && floatTy != "f32" && floatTy != "f64") {
+    llvm::errs() << "--float: none, f32 or f64\n";
+    return 2;
+  }
+  const std::string fl = floatTy == "none" ? "" : floatTy.getValue();
   if (level != "placed" && level != "abstract") {
     llvm::errs() << "--level: placed or abstract\n";
     return 2;
@@ -599,12 +809,13 @@ int main(int argc, char **argv) {
     }
   unsigned ran = 0, assertAtK1 = 0, runs = 0, assertFailed = 0, blocked = 0,
            halted = 0, brkHalts = 0, depth3 = 0, index2 = 0, cfgIndex1 = 0,
-           havocReads = 0, edges = 0, nested = 0;
+           havocReads = 0, edges = 0, nested = 0, floatAsserts = 0,
+           floatAssumes = 0, nanPrints = 0, floatPrints = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     if (!only.empty() && !llvm::is_contained(only, seed))
       continue;
     ++ran;
-    std::string text = Gen(seed, abstract, outer).program();
+    std::string text = Gen(seed, abstract, outer, true, fl).program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(verify(*orig)),
           "seed " << seed << ": the generated program does not verify\n"
@@ -617,7 +828,7 @@ int main(int argc, char **argv) {
     std::string dumped = text;
     OwningOpRef<ModuleOp> dumpedMod;
     if (!dump.empty() && abstract) {
-      dumped = Gen(seed, abstract, outer, false).program();
+      dumped = Gen(seed, abstract, outer, false, fl).program();
       std::string stripped;
       for (StringRef l : llvm::split(text, '\n'))
         if (!l.contains("sea.print"))
@@ -681,6 +892,10 @@ int main(int argc, char **argv) {
           a.status == "assert-failed" && a.atInLoop && a.maxCfgIndex >= 1;
       havocReads += a.havocRead;
       edges += a.edge;
+      floatAsserts += a.atFloat && a.status == "assert-failed";
+      floatAssumes += a.atFloat && a.status == "assume-blocked";
+      nanPrints += a.nanPrint;
+      floatPrints += a.floatPrint;
       CHECK(a.status != "error" && a.status != "step-limit",
             "seed " << seed << " input " << in << ": " << show(a) << text);
     }
@@ -697,6 +912,11 @@ int main(int argc, char **argv) {
   if (outer != "cfg")
     llvm::outs() << "runs-assert-failed-at-outer-index1: " << assertAtK1
                  << "\n";
+  if (!fl.empty())
+    llvm::outs() << "runs-float-assert-failed: " << floatAsserts
+                 << "\nruns-float-assume-blocked: " << floatAssumes
+                 << "\nruns-nan-print: " << nanPrints
+                 << "\nruns-float-print: " << floatPrints << "\n";
   if (only.empty()) {
     CHECK(outer == "cfg" || assertAtK1 > 0, "no failure at outer index 1");
     CHECK(nested > 0, "no nested loops");
@@ -705,6 +925,9 @@ int main(int argc, char **argv) {
     CHECK(depth3 > 0 && index2 > 0 && cfgIndex1 > 0 && havocReads > 0 &&
               edges > 0,
           "coverage of contexts and paths");
+    CHECK(fl.empty() || (floatAsserts > 0 && floatAssumes > 0 &&
+                         nanPrints > 0 && floatPrints > 0),
+          "coverage of the float state");
   }
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

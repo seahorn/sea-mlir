@@ -759,7 +759,9 @@ Implemented, with these choices beyond the list above:
   (`!sea.ptr` memories, an object made before the loops and passed in as
   an `ins`, no addresses) and `--level=abstract --outer=loop` (the loop
   around the `sea.loop` is a `sea.loop` too, so the program has no CFG
-  cycle; the contexts stay `[k, i]`). `--dump <dir>` writes the programs
+  cycle; the contexts stay `[k, i]`). `--float=f32|f64` adds a float
+  accumulator and a float `ins` to every `sea.loop` of either mode
+  (docs/design/FloatingPoint.md, "As implemented (numerics)"). `--dump <dir>` writes the programs
   and their inputs for an external checker.
 
 ### Summaries: first slice

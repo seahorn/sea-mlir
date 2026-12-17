@@ -934,8 +934,13 @@ what is easy and refuses the rest visibly.
   sea-instantiate-assumes refuse a program with a float value
   (`summarize.float-value`, `instances.float-value`), and sea-lift-loops
   leaves a CFG loop carrying one as CFG (`lift.float-value`). The
-  oracle `sea-inline-loops-test` draws integer programs only; float state
-  is covered by the test above.
+  oracle `sea-inline-loops-test --float=f32|f64` draws programs whose
+  loops also carry a float accumulator and a float `ins` (sea.fp ops under
+  random rounding modes, NaN / infinity / subnormal inputs, the value
+  flowing into the integer state, asserts, assumes, prints and exits):
+  sea-run on the `sea.loop` form, on sea-inline-loops' CFG form and on its
+  unrolled form agree by bits (test/README.md; the larger run is a gate,
+  docs/agents/gates.md, "Floating point").
 - f64 (IEEE binary64, `(11, 53)`, canonical NaN `0x7FF8000000000000`) is
   a float type wherever f32 is: moves, bitcast to and from `i64`, every
   `sea.fp` op and conversion (to and from the other three formats), struct

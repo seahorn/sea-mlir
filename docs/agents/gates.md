@@ -196,6 +196,20 @@ checks only in a sample. Bitwuzla gets every 8th FP line there (the
 stride of the recipe); `check-sea` gives it every sampled line. It adds
 about two minutes.
 
+The loop oracle with float state, `sea-inline-loops-test --float=f32|f64`
+(test/README.md), runs 35 programs in `check-sea`. Its sweep, on a change
+of float values in `sea.loop`, sea-inline-loops, sea-lcssa, sea-unroll or
+the interpreter's loop handling, and before a release: every level and
+outer loop with both formats, 200 programs each, 4 processes:
+
+```bash
+for f in f32 f64; do for l in placed abstract; do for o in cfg loop none; do
+  echo "--float=$f --level=$l --outer=$o"; done; done; done |
+  xargs -P 4 -I{} sh -c 'build-release/test-bin/sea-inline-loops-test {} --programs=200 | tail -1 | sed "s|^|{}: |"'
+```
+
+Each of the 12 lines must end in `failures: 0`.
+
 ## Benchmarks
 
 The benchmark suites live in their own repository and are connected to a
