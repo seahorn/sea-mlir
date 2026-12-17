@@ -274,6 +274,8 @@ Lean checker's `Sem.ptrOk`). Without the layer such a node is foreign.
 | `ptr-segment (k, a)` | not defined: the boundary erases it to the constant `obj.<k>` and states `obj.<k> = a` as a layout fact outside the query; a step that needs it is rejected |
 
 The definitions are in one place, `PTR_DEFS` in utils/arena-check.py.
+test/Expr/ptr-defs-check.test (an oracle) checks them against the
+boundary's erasure on generated terms of every operator.
 The class `ptr(<class>)` first runs `<class>` on the two sides as they
 are (pointer nodes opaque: what holds for every reading of them holds for
 the erasure); if it fails, the checker erases both sides over the current
