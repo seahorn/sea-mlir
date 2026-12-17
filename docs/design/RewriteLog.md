@@ -247,7 +247,8 @@ The boundary is `SeaOpSem::solverTerm` (lib/VC/OpSem.cpp): with
 SeaMRules.hh), whose last step is `expandPtrIndex`, the
 `PtrIndexExpander::expand` of include/sea/Expr/ExprOpPtr.hh with SeaM's
 flat sum (`Rules::flat`) as the arithmetic of a node: the same value as
-the default arithmetic, so the checker uses the value.
+the default arithmetic, so the checker uses the value
+(test/Expr/ptr-defs-check.test checks both against the definitions below).
 `ptr(w)` is `bv(w)`; the writer gives pointer atoms and nodes the sort
 `bv<w>` in the term files and the `d` steps (`ExprBridge::
 setPtrSortAsBv`). Integer arguments (strides, constants, the offset `K`,
@@ -275,7 +276,8 @@ Lean checker's `Sem.ptrOk`). Without the layer such a node is foreign.
 
 The definitions are in one place, `PTR_DEFS` in utils/arena-check.py.
 test/Expr/ptr-defs-check.test (an oracle) checks them against the
-boundary's erasure on generated terms of every operator.
+boundary's erasures (flat and default arithmetic) on generated terms of
+every operator.
 The class `ptr(<class>)` first runs `<class>` on the two sides as they
 are (pointer nodes opaque: what holds for every reading of them holds for
 the erasure); if it fails, the checker erases both sides over the current

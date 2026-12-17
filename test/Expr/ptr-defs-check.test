@@ -1,13 +1,15 @@
 // ORACLE: the meaning of the pointer operators under the layer ptr-erasure
 // (utils/arena-check.py PTR_DEFS, docs/design/RewriteLog.md "Pointers")
-// against the solver boundary's erasure (PtrIndexExpander,
-// include/sea/Expr/ExprOpPtr.hh: the boundary of the queries whose rewrite
-// logs have the layer). sea-ptr-erase-test writes each generated pointer
-// term R and its erasure E with the rewrite log's writer; the script reads
-// the integer arguments back as written (decimal / 0x, signs) and has z3
-// prove erase(R) = E under PTR_DEFS for every case: every operator, widths
-// 1 to 64, 0 to 3 indices, strides, constants and K negative, 0, 1, around
-// 2^w and above 2^64, overlap widths 1, 2, 2^w - 1, 2^w and above, nested
+// against the solver boundary's erasures: flat (SeaMRewriter::
+// expandPtrIndex, Rules::flat: the boundary of a sea-vc --rewrite-log run,
+// which needs --simplify) and arith (PtrIndexExpander's own arithmetic:
+// the boundary without a rewriter). sea-ptr-erase-test writes each
+// generated pointer term R and both erasures with the rewrite log's
+// writer; the script reads the integer arguments back as written
+// (decimal / 0x, signs) and has z3 prove erase(R) equal to each under
+// PTR_DEFS for every case: every operator, widths 1, 8, 16, 32 and 64,
+// 0 to 3 indices, strides, constants and K negative, 0, 1, around 2^w and
+// above 2^64, overlap widths 1, 2, 2^w - 1, 2^w and above, nested
 // operators. Overlap widths below 1 (Expr's type checker takes them) are
 // outside PTR_DEFS: d.sort.
 REQUIRES: z3
@@ -16,18 +18,18 @@ DEFINE: %{run} = %python %S/Inputs/ptr-defs-check.py
 RUN: %{run} gen %t
 RUN: sea-ptr-erase-test %t/cases %t/q
 RUN: %{run} check %sea_src_root/utils/arena-check.py %t/q.in.terms %t/cases --z3 %z3 | FileCheck %s
-CHECK: op: ptr-index cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-index-nusw cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-index-nuw cases={{[1-9][0-9]*}} agree
-CHECK: op: offset cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-diff cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-eq cases={{[1-9][0-9]*}} agree
-CHECK: op: overlap cases={{[1-9][0-9]*}} agree
-CHECK: op: addr cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-to-int cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-from-int cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-to-bits cases={{[1-9][0-9]*}} agree
-CHECK: op: ptr-from-bits cases={{[1-9][0-9]*}} agree
+CHECK: op: ptr-index cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-index-nusw cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-index-nuw cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: offset cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-diff cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-eq cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: overlap cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: addr cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-to-int cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-from-int cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-to-bits cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-from-bits cases={{[1-9][0-9]*}} flat=agree arith=agree
 CHECK: disagree: 0
 RUN: sea-ptr-erase-test --split %t/reject.cases %t/rj
 RUN: %{run} reject %sea_src_root/utils/arena-check.py %t/rj.0.in.terms %t/rj.1.in.terms %t/rj.2.in.terms %t/rj.3.in.terms %t/rj.4.in.terms | FileCheck %s --check-prefix=REJ

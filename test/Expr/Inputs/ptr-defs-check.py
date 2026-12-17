@@ -2,17 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """The meaning of the pointer operators under the layer ptr-erasure
-(utils/arena-check.py PTR_DEFS) against the solver boundary's erasure
-(PtrIndexExpander, include/sea/Expr/ExprOpPtr.hh), on term files that
-sea-ptr-erase-test writes with the rewrite log's writer.
+(utils/arena-check.py PTR_DEFS) against the solver boundary's erasures, on
+term files that sea-ptr-erase-test writes with the rewrite log's writer:
+flat (SeaMRewriter::expandPtrIndex, the boundary of a sea-vc --rewrite-log
+run) and arith (PtrIndexExpander's own arithmetic, the boundary without a
+rewriter; include/sea/Expr/ExprOpPtr.hh).
 
   gen <dir>          writes <dir>/cases (the grid, one term per line) and
                      <dir>/reject.cases (overlap widths below 1)
   check <checker> <terms> <cases> --z3 <z3> [--rlimit N]
-                     for each case i, roots R_i (the term as written) and
-                     E_i (its erasure): the integer arguments as written
-                     read back as the case's integers (ptr_int), and z3
-                     proves erase(R_i) = E_i with PTR_DEFS
+                     for each case i, roots R_i (the term as written), F_i
+                     and E_i (its flat and arith erasures): the integer
+                     arguments as written read back as the case's integers
+                     (ptr_int), and z3 proves erase(R_i) = F_i and
+                     erase(R_i) = E_i with PTR_DEFS
   reject <checker> <terms>...
                      each file is refused while loading: d.sort
 
@@ -84,7 +87,7 @@ def gen(d):
                 cases.append("(offset %s)" % " ".join(a))
         cases.append("(offset x:%d:i 1 3 -3)" % w)
         m = 1 << w
-        sizes = sorted({1, 2, 3, m - 1, m, m + 1, 3 * m} - {0})
+        sizes = sorted({1, 2, 3, m - 1, m, m + 1, 3 * m})
         for n in sizes:
             for k in sizes:
                 cases.append("(overlap p:%d:p %d p:%d:q %d)" % (w, n, w, k))
@@ -178,13 +181,13 @@ def check(argv):
         cases = [ln.split("#")[0].strip() for ln in f]
     cases = [c for c in cases if c]
     chk, roots = load(ac, terms)
-    if len(roots) != 2 * len(cases):
+    if len(roots) != 3 * len(cases):
         print("error: %d roots for %d cases" % (len(roots), len(cases)))
         return 1
     oracle = ac.Oracle(z3, rlimit, 0, False)
     queries, bad, by_op = [], 0, {}
     for i, case in enumerate(cases):
-        r, e = roots[2 * i], roots[2 * i + 1]
+        r, f, e = roots[3 * i], roots[3 * i + 1], roots[3 * i + 2]
         want, got = spec_ints(case), file_ints(ac, chk, r)
         if want != got:
             print(
@@ -197,13 +200,14 @@ def check(argv):
             print("error: case %d %s: PTR_DEFS: %s" % (i, case, x))
             bad += 1
             continue
-        text, foreign = oracle.query(chk, er, e, None)
-        if foreign:
-            print("error: case %d %s: a foreign symbol after the erasure" % (i, case))
-            bad += 1
-        queries.append((i, case, text))
+        for kind, b in (("flat", f), ("arith", e)):
+            text, foreign = oracle.query(chk, er, b, None)
+            if foreign:
+                print("error: case %d %s: a foreign symbol after %s" % (i, case, kind))
+                bad += 1
+            queries.append((i, case, kind, text))
     # one z3 process, the queries separated by (reset)
-    script = "".join(q[2] + "(reset)\n" for q in queries)
+    script = "".join(q[3] + "(reset)\n" for q in queries)
     res = subprocess.run(
         [z3, "-in", "-smt2"], input=script, capture_output=True, text=True
     )
@@ -214,19 +218,26 @@ def check(argv):
             % (len(answers), len(queries), res.stdout[-400:])
         )
         return 1
-    for (i, case, _), a in zip(queries, answers):
+    for (i, case, kind, _), a in zip(queries, answers):
         op = case.split()[0].lstrip("(")
-        by_op.setdefault(op, [0, 0])[0] += 1
+        c = by_op.setdefault(op, {"flat": [0, 0], "arith": [0, 0]})[kind]
+        c[0] += 1
         if a == "unsat":
-            by_op[op][1] += 1
+            c[1] += 1
         else:
-            print("error: case %d %s: z3 says %s on erase(R) != E" % (i, case, a))
+            print(
+                "error: case %d %s: z3 says %s on erase(R) != %s" % (i, case, a, kind)
+            )
             bad += 1
     for op in POINTER_OPS:
-        n, ok = by_op.get(op, [0, 0])
-        if n == 0 or ok != n:
-            bad += 1
-        print("op: %s cases=%d %s" % (op, n, "agree" if n and ok == n else "FAIL"))
+        c = by_op.get(op, {"flat": [0, 0], "arith": [0, 0]})
+        words = []
+        for kind in ("flat", "arith"):
+            n, ok = c[kind]
+            if n == 0 or ok != n:
+                bad += 1
+            words.append("%s=%s" % (kind, "agree" if n and ok == n else "FAIL"))
+        print("op: %s cases=%d %s" % (op, c["flat"][0], " ".join(words)))
     print("cases: %d" % len(cases))
     print("disagree: %d" % bad)
     return 1 if bad else 0

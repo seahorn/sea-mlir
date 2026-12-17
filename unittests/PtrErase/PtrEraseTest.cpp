@@ -19,21 +19,32 @@
 //   <integer>         an integer argument (stride, constant, K, overlap
 //                     width), a decimal with an optional sign
 // For case i the driver makes the root R_i (the term if it is Boolean,
-// else t = r<i>, r<i> a constant of t's sort) and E_i, R_i after the solver
-// boundary's erasure (PtrIndexExpander::expand, the eraser of SeaOpSem::
-// solverTerm without SeaM: the boundary of the queries whose rewrite logs
-// have the layer ptr-erasure). It writes the roots R_1, E_1, R_2, E_2, ...
-// with the rewrite log's writer (RewriteLog: pointer sorts as bv(w), the
-// integer arguments as atoms of sort other) to <prefix>.in.terms (and the
-// same roots to <prefix>.out.terms, an empty <prefix>.log). --split: one
-// file set per case, <prefix>.<i>. A term the type checker refuses or an
-// erasure that leaves a pointer operator is an error (exit status 1).
+// else t = r<i>, r<i> a constant of t's sort) and two erasures of it:
+//   F_i  SeaMRewriter::expandPtrIndex (Rules::eraser(), a PtrIndexExpander
+//        whose arithmetic is Rules::flat): the boundary of a `sea-vc
+//        --rewrite-log` run, the only writer of the layer ptr-erasure.
+//        --rewrite-log needs --simplify (sea-vc.cpp), so SeaOpSem makes a
+//        SeaMRewriter with plainSimplifyOptions (lib/VC/OpSem.cpp), and
+//        SeaOpSem::solverTerm is SeaMRewriter::solverTerm, which ends in
+//        expandPtrIndex (no store-map, width or memory-operation term here).
+//        The driver's base registry is empty: sea-vc's lists the objects,
+//        which flat orders first in a sum (the order, not the value).
+//   E_i  PtrIndexExpander::expand with its own arithmetic (arith()): the
+//        boundary of SeaOpSem without a rewriter (no --simplify).
+// It writes the roots R_1, F_1, E_1, R_2, ... with the rewrite log's writer
+// (RewriteLog: pointer sorts as bv(w), the integer arguments as atoms of
+// sort other) to <prefix>.in.terms (and the same roots to
+// <prefix>.out.terms, an empty <prefix>.log). --split: one file set per
+// case, <prefix>.<i>. A term the type checker refuses or an erasure that
+// leaves a pointer operator is an error (exit status 1).
 //
 //===----------------------------------------------------------------------===//
 
 #include "sea/Expr/Arena/RewriteLog.hh"
+#include "sea/Expr/BaseRegistry.hh"
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/ExprOpPtr.hh"
+#include "sea/Expr/SeaMRules.hh"
 #include "sea/Expr/TypeChecker.hh"
 #include <boost/functional/hash.hpp>
 
@@ -210,8 +221,11 @@ int main(int argc, char **argv) {
   }
   ExprFactory ef;
   TypeChecker tc;
-  // one eraser for the run, as SeaOpSem keeps one (its memo is shared)
+  // one eraser of each kind for the run, as SeaOpSem keeps one (memo shared)
   PtrIndexExpander eraser;
+  BaseRegistry bases;
+  RewriteOptions ro;
+  SeaMRewriter seam(ef, bases, plainSimplifyOptions(SeaMOptions()), ro);
   std::vector<Expr> roots;
   llvm::SmallVector<llvm::StringRef, 0> lines;
   (*buf)->getBuffer().split(lines, '\n');
@@ -243,17 +257,19 @@ int main(int argc, char **argv) {
                                   : bv::bvConst(name, bv::width(ty));
       r = mk<EQ>(t, c);
     }
+    Expr f = seam.expandPtrIndex(r);
     Expr e = eraser.expand(r);
-    if (eraser.has(e)) {
+    if (eraser.has(f) || eraser.has(e)) {
       llvm::errs() << "error: " << pos[0] << ":" << lineNo
                    << ": the erasure left a pointer operator or sort\n";
       return 1;
     }
     if (split) {
-      if (!writeLog(ef, {r, e}, pos[1] + "." + std::to_string(cases)))
+      if (!writeLog(ef, {r, f, e}, pos[1] + "." + std::to_string(cases)))
         return 1;
     } else {
       roots.push_back(r);
+      roots.push_back(f);
       roots.push_back(e);
     }
     ++cases;
