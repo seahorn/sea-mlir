@@ -22,9 +22,10 @@ Lemmas as separate jobs: a `sea.lemma` can name the solver that proves
 it (`engine`), and `sea-opt --sea-split-lemmas` writes a module's
 programs and each lemma's obligation as separate parts with a manifest,
 for a driver that runs, caches and combines them (docs/guide/lemmas.md,
-docs/design/LemmaJobs.md). No change to a module whose lemmas have no
-`engine`, beyond the count of `assume.lemma-obligations` on lowered
-programs.
+docs/design/LemmaJobs.md). Modules whose lemmas have no `engine` see two changes: the count of
+`assume.lemma-obligations` on lowered programs, and a query whose asserts
+all belong to one lemma runs with that lemma's `z3_params` (it warned
+`lemma.z3-params-unused`).
 
 ### Changes that affect parsers of the output
 
@@ -90,9 +91,13 @@ Each item is described in full in its entry below.
 - `assume.lemma-obligations: lemmas=<n>` on a lowered program (attribute
   `sea.lemmas`) counts the lemmas it names with no assert left; it counted
   all of them once one was missing. Printed on the same inputs as before.
+- `lemma.z3-params-unused` is no longer printed, and the `solver.z3-param:`
+  lines show the lemma's parameters, for a query whose asserts all belong
+  to one lemma.
 - A new file format, the manifest of `sea-opt
   --sea-split-lemmas='which=list manifest=<file>'`: JSON, format
-  `sea-split-lemmas`, version 1 (fields are only added).
+  `sea-split-lemmas`, version 1 (fields are only added); the top-level
+  `lemmas` field is the number of lemmas.
 
 ### Changes
 
@@ -157,7 +162,7 @@ Each item is described in full in its entry below.
 - The assumption ledger counts what the environment over-defines where LLVM
   leaves a value open or gives poison: `assume.fp-nan-bits` (ops whose
   result can be a NaN: add, sub, mul, div, fma, convert and the four max
-  / min) and
+  / min; in runs also `exp`) and
   `assume.fp-to-int-in-range` (`to_si` / `to_ui` without `saturating`),
   in the VC (`vc ops=<n>`) and in runs (`uses=<n>`). No discharge job
   exists for either yet.
@@ -213,7 +218,7 @@ Each item is described in full in its entry below.
   (`sea.lemma_engine`). One sea-vc query with an obligation whose engine
   is not `--solver` is refused (`lemma.engine-mismatch`; also `--smt2`
   and `--vcgen-only`); the jobs that check no obligation (`--check-inb`,
-  `--check-align`, `--check-ptr-index`, `--reach`) ignore engines. Under
+  `--check-align`, `--check-ptr-index`, `--check-shadow-start`, `--reach`) ignore engines. Under
   `--split-asserts` each part of L runs L's engine (` solver=<engine>`
   on its line); the options of another solver do not reach it (warning
   `lemma.engine-option-ignored`), and the lowering keeps or expands
@@ -222,8 +227,11 @@ Each item is described in full in its entry below.
   (`lemma.engine-unavailable`); an engine that refuses the lemma's
   content (bf16 arithmetic under Bitwuzla) fails its part, never retried
   with another solver. A query whose asserts all belong to one lemma (a
-  `lemma.<L>` part) runs with that lemma's `z3_params`. Modules whose
-  lemmas have no engine run as before.
+  `lemma.<L>` part, or a program with no asserts of its own) runs with that
+  lemma's `z3_params`, merged with `--z3-param`, with or without an engine;
+  it no longer warns `lemma.z3-params-unused` (0.11.1 warned and used the
+  command line's options). Otherwise modules whose lemmas have no engine
+  run as before.
 - `sea-opt --sea-split-lemmas`: `which=main` writes the programs, each
   application lowered to `assert requires; assume ensures` and the lemmas
   erased; `which=lemma.<L>` writes L's obligation as the one program
