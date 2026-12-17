@@ -3,8 +3,8 @@
 Status: the split by lemma (section 4: `sea-split-lemmas` and its
 manifest) is implemented, with the ledger count of section 3, and so is
 an engine per lemma (section 5), D10 included; `split-asserts.lemma` is
-a refusal of `sea-split-asserts` (section 4); the oracle (section 7) is
-design. Builds on docs/design/Lemmas.md (the
+a refusal of `sea-split-asserts` (section 4); and so is the oracle
+(section 7, `utils/check-lemma-split.py`). Builds on docs/design/Lemmas.md (the
 lemma ops, their lowering and the `assume.lemma-obligations` ledger name)
 and answers FloatingPoint.md O19 (an engine per lemma). O20 (Lean as an
 engine) uses the same split and keeps its own design.
@@ -469,13 +469,45 @@ it outside a driver.
   applies another, a module with two programs, an FP lemma under z3. The
   oracle is the exactness claim of section 3.
 
+  As implemented: `utils/check-lemma-split.py`, tests
+  `test/VC/lemma-split-oracle.test` (z3) and
+  `lemma-split-oracle-engines.test` (Yices and Bitwuzla engines), a few
+  seconds together. Beyond the above: each lemma part runs under its
+  manifest `engine`, and the module under `--split-asserts` when an
+  engine is not the run's solver (one query refuses it); every part's
+  `assume.lemma-obligations` count equals the size of its `rests_on`; the
+  program's property (main and the lemma parts reachable over `rests_on`)
+  is reported per program and must imply the module's verdict. An
+  unknown, a timeout or an error of a part while the module has a
+  verdict is OPEN and fails, never agreement; a module that sea-vc
+  refuses is listed, REFUSED. New corpus modules (test/VC/Inputs):
+  engines mixed along a chain (Yices under Bitwuzla under the run's z3),
+  float lemmas under Bitwuzla and z3, a false lemma under Yices that the
+  program applies (main unsat, module sat), a lemma failing the requires
+  of the lemma it applies, a failing guide, a program failing a
+  requires, an unused false lemma; also the existing lemma tests of
+  test/VC, Interp, Transforms (float/func-lemma.mlir's split-file
+  members) and Docs, and a loop program under `--unroll=3`.
+
+  What it found, on every lemma module of the tests (35 modules, 57
+  programs, 101 parts): no disagreement. Two OPEN, both expected: the
+  64-bit straddle module (`test/VC/Inputs/lemma-straddle-64.mlir`) has no
+  one-query answer within 60 s while main and its three lemma parts are
+  each unsat, the case the split is for; and `lemma-engine.test`'s bf16
+  module, whose engine refuses its lemma (`vc.fp-solver`), so neither side
+  has an answer. REFUSED: `test/Transforms/split-lemmas.mlir`, whose lemma
+  `g` calls a declaration with no definition (`call.undefined`): sea-vc
+  refuses the module, while the split confines the refusal to `lemma.g`'s
+  part and `main` answers (sat for program `main`, a failed requires that
+  rests on no lemma).
+
 ## 8. Staging
 
 | stage | content | days |
 | --- | --- | --- |
 | S1 (done) | `engine` on `sea.lemma` (ODS, verifier, round trip), `sea.lemma_engine` in the lowering, sea-vc: `lemma.engine-mismatch`, `lemma.engine-unavailable`, per-part solver under `--split-asserts`, `lemma.engine-option-ignored`, the mul-overflow rule of section 5, D10; tests; Lemmas.md, `docs/agents/sea-vc/` (output and `--agent`) | 2 |
-| S2 | `sea-split-lemmas` (refactor of the branch builder, `which`, `manifest`, macros and module attributes of a lemma part, `sea.lemmas`, refusals, `no-debuginfo`); `split-asserts.lemma` in `sea-split-asserts`; tests | 2 |
-| S3 | the oracle and its corpus | 1 |
+| S2 (done) | `sea-split-lemmas` (refactor of the branch builder, `which`, `manifest`, macros and module attributes of a lemma part, `sea.lemmas`, refusals, `no-debuginfo`); `split-asserts.lemma` in `sea-split-asserts`; tests | 2 |
+| S3 (done) | the oracle and its corpus (section 7, "As implemented") | 1 |
 | S4 | user docs: docs/guide/lemmas.md (lemmas as separate jobs, an FP lemma under Bitwuzla), docs/reference, FloatingPoint.md O19 marked done | 0.5 |
 
 About 5.5 days. S1 and S2 are independent (S2 copies the engine

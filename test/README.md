@@ -226,6 +226,23 @@ An oracle checks meaning against an independent reference. Today:
   and the same error, and every object gets the verdict its kind expects
   (docs/design/PromoteAllocas.md, section 6).
 
+- `VC/lemma-split-oracle.test` (and `-engines.test`, Yices and Bitwuzla) +
+  `utils/check-lemma-split.py`: the split by lemma is exact
+  (docs/design/LemmaJobs.md, section 3). For each lemma module of a corpus
+  and each program P, `sea-vc --lower --program=P` on the module (one
+  query, or `--split-asserts` when a lemma's engine is not the run's
+  solver) gives the verdict combined from the parts of `sea-split-lemmas`:
+  sat iff `main` (run for P) or some lemma part (run under its manifest
+  engine) is sat, unsat iff every one is unsat. A sat part must replay to
+  a failed assert without mismatch, and each part's
+  `assume.lemma-obligations` must count its manifest `rests_on`; the
+  program's property (main and the lemma parts reachable over `rests_on`)
+  must imply the module's verdict. An unknown, a timeout or an error is
+  OPEN and fails, never agreement; a module sea-vc refuses is listed as
+  REFUSED. The tests check that the oracle fails on a split whose parts
+  assume instead of assert. The whole corpus, every lemma module of the
+  tests, is the script's docstring command (minutes).
+
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.
 

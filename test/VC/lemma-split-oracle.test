@@ -1,0 +1,38 @@
+ORACLE: the split by lemma is exact (docs/design/LemmaJobs.md, section 3;
+utils/check-lemma-split.py, see test/README.md). For every lemma module of
+the corpus and each of its programs, sea-vc --lower on the module equals
+the verdict combined from the parts of sea-split-lemmas (sat iff main or
+some lemma part is sat); a sat part replays; each part's
+assume.lemma-obligations names its rests_on. The corpus: the new modules
+(a lemma applying a lemma, an unused false lemma, a used false lemma, a
+failing requires in main, a lemma failing the requires of the one it
+applies, a failing guide), the lemma tests of VC, Interp and Transforms
+(float lemmas under sea.fp_env among them), and a loop program under
+--unroll. The engines are in lemma-split-oracle-engines.test; the whole
+corpus (minutes: one module times out in one query) is the script's
+docstring command, not run here.
+
+RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin -j 4 \
+RUN:   %S/Inputs/lemma-split-oracle.mlir %S/lemma-split-verdicts.mlir \
+RUN:   %S/lemma-unproved.mlir %S/lemma-apply-names.mlir %S/lemma-reach.mlir \
+RUN:   %S/lemma-z3-params-query.mlir %S/lemma-refuse.mlir %S/../Interp/lemma.mlir \
+RUN:   %S/../Transforms/lower-lemmas.mlir %S/../Transforms/float/func-lemma.mlir \
+RUN:   %S/../Docs/Inputs/div-mono.mlir | FileCheck %s
+RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --vc-arg=--unroll=3 %S/split-asserts-unroll-ctx.mlir | FileCheck %s
+CHECK-NOT: {{DISAGREE|OPEN|BAD|REFUSED}}
+CHECK: lemma-split-oracle: modules={{[1-9][0-9]*}} programs={{[1-9][0-9]*}} parts={{[0-9]+}} agree={{[1-9][0-9]*}} disagree=0 open=0 bad=0 refused=0
+
+The oracle fails on a wrong split: the asserts of the lemma parts, or of
+main, turned into assumes (a part that misses its failures).
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt lemma" \
+RUN:   %S/Inputs/lemma-split-oracle.mlir | FileCheck %s --check-prefix=MUT
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt main" \
+RUN:   %S/Inputs/lemma-split-oracle.mlir | FileCheck %s --check-prefix=MUT
+MUT: program={{.*}} module=sat parts=unsat {{.*}}DISAGREE
+MUT: lemma-split-oracle: {{.*}} disagree={{[1-9]}}
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
