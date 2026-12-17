@@ -38,16 +38,22 @@ the integer nondet converted; it flows into the integer accumulator (a
 saturating to_si / to_ui), into asserts and assumes, prints (value and bits)
 and every exit. The same checks, prints and reads compared by bits, and
 coverage of assert failures and assume blocks on a float compare and of
-NaN and non-NaN prints. A few seeds here; the gate's sweep is larger
-(docs/agents/gates.md).
+NaN and non-NaN prints. Floats are kept out of check-sea's time: a few
+seeds per run, picked so that --coverage (the coverage checks with
+--seeds) holds; the sweep over every mode is a gate (docs/agents/gates.md,
+"Floating point").
 
-RUN: sea-inline-loops-test --float=f32 --programs=20 | FileCheck %s --check-prefix=F32
+RUN: sea-inline-loops-test --float=f32 --seeds=17,37,40 --coverage | FileCheck %s --check-prefix=F32
 F32: runs-float-assert-failed:
 F32: failures: 0
 
-RUN: sea-inline-loops-test --float=f64 --level=abstract --outer=loop --programs=15 | FileCheck %s --check-prefix=F64
+RUN: sea-inline-loops-test --float=f64 --level=abstract --outer=none --seeds=64,77,117 --coverage | FileCheck %s --check-prefix=F64
 F64: runs-float-assert-failed:
 F64: failures: 0
+
+RUN: sea-inline-loops-test --float=f64 --level=abstract --outer=loop --seeds=6,17,59,117 --coverage | FileCheck %s --check-prefix=F64L
+F64L: runs-float-assert-failed:
+F64L: failures: 0
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

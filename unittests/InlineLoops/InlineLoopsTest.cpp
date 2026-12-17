@@ -49,8 +49,8 @@
 // prints and reads (cells by object and offset). --dump writes the program
 // without its sea.print ops (they read nothing and change no status) and
 // checks the round trip on that text, prints excluded.
-// --programs=N, --seeds=a,b,c (no coverage checks), --dump <dir>: see
-// test/Transforms/inline-loops-dump.test; --dump writes the corpus.
+// --programs=N, --seeds=a,b,c (no coverage checks unless --coverage), --dump
+// <dir>: see test/Transforms/inline-loops-dump.test; --dump writes the corpus.
 // --outer=loop: the CFG loop is a sea.loop too (the inner sea.loop exits into
 // a block of its body that continues it, so no CFG cycle: contexts stay
 // [k, i, ...]); --outer=none: no outer loop (contexts [i, ...]). Either
@@ -759,6 +759,10 @@ int main(int argc, char **argv) {
       "seeds", llvm::cl::CommaSeparated,
       llvm::cl::desc("run these seeds only (default: all; the coverage "
                      "checks are skipped)"));
+  llvm::cl::opt<bool> coverage(
+      "coverage",
+      llvm::cl::desc("with --seeds, check the coverage too (seeds picked "
+                     "to reach it in a short run)"));
   llvm::cl::opt<unsigned> programs(
       "programs", llvm::cl::init(400),
       llvm::cl::desc("generate seeds 0 .. N-1 (default 400)"));
@@ -917,7 +921,7 @@ int main(int argc, char **argv) {
                  << "\nruns-float-assume-blocked: " << floatAssumes
                  << "\nruns-nan-print: " << nanPrints
                  << "\nruns-float-print: " << floatPrints << "\n";
-  if (only.empty()) {
+  if (only.empty() || coverage) {
     CHECK(outer == "cfg" || assertAtK1 > 0, "no failure at outer index 1");
     CHECK(nested > 0, "no nested loops");
     CHECK(assertFailed > 0 && blocked > 0 && halted > 0 && brkHalts > 0,

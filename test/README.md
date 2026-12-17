@@ -111,7 +111,8 @@ An oracle checks meaning against an independent reference. Today:
   `sea.ptr.index` accesses; each printed value is also tested by a
   `sea.assert` against a constant), `--level=abstract --outer=loop` (the
   CFG loop is a `sea.loop` too: no CFG cycle, contexts `[k, i, ...]`), and
-  `--outer=none`. `--float=f32|f64` (two small runs; the larger sweep is
+  `--outer=none`. `--float=f32|f64` (a few seeds per run, picked so that
+  `--coverage`, the coverage checks under `--seeds`, holds; the sweep is
   a gate, docs/agents/gates.md, "Floating point"): every sea.loop also
   carries a float accumulator and a float `ins`, updated by sea.fp ops
   (add, sub, mul, div, fma, maximum / minimum and their `num` forms)

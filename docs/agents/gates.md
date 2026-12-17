@@ -197,7 +197,9 @@ stride of the recipe); `check-sea` gives it every sampled line. It adds
 about two minutes.
 
 The loop oracle with float state, `sea-inline-loops-test --float=f32|f64`
-(test/README.md), runs 35 programs in `check-sea`. Its sweep, on a change
+(test/README.md), runs 10 seeds in `check-sea` (three runs picked to reach
+the coverage checks with `--coverage`, under 2 s of Debug CPU) and one
+for the dump replay. Its sweep, on a change
 of float values in `sea.loop`, sea-inline-loops, sea-lcssa, sea-unroll or
 the interpreter's loop handling, and before a release: every level and
 outer loop with both formats, 200 programs each, 4 processes:
