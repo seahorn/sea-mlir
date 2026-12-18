@@ -1,7 +1,6 @@
 # Uninterpreted functions (proposal)
 
-Status: proposal, not implemented. Open decisions are marked **D1** to
-**D8** in section 11, each with a recommendation.
+Status: accepted, not implemented. Decisions **D1** to **D8**: section 11.
 
 ## 1. Goal
 
@@ -49,12 +48,15 @@ Uses, in the order proposed:
 
 ## 3. Proposal in one paragraph
 
-A UF is a read-only array of its argument tuple. The first version
-handles one function, `sea.fp.exp`, which is 1-ary: `exp(x)` is the read
-`select(fn.sea.fp.exp.<type>, bits(x))` of an array constant that nothing
-writes, and every existing mechanism for such reads applies unchanged:
-the eager lowering with its premise-free pair deciders, the model table,
-`--ack-dump-pairs`, the counters. A sat is replayed twice: once with the
+A UF is an Expr function: `exp(x)` is the application
+`FAPP(fdecl fn.sea.fp.exp.<type>, x)`, not an array read. The first
+version handles one function, `sea.fp.exp`, which is 1-ary. The Ackermann
+lowering learns a second kind of read, a UF application, next to
+`select(A, i)`: a table per function, keyed by the argument list (one
+argument first), with the premise-free pair deciders, the model table,
+`--ack-dump-pairs` and the counters it has for arrays. Nothing on the way
+(SeaM, ARM, the memory encodings) ever sees an array that is not a
+memory. A sat is replayed twice: once with the
 model's table (validated as every replay, so exit 2 keeps its meaning),
 and once with the real function (confirmation). User declarations
 (`sea.uf` on a `sea.func`) and n-ary functions come after, on the same
@@ -82,23 +84,29 @@ path, once there is a use.
 - **The switch.** `--fp-exp=refuse|uf`, default `refuse` (today's
   `vc.fp-op-unsupported`). An op-specific switch, not a catch-all: each
   further op is added by name when there is a use (**D1**).
-- **OpSem.** `uf` encodes `sea.fp.exp` on `fT` as `select(fn.sea.fp.exp.fT,
-  x)` over `(Array (_ BitVec w) (_ BitVec w))`. The array constant is
+- **OpSem.** `uf` encodes `sea.fp.exp` on `fT` as `FAPP(fn.sea.fp.exp.fT,
+  x)`, a declaration `(_ BitVec w) -> (_ BitVec w)`, and records the
+  application with its argument list (9.3). The declaration's name is
   reserved in the unique-name check (prefix `fn.`, **D6**).
-- **Always lowered.** UF arrays are lowered eagerly regardless of
+- **The rewriter and SeaM** see an n-ary-shaped `FAPP` of a declaration
+  whose arity is above 0: an atom, as FP nodes are. The places that take
+  an arity-1 `FAPP` of a 0-ary declaration for a constant (section 7,
+  audit list) keep doing so; a UF application has an argument, so it is
+  never one. A test pins this for each rule set that runs under
+  `--fp-exp=uf`.
+- **Always lowered.** UF applications are lowered eagerly regardless of
   `--ackermannize=auto`: with a store in the query, the memory arrays are
-  kept and the UF arrays lowered; with Bitwuzla too, since its marshal
-  would otherwise get the array. `--ackermannize=off` does not apply to
-  them (**D2**). Hypothesis to check in a spike before any code: SeaM,
-  ARM and the solver boundary accept an array constant that is not a
-  memory (the lowering only asks "read-only array constant").
+  kept (or lowered as today) and the UF applications lowered; with
+  Bitwuzla too, whose marshal takes no n-ary application.
+  `--ackermannize=off` does not apply to them (**D2**). After the
+  lowering no `FAPP` of a UF is left: every solver gets plain bit-vectors.
 - **Only premise-free pair deciders.** The memory drops rest on GEP
   promises or A-INB: the stride rule, `--ack-own`, `--ack-arm`,
   `--narrow-offsets`, the cells plan, and the difference decider's
-  layout values. None applies to a UF array (invariant, with a test):
+  layout values. None applies to a UF (invariant, with a test):
   only numerals, linear forms, residues and the layout-free difference
   decider. For float arguments that is in practice only numerals.
-- **Binders.** A UF read under a quantifier or lambda (a box body kept
+- **Binders.** A UF application under a quantifier or lambda (a box body kept
   under `--mem=lambda`) is refused in the first version (`vc.uf-binder`):
   the lowering lowers nothing in a query with a binder.
 - **Cost.** Pairs count distinct argument terms after `cse` and
@@ -108,13 +116,13 @@ path, once there is a use.
   fine; one `exp` per element of a 1024-element tensor (about 500k pairs)
   is not, and nothing decides two FP-result arguments apart. Tripwire: a
   warning `vc.uf-pairs-large` above a pair count (value to set from a
-  measurement), with the counters `vc.ackermann-*` per UF array.
+  measurement), with the counters `vc.ackermann-*` per UF.
 - **Why not the solver.** z3 bit-blasts UFs only through
   `ackermannize_bv` under a 1000-lemma limit (about 45 calls) and falls
   back to its SMT core above it; its QF_FP tactic does the same. Our
   lowering is the same for every solver.
 - **The arena paths** (`--rewrite-log`, `--terms`, sea-terms) refuse UF
-  arrays, as they refuse FP terms (`vc.fp-solver` / a new `vc.uf-arena`).
+  applications, as they refuse FP terms (`vc.fp-solver` / a new `vc.uf-arena`).
 
 ## 6. Counterexamples: two runs
 
@@ -376,9 +384,12 @@ An unsat has no run, so it rests on the axioms of its instances:
 
 - The quadratic case (section 5): many distinct FP-result arguments.
   Measure on kernels with `exp` in loops before any other default.
-- The spike of section 5 fails (SeaM or the boundary assume an array
-  constant is a memory): then a UF array needs its own tag, still
-  through `Ackermannizer`.
+- `Ackermannizer` is keyed on `select(A, i)` and carries memory fields
+  per read (`nodes`, `plain`, narrowed offsets): the UF kind of read
+  must not reach the memory-premised code paths. A separate small table
+  class sharing `LinearForms` and the deciders may be simpler; the
+  implementer decides, with `query-diff` on the array corpus as the gate
+  that arrays are unchanged.
 - Model reads: a z3 model value with an FP subterm is not read back
   (`z3HasFpTerm`); with completion a ground FP term evaluates to a
   numeral, so this should not arise for table entries. Check it in a test.
@@ -386,21 +397,21 @@ An unsat has no run, so it rests on the axioms of its instances:
 ## 11. Decisions
 
 - **D1.** First version: `sea.fp.exp` only, behind `--fp-exp=uf`, as a
-  read-only array; user declarations next, n-ary after a use.
-  Recommended.
-- **D2.** UF arrays always lowered eagerly, whatever `--ackermannize`
+  UF application (`FAPP`) lowered by the Ackermann step; user
+  declarations next, n-ary after a use. Accepted.
+- **D2.** UF applications always lowered eagerly, whatever `--ackermannize`
   says; no lazy / native switch in the first version; counters and a
-  pair-count warning. Recommended.
+  pair-count warning. Accepted.
 - **D3.** Exit 1 only from run B, with `path=same|diverged`; unconfirmed
-  is exit 10. Recommended.
+  is exit 10. Accepted.
 - **D4.** No `--uf-value` inputs: a body-less `sea.uf` is replay-only and
   always unconfirmed; a reference body comes through `--link`.
-  Recommended.
-- **D5.** Point refinement out of the first version. Recommended.
+  Accepted.
+- **D5.** Point refinement out of the first version. Accepted.
 - **D6.** The prefix `fn.` (free today; `uf.` is taken by
-  `--ro-arrays=uf`), reserved in the unique-name check. Recommended.
+  `--ro-arrays=uf`), reserved in the unique-name check. Accepted.
 - **D7.** No separate check of a `sea.uf` macro's body: run B runs the
-  same body. Define the sea-link rule of section 7 instead. Recommended.
+  same body. Define the sea-link rule of section 7 instead. Accepted.
 - **D8.** Lemmas over UFs (section 9): an `axiom` kind with no
   obligation in the VC; theorems about a function with a body proved
   with a call-site tag that keeps f concrete in the obligation; instances
@@ -410,4 +421,4 @@ An unsat has no run, so it rests on the axioms of its instances:
   then binary and nested triggers at the Expr level with a use. An unsat
   that rests on axioms says so (`assume.uf-axiom`, check state per
   lemma), with a consistency query. Until then the first version refuses
-  a lemma that mentions a UF (`lemma.uf`). Recommended.
+  a lemma that mentions a UF (`lemma.uf`). Accepted.
