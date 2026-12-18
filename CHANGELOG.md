@@ -98,6 +98,9 @@ Each item is described in full in its entry below.
   --sea-split-lemmas='which=list manifest=<file>'`: JSON, format
   `sea-split-lemmas`, version 1 (fields are only added); the top-level
   `lemmas` field is the number of lemmas.
+- `at=` positions and printed locations of `sea-opt` output change for
+  name-only locations (see the entry in Fixes); new warning kind
+  `opt.input-positions`.
 
 ### Changes
 
@@ -286,6 +289,15 @@ Each item is described in full in its entry below.
   after a program's last assert was cut from every part, so its `requires`
   was never checked. Lower the lemmas first (`sea-lower-lemmas`). `sea-vc
   --split-asserts` lowers them itself and was not affected.
+- `sea-opt` reads text input as `sea-vc` does. An op whose location is a
+  bare name (or a fused location without a file position) gets its position
+  in the input file, so a file `sea-opt` writes with `--mlir-print-debuginfo`
+  or `--emit-bytecode` keeps the source positions. `sea-split-lemmas` and
+  `sea-split-asserts` parts then report the same `at=` as the unsplit
+  module, where they used to report positions in the part file or `<stdin>`.
+  With `--mlir-very-unsafe-disable-verifier-on-parsing` and no passes,
+  nothing is filled. Warning `opt.input-positions` when the input cannot
+  be matched.
 
 ## 0.11.1
 
