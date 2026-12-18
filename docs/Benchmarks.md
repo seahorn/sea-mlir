@@ -249,10 +249,14 @@ it off): each `sat` is also replayed on the program before the lowering
 ([Replay on the original program](reference/output-formats.md#replay-on-the-original-program)).
 Per-job timeout: the configuration's, capped by
 the job's tier (smoke 60 s, quick 300 s): a CPU limit of that many
-seconds, and a wall-clock kill (SIGKILL) at twice that plus 30 s. Each
-sea-vc runs in a process group of its own, and the kill reaches the whole
-group: the child sea-vc processes of `--check-inb`, `--split-asserts` and
-`--unroll-check-cuts` too. SIGINT, SIGTERM and SIGHUP to `bench.py` are
+seconds, and a wall-clock stop at twice that plus 30 s: SIGTERM, on
+which sea-vc kills its running part and removes its job directories,
+then SIGKILL 5 s later if the run has not ended. Each sea-vc runs in a
+process group of its own, and both signals reach the whole group: the
+child sea-vc processes of `--check-inb`, `--split-asserts` and
+`--unroll-check-cuts` too. When a run's sea-vc ends, what is left of its
+group is killed (a part whose parent died on its CPU limit). A stopped run
+is a timeout. SIGINT, SIGTERM and SIGHUP to `bench.py` are
 passed on to the running groups. At most `--par` (default 4) jobs in
 parallel.
 

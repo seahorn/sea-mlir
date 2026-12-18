@@ -445,6 +445,8 @@ def parse_stats(text, stats):
 # the first one's handler too.
 LIVE_GROUPS = set()
 LIVE_LOCK = threading.RLock()
+# seconds between the watchdog's SIGTERM and its SIGKILL of a run's group
+KILL_GRACE = 5
 
 
 def kill_group(pid, sig):
@@ -517,23 +519,36 @@ def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
             )
             LIVE_GROUPS.add(p.pid)
         killed = []
+        timers = []
 
         def watchdog():
-            if kill_group(p.pid, signal.SIGKILL):
+            # SIGTERM first: sea-vc's handler kills its running part and
+            # removes the job directories (it cannot on SIGKILL); SIGKILL
+            # after a grace for a run that does not end
+            if kill_group(p.pid, signal.SIGTERM):
                 killed.append(1)
+                t2 = threading.Timer(
+                    KILL_GRACE, lambda: kill_group(p.pid, signal.SIGKILL)
+                )
+                timers.append(t2)
+                t2.start()
 
-        timer = threading.Timer(2 * timeout + 30, watchdog) if timeout else None
-        if timer:
-            timer.start()
+        if timeout:
+            timers.append(threading.Timer(2 * timeout + 30, watchdog))
+            timers[0].start()
         if hasattr(os, "waitid"):  # not on macOS: reaped, then dropped
             os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)
+            # survivors of the group (a part whose parent died on its CPU
+            # limit or crashed) die with it; the zombie leader still holds
+            # the pid, so the group id cannot have been reused
+            kill_group(p.pid, signal.SIGKILL)
             with LIVE_LOCK:
                 LIVE_GROUPS.discard(p.pid)
         _, status, ru = os.wait4(p.pid, 0)
-        if timer:
-            timer.cancel()
         with LIVE_LOCK:
             LIVE_GROUPS.discard(p.pid)
+            for tm in timers:  # a grace timer started late finds no run
+                tm.cancel()
     wall = time.monotonic() - t
     rc = os.waitstatus_to_exitcode(status)
     stats = {}
