@@ -13,6 +13,15 @@
 #     [-f version=0.6.0] [-f xfail="agent-docs build-paths"]
 # (releases built before the version-tag check, v0.5.0 and older, need
 # `-f xfail=version-tag` along with their other old-release xfails.)
+# Releases built before sea-terms and the arena scripts were installed
+# (v0.11.1 and older) need, with the current smoke scripts,
+#   -f xfail="version version-tag agent-docs build-paths scripts arena-terms arena-check"
+# (version, version-tag, agent-docs, build-paths: each runs every tool of
+# check.sh's $tools, sea-terms included; scripts: sea-qfbv,
+# sea-arena-check, sea-arena-certify; arena-terms, arena-check: the
+# certified workflow). scripts and arena-check exist only with python3,
+# which the hosted runners have; SMOKE_XFAIL naming a check that does not
+# run is an error, so a run without python3 drops those two.
 # (version: of the tarballs, default the tag without its `v`; a trial tag
 # such as v0.5.0-ci-trial holding 0.5.0 tarballs needs -f version=0.5.0.)
 # A release whose tag's commit lacks this file never starts it: GitHub runs

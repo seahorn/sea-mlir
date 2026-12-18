@@ -33,8 +33,9 @@ answer is unknown:
 left). These are wall limits, fine for a study; `--rlimit N` gives z3 a
 deterministic budget. `--keep DIR` keeps the intermediate files.
 `utils/sea-qfbv --agent` is the guide. A release installs it as
-`bin/sea-qfbv`, next to `sea-terms`; the Lean tools come from the
-sea-arena-lean release tarball (docs/Release.md, "Certified workflow").
+`bin/sea-qfbv`, next to `sea-terms`; the Lean tools of cert mode come
+from the sea-arena-lean binary release, named by `--lean-bin` or
+`SEA_ARENA_LEAN` (docs/Release.md, "Certified workflow").
 
 ## The two modes
 

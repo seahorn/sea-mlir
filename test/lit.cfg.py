@@ -213,8 +213,8 @@ _lean_ok = bool(_lean) and all(
 build_feature("arena-lean", _lean_ok)
 if _lean_ok:
     config.environment["SEA_ARENA_LEAN"] = _lean
-    # the directory itself (Tools/install-arena.test links it into an
-    # install's libexec/sea-arena-lean/bin)
+    # the directory itself (Tools/install-arena.test passes it as
+    # --lean-bin, its %{env} unsets the variable)
     config.substitutions.append(("%arena_lean_bin", _lean))
 config.substitutions.append(
     (

@@ -1,10 +1,10 @@
 The certified workflow of the arena rewriter from an install, away from the
 source tree (docs/Release.md, "Certified workflow"): bin/sea-terms,
 bin/sea-arena-check (with share/sea-mlir/python/arena_arrays.py),
-bin/sea-arena-certify and bin/sea-qfbv find each other next to themselves,
-and the Lean tools in --lean-bin, $SEA_ARENA_LEAN,
-libexec/sea-arena-lean/bin, then bin/. Stand-ins of the Lean tools pin
-that order; the real ones run with the feature arena-lean.
+bin/sea-arena-certify and bin/sea-qfbv find each other next to themselves
+(or in --bin, $SEA_BIN), and the Lean tools only in --lean-bin, else
+$SEA_ARENA_LEAN: never next to the tools or on PATH. Stand-ins of the Lean
+tools pin that; the real ones run with the feature arena-lean.
 REQUIRES: z3
 
 RUN: rm -rf %t && mkdir -p %t/work
@@ -60,43 +60,67 @@ Without the Lean tools, the Lean paths are usage errors that say where the
 tools come from.
 RUN: cd %t/work && not %{env} %{bin}/sea-qfbv %t/in/sat.smt2 --mode=cert 2>&1 | FileCheck %s --check-prefix=NOLEAN
 RUN: cd %t/work && not %{env} %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms --checker=lean 2>&1 | FileCheck %s --check-prefix=NOLEAN
-NOLEAN: sea-arena-lean release tarball
-NOLEAN-SAME: <prefix>/libexec/sea-arena-lean
+RUN: cd %t/work && not %{env} %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=n --certify=lean 2>&1 | FileCheck %s --check-prefix=NOLEAN
+NOLEAN: install the sea-arena-lean binary release
+NOLEAN-SAME: --lean-bin or set SEA_ARENA_LEAN
 
-The lookup order of the Lean directory, with stand-ins that name their
-directory: libexec/sea-arena-lean/bin before bin/; $SEA_ARENA_LEAN before
-both, --lean-bin before it.
-RUN: mkdir -p %t/prefix/libexec/sea-arena-lean/bin %t/envlean
-RUN: sed -e s/WHERE/libexec/ %t/in/vcheck.sh > %t/prefix/libexec/sea-arena-lean/bin/sea-arena-vcheck
-RUN: sed -e s/WHERE/bin/ %t/in/vcheck.sh > %{bin}/sea-arena-vcheck
-RUN: sed -e s/WHERE/env/ %t/in/vcheck.sh > %t/envlean/sea-arena-vcheck
-RUN: cp %t/in/elab.sh %t/prefix/libexec/sea-arena-lean/bin/sea-arena-elab
-RUN: cp %t/in/elab.sh %{bin}/sea-arena-elab
-RUN: cp %t/in/elab.sh %t/envlean/sea-arena-elab
-RUN: chmod +x %t/prefix/libexec/sea-arena-lean/bin/sea-arena-vcheck %t/prefix/libexec/sea-arena-lean/bin/sea-arena-elab %{bin}/sea-arena-vcheck %{bin}/sea-arena-elab %t/envlean/sea-arena-vcheck %t/envlean/sea-arena-elab
-RUN: cd %t/work && %{env} %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms | FileCheck %s --check-prefix=LEAN -DWHERE=libexec
-RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms | FileCheck %s --check-prefix=LEAN -DWHERE=env
-RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms --lean-bin %t/prefix/libexec/sea-arena-lean/bin | FileCheck %s --check-prefix=LEAN -DWHERE=libexec
+The Lean directory, with stand-ins that name their directory: --lean-bin
+before $SEA_ARENA_LEAN; with neither, auto is python, even with Lean
+tools next to the scripts and on PATH (never used).
+RUN: mkdir -p %t/flaglean %t/envlean %t/pathlean
+RUN: sh %t/in/mklean.sh %t/in %t/flaglean flaglean
+RUN: sh %t/in/mklean.sh %t/in %t/envlean envlean
+RUN: sh %t/in/mklean.sh %t/in %t/pathlean pathlean
+RUN: cp %t/pathlean/sea-arena-vcheck %t/pathlean/sea-arena-elab %t/pathlean/sea-arena-solve %{bin}/
+RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms | FileCheck %s --check-prefix=LEAN -DWHERE=envlean -DDIR=%t/envlean
+RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms --lean-bin %t/flaglean | FileCheck %s --check-prefix=LEAN -DWHERE=flaglean -DDIR=%t/flaglean
 LEAN: {{^}}checker: lean{{$}}
+LEAN-NEXT: {{^}}lean-bin: [[DIR]]{{$}}
 LEAN: {{^}}stand-in: [[WHERE]]{{$}}
 LEAN: {{^}}verdict: ok{{$}}
-sea-terms --certify=auto sees the same directory.
-RUN: cd %t/work && %{env} %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=c2 --certify | FileCheck %s --check-prefix=CERTLEAN
-CERTLEAN: {{^}}certify: ok checker=lean claim=equivalence{{$}}
-RUN: rm -r %t/prefix/libexec
-RUN: cd %t/work && %{env} %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms | FileCheck %s --check-prefix=LEAN -DWHERE=bin
-RUN: rm %{bin}/sea-arena-vcheck %{bin}/sea-arena-elab
+RUN: cd %t/work && env -u SEA_ARENA_LEAN PATH=%t/pathlean:%bare_path %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms | FileCheck %s --check-prefix=AUTOPY
+AUTOPY: {{^}}checker: python{{$}}
+AUTOPY-NOT: lean
+AUTOPY: {{^}}verdict: ok{{$}}
 
-The real Lean tools in the install's libexec/sea-arena-lean/bin (where a
-bundle would put them): no variable, no flag.
-RUN: %if arena-lean %{ mkdir -p %t/prefix/libexec/sea-arena-lean/bin %}
-RUN: %if arena-lean %{ ln -s %arena_lean_bin/sea-arena-vcheck %arena_lean_bin/sea-arena-elab %arena_lean_bin/sea-arena-solve %t/prefix/libexec/sea-arena-lean/bin/ %}
-RUN: %if arena-lean %{ cd %t/work && %{env} %{bin}/sea-qfbv %t/in/sat.smt2 | FileCheck %s --check-prefix=CSAT %}
+sea-terms --certify resolves the checker and the directories itself and
+passes them explicitly (a stand-in sea-arena-certify in --bin / $SEA_BIN
+records its arguments): --checker=python with no Lean directory, never a
+bare auto; --checker=lean with the --lean-bin it chose; --bin, the
+directory of the script.
+RUN: mkdir -p %t/fakebin && cp %t/in/certify.py %t/fakebin/sea-arena-certify
+RUN: cd %t/work && env -u SEA_ARENA_LEAN PATH=%t/pathlean:%bare_path %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f1 --certify --bin=%t/fakebin | FileCheck %s --check-prefix=FAKE
+FAKE: {{^}}certify: ok checker=stand-in claim=none{{$}}
+RUN: FileCheck %s --check-prefix=ARGPY -DBIN=%t/fakebin < %t/work/certify-argv.txt
+ARGPY: {{^}}f1.log --input f1.in.terms --output f1.out.terms --rules f1.rules.json --checker=python --bin=[[BIN]]{{$}}
+RUN: cd %t/work && %{env} SEA_BIN=%t/fakebin SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f2 --certify | FileCheck %s --check-prefix=FAKE
+RUN: FileCheck %s --check-prefix=ARGENV -DBIN=%t/fakebin -DLEAN=%t/envlean < %t/work/certify-argv.txt
+ARGENV: {{^}}f2.log {{.*}} --checker=lean --bin=[[BIN]] --lean-bin=[[LEAN]]{{$}}
+RUN: cd %t/work && %{env} SEA_BIN=%t/fakebin SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f3 --certify=both --lean-bin=%t/flaglean | FileCheck %s --check-prefix=FAKE
+RUN: FileCheck %s --check-prefix=ARGFLAG -DBIN=%t/fakebin -DLEAN=%t/flaglean < %t/work/certify-argv.txt
+ARGFLAG: {{^}}f3.log {{.*}} --checker=both --bin=[[BIN]] --lean-bin=[[LEAN]]{{$}}
+--bin / $SEA_BIN without the script, --lean-bin without the Lean tools:
+usage errors, before the rewrite.
+RUN: cd %t/work && not %{env} SEA_BIN=%t/work %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f4 --certify 2>&1 | FileCheck %s --check-prefix=NOBIN
+NOBIN: SEA_BIN={{.*}}work has no sea-arena-certify or arena-certify.py [terms.usage]
+RUN: cd %t/work && not %{env} %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f5 --certify --lean-bin=%t/work 2>&1 | FileCheck %s --check-prefix=BADLEAN
+BADLEAN: --lean-bin={{.*}}work has no executable sea-arena-elab
+RUN: test ! -e %t/work/f4.log && test ! -e %t/work/f5.log
+The real sea-arena-certify next to sea-terms, with the stand-in Lean
+tools of $SEA_ARENA_LEAN: sea-terms names the directory that ran.
+RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=c2 --certify | FileCheck %s --check-prefix=CERTLEAN -DDIR=%t/envlean
+CERTLEAN: {{^}}certify: ok checker=lean claim=equivalence{{$}}
+CERTLEAN-NEXT: {{^}}certify.lean-bin: [[DIR]]{{$}}
+RUN: cd %t/work && env -u SEA_ARENA_LEAN PATH=%t/pathlean:%bare_path %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=c3 --certify | FileCheck %s --check-prefix=CERTPY
+RUN: rm %{bin}/sea-arena-vcheck %{bin}/sea-arena-elab %{bin}/sea-arena-solve
+
+The real Lean tools, named by --lean-bin.
+RUN: %if arena-lean %{ cd %t/work && %{env} %{bin}/sea-qfbv %t/in/sat.smt2 --lean-bin %arena_lean_bin | FileCheck %s --check-prefix=CSAT %}
 CSAT: {{^}}sat{{$}}
-CSAT-NEXT: {{^}}stats: mode=cert {{.*}}claim=equivalence {{.*}}reason=ok
-RUN: %if arena-lean %{ cd %t/work && %{env} %{bin}/sea-qfbv %t/in/unsat.smt2 | FileCheck %s --check-prefix=CUNSAT %}
+CSAT-NEXT: {{^}}stats: mode=cert {{.*}}lean-bin={{[^ ]+}} {{.*}}claim=equivalence {{.*}}reason=ok
+RUN: %if arena-lean %{ cd %t/work && %{env} %{bin}/sea-qfbv %t/in/unsat.smt2 --lean-bin %arena_lean_bin | FileCheck %s --check-prefix=CUNSAT %}
 CUNSAT: {{^}}unsat{{$}}
-RUN: %if arena-lean %{ cd %t/work && %{env} %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms --checker=both | FileCheck %s --check-prefix=BOTH %}
+RUN: %if arena-lean %{ cd %t/work && %{env} %{bin}/sea-arena-certify u.log --input u.in.terms --output u.out.terms --checker=both --lean-bin %arena_lean_bin | FileCheck %s --check-prefix=BOTH %}
 BOTH: {{^}}lean.verdict: checked{{$}}
 BOTH: {{^}}verdict: ok{{$}}
 
@@ -122,6 +146,20 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 echo "verdict: elaborated"
+//--- certify.py
+# a stand-in of sea-arena-certify: records its arguments (sea-terms runs it
+# with python3)
+import sys
+with open("certify-argv.txt", "w") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+print("checker: stand-in")
+print("verdict: ok")
+//--- mklean.sh
+# stand-in Lean tools in $2, sea-arena-vcheck naming $3
+sed -e "s/WHERE/$3/" "$1/vcheck.sh" > "$2/sea-arena-vcheck"
+cp "$1/elab.sh" "$2/sea-arena-elab"
+cp "$1/elab.sh" "$2/sea-arena-solve"
+chmod +x "$2/sea-arena-vcheck" "$2/sea-arena-elab" "$2/sea-arena-solve"
 //--- vcheck.sh
 #!/bin/sh
 # a stand-in of sea-arena-vcheck that names its directory

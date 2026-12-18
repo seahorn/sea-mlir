@@ -429,25 +429,36 @@ sea-mlir side:
 
 The Lean checker (`sea-arena-vcheck`, `sea-arena-elab`, and
 `sea-arena-solve` with CaDiCaL), whose soundness theorems are proved in
-Lean, is not part of this release. It comes from the sea-arena-lean
-release tarball (Linux x86-64, `bin/` and `lib/`). The tools look for its
-`bin/` in this order: `--lean-bin DIR`, `$SEA_ARENA_LEAN`,
-`<prefix>/libexec/sea-arena-lean/bin`, then `<prefix>/bin` next to the
-scripts. So either set `SEA_ARENA_LEAN=<lean>/bin`, or unpack the tarball
-into the install:
+Lean, is not part of sea-mlir, now or later, and sea-mlir does not need
+it: the dependency goes the other way (sea-arena-lean checks what the
+arena writes). In sea-mlir, the Lean checker and
+`sea-qfbv --mode=cert` are an experiment and validation path, not part of
+the production flow. To use them, install the sea-arena-lean binary
+release (Linux x86-64) anywhere and name its `bin/`:
 
 ```bash
-mkdir -p <prefix>/libexec/sea-arena-lean
-tar -xzf sea-arena-lean-<version>-linux-x86_64.tar.gz \
-  -C <prefix>/libexec/sea-arena-lean --strip-components=1
+# from github.com/seahorn/sea-arena-lean/releases
+sha256sum -c sea-arena-lean-<version>-linux-x86_64.tar.gz.sha256
+tar -xzf sea-arena-lean-<version>-linux-x86_64.tar.gz -C <dir>
+export SEA_ARENA_LEAN=<dir>/sea-arena-lean-<version>-linux-x86_64/bin
 ```
 
+The tools take the Lean directory only from `--lean-bin DIR` or, without
+it, `SEA_ARENA_LEAN`; never from `PATH` or a directory next to the tools.
+Lean has many versions, and the tools must not depend on the one that
+happens to be found. The directory used is printed (`lean-bin:` of
+`sea-arena-certify`, `certify.lean-bin:` of `sea-terms --certify`,
+`lean-bin=` in `sea-qfbv`'s stats line). With no Lean directory,
 `sea-terms --certify=auto` and `sea-arena-certify --checker=auto` use the
-Lean checker when they find it, else the Python one; `--checker=lean` and
-`sea-qfbv --mode=cert` without it are usage errors that say where to get
-it. Each script finds its sea-mlir siblings (`sea-terms`,
-`sea-arena-check`) next to its own real path first, then in the source
-tree.
+Python checker; `--checker=lean|both` and `sea-qfbv --mode=cert` are
+usage errors that say where to get it.
+
+The sea-mlir tools a tool starts (`sea-qfbv`: `sea-terms`; `sea-terms
+--certify`: `sea-arena-certify`; `sea-arena-certify`: `sea-arena-check`)
+come from `--bin DIR`, else `SEA_BIN`, else next to the tool's own real
+path, else the source tree. A tool passes the directories it found to
+the tool it starts (`--bin`, `--lean-bin`, the resolved `--checker`), so
+the two never choose differently.
 
 ## Running
 

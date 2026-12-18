@@ -88,6 +88,19 @@ RUN: not sea-terms %t/lin.terms --rewrite=dag --certify 2>&1 | FileCheck %s --ch
 CERTU: --certify needs --arena-log with the terms dumps [terms.usage]
 RUN: not sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c4 --certify=coq 2>&1 | FileCheck %s --check-prefix=CERTV
 CERTV: --certify: auto, lean, python or both, not 'coq' [terms.usage]
+// the Lean directory only from --lean-bin or SEA_ARENA_LEAN (never PATH);
+// --certify=lean without one, a directory without the tools, and the
+// directory options without --certify are usage errors
+RUN: not env -u SEA_ARENA_LEAN sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c5 --certify=lean 2>&1 | FileCheck %s --check-prefix=CERTNOLEAN
+CERTNOLEAN: --certify=lean needs the Lean tools: install the sea-arena-lean binary release
+RUN: not sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c6 --certify --lean-bin=%t/none 2>&1 | FileCheck %s --check-prefix=CERTBADLEAN
+CERTBADLEAN: --lean-bin={{.*}}none has no executable sea-arena-elab
+RUN: not sea-terms %t/lin.terms --rewrite=dag --lean-bin=%t 2>&1 | FileCheck %s --check-prefix=CERTDIRS
+RUN: not sea-terms %t/lin.terms --rewrite=dag --bin=%t 2>&1 | FileCheck %s --check-prefix=CERTDIRS
+CERTDIRS: --lean-bin and --bin need --certify [terms.usage]
+// --bin: the source tree's utils/ holds arena-certify.py
+RUN: env -u SEA_ARENA_LEAN sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c7 --certify --bin=%sea_src_root/utils | FileCheck %s --check-prefix=CERTPYBIN
+CERTPYBIN: certify: ok checker=python
 // the rewritten query keeps the verdict
 RUN: sea-terms %t/lin.terms --solve=z3 | grep '^result:' > %t/v0
 RUN: sea-terms %t/r.terms --solve=z3 | grep '^result:' > %t/v1

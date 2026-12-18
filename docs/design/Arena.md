@@ -596,9 +596,9 @@ Two checkers read the same log and term files:
 
 `utils/arena-certify.py` is the entry point that tools and tests use. It
 takes the arguments of `arena-check.py` and runs the Lean checker when
-it finds the directory of its binaries (`--lean-bin`, the environment
-variable `SEA_ARENA_LEAN`, `<its dir>/../libexec/sea-arena-lean/bin`, its
-own directory; docs/Release.md, "Certified workflow"), else the Python
+the directory of its binaries is named (`--lean-bin`, else the
+environment variable `SEA_ARENA_LEAN`; never PATH: docs/Release.md,
+"Certified workflow"), else the Python
 checker; `--checker=lean|python|both` picks one (`both`: the run fails
 with `verdict: differ` when the verdicts differ; `lean` without a Lean
 directory is a usage error, not a fall-back). A release installs the two

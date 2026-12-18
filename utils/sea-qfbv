@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 AGENT = """sea-qfbv agent guide (plain, terse)
 
@@ -45,19 +46,25 @@ OPTIONS: --drop-defs (cert mode: drop-def, default off),
 FINDING THE TOOLS (the first that applies):
   sea-terms: --bin DIR; $SEA_BIN; the directory of this script (an
     install: bin/sea-qfbv next to bin/sea-terms); <source>/build/bin.
-  sea-arena-vcheck / -elab / -solve (cert mode, --check): --lean-bin DIR;
-    $SEA_ARENA_LEAN; <dir of this script>/../libexec/sea-arena-lean/bin;
-    the directory of this script; ../sea-arena-lean/.lake/build/bin next to
-    the source tree. The Lean tools come from the sea-arena-lean release
-    tarball (docs/Release.md, "Certified workflow").
+  sea-arena-vcheck / -elab / -solve (cert mode, --check): --lean-bin DIR,
+    else $SEA_ARENA_LEAN; it must hold all three. Nothing else: never PATH
+    and no directory next to this script or the source tree (Lean has many
+    versions; the tools must not depend on the one that happens to be
+    found). They come from the sea-arena-lean binary release
+    (docs/Release.md, "Certified workflow"); cert mode is an experiment and
+    validation path.
 OUTPUT: two lines on stdout:
   sat|unsat|unknown
-  stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [nodes-before=
-    nodes-after= check-path=direct|elab claim=equivalence|exists cnf-vars=
-    cnf-clauses= z3-tactic= rlimit-count=] reason=<r>
+  stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [lean-bin=
+    nodes-before= nodes-after= check-path=direct|elab claim=equivalence|
+    exists cnf-vars= cnf-clauses= z3-tactic= rlimit-count=] reason=<r>
+  lean-bin: the Lean tools' directory (cert mode, --check; URL-quoted,
+  so a space is %20).
   reason (unknown): unsupported:<construct>, parse-error, not-bv,
-  timeout:<stage>, rejected:<stage>, solver-unknown:<why>, error:<stage>:
-  <what>; ok otherwise. Times are wall seconds of each stage (rewrite
+  timeout:<stage>, rejected:<stage>, solver-unknown:<why> (sat-limit:
+  CaDiCaL stopped at a limit), error:<stage>:<what> (error:solve:sat-exit-
+  <n>: CaDiCaL exited <n>, not 0, e.g. 127 when it did not run); ok
+  otherwise. Times are wall seconds of each stage (rewrite
   includes parsing and conversion). Exit 0 for any answer, 2 for usage.
 """
 
@@ -65,9 +72,9 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 SRC = os.path.dirname(HERE)
 LEAN_TOOLS = ("sea-arena-vcheck", "sea-arena-elab", "sea-arena-solve")
 LEAN_HOW = (
-    "the Lean tools are in the sea-arena-lean release tarball: pass its "
-    "bin/ as --lean-bin or SEA_ARENA_LEAN, or unpack it into "
-    '<prefix>/libexec/sea-arena-lean (docs/Release.md, "Certified workflow")'
+    "install the sea-arena-lean binary release "
+    "(github.com/seahorn/sea-arena-lean/releases), then pass its bin/ as "
+    "--lean-bin or set SEA_ARENA_LEAN"
 )
 
 
@@ -81,21 +88,6 @@ def default_bin():
     if is_exe(os.path.join(HERE, "sea-terms")):
         return HERE
     return os.path.join(SRC, "build", "bin")
-
-
-def default_lean_bin():
-    """The first directory holding the Lean tools: the bundled
-    libexec/sea-arena-lean/bin, this script's own, the sibling checkout's
-    build; None if none does."""
-    for d in (
-        os.path.join(HERE, "..", "libexec", "sea-arena-lean", "bin"),
-        HERE,
-        os.path.join(os.path.dirname(SRC), "sea-arena-lean", ".lake", "build", "bin"),
-    ):
-        d = os.path.normpath(d)
-        if all(is_exe(os.path.join(d, t)) for t in LEAN_TOOLS):
-            return d
-    return None
 
 
 class Stage:
@@ -174,6 +166,9 @@ class Driver:
         self.t0 = time.monotonic()
         self.stats = {"mode": a.mode, "rewrite": 0.0, "check": 0.0, "solve": 0.0}
         self.extra = {}
+        if a.lean_bin:
+            # which Lean tools ran (their version is the directory's)
+            self.extra["lean-bin"] = urllib.parse.quote(a.lean_bin)
 
     def left(self, stage_limit):
         rest = self.a.timeout - (time.monotonic() - self.t0)
@@ -390,11 +385,14 @@ def main():
         ap.error(
             "no executable %s (--bin / SEA_BIN)" % os.path.join(a.bin, "sea-terms")
         )
-    if a.mode == "cert" or a.check:
+    if a.mode != "cert" and not a.check:
+        a.lean_bin = None  # not used: not reported
+    else:
         if not a.lean_bin:
-            a.lean_bin = default_lean_bin()
-        if not a.lean_bin:
-            ap.error("no Lean tools (%s) found; %s" % (", ".join(LEAN_TOOLS), LEAN_HOW))
+            ap.error(
+                "--mode=cert and --check need the Lean tools (%s): %s"
+                % (", ".join(LEAN_TOOLS), LEAN_HOW)
+            )
         for t in LEAN_TOOLS:
             if not is_exe(os.path.join(a.lean_bin, t)):
                 ap.error(

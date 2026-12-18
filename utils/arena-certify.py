@@ -26,16 +26,21 @@ in the source tree). Checkers:
           sea-arena-vcheck (the checker whose code carries the soundness
           theorem V.check_sound; every rule class verified), from the Lean
           directory below
-  python  sea-arena-check next to this script (an install), else
-          arena-check.py (the source tree): the reference checker; replays
-          rule programs with --rules
+  python  sea-arena-check, else arena-check.py, from the sea-mlir
+          directory below: the reference checker; replays rule programs
+          with --rules
   both    the two, differential: the run fails if their verdicts differ
-LEAN DIRECTORY (the first that applies): --lean-bin DIR; $SEA_ARENA_LEAN;
-  <dir of this script>/../libexec/sea-arena-lean/bin; the directory of this
-  script. The first two must hold sea-arena-elab and sea-arena-vcheck (else
-  a usage error); the last two count only when they hold both. The Lean
-  tools come from the sea-arena-lean release tarball (its bin/; see
-  docs/Release.md, "Certified workflow").
+SEA-MLIR DIRECTORY (the first that applies): --bin DIR; $SEA_BIN; the
+  directory of this script (an install: bin/; the source tree: utils/).
+  The first two must hold sea-arena-check or arena-check.py (else a usage
+  error, when the Python checker runs).
+LEAN DIRECTORY: --lean-bin DIR, else $SEA_ARENA_LEAN; it must hold
+  sea-arena-elab and sea-arena-vcheck (else a usage error). Nothing else:
+  never PATH (Lean has many versions; the tools must not depend on the one
+  that happens to be found), no directory next to this script (sea-mlir
+  does not ship the Lean tools). They come from the sea-arena-lean binary
+  release (docs/Release.md, "Certified workflow"); the Lean checker is an
+  experiment and validation path.
 --checker=auto (default): lean when a Lean directory is found, else python.
 --checker=lean without one is a usage error, never a silent fall-back.
 
@@ -59,6 +64,7 @@ OPTIONS passed on: --allow-unchecked LABEL (both checkers; but the Lean
 
 OUTPUT (stdout, key: value):
   checker: lean|python|both
+  lean-bin: <dir>              (lean, both: the Lean tools' directory)
   <the checker's lines>        python: as arena-check.py prints them;
                                lean: sea-arena-vcheck's (both: prefixed
                                lean.); the checkers' own verdict lines
@@ -80,13 +86,14 @@ EXIT: 0 ok or partial, 1 rejected or differ, 2 usage (or a checker's usage
 # the real path: a Homebrew-style bin/ link finds the files of its prefix
 HERE = os.path.dirname(os.path.realpath(__file__))
 LEAN_ENV = "SEA_ARENA_LEAN"
+BIN_ENV = "SEA_BIN"
 LEAN_ELAB = "sea-arena-elab"
 LEAN_VCHECK = "sea-arena-vcheck"
+PY_CHECK = ("sea-arena-check", "arena-check.py")
 LEAN_HOW = (
-    "the Lean tools are in the sea-arena-lean release tarball: pass its "
-    "bin/ as --lean-bin or %s, or unpack it into "
-    '<prefix>/libexec/sea-arena-lean (docs/Release.md, "Certified '
-    'workflow")' % LEAN_ENV
+    "install the sea-arena-lean binary release "
+    "(github.com/seahorn/sea-arena-lean/releases), then pass its bin/ as "
+    "--lean-bin or set %s" % LEAN_ENV
 )
 
 # a checker's verdict -> the common scale
@@ -107,20 +114,29 @@ def is_exe(p):
     return os.path.isfile(p) and os.access(p, os.X_OK)
 
 
-def py_check():
-    """The Python checker: sea-arena-check next to this script (an install),
-    else arena-check.py (the source tree)."""
-    for name in ("sea-arena-check", "arena-check.py"):
-        p = os.path.join(HERE, name)
-        if os.path.isfile(p):
-            return p
-    raise Usage("no sea-arena-check or arena-check.py next to %s" % HERE)
+def py_check(flag):
+    """The Python checker: sea-arena-check, else arena-check.py, in --bin,
+    $SEA_BIN or the directory of this script (an install: bin/; the source
+    tree: utils/), the first given."""
+    for d, what in (
+        (flag, "--bin"),
+        (os.environ.get(BIN_ENV, ""), BIN_ENV),
+        (HERE, "the directory of arena-certify"),
+    ):
+        if not d:
+            continue
+        for name in PY_CHECK:
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                return p
+        raise Usage("%s=%s has no %s or %s" % (what, d, PY_CHECK[0], PY_CHECK[1]))
+    raise Usage("no Python checker")  # unreachable: HERE is never empty
 
 
 def lean_dir(flag):
-    """The Lean binaries' directory: --lean-bin, $SEA_ARENA_LEAN (each must
-    hold both tools), else <here>/../libexec/sea-arena-lean/bin or <here>
-    when it holds both; None if none applies."""
+    """The Lean binaries' directory: --lean-bin, else $SEA_ARENA_LEAN (it
+    must hold both tools); None if neither is given. Explicit only: never
+    PATH, never a directory next to this script."""
     for d, what in ((flag, "--lean-bin"), (os.environ.get(LEAN_ENV, ""), LEAN_ENV)):
         if not d:
             continue
@@ -128,10 +144,6 @@ def lean_dir(flag):
             if not is_exe(os.path.join(d, exe)):
                 raise Usage("%s=%s has no executable %s; %s" % (what, d, exe, LEAN_HOW))
         return d
-    for d in (os.path.join(HERE, "..", "libexec", "sea-arena-lean", "bin"), HERE):
-        d = os.path.normpath(d)
-        if all(is_exe(os.path.join(d, exe)) for exe in (LEAN_ELAB, LEAN_VCHECK)):
-            return d
     return None
 
 
@@ -147,7 +159,7 @@ def split_verdict(text):
 
 
 def run_python(a):
-    script = py_check()
+    script = py_check(a.bin)
     cmd = [sys.executable, script, a.log]
     if a.unbound:
         cmd.append("--unbound")
@@ -236,6 +248,12 @@ def main(argv=None):
         metavar="DIR",
         help="the Lean tools' directory (before $%s)" % LEAN_ENV,
     )
+    ap.add_argument(
+        "--bin",
+        metavar="DIR",
+        help="the directory of sea-arena-check or arena-check.py (before $%s)"
+        % BIN_ENV,
+    )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)
     if a.agent:
@@ -257,6 +275,8 @@ def main(argv=None):
         if checker in ("lean", "both") and a.require_proved:
             raise Usage("--require-proved is a python option (--checker=python)")
         print("checker: %s" % checker)
+        if checker in ("lean", "both"):
+            print("lean-bin: %s" % d)
         verdicts = {}
         if checker in ("python", "both"):
             lines, v, secs = run_python(a)

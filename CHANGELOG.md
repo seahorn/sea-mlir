@@ -101,6 +101,19 @@ Each item is described in full in its entry below.
 - `at=` positions and printed locations of `sea-opt` output change for
   name-only locations (see the entry in Fixes); new warning kind
   `opt.input-positions`.
+- The arena tools (see the entry in Changes): `sea-qfbv` reports a
+  CaDiCaL that exited other than 0 (`solve.sat-exit`, e.g. 127 when it
+  did not run) as `reason=error:solve:sat-exit-<n>`, no longer as
+  `solver-unknown:sat-limit` (which stays for exit 0, a limit). The
+  directory of the Lean tools that ran is printed: `sea-qfbv`'s stats line
+  has `lean-bin=<dir>` (URL-quoted) after `total=` in cert mode and with
+  `--check`; `arena-certify` prints `lean-bin: <dir>` after `checker:`
+  under `--checker=lean|both`; `sea-terms --certify` prints
+  `certify.lean-bin: <dir>` after `certify:` when the Lean checker ran.
+  New `sea-terms` usage errors (`terms.usage`) for `--lean-bin` or
+  `SEA_ARENA_LEAN` without the Lean tools, `--bin` or `SEA_BIN` without
+  `sea-arena-certify`, and `--certify=lean|both` without a Lean directory
+  (it was a failure of the checker run, `terms.certify`).
 
 ### Changes
 
@@ -109,18 +122,20 @@ Each item is described in full in its entry below.
   the scripts `bin/sea-qfbv` (`utils/sea-qfbv`), `bin/sea-arena-check`
   (`utils/arena-check.py`, with its arrays module in
   `share/sea-mlir/python/`) and `bin/sea-arena-certify`
-  (`utils/arena-certify.py`). Each finds its sibling tools next to itself
-  first, the source tree second; `sea-terms --certify` runs the
-  `sea-arena-certify` next to it. The Lean checker is not shipped: it
-  comes from the sea-arena-lean release tarball, found through
-  `--lean-bin` (new in `arena-certify`), `SEA_ARENA_LEAN`,
-  `<prefix>/libexec/sea-arena-lean/bin` or the scripts' own `bin/`, in
-  that order (also for `sea-terms --certify=auto`, which looked at
-  `SEA_ARENA_LEAN` only). Without it, the Lean paths are usage errors that
-  name the tarball. `sea-qfbv` reports a CaDiCaL that did not run
-  (`solve.sat-exit` other than 0, e.g. 127 when it is not found) as
-  `reason=error:solve:sat-exit-<n>`, no longer as
-  `solver-unknown:sat-limit`.
+  (`utils/arena-certify.py`). Each finds the sea-mlir tool it starts in
+  `--bin DIR` (new in `sea-terms` and `arena-certify`), else `SEA_BIN`,
+  else next to itself, else the source tree, and passes what it found to
+  the tool it starts. The Lean checker is not shipped and is not needed:
+  it is an experiment and validation path, from the sea-arena-lean binary
+  release, named only by `--lean-bin DIR` (new in `sea-terms` and
+  `arena-certify`) or `SEA_ARENA_LEAN`. Never from PATH or a directory
+  near the tools: Lean has many versions, the tools must not depend on the
+  one that happens to be found. `sea-qfbv` no longer uses a
+  `sea-arena-lean` checkout next to the source tree. `sea-terms
+  --certify=auto` resolves the checker itself and passes it explicitly
+  (`--checker=lean --lean-bin=<dir>`, or `--checker=python`), so it and
+  `arena-certify` cannot choose differently. Without the Lean tools, the
+  Lean paths are usage errors that say where to get them.
 - The developer package, for projects that extend sea-mlir from outside
   with their own passes and drivers: `-DSEA_INSTALL_DEV=ON` (off by
   default; release installs are unchanged) installs the headers, the
