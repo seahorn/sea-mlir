@@ -38,6 +38,21 @@ sea-mlir uses Expr for SMT terms only. Changes from SeaHorn:
   backend cannot apply is a warning.
 - `ExprToZ.def`: a failed conversion to z3 exits after reporting (SeaHorn
   only asserted, so release builds continued with a null term).
+- Argument counts at the solver boundary (`ExprArity.hh`, new): z3, Yices
+  and Bitwuzla accept an associative operator (and, or, xor, +, *, bvadd,
+  bvmul, bvand, bvor, bvxor, concat) of one or more arguments (one: the
+  argument; Boolean xor of more: their parity), MINUS of two or more, and
+  every other Boolean, comparison, numeric, bit-vector and array operator
+  at its sort rule's arity only; another count is `expr.arity`
+  (SeaHorn's ExprToZ read the first two arguments of xor, `=>`, iff, `=`,
+  bvsub, bvnand / bvnor / bvxnor and div / mod / rem). The sort rules of
+  bvnand / bvnor / bvxnor and div / idiv / mod / rem are binary, unary
+  minus unary. The z3 unmarshallers read z3's `=`, iff and `<`, `<=`,
+  `>`, `>=` of more arguments as SMT-LIB chains, `=>` as right folds and
+  div as left folds (`/` and `div` are left-assoc); mod / rem are binary,
+  and `distinct` is pairwise `!=` (true for one argument). SeaHorn had no
+  case for `distinct` (`llvm_unreachable`); a z3 operator without a case
+  is `smt.unsupported`.
 - Experimental: the operator `cases(c0, v0, ..., ck, vk, vdefault)`
   (`ExprOpBool.hh`, `op::cases`): flat, odd arity >= 3, the default last;
   the value of the first `vi` whose `ci` holds, else `vdefault` (the ite

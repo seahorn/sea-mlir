@@ -4,9 +4,11 @@
 #ifdef WITH_YICES2
 
 #include "sea/Expr/Smt/MarshalYices.hh"
+#include "sea/Expr/ExprArity.hh"
 #include "sea/Expr/ExprInterp.hh"
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/Smt/Yices2SolverImpl.hh"
+#include "sea/Support/Diag.h"
 #include "sea/Support/SeaLog.hh"
 
 #include "llvm/ADT/SmallVector.h"
@@ -14,6 +16,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include "boost/lexical_cast.hpp"
+#include <cstdlib>
 
 using namespace expr;
 
@@ -287,6 +290,22 @@ term_t marshal_yices::encode_term(Expr e, ycache_t &cache, bool naryBv) {
 
   int arity = e->arity();
 
+  // the argument count first: the cases below read the arguments a binary
+  // operator has, never the first two of a longer list (ExprArity.hh)
+  if (auto why = op::arity::error(e)) {
+    std::string msg;
+    llvm::raw_string_ostream os(msg);
+    os << *why << ": " << *e;
+    sea::diag::error("expr.arity", os.str());
+    std::exit(1);
+  }
+  // an associative operator of one argument is the argument
+  if (op::arity::isUnitAssoc(e)) {
+    res = encode_term(e->arg(0), cache, naryBv);
+    cache[e] = res;
+    return res;
+  }
+
   /** other terminal expressions */
   if (arity == 0) {
     return encode_term_fail(e, "zero arity unexpected");
@@ -495,6 +514,8 @@ term_t marshal_yices::encode_term(Expr e, ycache_t &cache, bool naryBv) {
       res = yices_bvproduct(args.size(), &args[0]);
     else if (isOp<BXOR>(e))
       res = yices_bvxor(args.size(), &args[0]);
+    else if (isOp<XOR>(e)) // SMT-LIB's left-assoc xor: the parity
+      res = yices_xor(args.size(), &args[0]);
     else if (isOp<BADD>(e) && naryBv)
       // sea-vc --solver-nary-sums: one call; the nested chain below gives
       // the same term (Yices normalizes a sum into one polynomial), without

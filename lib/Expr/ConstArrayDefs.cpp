@@ -151,7 +151,10 @@ Expr ConstArrayDefs::add(Expr exp) {
     std::map<Expr, std::vector<size_t>> edges; // array const -> conjuncts
     for (size_t i = 0; i < conj.size(); ++i) {
       Expr c = conj[i];
-      if (dropped[i] || !isOpX<IMPL>(c) || !isOpX<EQ>(c->right()))
+      // -- binary only: another arity is refused by the marshaller
+      // -- (sea/Expr/ExprArity.hh), never read here as its first arguments
+      if (dropped[i] || !isOpX<IMPL>(c) || c->arity() != 2 ||
+          !isOpX<EQ>(c->right()) || c->right()->arity() != 2)
         continue;
       Expr lhs = c->right()->left();
       if (definable(lhs))
@@ -188,7 +191,7 @@ Expr ConstArrayDefs::add(Expr exp) {
     // -- plain definitions `a = t`
     for (size_t i = 0; i < conj.size(); ++i) {
       Expr c = conj[i];
-      if (dropped[i] || !isOpX<EQ>(c))
+      if (dropped[i] || !isOpX<EQ>(c) || c->arity() != 2)
         continue;
       for (int side = 0; side < 2; ++side) {
         Expr lhs = side ? c->right() : c->left();

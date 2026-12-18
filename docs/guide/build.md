@@ -1,6 +1,6 @@
 # Build and install
 
-sea-mlir 0.11.1 is a research prototype. The text format of the dialect and
+sea-mlir 0.12.0 is a research prototype. The text format of the dialect and
 the command-line options can change between releases. Linux on x86-64 is
 the platform the release gates run on. From 0.6.1 on, sea-mlir also builds
 on macOS (arm64) and passes `check-sea` there.
@@ -86,7 +86,7 @@ pin, z3, Bitwuzla and Yices at their pins, sea-mlir with `check-sea`
 
 ```console
 $ sea-vc --version
-sea-vc (sea-mlir 0.11.1 (...))
+sea-vc (sea-mlir 0.12.0 (...))
   LLVM/MLIR 24.0.0git at 3ef8b8cd3ba3
   build: Release, assertions on
   z3 5.5.0.0

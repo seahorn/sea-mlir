@@ -1896,8 +1896,8 @@ std::vector<Expr> emitRoots(ExprFactory &f, llvm::StringRef scenario) {
     std::vector<Expr> z = zoo(f);
     // the Boolean roots without foreign bit-vector operators (5: rotate,
     // nand; 6: redor); 9 is a term. foreign: rotate and nand, and redor
-    // under an extract: Expr's type checker gives bvredor its argument's
-    // sort (z3: bv1), so z[6] is ill-sorted in the term format
+    // under an extract (bvredor is bv1, so z[6] is well sorted; its
+    // operator is foreign to the term format, hence not a roundtrip root)
     if (scenario == "roundtrip")
       for (unsigned i : {0u, 1u, 2u, 3u, 4u, 7u, 8u})
         r.push_back(z[i]);

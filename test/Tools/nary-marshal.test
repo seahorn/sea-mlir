@@ -1,0 +1,35 @@
+// Argument counts at the solver boundary (sea/Expr/ExprArity.hh): every
+// associative operator at arity 1-4 and MINUS at 2-4 against the left fold
+// of its binary operator in each built backend, the z3_simplify and
+// z3_from_smtlib round trips through both z3 unmarshallers, and the table
+// of fixed arities.
+RUN: sea-nary-marshal-test 2>&1 | FileCheck %s
+CHECK: table: ok
+CHECK: assoc: ok
+CHECK: roundtrip norec: ok
+CHECK: roundtrip rec: ok
+CHECK: failures: 0
+
+// A fixed-arity operator of another count is refused (expr.arity), never
+// read as its first arguments: z3 and Yices stop, Bitwuzla's add fails.
+RUN: not sea-nary-marshal-test refuse z3 impl 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 eq 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 iff 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 bvsub 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 bvnand 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 idiv 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 uminus 2 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 minus 1 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: not sea-nary-marshal-test refuse z3 neq 1 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s
+RUN: %if yices %{ not sea-nary-marshal-test refuse yices impl 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s %}
+RUN: %if yices %{ not sea-nary-marshal-test refuse yices eq 1 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s %}
+RUN: %if yices %{ not sea-nary-marshal-test refuse yices bvsub 3 2>&1 | FileCheck --check-prefix=REFUSE-KIND %s %}
+RUN: %if bitwuzla %{ not sea-nary-marshal-test refuse bitwuzla impl 3 2>&1 | FileCheck --check-prefix=REFUSE %s %}
+RUN: %if bitwuzla %{ not sea-nary-marshal-test refuse bitwuzla eq 3 2>&1 | FileCheck --check-prefix=REFUSE %s %}
+RUN: %if bitwuzla %{ not sea-nary-marshal-test refuse bitwuzla bvsub 4 2>&1 | FileCheck --check-prefix=REFUSE %s %}
+REFUSE: expr.arity
+REFUSE-KIND: [expr.arity]
+REFUSE-NOT: accepted:
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
