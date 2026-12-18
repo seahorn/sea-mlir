@@ -63,6 +63,8 @@ RUN: cp %t/nolean/sea-arena-elab %t/nolean/sea-arena-vcheck
 RUN: chmod +x %t/nolean/sea-arena-elab %t/nolean/sea-arena-vcheck
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --arena-log=%t/nl --certify=lean --lean-bin=%t/nolean > %t/nl.out 2>/dev/null || true
 RUN: FileCheck %s --check-prefix=NODROP --input-file=%t/nl.out
+RUN: env SEA_ARENA_LEAN=%t/nolean sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --arena-log=%t/na --certify > %t/na.out 2>/dev/null || true
+RUN: FileCheck %s --check-prefix=NODROP --input-file=%t/na.out
 // on with --model: a usage error
 RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --solve-eqs-drop-defs=on --model=%t/y.model 2>&1 | FileCheck %s --check-prefix=DMOD
 DMOD: --model needs the definitions (the model extension of drop-def is not implemented) [terms.usage]

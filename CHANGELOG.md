@@ -106,10 +106,14 @@ Each item is described in full in its entry below.
   did not run) as `reason=error:solve:sat-exit-<n>`, no longer as
   `solver-unknown:sat-limit` (which stays for exit 0, a limit), and
   sea-arena-solve's `verdict: uninterpreted-sat` (exit 11: sat only with
-  the foreign functions uninterpreted) as `unknown` with
-  `reason=solver-unknown:uninterpreted-sat` and the functions in
-  `uninterpreted=<names>` (comma-separated, URL-quoted) before `reason=`
-  (it was `rejected:solve:11:uninterpreted-sat`). The
+  the foreign functions or values of sort other uninterpreted) as
+  `unknown` with `reason=solver-unknown:uninterpreted-sat`, the foreign
+  functions in `uninterpreted=<names>` and the atoms of sort other in
+  `uninterpreted-atoms=<names>` (comma-separated, each name URL-quoted)
+  before `reason=` (it was `rejected:solve:11:uninterpreted-sat`); a
+  malformed `solve.uninterpreted` line is `error:solve:uninterpreted-line`.
+  An explicit `--lean-bin` with `sea-terms --certify=python` or
+  `arena-certify --checker=python` is a usage error. The
   directory of the Lean tools that ran is printed: `sea-qfbv`'s stats line
   has `lean-bin=<dir>` (URL-quoted) after `total=` in cert mode and with
   `--check`; `arena-certify` prints `lean-bin: <dir>` after `checker:`

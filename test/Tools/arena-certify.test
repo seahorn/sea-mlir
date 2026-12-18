@@ -38,6 +38,9 @@ RUN: not env -u SEA_ARENA_LEAN %{cert} %t/m.log --input %t/m.in.terms --output %
 NOLEAN: arena-certify: --checker=lean needs SEA_ARENA_LEAN
 RUN: not env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms 2>&1 | FileCheck %s --check-prefix=NOEXE
 NOEXE: has no executable sea-arena-elab
+// an explicit --lean-bin with the python checker is a usage error
+RUN: not %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python --lean-bin %t/none 2>&1 | FileCheck %s --check-prefix=PYLEAN
+PYLEAN: arena-certify: --lean-bin needs a Lean checker
 // --checker=python does not look at the variable
 RUN: env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=OK
 // auto without the variable: python

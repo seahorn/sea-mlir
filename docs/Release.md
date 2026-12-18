@@ -429,9 +429,9 @@ sea-mlir side:
 
 The Lean checker (`sea-arena-vcheck`, `sea-arena-elab`, and
 `sea-arena-solve` with CaDiCaL), whose soundness theorems are proved in
-Lean, is not part of sea-mlir, now or later, and sea-mlir does not need
-it: the dependency goes the other way (sea-arena-lean checks what the
-arena writes). In sea-mlir, the Lean checker and
+Lean, is a separate project with its own binary release; sea-mlir does not
+ship it and does not need it: the dependency goes the other way
+(sea-arena-lean checks what the arena writes). In sea-mlir, the Lean checker and
 `sea-qfbv --mode=cert` are an experiment and validation path, not part of
 the production flow. To use them, install the sea-arena-lean binary
 release (Linux x86-64) anywhere and name its `bin/`:

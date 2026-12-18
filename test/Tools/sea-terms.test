@@ -84,6 +84,8 @@ RUN: sea-terms %t/lin.terms --rewrite=port --arena-log=%t/c2 --arena-log-input-r
 CERTA: certify: ok checker={{lean|python}}
 RUN: %if arena-lean %{ sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c3 --certify=both | FileCheck %s --check-prefix=CERTB %}
 CERTB: certify: ok checker=both
+RUN: not sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c5 --certify=python --lean-bin=%t 2>&1 | FileCheck %s --check-prefix=CERTPL
+CERTPL: --lean-bin needs a Lean checker [terms.usage]
 RUN: not sea-terms %t/lin.terms --rewrite=dag --certify 2>&1 | FileCheck %s --check-prefix=CERTU
 CERTU: --certify needs --arena-log with the terms dumps [terms.usage]
 RUN: not sea-terms %t/lin.terms --rewrite=dag --arena-log=%t/c4 --certify=coq 2>&1 | FileCheck %s --check-prefix=CERTV

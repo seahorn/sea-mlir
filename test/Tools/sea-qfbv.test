@@ -72,7 +72,13 @@ RUN: sh %t/in/mklean.sh %t/in %t/leanuf 0
 RUN: cp %t/in/solve-uf.sh %t/leanuf/sea-arena-solve && chmod +x %t/leanuf/sea-arena-solve
 RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/leanuf | FileCheck %s --check-prefix=UFSAT
 UFSAT: {{^unknown$}}
-UFSAT-NEXT: stats: mode=cert {{.*}} uninterpreted=f,g%7Cx%20y%7C reason=solver-unknown:uninterpreted-sat{{$}}
+UFSAT-NEXT: stats: mode=cert {{.*}} uninterpreted=f%2Cg,x%20y,q%22%01 uninterpreted-atoms=nd.0_0 reason=solver-unknown:uninterpreted-sat{{$}}
+RUN: mkdir -p %t/leanufbad
+RUN: sh %t/in/mklean.sh %t/in %t/leanufbad 0
+RUN: cp %t/in/solve-ufbad.sh %t/leanufbad/sea-arena-solve && chmod +x %t/leanufbad/sea-arena-solve
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/leanufbad | FileCheck %s --check-prefix=UFBAD
+UFBAD: {{^unknown$}}
+UFBAD-NEXT: stats: mode=cert {{.*}} reason=error:solve:uninterpreted-line{{$}}
 // SEA_ARENA_LEAN when no --lean-bin
 RUN: env SEA_ARENA_LEAN=%t/lean127 %{qfbv} %t/in/sat.smt2 | FileCheck %s --check-prefix=SATEXIT -DDIR=%t/lean127
 // z3 mode runs no Lean tool and names none
@@ -126,7 +132,15 @@ printf '#!/bin/sh\necho "solve.sat-exit: %s"\necho "verdict: unknown"\n' "$3" > 
 chmod +x "$2/sea-arena-vcheck" "$2/sea-arena-elab" "$2/sea-arena-solve"
 //--- solve-uf.sh
 #!/bin/sh
-echo "solve.uninterpreted: f,g|x y|"
+printf '%s\n' 'solve.uninterpreted: function "f,g"'
+printf '%s\n' 'solve.uninterpreted: function "x y"'
+printf '%s\n' 'solve.uninterpreted: function "q\"\x01"'
+printf '%s\n' 'solve.uninterpreted: atom other "nd.0_0"'
+echo "verdict: uninterpreted-sat"
+exit 11
+//--- solve-ufbad.sh
+#!/bin/sh
+printf '%s\n' 'solve.uninterpreted: function f'
 echo "verdict: uninterpreted-sat"
 exit 11
 //--- license.txt

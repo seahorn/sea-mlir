@@ -255,6 +255,8 @@ def main(argv=None):
         if not a.log or (not a.unbound and not (a.input and a.output)):
             raise Usage("a log and --input / --output (or --unbound)")
         checker = a.checker
+        if checker == "python" and a.lean_bin:
+            raise Usage("--lean-bin needs a Lean checker")
         # the Lean directory matters only when the Lean checker may run
         d = None if checker == "python" else lean_dir(a.lean_bin)
         if checker == "auto":

@@ -1093,12 +1093,6 @@ int main(int argc, char **argv) {
   const bool doCertify = certify.getNumOccurrences() > 0;
   CertifyTools certifyTools;
   std::string certifyChecker = certify.empty() ? "auto" : certify.getValue();
-  // auto keeps drop-def off under a Lean certificate (a deliberate default,
-  // docs/design/SolveEqs.md, "drop-def"); =on is checked by Lean's w step
-  const bool certifyLean =
-      doCertify &&
-      (certifyChecker == "lean" || certifyChecker == "both" ||
-       (certifyChecker == "auto" && !certifyTools.leanDir.empty()));
   if (solveEqsDropDefs == "on" && !modelOut.empty())
     return fail("terms.usage",
                 "--model needs the definitions (the model extension of "
@@ -1112,6 +1106,8 @@ int main(int argc, char **argv) {
                 "--certify needs --arena-log with the terms dumps");
   if ((leanBin.getNumOccurrences() || seaBin.getNumOccurrences()) && !doCertify)
     return fail("terms.usage", "--lean-bin and --bin need --certify");
+  if (certifyChecker == "python" && leanBin.getNumOccurrences())
+    return fail("terms.usage", "--lean-bin needs a Lean checker");
   if (doCertify) {
     if (!findCertifyScript(argv[0], certifyTools))
       return 1;
@@ -1126,6 +1122,10 @@ int main(int argc, char **argv) {
     if (certifyChecker == "auto")
       certifyChecker = certifyTools.leanDir.empty() ? "python" : "lean";
   }
+  // auto keeps drop-def off under a Lean certificate (a deliberate default,
+  // docs/design/SolveEqs.md, "drop-def"); =on is checked by Lean's w step
+  const bool certifyLean =
+      doCertify && (certifyChecker == "lean" || certifyChecker == "both");
   std::optional<Backend> backend;
   if (!solve.empty()) {
     if (solve == "z3")

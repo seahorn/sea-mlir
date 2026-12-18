@@ -59,18 +59,21 @@ OUTPUT: two lines on stdout:
   sat|unsat|unknown
   stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [lean-bin=
     nodes-before= nodes-after= check-path=direct|elab claim=equivalence|
-    exists cnf-vars= cnf-clauses= uninterpreted= z3-tactic= rlimit-count=]
-    reason=<r>
+    exists cnf-vars= cnf-clauses= uninterpreted= uninterpreted-atoms=
+    z3-tactic= rlimit-count=] reason=<r>
   lean-bin: the Lean tools' directory (cert mode, --check; URL-quoted,
-  so a space is %20). uninterpreted: the foreign functions
-  sea-arena-solve left uninterpreted (comma-separated, URL-quoted).
+  so a space is %20). uninterpreted / uninterpreted-atoms: the foreign
+  functions / the atoms of sort other that sea-arena-solve left
+  uninterpreted (comma-separated, each name URL-quoted).
   reason (unknown): unsupported:<construct>, parse-error, not-bv,
   timeout:<stage>, rejected:<stage>, solver-unknown:<why> (sat-limit:
   CaDiCaL stopped at a limit; uninterpreted-sat: sat only with foreign
-  functions uninterpreted, sea-arena-solve exit 11),
+  functions or values of sort other uninterpreted, sea-arena-solve exit 11),
   error:<stage>:<what> (error:solve:sat-exit-<n>: CaDiCaL exited <n>,
-  not 0, e.g. 127 when it did not run); ok otherwise. Times are wall seconds of each stage (rewrite
-  includes parsing and conversion). Exit 0 for any answer, 2 for usage.
+  not 0, e.g. 127 when it did not run; error:solve:uninterpreted-line: a
+  malformed solve.uninterpreted line); ok otherwise. Times are wall
+  seconds of each stage (rewrite includes parsing and conversion). Exit 0
+  for any answer, 2 for usage.
 """
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -152,6 +155,24 @@ def line_value(text, key):
         if line.startswith(key + ": "):
             return line[len(key) + 2 :].strip()
     return None
+
+
+UNINTERPRETED_LINE = re.compile(r'^(function|atom other) "((?:[^"\\]|\\.)*)"$')
+UNQUOTE = re.compile(r'\\(["\\]|x[0-9A-Fa-f]{2})')
+
+
+def quote_name(text):
+    """A quoted name of sea-arena-solve (escapes: backslash-quote,
+    backslash-backslash, backslash-xHH) as a URL-quoted string; the bytes
+    are kept as they are, never decoded."""
+    out, pos = bytearray(), 0
+    for m in UNQUOTE.finditer(text):
+        out += text[pos : m.start()].encode("utf-8", "surrogateescape")
+        e = m.group(1)
+        out += bytes([int(e[1:], 16)]) if e[0] == "x" else e.encode()
+        pos = m.end()
+    out += text[pos:].encode("utf-8", "surrogateescape")
+    return urllib.parse.quote_from_bytes(bytes(out), safe="/")
 
 
 def sea_terms_failure(st):
@@ -351,9 +372,20 @@ class Driver:
         if sv.rc == 11 and verdict == "uninterpreted-sat":
             # sat with the foreign functions uninterpreted: no answer for
             # the query (their SMT-LIB meaning may refute the model)
-            names = line_value(sv.out, "solve.uninterpreted")
-            if names:
-                self.extra["uninterpreted"] = urllib.parse.quote(names, safe="/,")
+            funs, atoms = [], []
+            for line in sv.out.splitlines():
+                if not line.startswith("solve.uninterpreted: "):
+                    continue
+                m = UNINTERPRETED_LINE.match(line[len("solve.uninterpreted: ") :])
+                if not m:
+                    return self.finish("unknown", "error:solve:uninterpreted-line")
+                (funs if m.group(1) == "function" else atoms).append(
+                    quote_name(m.group(2))
+                )
+            if funs:
+                self.extra["uninterpreted"] = ",".join(funs)
+            if atoms:
+                self.extra["uninterpreted-atoms"] = ",".join(atoms)
             return self.finish("unknown", "solver-unknown:uninterpreted-sat")
         if sv.rc == 0:
             # CaDiCaL's own exit status: 0 is its unknown (a limit); any

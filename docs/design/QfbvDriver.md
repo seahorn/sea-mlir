@@ -27,7 +27,7 @@ answer is unknown:
 | `timeout:<stage>` | the stage (rewrite, check, elab, solve) ran out of time |
 | `rejected:<stage>` | a verified step did not accept (the checker, or sea-arena-solve's LRAT or model check) |
 | `solver-unknown:sat-limit` | CaDiCaL stopped at a limit (`solve.sat-exit: 0`) |
-| `solver-unknown:uninterpreted-sat` | sea-arena-solve found the query satisfiable only with its foreign functions uninterpreted (`verdict: uninterpreted-sat`, exit 11): no answer for the query; `uninterpreted=` lists the functions (comma-separated, URL-quoted) |
+| `solver-unknown:uninterpreted-sat` | sea-arena-solve found the query satisfiable only with foreign functions or values of sort other uninterpreted (`verdict: uninterpreted-sat`, exit 11): no answer for the query; `uninterpreted=` / `uninterpreted-atoms=` list the foreign functions / the atoms of sort other left uninterpreted (comma-separated, each name URL-quoted). A malformed `solve.uninterpreted` line gives `error:solve:uninterpreted-line` |
 | `solver-unknown:<why>` | the solver gave up for another reason |
 | `error:solve:sat-exit-<n>` | CaDiCaL exited `<n>`, not 0 (127: it did not run) |
 
