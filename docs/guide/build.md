@@ -73,6 +73,11 @@ adds checks of IR handle lifetimes that walk the IR, such as a
 fingerprint of the program sea-vc encodes, compared before each VC run
 (`include/sea/Support/ExpensiveChecks.h`).
 
+`-DSEA_INSTALL_DEV=ON` (off by default) also installs the headers, the
+static libraries and a CMake package, for projects that build their own
+drivers over the sea passes
+([Extending sea-mlir from outside](extending.md)).
+
 `just docker-build` builds the same in Docker from scratch: LLVM at the
 pin, z3, Bitwuzla and Yices at their pins, sea-mlir with `check-sea`
 (`docker/README.md`).

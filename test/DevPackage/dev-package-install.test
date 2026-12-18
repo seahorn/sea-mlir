@@ -1,0 +1,35 @@
+The developer package installed (component sea-dev, docs/guide/extending.md):
+headers with the TableGen output, the static libraries and the CMake
+package, enough for an external project to build its driver against the
+prefix. Builds with -DSEA_INSTALL_DEV=ON only (`just dev-package-check`):
+the install copies the libraries (a Debug build: about 400 MB, removed at
+the end) and the project builds in about 15 s.
+REQUIRES: dev-package
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: %cmake --install %sea_obj_root --component sea-dev --prefix %t/prefix > %t/install.log
+RUN: test -f %t/prefix/lib/cmake/sea-mlir/SeaMLIRConfig.cmake
+RUN: test -f %t/prefix/lib/cmake/sea-mlir/SeaMLIRConfigVersion.cmake
+RUN: test -f %t/prefix/include/sea/Transforms/Passes.h
+RUN: test -f %t/prefix/include/sea/Dialect/Sea/SeaOps.h.inc
+RUN: test -f %t/prefix/lib/libSeaTransforms.a
+
+Only the developer files: no tool, no docs.
+RUN: not ls %t/prefix/bin %t/prefix/share
+
+The installed package names no path of the source or build tree.
+RUN: not grep -r -e %sea_src_root -e %sea_obj_root %t/prefix/lib/cmake/sea-mlir
+
+RUN: %dev_ext_cmake -S %S/Inputs/ext -B %t/ext -DSeaMLIR_DIR=%t/prefix/lib/cmake/sea-mlir > %t/configure.log
+RUN: %cmake --build %t/ext > %t/build.log
+RUN: %t/ext/bin/sea-ext-opt %S/Inputs/program.mlir --sea-ext-count-asserts --sea-merge-asserts --mlir-print-op-on-diagnostic=false -o %t/out.mlir 2> %t/remarks
+RUN: FileCheck %s --check-prefix=REMARK < %t/remarks
+REMARK: remark: sea-ext: asserts=2
+RUN: sea-vc %t/out.mlir --lower | FileCheck %s --check-prefix=VC
+VC: {{^}}result: sat
+
+Remove the installed copy (about 400 MB in a Debug build).
+RUN: rm -rf %t/prefix
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

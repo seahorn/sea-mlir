@@ -80,7 +80,8 @@ parseInputFile(llvm::StringRef filename, mlir::MLIRContext *context,
 
 /// Gives the ops and block arguments the parser defined (`state`, over
 /// the text of `sm`) their positions, as parseInputFile does (see above).
-/// The one implementation of the rule: parseInputFile and sea-opt use it.
+/// The rule is withPosition (ParseInput.cpp): parseInputFile uses it
+/// through this function, copyInputPositions directly.
 void fillPositions(const mlir::AsmParserState &state,
                    const llvm::SourceMgr &sm);
 
@@ -90,9 +91,12 @@ void fillPositions(const mlir::AsmParserState &state,
 /// once when no location of `top` needs one; else parses the chunk again in
 /// `top`'s context, quietly, and pairs its ops and block arguments with
 /// `top`'s in pre-order (same names, locations, attributes, properties,
-/// operand counts, result and argument types, shape); failure, `top`
-/// unchanged, when the chunk does not parse or does not pair up (another
-/// chunk, or a pass ran before).
+/// operand counts, result and argument types, shape; attributes and types
+/// up to the identity of distinct attributes, which pair one to one by
+/// what they reference; `top` keeps its own); failure, `top` unchanged,
+/// when the chunk does not parse or does not pair up (another chunk, a
+/// pass ran before, or a dense_resource blob, renamed by the second
+/// parse).
 mlir::LogicalResult copyInputPositions(mlir::Operation *top,
                                        llvm::MemoryBufferRef input,
                                        llvm::StringRef chunk);

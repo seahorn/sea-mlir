@@ -32,6 +32,12 @@ enables `--solver=bitwuzla` (`docs/design/Bitwuzla.md`).
 `-DSEA_EXPENSIVE_CHECKS=ON|OFF` (default: ON for Debug only) builds the
 checks of IR handle lifetimes (`include/sea/Support/ExpensiveChecks.h`;
 rules in docs/agents/rules.md, "IR handles").
+`-DSEA_INSTALL_DEV=ON` (default off) adds the developer package: headers,
+static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
+`cmake/SeaMLIRConfig.cmake.in`; docs/guide/extending.md; tests
+`test/DevPackage`, run by `just dev-package-check` =
+`utils/dev-package-check.sh`, which leaves the option off; also in
+`just release-check`).
 
 ## Layout
 

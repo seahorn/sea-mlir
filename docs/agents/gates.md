@@ -710,6 +710,9 @@ for pull requests that have no second reviewer. Agents never merge.
   against the base build, and `utils/query-diff.py` for the queries.
 - Performance: the benchmark gate at the tier where the effect shows, with
   counters, and an explanation for any slowdown.
+- The CMake build, the library layout (a library added, renamed or given
+  new link dependencies) or the installed headers: lit and
+  `just dev-package-check` (docs/guide/extending.md).
 - Lemmas (`sea.lemma` / `sea.apply`, their lowering, the split by
   lemma, `--split-asserts`): lit and `just lemma-split-gate`.
 - An arena rule program, lemma or instruction (`include/sea/Expr/Arena/`,

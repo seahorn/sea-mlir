@@ -12,7 +12,11 @@
 #    from build-release/CMakeCache.txt (MLIR_DIR, Z3_ROOT, YICES2_ROOT,
 #    SEA_ENABLE_YICES, BITWUZLA_ROOT, SEA_Z3, compilers, LLD, lit) when
 #    that exists;
-# 2. lit (check-sea): every test must pass;
+# 2. lit (check-sea): every test must pass; then the developer package
+#    (utils/dev-package-check.sh: SEA_INSTALL_DEV on, lit test/DevPackage,
+#    off again; about 30 s, and 1-2 GB of disk in BUILD while it runs), so
+#    the package is exercised before every release while the install
+#    below stays without it;
 # 3. install to a temporary prefix (removed at exit; SEA_RC_KEEP=1 keeps it);
 # 4. smoke-run the installed tools from outside the source tree: every
 #    tool's --version, no missing shared library (ldd), one sat program
@@ -80,6 +84,13 @@ nice -n 10 ninja -C "$BUILD" -j"$JOBS" check-sea > "$BUILD/release-check.lit.log
 LIT_RC=$?
 grep -E '^(FAIL|XPASS|UNRESOLVED|TIMEOUT):|^  (Passed|Failed|Unsupported|Expectedly Failed|Unresolved|Timed Out)' "$BUILD/release-check.lit.log"
 [[ $LIT_RC -eq 0 ]] || fail lit
+
+step "developer package (utils/dev-package-check.sh)"
+"$SRC/utils/dev-package-check.sh" "$BUILD" "$JOBS" > "$BUILD/release-check.dev-package.log" 2>&1
+DEV_RC=$?
+grep -E '^(PASS|FAIL|UNRESOLVED):|^dev-package-check:' "$BUILD/release-check.dev-package.log"
+[[ $DEV_RC -eq 0 ]] || { tail -30 "$BUILD/release-check.dev-package.log"; fail "developer package"; }
+grep -q '^SEA_INSTALL_DEV:BOOL=OFF$' "$BUILD/CMakeCache.txt" || fail "developer package: SEA_INSTALL_DEV left on in $BUILD"
 
 step "install"
 PREFIX="$(mktemp -d "${TMPDIR:-/tmp}/sea-mlir-rc.XXXXXX")"

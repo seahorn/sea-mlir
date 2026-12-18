@@ -104,6 +104,15 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- The developer package, for projects that extend sea-mlir from outside
+  with their own passes and drivers: `-DSEA_INSTALL_DEV=ON` (off by
+  default; release installs are unchanged) installs the headers, the
+  static libraries and the CMake package `SeaMLIR`
+  (`find_package(SeaMLIR CONFIG)`, also from the build tree). The package
+  refuses an MLIR other than the one sea-mlir was built against. No API
+  stability: such a project pins a sea-mlir commit and hands its output
+  to the stock `sea-vc` and `sea-run` as text
+  (docs/guide/extending.md; `just dev-package-check`).
 - Float values. `f64`, `f32`, `f16` and `bf16` are value types of moves
   (`sea.const 1.5 : f32`, `sea.select`, block arguments, `sea.nondet`,
   prints, struct leaves, `seaimp` variables, `sea.func` / `sea.call`,
@@ -281,6 +290,15 @@ Each item is described in full in its entry below.
 
 ### Fixes
 
+- `bench.py`: the wall-clock kill of a run killed only the parent sea-vc
+  and left the running child of `--check-inb`, `--split-asserts` or
+  `--unroll-check-cuts` behind, and so did a parent that died on its CPU
+  limit. Each run is now a process group of its own: the wall-clock stop
+  sends it SIGTERM (sea-vc removes its job directories) and SIGKILL 5 s
+  later, and what is left of it when sea-vc ends is killed. SIGINT,
+  SIGTERM and SIGHUP to `bench.py` are passed on to the running groups
+  (Ctrl-C stops them as before, and a signal to `bench.py` alone now
+  stops them too).
 - `sea-link` (`sea-vc` / `sea-run --link`, `sea-opt sea-link`): a side
   file's module attribute other than `sea.fp_env` must be the main
   module's, same name and value (error `link.module-attr-mismatch`, naming
@@ -299,8 +317,10 @@ Each item is described in full in its entry below.
   With `--mlir-very-unsafe-disable-verifier-on-parsing` and no passes,
   nothing is filled; with no passes otherwise, `sea-opt` adds the pass
   `sea-input-positions`, shown as "sea-opt input step" in IR dumps and
-  timings (reproducers name `sea-input-positions` and replay). Warning `opt.input-positions` when the input
-  cannot be matched (a `distinct` attribute in the module).
+  timings (reproducers name `sea-input-positions` and replay). A module
+  with `distinct` attributes (a fused location's distinct metadata) gets
+  its positions too. Warning `opt.input-positions` when the input cannot be
+  matched (a `dense_resource` attribute in the module).
 
 ## 0.11.1
 

@@ -1,0 +1,24 @@
+The developer package from the build tree (docs/guide/extending.md): an
+external project finds it by SeaMLIR_DIR=<build>/lib/cmake/sea-mlir,
+builds its own driver with the sea dialects, every sea pass and a pass of
+its own, and hands sea text to the stock sea-vc. Builds with
+-DSEA_INSTALL_DEV=ON only (`just dev-package-check`): configuring and
+building the project takes about 15 s.
+REQUIRES: dev-package
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: %dev_ext_cmake -S %S/Inputs/ext -B %t/ext -DSeaMLIR_DIR=%sea_obj_root/lib/cmake/sea-mlir > %t/configure.log
+RUN: %cmake --build %t/ext > %t/build.log
+
+The external pass and a sea pass in one pipeline
+RUN: %t/ext/bin/sea-ext-opt %S/Inputs/program.mlir --sea-ext-count-asserts --sea-merge-asserts --mlir-print-op-on-diagnostic=false -o %t/out.mlir 2> %t/remarks
+RUN: FileCheck %s --check-prefix=REMARK < %t/remarks
+REMARK: remark: sea-ext: asserts=2
+
+The text boundary: sea-vc reads the driver's output, and its answer
+replays.
+RUN: sea-vc %t/out.mlir --lower | FileCheck %s --check-prefix=VC
+VC: {{^}}result: sat
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
