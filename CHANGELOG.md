@@ -123,6 +123,49 @@ Each item is described in full in its entry below.
   `SEA_ARENA_LEAN` without the Lean tools, `--bin` without
   `sea-arena-certify`, and `--certify=lean|both` without a Lean directory
   (it was a failure of the checker run, `terms.certify`).
+- The arena rewrite logs and term files (see the entry "Rewrite logs of
+  `--simplify`" in Changes): a log or term file that needs a layer beyond
+  the bit-vector core (pointer operators, arrays) has the header
+  `{"t":"arena","version":2,"layers":["bv",...]}` and `sea-terms 2 bv
+  [ptr-erasure] [arrays]`. The core alone stays `"version":1` and
+  `sea-terms 1`, byte for byte. Readers refuse a version they do not read
+  (`log.version`, `terms.format`), a layer they do not support
+  (`log.layer`, `terms.layer`), a version 1 header with a layer list
+  (`log.format`), and a term file that names a layer its log lacks or has
+  a pointer operator without `ptr-erasure` (`terms.layer`). A reader of
+  version 1 alone (the Lean checkers) refuses version 2 whole.
+  `sea-terms --out-terms` keeps the arrays layer.
+- `sea-terms --solve-eqs` prints the counters `cc-classes`, `cc-members`,
+  `cc-merges` and `cc-const-atoms` as 0 unless `--solve-eqs-census` is
+  given; the rewritten terms are the same.
+- `sea-vc --simplify --rewrite-log=<p>` (hidden): the lines
+  `rwlog.firings:`, `rwlog.steps:`, `rwlog.unclassed:`, `rwlog.copies:`,
+  `rwlog.input-nodes:` and `rwlog.defined:`, and the errors
+  `vc.rewrite-log`, `vc.rewrite-log-runs`, `vc.rewrite-log-cache` and
+  `vc.rewrite-log-nested`.
+- `sea-arena-check` (`utils/arena-check.py`) prints new lines: `layers:`
+  (a version 2 log's layers), `rule.array:` (steps of the class `array`
+  next to the other `rule.<class>:` lines), `ptr.defs:`, `ptr.erased:`
+  and `ptr.retried:` (under `ptr-erasure`), `oracle:`, `oracle-fallback:`
+  and `oracle.calls:` (with `--oracle`), and, for a log with an `ack`
+  step, `ackermann:`, `hidden-out:` and a second form of `claim:`
+  (`exists hidden-out . output <=> exists hidden . input`). `verdict:` is
+  `partial` also when a step was accepted by the oracle. New error kinds:
+  `e.ptr`, `e.array`, `e.oracle-refuted`, `e.oracle-undecided`,
+  `ack.layer`, `ack.def`, `ack.shape`, `ack.occurs`, `ack.lemma`,
+  `ack.pair` and `ack.used`.
+- `sea-vc --simplify --simplify-arrays` or `--simplify-ackermann` (hidden
+  options, no `--seam`): the `ackred.*` lines (`ackred.arrays`, `.reduced`,
+  `.kept`, `.selects`, `.cells`, `.shared`, `.nested`, `.pairs`,
+  `.distinct`, `.lemmas`, `.max-cells`, `.max-lemmas`; `ackred.model:`
+  after a sat model), the warning `vc.ack-reduction-kept` and the errors
+  `vc.ack-reduction-inconsistent` (exit status 2) and
+  `vc.ack-reduction-name-clash`. With these options off the queries are
+  unchanged.
+- `sea-vc --simplify-fixpoint-check` (hidden; with `--simplify`, or
+  `--seam` with its simplification): the lines `simplify.fixpoint:` and
+  `simplify.fixpoint-firings:`, and `simplify.fixpoint-counters:` for the
+  second pass's nonzero counters.
 
 ### Changes
 
@@ -147,6 +190,79 @@ Each item is described in full in its entry below.
   (`--checker=lean --lean-bin=<dir>`, or `--checker=python`), so it and
   `arena-certify` cannot choose differently. Without the Lean tools, the
   Lean paths are usage errors that say where to get them.
+- Rewrite logs of `--simplify` (the arena certificate workflow, hidden
+  options, off by default; docs/design/RewriteLog.md). `sea-vc --simplify
+  --rewrite-log=<p>` (no `--seam`) writes the final pass of the Expr
+  rewriter as an arena log with its two term files, `<p>.in.terms`,
+  `<p>.out.terms` and `<p>.log`: the input is the query built without the
+  pass, the output the query after it, each rule firing one `e` step with
+  the class of its rule's label, rebuilt parents and cache hits as
+  congruence, and the two folds of `mkQuery` as `vc.query-fold` steps.
+  `utils/arena-check.py <p>.log --input <p>.in.terms --output
+  <p>.out.terms` checks it. The checker gains `--oracle=z3`, an untrusted
+  QA mode (z3 under an rlimit) for steps no class decides: accepted steps
+  make the verdict partial, never ok; with `--oracle-on-fail`, also for
+  steps a class rejects; a step its class rejects and the oracle cannot
+  decide stays rejected, also under `--allow-unchecked`. Steps at
+  foreign operators are labelled `foreign.<rule>`, so trusting one does
+  not trust the bit-vector steps of the same rule. Combinations that make several checks (`--reach`,
+  `--split*`, `--check-inb`, `--unroll-check-cuts`, `--mem=lambda`) and
+  `--seam` are refused with `--rewrite-log`.
+- Layers in the arena formats (docs/design/ArenaFormat.md, "Versions and
+  layers"). A log or term file names its layers: `ptr-erasure` and
+  `arrays`, after `bv`, in version 2; the bit-vector core stays version 1.
+  Under `ptr-erasure` the checker reads each pointer operator
+  (`ptr-index`, `offset`, `ptr-diff`, `ptr-eq`, `overlap`, `addr`, the
+  conversions) as the bit-vector term the solver boundary erases it to,
+  with a rule at a pointer operator checked on the erased sides when its
+  class fails; a malformed pointer node is `d.sort`. The definitions
+  (`PTR_DEFS` in `utils/arena-check.py`) are checked against the boundary's
+  `PtrIndexExpander` erasure, flat and default arithmetic, per operator,
+  widths 1, 8, 16, 32 and 64, by z3 (`test/Expr/ptr-defs-check.test`,
+  `sea-ptr-erase-test`). The arrays layer is the sort `array<bvI,bvE>`
+  with `select`, `store` and `const-array` as in SMT-LIB, decided by the
+  class `array` (`utils/arena_arrays.py`, loaded for such logs only).
+  `sea-vc --rewrite-log-arrays` and `--terms-arrays` (hidden) write the
+  layer; `sea-terms` reads it. Term files of `--terms` keep the arrays
+  as foreign apps without it.
+- `sea-vc --simplify --simplify-arrays` (hidden): flat array rules in the
+  `--simplify` rewriter, premise-free (docs/design/RewriteLog.md,
+  "Arrays"): a read over a write (hit, skip chains, an undecided write
+  expanded to an ite, with no size guard), over an ite, overwrite and
+  squash (at most 10 stores looked at), a store of the fill value over a
+  const-array, a store of the cell's own read, an equation of two
+  const-arrays. Every read ends at a read of a base array. Index pairs
+  are decided as the checker decides them, by the linear difference of the
+  erased indices. Each firing is a step of the class `array`.
+  `--simplify-fixpoint-check` (hidden; needs `--simplify`, or `--seam`
+  with its simplification) rewrites the result
+  again and reports whether it is a fixpoint. Off, the queries and the
+  logs are unchanged; the counter `seam.rule.cmp.ite-push` now counts an
+  equation decided through ites, and the log labels of such steps change.
+- `sea-vc --simplify-ackermann` (hidden, needs `--simplify-arrays`;
+  docs/design/ArrayAckermann.md): after the array rules, each base array
+  that is only read is replaced by its reads, one fresh constant per
+  cell, reads decided equal sharing one, and a consistency lemma for each
+  pair of cells not decided distinct; the query becomes bit-vector only.
+  With `--rewrite-log` it is the log's last step, `ack`, checked by
+  `arena-check.py` (the substitution, freshness, the lemmas and the
+  decision of every other pair). A sat model rebuilds the arrays from the
+  cells for the replay. An array that occurs other than as the array of a
+  read is kept (`vc.ack-reduction-kept`). This is not the production
+  Ackermann lowering, which runs after the solver boundary.
+- Order of a term with itself (`bv.cmp.refl`, in the DAG-aware rule set of
+  the arena rewriter): `t <u t`, `t >u t`, `t <s t` and `t >s t` fold to
+  false, and `t <=u t`, `t >=u t`, `t <=s t` and `t >=s t` to true. The
+  order rules read a numeral side, so such a compare stayed when a
+  substitution made the two sides one node. `arena-check.py` decides an
+  order whose two arguments are one class or one numeral in the class
+  `bool`. sea-arena-lean 0.2.0 has the same case; a log with such a step
+  needs the Lean checker of sea-arena-lean 0.2.0 or later.
+- `sea-terms --solve-eqs` builds the congruence closure of the root
+  equalities (the census) only with `--solve-eqs-census`. Nothing read it,
+  and rebuilding it each phase took 14 to 22% of the rewrite time on some
+  query families. The rewritten terms are the same; the `cc-*` counters
+  print 0 by default.
 - The developer package, for projects that extend sea-mlir from outside
   with their own passes and drivers: `-DSEA_INSTALL_DEV=ON` (off by
   default; release installs are unchanged) installs the headers, the
@@ -353,9 +469,10 @@ Each item is described in full in its entry below.
   binary, unary minus unary. The z3 unmarshallers read `=`, `iff` and the
   comparisons of more arguments as SMT-LIB chains, `=>` as a right fold,
   `div` as a left fold and `distinct` as pairwise `!=` (true for one
-  argument); the recursive
-  unmarshaller now reports a z3 operator it has no case for as
-  `smt.unsupported` (it aborted).
+  argument); the recursive unmarshaller now reports a z3 operator it has
+  no case for as `smt.unsupported` (it aborted).
+- The expression API: `overlap` of a size below 1 gave a term; it is now
+  the error type, as the comment of the operator says.
 - `bench.py`: the wall-clock kill of a run killed only the parent sea-vc
   and left the running child of `--check-inb`, `--split-asserts` or
   `--unroll-check-cuts` behind, and so did a parent that died on its CPU
