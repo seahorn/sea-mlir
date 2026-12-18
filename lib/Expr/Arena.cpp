@@ -2117,12 +2117,19 @@ std::string Arena::state() const {
 //===----------------------------------------------------------------------===//
 
 ArenaLog::ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash,
-                   llvm::StringRef inputFile, llvm::StringRef inputHash)
+                   llvm::StringRef inputFile, llvm::StringRef inputHash,
+                   llvm::ArrayRef<llvm::StringRef> ext)
     : m_os(os) {
   llvm::json::OStream j(m_os);
   j.object([&] {
     j.attribute("t", "arena");
-    j.attribute("version", 1);
+    j.attribute("version", ext.empty() ? 1 : 2);
+    if (!ext.empty())
+      j.attributeArray("layers", [&] {
+        j.value("bv");
+        for (llvm::StringRef x : ext)
+          j.value(x);
+      });
     if (!rulesHash.empty())
       j.attribute("rules", rulesHash);
     if (!inputFile.empty()) {

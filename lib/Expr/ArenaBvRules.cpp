@@ -2373,6 +2373,20 @@ RuleSet makeBvSliceDag() {
   T.prog("bv.not.not", Op::BNot, "lin",
          with(Op::BNot, 1).op(1, Op::BNot).arg(1, 0, 2).result(2));
   facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
+  // an order of a term with itself (class bool; Arena.md, "Orders of a term
+  // with itself"): t < t is false, t <= t true, unsigned and signed. The
+  // other rules of an order need a numeral side, so `t <u t` stayed when
+  // a substitution made its two sides one node
+  for (Op o : {Op::BUlt, Op::BUle, Op::BUgt, Op::BUge, Op::BSlt, Op::BSle,
+               Op::BSgt, Op::BSge}) {
+    const bool strict =
+        o == Op::BUlt || o == Op::BUgt || o == Op::BSlt || o == Op::BSgt;
+    T.prog("bv.cmp.refl", o, "bool",
+           with(o, 2).same(1, 2).mkbool(3, !strict).result(3));
+    // the cost of the operator's other rules (one cost per operator)
+    T.rs.rules.back().cost = cmpCost;
+    facts(Gate::NeverRaises, ArgPre::Any, "size", 1);
+  }
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the

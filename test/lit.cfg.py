@@ -85,6 +85,7 @@ llvm_config.add_tool_substitutions(
         "sea-fold-top-eqs-test",
         "sea-canonical-sums-test",
         "sea-arena-test",
+        "sea-ptr-erase-test",
         "sea-arena-dag-test",
         "sea-arena-solveeqs-test",
         "sea-expensive-checks-test",

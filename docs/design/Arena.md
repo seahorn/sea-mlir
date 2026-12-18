@@ -567,6 +567,16 @@ root lists of `q` (checked against the term files), and every converter
 between SMT-LIB and the term format. The term files are the queries the
 claim is about.
 
+With the log layer `ptr-erasure` (docs/design/RewriteLog.md,
+"Pointers") the definitions of the pointer operators (`PTR_DEFS`) are part
+of the trusted checker: they state what a pointer operator means, and must
+be the erasure of the solver boundary.
+
+Not in the trust base either: the opt-in oracle of `arena-check.py`
+(`--oracle=z3`, docs/design/RewriteLog.md), a solver run on steps no
+class decides; a step it accepts makes the verdict `partial`, never
+`ok`.
+
 ### Checkers
 
 Two checkers read the same log and term files:
@@ -766,13 +776,15 @@ reads the facts a step cites, the others read the closed union-find.
   An ite of any sort evaluates to a leaf's class or constant; `=` is true
   on one class, false on two distinct constants of one sort, false or
   true by a cited fact (`ne`; `diff`: true on 0 mod 2^w), else an atom
-  keyed by the unordered pair of values. Nodes deeper than D from a or b
-  are atoms, D = 1..6. At each depth the class tries twice: first the
-  nodes within depth D + 1 of both a and b are atoms too (a subterm both
-  sides share, such as a wide condition, is not expanded), then they are
-  opened; the first try runs only when some shared node would be opened.
-  At most 4096 assignments per try, at most 12 tries. Treating a subterm
-  as a free atom loses completeness, never soundness
+  keyed by the unordered pair of values. An order (`bvult` .. `bvsge`)
+  whose two arguments are one class or one numeral is false when strict
+  and true otherwise; any other order is an atom. Nodes deeper than D
+  from a or b are atoms, D = 1..6. At each depth the class tries twice:
+  first the nodes within depth D + 1 of both a and b are atoms too (a
+  subterm both sides share, such as a wide condition, is not expanded),
+  then they are opened; the first try runs only when some shared node
+  would be opened. At most 4096 assignments per try, at most 12 tries.
+  Treating a subterm as a free atom loses completeness, never soundness
   (`arena-check-bool-shared.test`).
 - `subst`: the elimination of a defined symbol inside a conjunction. a =
   and(a_1..a_n) and b = and(b_1..b_n) of one arity, and the witness
@@ -1259,7 +1271,7 @@ also checked with its hypotheses alone: a rule none of whose instances
 has satisfiable hypotheses is `vacuous`, not proved. z3 runs under an
 rlimit, never a time limit.
 
-Status: all 87 programs of the DAG-aware set (84 rewrite programs, 3
+Status: all 95 programs of the DAG-aware set (92 rewrite programs, 3
 lemmas) are `smt-bounded`. A guard dropped makes its obligation fail
 (`ne.diff` without `ine`, `cmp.cancel` without `ieq`, `ite.false` without
 its test of the condition, `bv.concat.merge` without `same`:
@@ -1592,8 +1604,8 @@ that drops a candidate or a group counts `overBudget`.
 
 ### Rules of the DAG-aware set
 
-`bvSliceDag()` is `bvSlice()` with these rules appended (127 entries for
-58 labels: 84 programs, 40 builtins, 3 lemmas):
+`bvSliceDag()` is `bvSlice()` with these rules appended (135 entries for
+59 labels: 92 programs, 40 builtins, 3 lemmas):
 
 | label | root | kind | class | gate | default in `sea-terms --rewrite=dag` |
 |---|---|---|---|---|---|
@@ -1609,6 +1621,7 @@ that drops a candidate or a group counts `overBudget`.
 | `bv.cmp.num` | the eight orders | program x16 | eval | never-raises | on |
 | `bv.not.num`, `bv.neg.num`, `bv.shift.num` | bvnot, bvneg, shifts | program x1, x1, x6 | eval | never-raises | on |
 | `bv.neg.neg`, `bv.not.not` | bvneg, bvnot | program | lin | never-raises | on |
+| `bv.cmp.refl` | the eight orders | program x8 | bool | never-raises | on |
 
 The machine options are on in `sea-terms --rewrite=dag` as listed;
 sea-rewrite-bench and `sea-vc --x-arena-compare` mirror SeaM's own
@@ -2637,6 +2650,19 @@ at the field's bit, and `cmp.range` does not fire on it.
 z3's `bv_le2extract` (`bv_rewriter::mk_leq_core`) narrows every `bvule`
 by the high zero bits of the numeral, drops no low bits, has no
 high-ones case, and reads no sharing.
+
+### Orders of a term with itself
+
+`bv.cmp.refl` (class bool, never-raises) folds an order of a term with
+itself: `t <u t`, `t >u t`, `t <s t` and `t >s t` to false, `t <=u t`,
+`t >=u t`, `t <=s t` and `t >=s t` to true. One program per order; the
+two arguments must be one node. The other rules of an order need a
+numeral side, so `t <u t` stayed when a substitution made both sides one
+term. The bool class decides an order whose two arguments are one class
+or one numeral (strict: false, else true); an order of two other values
+stays an atom. Like `bv.cmp.num`, the rule takes the cost of the order's
+other rules (cmpCost; one cost per operator). Test:
+`arena-cmp-refl.test`.
 
 ## Extracts of extensions
 

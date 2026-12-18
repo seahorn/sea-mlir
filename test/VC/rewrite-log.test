@@ -1,0 +1,115 @@
+// sea-vc --simplify --rewrite-log=<p> (docs/design/RewriteLog.md): the
+// rewrite of the final pass as an arena certificate log with its two term
+// files. The forward checker accepts the logs of plain bit-vector queries
+// (ok), of queries with arrays (select / store as uninterpreted apps, or
+// in the arrays layer with --rewrite-log-arrays) and
+// of queries with pointers (the ptr-erasure extension: a pointer operator
+// means its erasure). The option does not change the query.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+
+// a bit-vector query: every step checked by its class
+RUN: sea-vc %S/diamond.mlir --program=bug --simplify --rewrite-log=%t/bug | FileCheck %s --check-prefix=STATS
+STATS: rwlog.firings: {{[1-9][0-9]*}}
+STATS: rwlog.unclassed: 0
+STATS: result: sat
+RUN: %{chk} %t/bug.log --input %t/bug.in.terms --output %t/bug.out.terms | FileCheck %s --check-prefix=OK
+OK: unchecked: 0
+OK: claim: input <=> output
+OK: verdict: ok
+// the input by reference: the header names the input file and its hash
+RUN: head -n 1 %t/bug.log | FileCheck %s --check-prefix=HEAD
+HEAD: {"t":"arena","version":1,"input":"bug.in.terms","input-hash":"sha256:{{[0-9a-f]+}}"}
+RUN: sea-vc %S/intrinsics.mlir --lower --simplify --rewrite-log=%t/intr > /dev/null
+RUN: %{chk} %t/intr.log --input %t/intr.in.terms --output %t/intr.out.terms | FileCheck %s --check-prefix=OK
+RUN: sea-vc %S/solver-nary-sums.mlir --simplify --rewrite-log=%t/sums > /dev/null
+RUN: %{chk} %t/sums.log --input %t/sums.in.terms --output %t/sums.out.terms | FileCheck %s --check-prefix=OK
+
+// arrays: memory as select / store, foreign apps of the term format
+RUN: sea-vc %S/mem/merge.mlir --simplify --rewrite-log=%t/mem > /dev/null
+RUN: FileCheck %s --check-prefix=ARR < %t/mem.out.terms
+ARR: app bv8 "select"
+RUN: %{chk} %t/mem.log --input %t/mem.in.terms --output %t/mem.out.terms | FileCheck %s --check-prefix=OK
+
+// arrays in the arrays layer (--rewrite-log-arrays; RewriteLog.md,
+// "Arrays"): the header declares the extension, the term files name the
+// layer, select / store / const-array have array sorts, and the log checks
+RUN: sea-vc %S/ptr-index-replay-mem.mlir --lower --simplify --ackermannize=off --rewrite-log=%t/arr --rewrite-log-arrays > /dev/null
+RUN: head -n 1 %t/arr.log | FileCheck %s --check-prefix=ARRHEAD
+ARRHEAD: {"t":"arena","version":2,"layers":["bv","ptr-erasure","arrays"],
+RUN: FileCheck %s --check-prefix=ARRTERMS < %t/arr.in.terms
+ARRTERMS: sea-terms 2 bv ptr-erasure arrays
+ARRTERMS: const-array array<bv64,bv8>
+ARRTERMS: store array<bv64,bv8>
+ARRTERMS: select bv8
+RUN: %{chk} %t/arr.log --input %t/arr.in.terms --output %t/arr.out.terms | FileCheck %s --check-prefix=OK
+// --terms --terms-arrays: the query with arrays, read back by sea-terms
+RUN: sea-vc %S/ptr-index-replay-mem.mlir --lower --ackermannize=off --terms --terms-arrays > %t/arr.terms
+RUN: sea-terms %t/arr.terms --solve=z3 | FileCheck %s --check-prefix=ARRSAT
+ARRSAT: result: sat
+RUN: sed -e '1s/ arrays$/ tables/' %t/arr.terms > %t/badlayer.terms
+RUN: not sea-terms %t/badlayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=BADLAYER
+BADLAYER: 'tables' is not a layer this reader supports (bv, ptr-erasure, arrays) [terms.layer]
+RUN: sed -e '1s/ arrays$//' %t/arr.terms > %t/nolayer.terms
+RUN: not sea-terms %t/nolayer.terms --solve=z3 2>&1 | FileCheck %s --check-prefix=NOLAYER
+NOLAYER: 'array<bv64,bv8>' is not a sort
+RUN: not sea-vc %S/ptr-index-replay-mem.mlir --lower --ackermannize=off --terms 2>&1 | FileCheck %s --check-prefix=ARRNOT
+ARRNOT: [vc.terms-not-bv]
+
+// pointers (RewriteLog.md, "Pointers"): the header declares ptr-erasure,
+// pointer nodes have the sort bv<w>, and a rule at a pointer operator has
+// the class ptr(<class>)
+RUN: sea-vc %S/ptr-sort-join.mlir --simplify --rewrite-log=%t/ptr > /dev/null
+RUN: FileCheck %s --check-prefix=PTRHEAD < %t/ptr.log
+PTRHEAD: "version":2,"layers":["bv","ptr-erasure"]
+PTRHEAD: "rule":"cmp.ite-push","class":"ptr(bool)"
+RUN: FileCheck %s --check-prefix=PTRSORT < %t/ptr.in.terms
+PTRHDR: sea-terms 2 bv ptr-erasure
+RUN: head -n 1 %t/ptr.in.terms | FileCheck %s --check-prefix=PTRHDR --match-full-lines
+RUN: head -n 1 %t/ptr.out.terms | FileCheck %s --check-prefix=PTRHDR --match-full-lines
+RUN: head -n 1 %t/bug.in.terms | FileCheck %s --check-prefix=BVHDR --match-full-lines
+BVHDR: sea-terms 1
+PTRSORT: app bv64 "ptr-from-int"
+PTRSORT: app bool "ptr-eq"
+RUN: %{chk} %t/ptr.log --input %t/ptr.in.terms --output %t/ptr.out.terms | FileCheck %s --check-prefix=OK
+// one query per pointer rule: the rule's step, and the log checks
+RUN: sea-vc %S/seam/inb-assume-after.mlir --lower --simplify --rewrite-log=%t/order > /dev/null
+RUN: FileCheck %s --check-prefix=ORDER < %t/order.log
+ORDER: "rule":"ptr.eq.order","class":"ptr(bool)"
+RUN: %{chk} %t/order.log --input %t/order.in.terms --output %t/order.out.terms | FileCheck %s --check-prefix=OK
+RUN: sea-vc %S/seam/seam-stride-k-wrap.mlir --lower --simplify --rewrite-log=%t/fold > /dev/null
+RUN: FileCheck %s --check-prefix=FOLD < %t/fold.log
+FOLD: "rule":"ptrindex.fold","class":"ptr(lin)"
+RUN: %{chk} %t/fold.log --input %t/fold.in.terms --output %t/fold.out.terms | FileCheck %s --check-prefix=OK
+RUN: sea-vc %S/narrow/cursor-sat.mlir --lower --simplify --rewrite-log=%t/triv > /dev/null
+RUN: FileCheck %s --check-prefix=TRIV < %t/triv.log
+TRIV: "rule":"ptrindex.trivial","class":"ptr(lin)"
+RUN: %{chk} %t/triv.log --input %t/triv.in.terms --output %t/triv.out.terms | FileCheck %s --check-prefix=OK
+RUN: sea-vc %S/box-set/pair-shadow.mlir --lower --simplify --rewrite-log=%t/diff > /dev/null
+RUN: FileCheck %s --check-prefix=DIFF < %t/diff.log
+DIFF-DAG: "rule":"diff.self","class":"ptr(lin)"
+DIFF-DAG: "rule":"diff.erase","class":"ptr(lin)"
+RUN: %{chk} %t/diff.log --input %t/diff.in.terms --output %t/diff.out.terms | FileCheck %s --check-prefix=OK
+// a BV step over pointer observations keeps its class; the checker
+// decides it on the erased sides
+RUN: sea-vc %S/seam/to-int-atom.mlir --lower --simplify --rewrite-log=%t/toint > /dev/null
+RUN: FileCheck %s --check-prefix=TOINT < %t/toint.log
+TOINT: "rule":"cmp.cancel","class":"lin"
+RUN: %{chk} %t/toint.log --input %t/toint.in.terms --output %t/toint.out.terms | FileCheck %s --check-prefix=OK
+
+// the query is the same with and without the log
+RUN: sea-vc %S/diamond.mlir --program=bug --simplify --smt2 > %t/plain.smt2 2>/dev/null
+RUN: sea-vc %S/diamond.mlir --program=bug --simplify --smt2 --rewrite-log=%t/q > %t/logged.smt2 2>/dev/null
+RUN: diff %t/plain.smt2 %t/logged.smt2
+RUN: sea-vc %S/ptr-sort-join.mlir --simplify --smt2 > %t/pplain.smt2 2>/dev/null
+RUN: sea-vc %S/ptr-sort-join.mlir --simplify --smt2 --rewrite-log=%t/pq > %t/plogged.smt2 2>/dev/null
+RUN: diff %t/pplain.smt2 %t/plogged.smt2
+
+// refusals
+RUN: not sea-vc %S/diamond.mlir --program=bug --rewrite-log=%t/x 2>&1 | FileCheck %s --check-prefix=NOSIMP
+NOSIMP: --rewrite-log needs --simplify without --seam
+RUN: not sea-vc %S/diamond.mlir --program=bug --simplify --reach --rewrite-log=%t/x 2>&1 | FileCheck %s --check-prefix=ONE
+ONE: --rewrite-log writes one log per process
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

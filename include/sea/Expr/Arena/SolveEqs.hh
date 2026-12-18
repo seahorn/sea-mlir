@@ -29,12 +29,12 @@
 //    positions, operator and argument slot of every user, of each symbol
 //    the plan eliminates), and whether that cost is node-additive.
 //  - Engine: theory-free. A batch congruence closure over the root
-//    equalities in side arrays by node id (the census of classes; search
-//    only), the occurs check, SCC acyclicity with a fewest-uses feedback
-//    set, selection (T0 and T1 always under a node-additive client, then T2
-//    and T3 by trial gain), the planned batch substitution, the commit. It
-//    never reads a width or a coefficient: units and pivots are the
-//    theory's.
+//    equalities in side arrays by node id (the census of classes, only with
+//    Options::census; search only), the occurs check, SCC acyclicity with a
+//    fewest-uses feedback set, selection (T0 and T1 always under a
+//    node-additive client, then T2 and T3 by trial gain), the planned batch
+//    substitution, the commit. It never reads a width or a coefficient: units
+//    and pivots are the theory's.
 #include "sea/Expr/Arena/Arena.hh"
 #include "sea/Expr/Arena/Machine.hh"
 
@@ -240,6 +240,9 @@ struct Options {
   /// commit a phase's eliminations as batch subst steps (the terms, then
   /// the atoms); false: one single-hypothesis subst step each (chains)
   bool batch = true;
+  /// build the congruence closure of the root equalities each phase and
+  /// count it (Stats cc*); search only, nothing reads it
+  bool census = false;
 };
 
 /// Counters, summed over the phases.

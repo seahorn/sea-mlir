@@ -1,0 +1,105 @@
+// The ptr-erasure extension of utils/arena-check.py (docs/design/
+// RewriteLog.md, "Pointers"): a pointer operator means the bit-vector term
+// the solver boundary erases it to; the class ptr(<class>) decides a step
+// on the erased sides. A step that holds only with provenance or a promise
+// is rejected; a log without the extension cannot use the class; an
+// unknown extension is refused.
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+RUN: %python %S/Inputs/arena-check-ptr.py %t
+
+// each pointer rule the writer classes: ok
+RUN: %{chk} %t/order.log --input %t/order.in.terms --output %t/order.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/fold.log --input %t/fold.in.terms --output %t/fold.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/trivial.log --input %t/trivial.in.terms --output %t/trivial.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/ite-push.log --input %t/ite-push.in.terms --output %t/ite-push.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/to-int.log --input %t/to-int.in.terms --output %t/to-int.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/diff-self.log --input %t/diff-self.in.terms --output %t/diff-self.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/overlap.log --input %t/overlap.in.terms --output %t/overlap.out.terms | FileCheck %s --check-prefix=OK
+RUN: %{chk} %t/diff-self-x.log --input %t/diff-self-x.in.terms --output %t/diff-self-x.out.terms | FileCheck %s --check-prefix=OK
+OK: rule.ptr: 1
+OK: layers: bv ptr-erasure
+OK: ptr.defs: {{[1-9]}}
+OK: ptr.erased: 1
+OK: verdict: ok
+
+// a plain class over pointer terms in a ptr-erasure log: the class on the
+// erased sides when it fails on the sides as they are
+RUN: %{chk} %t/to-int-lin.log --input %t/to-int-lin.in.terms --output %t/to-int-lin.out.terms | FileCheck %s --check-prefix=RETRY
+RETRY: rule.lin: 1
+RETRY: ptr.erased: 0
+RETRY: ptr.retried: 1
+RETRY: verdict: ok
+
+// without the extension the pointer operators (the log alone: with term
+// files they are refused first, terms.layer, below) are uninterpreted: rejected
+RUN: not %{chk} %t/order-bool-noext.log --unbound | FileCheck %s --check-prefix=OPB
+OPB: error: [e.bool]
+OPB: verdict: rejected
+RUN: not %{chk} %t/to-int-lin-noext.log --unbound | FileCheck %s --check-prefix=OPL
+OPL: error: [e.lin]
+OPL: verdict: rejected
+
+// provenance (two objects differ) and the -nusw promise (no wrap) are not
+// part of the erasure: rejected
+RUN: not %{chk} %t/sep.log --input %t/sep.in.terms --output %t/sep.out.terms | FileCheck %s --check-prefix=SEP
+SEP: error: [e.ptr] {{.*}} rule cmp.ite-push [ptr]: erased a is True and b is False
+SEP: verdict: rejected
+RUN: not %{chk} %t/nowrap.log --input %t/nowrap.in.terms --output %t/nowrap.out.terms | FileCheck %s --check-prefix=NOWRAP
+NOWRAP: error: [e.ptr] {{.*}} rule ptr.nowrap [ptr]: erased a is False and b is True
+NOWRAP: verdict: rejected
+
+// an object has no definition here
+RUN: not %{chk} %t/segment.log --input %t/segment.in.terms --output %t/segment.out.terms | FileCheck %s --check-prefix=SEG
+SEG: error: [e.ptr] {{.*}} erasure: node 2 (opaque:ptr-segment bv64) has no definition here
+
+// a term file with a pointer operator lists ptr-erasure, and only if its
+// log does
+RUN: not %{chk} %t/order-nolayer.log --input %t/order-nolayer.in.terms --output %t/order-nolayer.out.terms | FileCheck %s --check-prefix=NOLAYER
+NOLAYER: error: [terms.layer] {{.*}}order-nolayer.in.terms:{{[0-9]+}}: the pointer operator 'ptr-eq' needs the layer ptr-erasure in the header
+RUN: not %{chk} %t/order-noext.log --input %t/order-noext.in.terms --output %t/order-noext.out.terms | FileCheck %s --check-prefix=NOLAYER2
+NOLAYER2: error: [terms.layer] {{.*}}order-noext.in.terms:{{[0-9]+}}: the pointer operator 'ptr-eq' needs the layer ptr-erasure in the header
+RUN: not %{chk} %t/order-filelayer.log --input %t/order-filelayer.in.terms --output %t/order-filelayer.out.terms | FileCheck %s --check-prefix=FILELAYER
+FILELAYER: error: [terms.layer] {{.*}}order-filelayer.in.terms has the layer ptr-erasure, which the log does not declare
+
+// the class needs the extension; an unknown extension is refused
+RUN: not %{chk} %t/order-noext.log --unbound | FileCheck %s --check-prefix=NOEXT
+NOEXT: error: [e.ptr] {{.*}} the log does not declare the ptr-erasure extension
+RUN: not %{chk} %t/order-unknown.log --input %t/order-unknown.in.terms --output %t/order-unknown.out.terms | FileCheck %s --check-prefix=UNKNOWN
+UNKNOWN: error: [log.layer] line 1: the log needs the layer ptr-theory, which this checker does not support
+
+// a malformed pointer node under ptr-erasure (wrong arity, wrong sorts, an
+// integer slot that is not an integer atom, a width below 1) is d.sort, in
+// a log's d step and in a term file
+RUN: not %{chk} %t/bad-arity-log.log --unbound | FileCheck %s --check-prefix=LARITY
+LARITY: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-arity-terms.log --input %t/bad-arity-terms.in.terms --output %t/bad-arity-terms.out.terms | FileCheck %s --check-prefix=TARITY
+TARITY: error: [d.sort] {{.*}}bad-arity-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-sort-log.log --unbound | FileCheck %s --check-prefix=LSORT
+LSORT: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-sort-terms.log --input %t/bad-sort-terms.in.terms --output %t/bad-sort-terms.out.terms | FileCheck %s --check-prefix=TSORT
+TSORT: error: [d.sort] {{.*}}bad-sort-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-int-log.log --unbound | FileCheck %s --check-prefix=LINT
+LINT: error: [d.sort] line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-int-terms.log --input %t/bad-int-terms.in.terms --output %t/bad-int-terms.out.terms | FileCheck %s --check-prefix=TINT
+TINT: error: [d.sort] {{.*}}bad-int-terms.in.terms:line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-hex-log.log --unbound | FileCheck %s --check-prefix=LHEXA
+LHEXA: error: [d.sort] line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-hex-terms.log --input %t/bad-hex-terms.in.terms --output %t/bad-hex-terms.out.terms | FileCheck %s --check-prefix=THEXA
+THEXA: error: [d.sort] {{.*}}bad-hex-terms.in.terms:line 10 d 8: {{.*}}is not an integer atom
+RUN: not %{chk} %t/bad-overlap-n-log.log --unbound | FileCheck %s --check-prefix=LOVERLAPN
+LOVERLAPN: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-overlap-n-terms.log --input %t/bad-overlap-n-terms.in.terms --output %t/bad-overlap-n-terms.out.terms | FileCheck %s --check-prefix=TOVERLAPN
+TOVERLAPN: error: [d.sort] {{.*}}bad-overlap-n-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-overlap-m-log.log --unbound | FileCheck %s --check-prefix=LOVERLAPM
+LOVERLAPM: error: [d.sort] line 10 d 8: {{.*}}breaks the sort rules
+RUN: not %{chk} %t/bad-overlap-m-terms.log --input %t/bad-overlap-m-terms.in.terms --output %t/bad-overlap-m-terms.out.terms | FileCheck %s --check-prefix=TOVERLAPM
+TOVERLAPM: error: [d.sort] {{.*}}bad-overlap-m-terms.in.terms:line 10 d 8: {{.*}}breaks the sort rules
+
+// without the layer the names are not reserved
+RUN: %{chk} %t/bad-int-noext.log --unbound | FileCheck %s --check-prefix=NOLAYERMAL
+NOLAYERMAL-NOT: d.sort
+NOLAYERMAL: verdict: partial
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

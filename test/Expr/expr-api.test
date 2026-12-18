@@ -12,6 +12,7 @@ CHECK: test: bool-range ok
 CHECK: test: tc-functions ok
 CHECK: test: tc-errors ok
 CHECK: test: tc-deep ok
+CHECK: test: overlap-sizes ok
 CHECK: test: cases ok
 CHECK: test: overflow-names ok
 CHECK: failures: 0

@@ -121,6 +121,7 @@
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/ExprRewriteRules.hh"
 #include "sea/Expr/ExprRewriter.hh"
+#include "sea/Expr/FlatArrayRules.hh"
 #include "sea/Expr/InitialWords.hh"
 #include "sea/Expr/LowBits.hh"
 #include "sea/Expr/MemOps.hh"
@@ -269,6 +270,10 @@ struct SeaMOptions {
   /// The rules of memory terms (ROW, WOW, Store-Map): select and store are
   /// left alone when off (`sea-vc --simplify` without --seam).
   bool memoryRules = true;
+  /// With simplify and without memoryRules: the flat array rules
+  /// (FlatArrayRules.hh), select / store / const-array as the SMT-LIB array
+  /// theory, premise-free (`sea-vc --simplify-arrays`). Off by default.
+  bool flatArrays = false;
   /// Off: no rule at all; every term stays as OpSem built it (the raw
   /// encoding). Only sea-seam-export sets it (its raw lanes,
   /// docs/SeamExport.md); sea-vc never does.
@@ -4723,6 +4728,11 @@ public:
     if (t != Tri::Unknown) {
       // a program compare: no premise (diffBase is false)
       countReasons(d);
+      // decided through ites (decideEq split them): an ite push whose
+      // leaves all decide one way (the rewrite log's label)
+      if (isOpX<ITE>(op::ptr::stripObservation(a)) ||
+          isOpX<ITE>(op::ptr::stripObservation(b)))
+        m_stats.count("cmp.ite-push");
       return {t == Tri::Yes ? mk<TRUE>(m_efac) : mk<FALSE>(m_efac),
               RWStatus::RW_DONE};
     }
@@ -8211,12 +8221,13 @@ private:
 /// operator.
 class SeaMRewriteConfig : public ExprRewriterConfigBase {
   seam::Rules m_rules;
+  flatarr::FlatArrayRules m_flat;
 
 public:
   SeaMRewriteConfig(ExprFactory &efac, const BaseRegistry &bases,
                     RewriteStats &stats, SeaMOptions opts)
-      : ExprRewriterConfigBase(efac, stats), m_rules(efac, bases, stats, opts) {
-  }
+      : ExprRewriterConfigBase(efac, stats), m_rules(efac, bases, stats, opts),
+        m_flat(efac, stats) {}
 
   seam::Rules &rules() { return m_rules; }
   const seam::Rules &rules() const { return m_rules; }
@@ -8267,7 +8278,13 @@ public:
       RewriteResult r = m_rules.ite(exp);
       return simp && idle(r) ? m_rules.bv().ite(exp) : r;
     }
+    // the flat array rules (--simplify-arrays; not with the memory rules)
+    const bool flat =
+        simp && m_rules.options().flatArrays && !m_rules.options().memoryRules;
     if (isOpX<EQ>(exp)) {
+      if (flat)
+        if (std::optional<RewriteResult> r = m_flat.eq(exp))
+          return *r;
       RewriteResult r = m_rules.eq(exp);
       return simp && idle(r) ? m_rules.bv().eq(exp) : r;
     }
@@ -8289,6 +8306,10 @@ public:
         isOpX<CONST_ARRAY>(exp->arg(0)) &&
         (m_rules.options().memoryRules || simp))
       return m_rules.constRead(exp);
+    if (flat && isOpX<SELECT>(exp))
+      return m_flat.select(exp);
+    if (flat && isOpX<STORE>(exp))
+      return m_flat.store(exp);
     if (m_rules.options().memoryRules) {
       if (isOpX<SELECT>(exp))
         return m_rules.row(exp);

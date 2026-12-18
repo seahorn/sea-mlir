@@ -1,0 +1,41 @@
+// ORACLE: the meaning of the pointer operators under the layer ptr-erasure
+// (utils/arena-check.py PTR_DEFS, docs/design/RewriteLog.md "Pointers")
+// against the solver boundary's erasures: flat (SeaMRewriter::
+// expandPtrIndex, Rules::flat: the boundary of a sea-vc --rewrite-log run,
+// which needs --simplify) and arith (PtrIndexExpander's own arithmetic:
+// the boundary without a rewriter). sea-ptr-erase-test writes each
+// generated pointer term R and both erasures with the rewrite log's
+// writer; the script reads the integer arguments back as written
+// (decimal / 0x, signs) and has z3 prove erase(R) equal to each under
+// PTR_DEFS for every case: every operator, widths 1, 8, 16, 32 and 64,
+// 0 to 3 indices, strides, constants and K negative, 0, 1, around 2^w and
+// above 2^64, overlap widths 1, 2, 2^w - 1, 2^w and above, nested
+// operators. Overlap widths below 1 are outside PTR_DEFS (d.sort) and the
+// type checker refuses them: the driver stops on such a case, and the
+// script writes their term files itself for the checker.
+REQUIRES: z3
+RUN: rm -rf %t && mkdir -p %t
+DEFINE: %{run} = %python %S/Inputs/ptr-defs-check.py
+RUN: %{run} gen %t
+RUN: sea-ptr-erase-test %t/cases %t/q
+RUN: %{run} check %sea_src_root/utils/arena-check.py %t/q.in.terms %t/cases --z3 %z3 | FileCheck %s
+CHECK: op: ptr-index cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-index-nusw cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-index-nuw cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: offset cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-diff cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-eq cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: overlap cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: addr cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-to-int cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-from-int cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-to-bits cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: op: ptr-from-bits cases={{[1-9][0-9]*}} flat=agree arith=agree
+CHECK: disagree: 0
+RUN: %{run} reject %sea_src_root/utils/arena-check.py %t/rj.0.in.terms %t/rj.1.in.terms %t/rj.2.in.terms %t/rj.3.in.terms %t/rj.4.in.terms | FileCheck %s --check-prefix=REJ
+REJ: refused: 5 of 5
+RUN: not sea-ptr-erase-test %t/reject.cases %t/rjx 2>&1 | FileCheck %s --check-prefix=TC
+TC: the type checker refuses the term
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

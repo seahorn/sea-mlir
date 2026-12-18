@@ -14,6 +14,7 @@
 #include "llvm/Support/Format.h"
 #include "llvm/Support/SHA256.h"
 
+#include <unordered_map>
 #include <vector>
 
 namespace expr {
@@ -34,23 +35,58 @@ void writeTermName(llvm::raw_ostream &os, llvm::StringRef name) {
 
 bool writeTerms(llvm::raw_ostream &os, const Arena &A,
                 llvm::ArrayRef<NodeId> roots, const LogNames &names,
-                llvm::function_ref<Sort(NodeId)> sortOf, std::string &err) {
-  os << "sea-terms " << kTermFormatVersion << "\n";
+                llvm::function_ref<Sort(NodeId)> sortOf, std::string &err,
+                const TermLayer *layer) {
+  // the core alone: version 1; with a layer: version 2 and the layers
+  if (layer) {
+    os << "sea-terms " << kTermFormatVersionLayers << " bv";
+    for (const std::string &w : layer->words)
+      os << ' ' << w;
+  } else {
+    os << "sea-terms " << kTermFormatVersion;
+  }
+  os << "\n";
   std::vector<uint8_t> state(A.size(), 0); // 1: open, 2: written
+  // the layer's lines, by node: sort, operator and the arguments written
+  struct Over {
+    std::string sort, op;
+    std::vector<NodeId> args;
+  };
+  std::unordered_map<uint32_t, Over> over;
+  auto argsOf = [&](NodeId n, bool &ok) -> llvm::ArrayRef<NodeId> {
+    ok = true;
+    if (!layer)
+      return A.args(n);
+    auto it = over.find(n.v);
+    if (it == over.end()) {
+      Over o;
+      if (!layer->line(n, o.sort, o.op, o.args, err)) {
+        ok = false;
+        return {};
+      }
+      it = over.emplace(n.v, std::move(o)).first;
+    }
+    return it->second.op.empty() ? A.args(n)
+                                 : llvm::ArrayRef<NodeId>(it->second.args);
+  };
   std::vector<std::pair<NodeId, unsigned>> stack;
   std::string text;
   for (NodeId r : roots) {
     stack.push_back({r, 0});
     while (!stack.empty()) {
-      auto &[n, next] = stack.back();
+      auto [n, next] = stack.back();
       if (next == 0 && state[n.v]) {
         stack.pop_back();
         continue;
       }
       state[n.v] = 1;
-      llvm::ArrayRef<NodeId> args = A.args(n);
+      bool ok;
+      llvm::ArrayRef<NodeId> args = argsOf(n, ok);
+      if (!ok)
+        return false;
       if (next < args.size()) {
-        NodeId a = args[next++];
+        NodeId a = args[next];
+        ++stack.back().second;
         if (!state[a.v])
           stack.push_back({a, 0});
         continue;
@@ -59,15 +95,30 @@ bool writeTerms(llvm::raw_ostream &os, const Arena &A,
       stack.pop_back();
       state[m.v] = 2;
       const Op op = A.op(m);
+      const Over *ov = nullptr;
+      if (layer) {
+        auto it = over.find(m.v);
+        if (it != over.end())
+          ov = &it->second;
+      }
       Sort s = A.sort(m);
       if (!s.known())
         s = sortOf(m);
-      if (!s.known()) {
+      if (!s.known() && !(ov && !ov->sort.empty())) {
         err = "node " + std::to_string(m.v) + " (" +
               (op == Op::Opaque ? names.opaqueName(A.param(m))
                                 : std::string(opInfo(op).name)) +
               ") has no known sort";
         return false;
+      }
+      const std::string sortWord = ov && !ov->sort.empty() ? ov->sort : s.str();
+      if (ov && !ov->op.empty()) {
+        // the layer's operator: no parameter
+        os << m.v << ' ' << ov->op << ' ' << sortWord;
+        for (NodeId a : args)
+          os << ' ' << a.v;
+        os << '\n';
+        continue;
       }
       // a nullary application is a constant: the format spells it `atom`
       const bool nullaryApp = op == Op::Opaque && args.empty();
@@ -75,7 +126,7 @@ bool writeTerms(llvm::raw_ostream &os, const Arena &A,
          << (nullaryApp         ? "atom"
              : op == Op::Opaque ? "app"
                                 : opInfo(op).name)
-         << ' ' << s.str();
+         << ' ' << sortWord;
       switch (op) {
       case Op::Atom: {
         text.clear();

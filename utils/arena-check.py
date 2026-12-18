@@ -17,9 +17,12 @@ Algorithm and trust base: docs/design/Arena.md, "Forward checker". Run with --ag
 import argparse
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 AGENT = """arena-check.py agent guide (plain, terse)
 
@@ -79,9 +82,10 @@ label is otherwise untrusted; every class is a sound check on its own):
          (cmp.ite-push: an ite tree over their conditions, each leaf the
          compare of its arms or that compare's decision); else agreement
          under every assignment of Boolean atoms (decision tree, ite of any
-         sort, = by class; deeper nodes abstracted, depth 1..6, at most 4096
-         assignments per try; at each depth first with the nodes met from
-         both sides as atoms, then with them opened)
+         sort, = by class, an order of one class or numeral with itself:
+         strict false, else true; deeper nodes abstracted, depth 1..6, at
+         most 4096 assignments per try; at each depth first with the nodes
+         met from both sides as atoms, then with them opened)
   subst  a = and(a_1..a_n), b = and(b_1..b_n); adv [k]: the defining
          conjunct a_k is b_k's class; its pair (p, q) (= p q, iff p q),
          (l, false) (not l) or (a_k, true); every other a_i, b_i is equal
@@ -95,8 +99,27 @@ label is otherwise untrusted; every class is a sound check on its own):
          either; decided over every value of t by a bit-serial automaton
          per comparison (ripple carry, compare from bit 0), all explored
          together (at most 4096 states per bit)
+  ptr(c) the log's layer ptr-erasure: class c decides the sides as
+         they are, else the sides erased (POINTERS)
+  array  the log's layer arrays: one array rule of the first slice
+         (ARRAYS), its index facts from one class, a cited ne / diff
+         fact, the lin difference, or (ptr-erasure) the erased indices
 An e step of an unknown class fails unless its label is given to
 --allow-unchecked (then counted and reported).
+
+ORACLE (untrusted, QA; docs/design/RewriteLog.md, "The oracle"):
+  --oracle=z3 sends a step no class decides to z3 (--z3, default $SEA_Z3):
+  `a != b` over the two sides' d trees, first cut at --oracle-depth (4;
+  deeper nodes are constants of their class), then whole, each query
+  bounded by --oracle-rlimit (z3's resource limit, 2000000). Atoms are
+  constants, foreign operators uninterpreted functions over one sort U.
+  unsat: accepted, counted in `oracle:`, the verdict at best partial;
+  sat without a foreign symbol: e.oracle-refuted; unknown, the limit or
+  sat with foreign symbols: e.oracle-undecided, unless the label is in
+  --allow-unchecked (then unchecked). --oracle-on-fail also sends a step
+  its class rejects (counted in `oracle-fallback:`); if the oracle does
+  not accept it, it is rejected: --allow-unchecked never overrides a
+  class rejection.
 
 FACTS (f steps, P3b): a lemma states an atom over bit-vector nodes of one
 width: ne(a, b) a != b; diff(a, b, c) a - b = c mod 2^w; range(a, lo, hi).
@@ -125,6 +148,20 @@ the edges' X. They must be pairwise disjoint between roots and absent
 from the other roots' inputs, the output and q's premises (q.hidden).
 The claim is then output <=> exists hidden . input.
 
+ACKERMANN (ack steps, docs/design/ArrayAckermann.md; layer arrays; the
+final phase like w): {"t":"ack","a":A,"b":B,"body":Y,"arrays":[M..],
+"reads":[[S,V,J]..],"lemmas":[L..]}: the arrays M occur in a only as the
+array of the listed reads S; body is a with each S replaced by its cell
+value V (reads share a V only when their indices are decided equal), J
+is S's index with the reads below replaced; b is and(body, L..) (body
+without lemmas), each L not(J_c = J_d) or V_c = V_d for two cells of one
+array, every other pair of cells of one array decided distinct (the
+array class's index decision); the V fresh (not in a, nor in any input
+root or premise, nor in another root's output), the M not in b, a
+without users. A weak edge hiding the M on the input side and the V on
+the output side; the claim is then exists hidden-out . output <=> exists
+hidden . input.
+
 RULE PROGRAMS (--rules <file>: the rule file, its hash must be the log
 header's "rules"): an e step with a rule id ("rid") is replayed as an
 instance of its rule: the program runs in check mode on a's current
@@ -146,31 +183,87 @@ OUTPUT (stdout, `key: value` lines):
   steps: d=<n> e=<n> x=<n> merges=<n> patches=<n> f=<n>
   rule.<class>: <n>                 e steps checked per class
   rule.fact.<class>: <n>            f steps checked per class
+  layers: bv <name> ...             a version 2 log's layers
+  ptr.defs: <n>                     (ptr-erasure) pointer nodes unfolded
+  ptr.erased: <n>                   (ptr-erasure) ptr(c) steps decided only
+                                    on the erased sides
+  ptr.retried: <n>                  (ptr-erasure) steps of another class
+                                    decided only on the erased sides
   programs: replayed=<n> builtin=<n> unchecked=<n>   (--rules, or rule ids)
   obligations: <status>=<n> ...     (--rules) e / f steps by their rule's
                                     obligation status (builtin: none)
   unproved: <n>                     (--require-proved)
   premises: none | assume:<name>[<nodes>] oblige:<name>[<nodes>] ...
   unchecked: <n> [<label>=<n> ...]  e steps trusted by --allow-unchecked
+  oracle: <n> [<label>=<n> ...]     (--oracle) steps the oracle accepted
+  oracle-fallback: <n> [...]        (--oracle-on-fail) of them, class-rejected
+  oracle.calls: <n>                 (--oracle) z3 runs
   binding: terms                    (bound runs)
   bound: input=<file> output=<file> | no
   hidden: <name>:<sort> ...         (w steps) the projected atoms
   claim: input <=> output [under the premises]   (bound runs)
   claim: output <=> exists hidden . input [under the premises]   (w steps)
-  verdict: ok | partial | rejected  partial: unbound, unchecked steps, or
-                                    unproved rules (--require-proved)
+  ackermann: steps= cells= pairs= lemmas=   (ack steps)
+  hidden-out: <name>:<sort> ...     (ack steps) the cell values
+  claim: exists hidden-out . output <=> exists hidden . input   (ack steps)
+  verdict: ok | partial | rejected  partial: unbound, unchecked steps,
+                                    oracle steps, or unproved rules
+                                    (--require-proved)
   error: [<kind>] line <n> <step>: <what differed>     (rejected)
   detail: <text>                    (rejected; optional lines)
 Kinds: log.format log.order d.redefined d.arity d.sort d.dead-arg
   e.dead e.fact e.sort e.rule-unknown e.cong e.eval
-  e.ac e.lin e.slice e.bool e.subst e.cmp e.program e.rule-id e.cycle rules.hash rules.format
+  e.ac e.lin e.slice e.bool e.subst e.cmp e.ptr e.program e.rule-id e.cycle rules.hash rules.format
+  e.oracle-refuted e.oracle-undecided
   f.fact f.dead f.sort f.rule-id f.rule-unknown f.lin f.program q.premise
   x.dead x.merge x.used q.shape q.dead q.class q.bind-in q.bind-out
   q.cycle w.shape w.def w.occurs w.polarity w.used w.phase q.hidden
-  terms.format log.input-hash internal.
+  e.array terms.format terms.layer log.input-hash log.version log.layer
+  ack.layer ack.def ack.shape ack.occurs ack.lemma ack.pair ack.used
+  internal.
 
-ARRAYS: select, store, const-array and every other foreign operator are
-uninterpreted (congruence only): app nodes of the term format.
+LAYERS (docs/design/RewriteLog.md, "Header"; ArenaFormat.md, "Versions and
+layers"): a version 1 log or term file (`sea-terms 1`) is the bit-vector
+core alone. Version 2 lists its layers: {"t":"arena","version":2,
+"layers":["bv","ptr-erasure","arrays"]}, `sea-terms 2 bv arrays`. A layer
+this checker does not support is refused (log.layer, terms.layer), as is
+a term file with a layer its log does not list (terms.layer), or with a
+pointer operator (an app named as in POINTERS below) and no ptr-erasure in
+its header (terms.layer). The writers list the log's layers in the term
+files: bv, ptr-erasure, arrays as the log has them. A file may list fewer
+layers than its log (its claim is read with the layers it lists) but not
+more.
+
+ARRAYS: without the layer arrays, select, store, const-array and every
+other foreign operator are uninterpreted (congruence only): app nodes of
+the term format. With it (utils/arena_arrays.py), the sort
+array<bvI,bvE> and select, store, const-array have the SMT-LIB meaning,
+and the class array decides: read of a const-array, read over write (hit,
+skip chains, undecided -> ite(i = j, v, select(M, j))), read over ite,
+overwrite / squash, store over a const-array of its value, store of the
+own read, ite of arrays (equal arms, constant condition), const = const.
+
+POINTERS (layer ptr-erasure, docs/design/RewriteLog.md,
+"Pointers"): a pointer operator means the bit-vector term the solver
+boundary erases it to; pointer atoms and nodes have the sort bv<w>, the
+integer arguments are atoms of sort other named by the integer:
+  ptr-index, -nusw, -nuw (b, x1, s1, .., c, K)   b + sum xi*si + c + K
+  offset (x1, s1, .., c, K)                       sum xi*si + c + K
+  ptr-diff (p, q)                                 p - q
+  addr ptr-to-int ptr-to-bits ptr-from-int ptr-from-bits (p)   p
+  ptr-eq (p, q)                                   p = q
+  overlap (p, n, q, m)        p = q (n = m = 1), true (n or m >= 2^w),
+                              else (q - p) <u n or (p - q) <u m
+  ptr-segment                 not defined (a step that needs it fails)
+ptr(c), the class of a step at a pointer operator, runs c on the sides,
+else erases each side over the current structure (each pointer node
+replaced by its definition, stated as the fact n = def(n); the nodes
+above rebuilt as nodes of the checker's own) and runs c on the erased
+sides. In such a log a step of another class c that c rejects is checked
+again by c on its erased sides (a plain class means: c, else c modulo
+the erasure). Provenance and the -nusw / -nuw promises are not part of the
+meaning: a step that needs them is rejected. Without the extension the
+operators are uninterpreted and ptr(c) fails.
 
 STEPS: x with "into" is a merge: the node and its survivor must be live
 and equal by the log (x.merge otherwise); the node's uses move to the
@@ -239,6 +332,10 @@ class Step:
         "premises",
         "src",
         "var",
+        "body",
+        "arrays",
+        "reads",
+        "lemmas",
     )
 
     def __init__(self, kind, line):
@@ -248,7 +345,10 @@ class Step:
             setattr(self, s, None)
 
     def name(self):
-        return "%s %s" % (self.kind, self.id if self.kind not in "qw" else "")
+        return "%s %s" % (
+            self.kind,
+            self.id if self.kind not in ("q", "w", "ack") else "",
+        )
 
 
 def _int(o, key, lineno):
@@ -333,10 +433,16 @@ def read_json_log(f, meta=None):
             raise Reject("log.format", "line %d: not a JSON object" % lineno)
         t = o.get("t")
         if not header:
-            if t != "arena" or type(o.get("version")) is not int or o["version"] != 1:
+            if t != "arena" or type(o.get("version")) is not int:
                 raise Reject(
                     "log.format",
-                    'line %d: no header {"t":"arena","version":1}' % lineno,
+                    'line %d: no header {"t":"arena","version":<n>}' % lineno,
+                )
+            if o["version"] not in (1, 2):
+                raise Reject(
+                    "log.version",
+                    "line %d: version %d: this checker reads 1 and 2"
+                    % (lineno, o["version"]),
                 )
             header = True
             ref = [o.get(k) for k in ("input", "input-hash")]
@@ -345,10 +451,44 @@ def read_json_log(f, meta=None):
                     "log.format",
                     "line %d: input and input-hash are a pair of strings" % lineno,
                 )
+            # the layers: version 1 is the bit-vector core alone; version 2
+            # lists its layers, bv among them
+            if o["version"] == 1:
+                if "layers" in o or "ext" in o:
+                    raise Reject(
+                        "log.format",
+                        "line %d: a version 1 header has no layers "
+                        "(they need version 2)" % lineno,
+                    )
+                ext = []
+            else:
+                layers = o.get("layers")
+                if (
+                    not isinstance(layers, list)
+                    or not all(isinstance(x, str) for x in layers)
+                    or len(set(layers)) != len(layers)
+                    or "bv" not in layers
+                ):
+                    raise Reject(
+                        "log.format",
+                        "line %d: version 2: layers is a list of distinct "
+                        "strings with bv" % lineno,
+                    )
+                unknown = [x for x in layers if x not in LAYERS]
+                if unknown:
+                    raise Reject(
+                        "log.layer",
+                        "line %d: the log needs the layer%s %s, which this "
+                        "checker does not support"
+                        % (lineno, "s" if len(unknown) > 1 else "", ", ".join(unknown)),
+                    )
+                ext = [x for x in layers if x != "bv"]
             if meta is not None:
                 for k in ("rules", "input", "input-hash"):
                     if isinstance(o.get(k), str):
                         meta[k] = o[k]
+                meta["ext"] = set(ext)
+                meta["version"] = o["version"]
             continue
         if t == "f":
             s = Step(t, lineno)
@@ -433,6 +573,19 @@ def read_json_log(f, meta=None):
             s.var = [_ids({"p": p}, "p", lineno) for p in d]
             if not s.var or any(len(p) != 2 for p in s.var):
                 raise Reject("log.format", "line %d: w defs are [E, X] pairs" % lineno)
+        elif t == "ack":
+            s.a, s.b = _int(o, "a", lineno), _int(o, "b", lineno)
+            s.body = _int(o, "body", lineno)
+            s.arrays = _ids(o, "arrays", lineno)
+            s.lemmas = _ids(o, "lemmas", lineno)
+            r = o.get("reads")
+            if not isinstance(r, list):
+                raise Reject("log.format", "line %d: ack reads is a list" % lineno)
+            s.reads = [_ids({"p": p}, "p", lineno) for p in r]
+            if any(len(p) != 3 for p in s.reads):
+                raise Reject(
+                    "log.format", "line %d: ack reads are [S, V, J] triples" % lineno
+                )
         elif t == "q":
             s.ins, s.outs = _ids(o, "in", lineno), _ids(o, "out", lineno)
             s.premises = _premises(o, lineno)
@@ -501,8 +654,45 @@ def width(sort):
 
 def known(sort):
     """A sort, not the log's unknown ?: bool, bv<w> or other (the one sort of
-    every foreign value, ArenaFormat.md "Sorts")."""
-    return sort in ("bool", "other") or width(sort) is not None
+    every foreign value, ArenaFormat.md "Sorts"), or with the arrays
+    extension array<bvI,bvE>."""
+    return (
+        sort in ("bool", "other")
+        or width(sort) is not None
+        or (ARRAYS is not None and ARRAYS.array_sort(sort) is not None)
+    )
+
+
+# The arrays extension (utils/arena_arrays.py), loaded by load_arrays for a
+# log or term file that declares it; None otherwise.
+ARRAYS = None
+ARRAY_OPS = ("select", "store", "const-array")
+
+
+def load_arrays():
+    """Loads the arrays extension: its operators and its class `array`."""
+    global ARRAYS
+    if ARRAYS is None:
+        # next to this file (also when it is loaded as a module)
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import arena_arrays
+
+        arena_arrays.install(
+            SimpleNamespace(
+                node_width=node_width,
+                lin_diff=lin_diff,
+                erase=erase,
+                PtrUndefined=PtrUndefined,
+                sorts_differ=sorts_differ,
+                array_sort=arena_arrays.array_sort,
+            )
+        )
+        OPS.update(arena_arrays.OPS)
+        RULE_CLASSES.update(arena_arrays.CLASSES)
+        ARRAYS = arena_arrays
+    return ARRAYS
 
 
 # --------------------------------------------------------------------------
@@ -660,8 +850,12 @@ class Checker:
         self.step = None
         # drop-def: the w steps' weak edges (a, b, var); after the first w
         # step only d, w and x steps may follow
+        # ack steps add weak edges too, with the cell values hidden on the
+        # output side: (a, b, input-side atoms, output-side atoms)
         self.weak = []
         self.hidden = None  # the union of the roots' hidden atoms, at q
+        self.hidden_out = None  # the union of the output-side ones (ack)
+        self.ack_stats = {"steps": 0, "cells": 0, "pairs": 0, "lemmas": 0}
         self.rules = rules  # the rule file's rules (by id), or None
         self.programs = programs  # run rule programs in check mode
         self.premise_defs = []  # the rule file's premises
@@ -676,6 +870,23 @@ class Checker:
         # each log node in them (None: not a tree of the files)
         self.trees = None
         self.tid = {}
+        # the untrusted oracle (Oracle, --oracle): steps it accepted, per
+        # label, those no class decides (oracle) and those a class rejected
+        # (--oracle-on-fail: fallback)
+        self.oracle = None
+        self.by_oracle = {}
+        self.by_fallback = {}
+        # the log's layers beyond bv (header "layers"); ptr-erasure: the definitions
+        # of the pointer operators (PTR_DEFS), unfolded by the ptr class into
+        # nodes of the checker's own (negative ids, never a log id)
+        self.ext = set()
+        self.version = 1  # the log header's version
+        self.internal = {}  # (op, sort, param, args) -> internal node
+        self.next_internal = -1
+        self.ptr_defs = 0  # pointer nodes unfolded (definitional facts)
+        self.ptr_erased = 0  # ptr(c) steps decided on the erased sides
+        self.erased_lin = False  # check_erased: decide compares by lin_decide
+        self.ptr_retried = 0  # other steps decided on the erased sides
 
     # ---- union-find and congruence -------------------------------------
     def find(self, a):
@@ -703,6 +914,8 @@ class Checker:
             # the function symbol: name and result sort; the argument sorts
             # are those of the argument classes
             return (op, s)
+        if op in ARRAY_OPS:
+            return ARRAYS.head(op, s)
         return (op,)
 
     def sig(self, n):
@@ -836,6 +1049,8 @@ class Checker:
         op = s.op
         if s.opaque:
             op = "opaque:" + op
+        elif op in ARRAY_OPS and "arrays" not in self.ext:
+            self.fail("d.arity", "operator %r needs the arrays extension" % op)
         elif op not in OPS:
             self.fail("d.arity", "unknown operator %r" % op)
         else:
@@ -863,6 +1078,27 @@ class Checker:
             self.congruence_add(n)
         self.n["d"] += 1
 
+    def check_ptr_node(self, s, name, args, bad):
+        """The layer ptr-erasure reserves the names of PTR_DEFS: a node
+        named so is malformed (d.sort) unless its arguments are of the
+        sorts of the operator and every argument of sort other is an
+        integer atom. Sorts not yet known are not judged."""
+        if not known(s.sort) or not all(known(a) for a in args):
+            return
+        ints = []
+        for a, srt in zip(s.args, args):
+            if srt == "other":
+                v = None
+                if self.op[a] == "atom":
+                    v = int_of_name(self.param[a])
+                if v is None:
+                    bad(
+                        "argument %d of the pointer operator is not an integer atom" % a
+                    )
+                ints.append(v)
+        if not ptr_ok(name, ints, s.sort, args):
+            bad("breaks the sort rules of the pointer operator")
+
     def check_sort(self, s, op):
         srt = s.sort
         args = [self.sort[a] for a in s.args]
@@ -875,8 +1111,14 @@ class Checker:
             )
 
         if not (srt in ("bool", "other", "?") or width(srt)):
-            bad("not a sort")
+            if not ("arrays" in self.ext and ARRAYS.array_sort(srt)):
+                bad("not a sort")
         if op.startswith("opaque:"):
+            if "ptr-erasure" in self.ext and op[len("opaque:") :] in PTR_DEFS:
+                self.check_ptr_node(s, op[len("opaque:") :], args, bad)
+            return
+        if op in ARRAY_OPS:
+            ARRAYS.check_sort(srt, op, args, bad)
             return
         if srt == "?" and op != "atom":
             bad("only atoms and foreign operators may have the unknown sort ?")
@@ -937,7 +1179,7 @@ class Checker:
 
     def phase(self):
         if self.weak:
-            self.fail("w.phase", "a step after a w step (drops are the final phase)")
+            self.fail("w.phase", "a step after a w or ack step (the final phase)")
 
     def symbols(self, roots, args_of, stop=()):
         """The atom symbols (head) in the cones of roots, not below stop."""
@@ -1020,9 +1262,24 @@ class Checker:
             )
         if not self.positive(a, es):
             self.fail("w.polarity", "a definition is not positive in node %d" % a)
-        if self.users[a]:
+        # the checker's own nodes (negative ids) are not users in the log
+        if any(u >= 0 for u in self.users[a]):
             self.fail("w.used", "node %d has users" % a)
-        self.weak.append((a, b, [x for _, x in s.var]))
+        self.weak.append((a, b, [x for _, x in s.var], []))
+
+    def do_ack(self, s):
+        """The Ackermann reduction of base arrays (arena_arrays.check_ack):
+        a weak edge class(a) -> class(b) hiding the arrays on the input
+        side and the cell values on the output side."""
+        if "arrays" not in self.ext:
+            self.fail("ack.layer", "an ack step in a log without the layer arrays")
+        if any(self.find(w[0]) == self.find(s.a) for w in self.weak):
+            self.fail(
+                "ack.shape", "a second weak step out of the class of node %d" % s.a
+            )
+        ins, outs = ARRAYS.check_ack(self, s)
+        self.ack_stats["steps"] += 1
+        self.weak.append((s.a, s.b, ins, outs))
 
     def do_e(self, s):
         self.phase()
@@ -1067,20 +1324,35 @@ class Checker:
         cls, param = rule_class(s, rdef)
         check = RULE_CLASSES.get(cls)
         if check is None:
-            if s.rule not in self.allow:
+            if self.oracle is not None:
+                self.ask_oracle(s, self.by_oracle, None)
+            elif s.rule not in self.allow:
                 self.fail(
                     "e.rule-unknown",
                     "rule %s has no rule class "
                     "(--allow-unchecked %s trusts it)" % (s.rule, s.rule),
                 )
-            self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
+            else:
+                self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
         else:
             why = check(self, s, param)
-            if why:
+            if why and cls != "ptr" and "ptr-erasure" in self.ext:
+                # in a ptr-erasure log a class means: c, else c on the
+                # erased sides (RewriteLog.md, "Pointers")
+                again = check_erased(self, s, cls, param)
+                if again is None:
+                    self.ptr_retried += 1
+                    why = None
+                else:
+                    why = why + ["retry on the erased sides: %s" % again[0]]
+            if why and self.oracle is not None and self.oracle.on_fail:
+                self.ask_oracle(s, self.by_fallback, (cls, why))
+            elif why:
                 self.fail(
                     "e." + cls, "rule %s [%s]: %s" % (s.rule, cls, why[0]), why[1:]
                 )
-            self.by_class[cls] = self.by_class.get(cls, 0) + 1
+            else:
+                self.by_class[cls] = self.by_class.get(cls, 0) + 1
         self.facts[s.id] = s.line
         self.union(s.a, s.b)
         if self.reaches(s.b, s.a):
@@ -1091,6 +1363,42 @@ class Checker:
             )
         self.patch(s.a, s.b)
         self.n["e"] += 1
+
+    def ask_oracle(self, s, counts, rejected):
+        """An e step no class decides (or one a class rejected: rejected is
+        (class, why)) goes to the untrusted oracle: valid counts it per
+        label (the verdict is then at best partial); refuted rejects;
+        undecided rejects unless the label is in --allow-unchecked and no
+        class rejected the step (a trusted label never overrides a class's
+        rejection)."""
+        res, why = self.oracle.check(self, s.a, s.b)
+        if res == "valid":
+            counts[s.rule] = counts.get(s.rule, 0) + 1
+            return
+        what = "rule %s" % s.rule
+        if rejected:
+            what += " [%s: %s]" % (rejected[0], rejected[1][0])
+        if res == "refuted":
+            if "ptr-erasure" in self.ext:
+                what += (
+                    " (pointer operators uninterpreted; not a refutation of "
+                    "the erasure)"
+                )
+            self.fail("e.oracle-refuted", "%s: the oracle finds a = b false" % what)
+        if rejected is None and s.rule in self.allow:
+            self.unchecked[s.rule] = self.unchecked.get(s.rule, 0) + 1
+            return
+        if rejected is not None:
+            self.fail(
+                "e.oracle-undecided",
+                "%s: its class rejects it and the oracle does not decide it: "
+                "%s" % (what, why),
+            )
+        self.fail(
+            "e.oracle-undecided",
+            "%s: no class decides it and the oracle does not: %s "
+            "(--allow-unchecked %s trusts it)" % (what, why, s.rule),
+        )
 
     def replay(self, s, rdef, kind):
         """Runs the step's rule program in check mode (--rules), counts it
@@ -1208,8 +1516,9 @@ class Checker:
                 )
             self.patch(n, v)
             self.n["merges"] += 1
-        elif self.users[n]:
-            users = sorted(self.users[n])
+        elif any(u >= 0 for u in self.users[n]):
+            # the checker's own nodes (negative ids, ptr erasure) do not count
+            users = sorted(u for u in self.users[n] if u >= 0)
             self.fail(
                 "x.used",
                 "node %d is used (by %s) and the x names no survivor"
@@ -1231,14 +1540,17 @@ class Checker:
         for n in s.outs:
             self.live(n, "q.dead", "output root")
         hid = []  # per root: its hidden atoms (heads), along the weak edges
-        weak = {self.find(a): (b, x) for a, b, x in self.weak}
+        hout = []  # per root: its output-side hidden atoms (ack steps)
+        weak = {self.find(a): (b, x, y) for a, b, x, y in self.weak}
         for i, (a, b) in enumerate(zip(s.ins, s.outs)):
-            c, xs, seen = self.find(a), set(), set()
+            c, xs, ys, seen = self.find(a), set(), set(), set()
             while c != self.find(b) and c in weak and c not in seen:
                 seen.add(c)
-                nb, vs = weak[c]
+                nb, vs, ws = weak[c]
                 xs.update(self.head(x) for x in vs)
+                ys.update(self.head(y) for y in ws)
                 c = self.find(nb)
+            hout.append(ys)
             if c != self.find(b):
                 self.fail(
                     "q.class",
@@ -1258,6 +1570,23 @@ class Checker:
             pnodes = [m for _, _, ns in s.premises for m in ns if m in self.op]
             if self.hidden & (self.symbols(s.outs, cur) | self.symbols(pnodes, darg)):
                 self.fail("q.hidden", "a hidden atom in the output or a premise")
+            # output-side atoms: fresh (in no input root), one root's own
+            # (pairwise disjoint, in no other output root), in no premise
+            insyms = self.symbols(s.ins, darg)
+            for i, ys in enumerate(hout):
+                if ys & (insyms | self.symbols(pnodes, darg)):
+                    self.fail(
+                        "q.hidden",
+                        "an output-side hidden atom of root %d "
+                        "in an input root or a premise" % i,
+                    )
+                for j, r in enumerate(s.outs):
+                    if j != i and ys & (hout[j] | self.symbols([r], cur)):
+                        self.fail(
+                            "q.hidden",
+                            "an output-side hidden atom of root %d in root %d" % (i, j),
+                        )
+            self.hidden_out = set().union(*hout)
         missing = self.premises - s.premises
         if missing:
             self.fail(
@@ -1345,6 +1674,30 @@ class Checker:
     def describe(self, n):
         return "node %d (%s %s)" % (n, self.op[n], self.sort[n])
 
+    def mk_internal(self, op, sort, param, args):
+        """A node of the checker's own (a negative id; the ptr class's
+        erasure): defined over live nodes, with congruence, never in a
+        binding. One node per (op, sort, param, arguments)."""
+        key = (op, sort, param, tuple(args))
+        n = self.internal.get(key)
+        if n is not None:
+            return n
+        n = self.next_internal
+        self.next_internal -= 1
+        self.internal[key] = n
+        self.op[n], self.sort[n], self.param[n] = op, sort, param
+        self.dargs[n] = list(args)
+        self.dline[n] = self.step.line if self.step else 0
+        self.cur[n] = list(args)
+        self.users[n] = {}
+        for i, a in enumerate(args):
+            self.users[a].setdefault(n, []).append(i)
+        if op not in ("true", "false", "num") and not op.startswith("opaque:"):
+            self.sorted_node(n)
+        if self.closure:
+            self.congruence_add(n)
+        return n
+
 
 def rule_class(s, rdef=None):
     """The rule class of an e step and its parameter: the rule file's class
@@ -1356,6 +1709,10 @@ def rule_class(s, rdef=None):
     m = re.fullmatch(r"([a-z]+)(?:\(([^()]*)\))?", label)
     if m and m.group(1) in RULE_CLASSES:
         return m.group(1), m.group(2)
+    # ptr(<class>): the parameter is a class, which may have its own
+    m = re.fullmatch(r"ptr\(([a-z]+(?:\([^()]*\))?)\)", label)
+    if m:
+        return "ptr", m.group(1)
     return RULE_TABLE.get(s.rule, (None, None))
 
 
@@ -2317,7 +2674,38 @@ def check_slice(chk, s, param):
     return None
 
 
+def lin_decide(chk, l, r):
+    """l = r decided by the linear difference (lin_diff): True if l - r is
+    0, False if it is not 0 mod 2^t (t the least trailing-zero count of its
+    coefficients), else None; None also for nodes that are not bit-vectors
+    of one width. Exact: the compare's value in every interpretation."""
+    w = node_width(chk, l)
+    if w is None or node_width(chk, r) != w:
+        return None
+    d = lin_diff(chk, l, r)
+    if d is None:
+        return None
+    t, c = d
+    if t == w:
+        return c % (1 << w) == 0
+    if c % (1 << t):
+        return False
+    return None
+
+
 BOOL_LEAVES = 4096
+# The orders the bool class decides when both arguments are one value
+# (check_bool): operator -> its truth on equal arguments.
+BOOL_ORDERS = {
+    "bvult": False,
+    "bvugt": False,
+    "bvslt": False,
+    "bvsgt": False,
+    "bvule": True,
+    "bvuge": True,
+    "bvsle": True,
+    "bvsge": True,
+}
 BOOL_DEPTH = 6
 PUSH_CALLS = 100000
 
@@ -2362,7 +2750,10 @@ def ite_push(chk, a, b, decided, val):
         cl, cr = class_const(chk, l), class_const(chk, r)
         if cl is not None and cr is not None and cl != cr:
             return False
-        return decided.get(frozenset((val(l), val(r))))
+        d = decided.get(frozenset((val(l), val(r))))
+        if d is None and chk.erased_lin:
+            d = lin_decide(chk, l, r)
+        return d
 
     def is_eq(l, r, n):
         if op[n] in ("=", "iff") and len(cur[n]) == 2:
@@ -2421,6 +2812,52 @@ def ite_push(chk, a, b, decided, val):
     )
 
 
+LIN_OPS = ("bvadd", "bvsub", "bvneg", "bvnot", "bvmul")
+
+
+def value_node(chk, v, lnode):
+    """A node of check_bool's value v (('c', class): the node it was read
+    from, lnode; ('k', sort, value): a numeral of a bit-vector sort), or
+    None."""
+    if v[0] == "c":
+        return lnode.get(v[1], v[1])
+    if v[0] == "k" and width(v[1]):
+        return chk.mk_internal("num", v[1], v[2], [])
+    return None
+
+
+def lin_vals(chk, x, y, decided, lnode):
+    """The compare of two values of check_bool (('c', class) or ('k', sort,
+    value)) decided by lin_decide, recorded in decided; None if undecided."""
+    nx, ny = value_node(chk, x, lnode), value_node(chk, y, lnode)
+    if nx is None or ny is None:
+        return None
+    d = lin_decide(chk, nx, ny)
+    if d is not None:
+        decided[frozenset((x, y))] = d
+    return d
+
+
+def lin_key(chk, x, y, lnode):
+    """The atom of x = y by its linear difference: ("lin", w, terms, c) for
+    x - y = sum terms + c (mod 2^w), the sign chosen canonically (x - y = 0
+    iff y - x = 0); None unless both are bit-vector values of one width.
+    Sound as an atom: two compares of one key are one truth value in every
+    interpretation."""
+    nx, ny = value_node(chk, x, lnode), value_node(chk, y, lnode)
+    if nx is None or ny is None:
+        return None
+    w = node_width(chk, nx)
+    if w is None or node_width(chk, ny) != w:
+        return None
+    memo = {}
+    terms, c, _ = lin_sub(lin_form(chk, nx, w, memo), lin_form(chk, ny, w, memo), w)
+    m = (1 << w) - 1
+    pos = (tuple(sorted(terms.items())), c)
+    neg = (tuple(sorted((k, -v & m) for k, v in terms.items())), -c & m)
+    return ("lin", w) + min(pos, neg)
+
+
 class NeedAtom(Exception):
     def __init__(self, key):
         super().__init__(key)
@@ -2431,12 +2868,13 @@ def check_bool(chk, s, param):
     """a = b by ite_push (a or b an equation, the other its push into the
     ites of its sides), else: a and b agree under every assignment of their
     Boolean atoms, a decision tree over the atoms met while evaluating
-    both. Interpreted:
-    not and or xor => iff, ite (of any sort: its value is a leaf's class or
-    constant), = (bool: iff; otherwise true on one class, false on two
-    distinct constants of one sort, else the atom {value, value}), the literals, the
-    constants of classes. Any other Boolean node is an atom (its class),
-    and so is every node below depth D (iterative deepening, D = 1..
+    both. Interpreted: not and or xor => iff, ite (of any sort: its value
+    is a leaf's class or constant), = (bool: iff; otherwise true on one
+    class, false on two distinct constants of one sort, else the atom
+    {value, value}), the literals, the constants of classes, an order
+    (bvult .. bvsge) whose two arguments are one class or one numeral
+    (strict: false, else true). Any other Boolean node is an atom (its
+    class), and so is every node below depth D (iterative deepening, D = 1..
     BOOL_DEPTH: a common subterm need not be opened). At each depth the
     first try also keeps as atoms the nodes within depth D + 1 of both a
     and b (a subterm both sides share, such as a wide condition, is then
@@ -2463,6 +2901,7 @@ def check_bool(chk, s, param):
     if why:
         return why
     decided = {}  # frozenset of two values -> truth of their compare
+    lnode = {}  # class -> a node of it check_bool read (value_node)
     for h in s.hints or ():
         at = chk.atoms.get(h)
         if at is None or at[0] == "range":
@@ -2513,6 +2952,10 @@ def check_bool(chk, s, param):
                 v = asg[key]
             else:
                 v = ("c", r)
+                # the node the value is read from (a linear one preferred:
+                # lin_key reads the class through it)
+                if r not in lnode or chk.op[n] in LIN_OPS:
+                    lnode[r] = n
         elif op == "not":
             v = not evb(args[0], asg, memo)
         elif op == "and":
@@ -2541,20 +2984,42 @@ def check_bool(chk, s, param):
                 v = False
             elif frozenset((x, y)) in decided:
                 v = decided[frozenset((x, y))]
+            elif chk.erased_lin and lin_vals(chk, x, y, decided, lnode) is not None:
+                v = decided[frozenset((x, y))]
             else:
-                key = ("eq",) + tuple(sorted([x, y]))
+                # one atom per linear difference x - y (up to sign): x + k =
+                # y + k is x = y
+                key = (chk.erased_lin and lin_key(chk, x, y, lnode)) or ("eq",) + tuple(
+                    sorted([x, y])
+                )
                 if key not in asg:
                     raise NeedAtom(key)
                 v = asg[key]
             if op == "distinct":
                 v = not v
+        elif op in BOOL_ORDERS and len(args) == 2 and val(args[0]) == val(args[1]):
+            # an order of one value with itself (one class, or one numeral):
+            # x < x is false, x <= x true, unsigned and signed; an order of
+            # two other values stays an atom
+            v = BOOL_ORDERS[op]
         elif is_bool(n):
             key = ("n", r)
             if key not in asg:
                 raise NeedAtom(key)
             v = asg[key]
         else:
-            v = ("c", r)
+            v, rn = ("c", r), n
+            if op in LIN_OPS and chk.erased_lin:
+                # linear arithmetic over ites: the node over its arguments'
+                # values (the arms the assignment selects), read by lin_key
+                vs = [value_node(chk, ev(y, asg, memo), lnode) for y in args]
+                if None not in vs and vs != list(args):
+                    e = chk.mk_internal(op, chk.sort[n], chk.param[n], vs)
+                    k = class_const(chk, e)
+                    v = ("k",) + k if k is not None else ("c", chk.find(e))
+                    rn = e
+            if v[0] == "c" and (v[1] not in lnode or chk.op[rn] in LIN_OPS):
+                lnode[v[1]] = rn
         memo[n] = v
         return v
 
@@ -2595,9 +3060,9 @@ def check_bool(chk, s, param):
                 if isinstance(va, bool) != isinstance(vb, bool):
                     va, vb = truth(va), truth(vb)
             except NeedAtom as e:
-                for val in (False, True):
+                for bit in (False, True):
                     d = dict(asg)
-                    d[e.key] = val
+                    d[e.key] = bit
                     stack.append(d)
                 continue
             leaves += 1
@@ -2863,6 +3328,342 @@ def check_cmp(chk, s, param):
     return None
 
 
+# --------------------------------------------------------------------------
+# Pointer erasure (layer ptr-erasure, docs/design/RewriteLog.md,
+# "Pointers"): the meaning of the pointer operators is the bit-vector term
+# the solver boundary erases each to (sea-vc: SeaOpSem::solverTerm,
+# lib/VC/OpSem.cpp; the erasure is PtrIndexExpander::expand,
+# include/sea/Expr/ExprOpPtr.hh). ptr(w) is bv(w): the writer gives pointer
+# nodes and atoms the sort bv(w). The integer arguments (strides, constants,
+# K, overlap widths) are atoms of sort other named by the integer (ptr_int). This
+# section is the only code that knows what a pointer operator means: a
+# pointer theory replaces PTR_DEFS, not the log format or the writer.
+# --------------------------------------------------------------------------
+
+# the layers of a version 2 log (bv: the core)
+LAYERS = {"bv", "ptr-erasure", "arrays"}
+
+
+class PtrUndefined(Exception):
+    """A pointer node the definitions cannot unfold (an operator they do
+    not define, or a malformed node)."""
+
+
+def ptr_int(chk, n, what):
+    """An integer argument of a pointer operator: an atom of sort other
+    whose name is the integer as the Expr library prints it (TerminalTrait
+    <mpz_class>::print, include/sea/Expr/ExprOpCore.hh): a decimal, or for
+    a magnitude of 65535 or more `0x` and the hexadecimal digits of the
+    value, with its sign after the `0x`."""
+    t = chk.param[n] if chk.op[n] == "atom" and chk.sort[n] == "other" else None
+    v = int_of_name(t)
+    if v is None:
+        raise PtrUndefined("%s is not an integer literal: %s" % (what, chk.describe(n)))
+    return v
+
+
+def int_of_name(t):
+    """The integer an atom name denotes (see ptr_int), or None."""
+    m = re.fullmatch(r"(-?[0-9]+)|0x(-?)([0-9a-f]+)", t or "")
+    if m and m.group(1) is not None:
+        return int(m.group(1), 10)
+    if m:
+        v = int(m.group(3), 16)
+        return -v if m.group(2) else v
+    return None
+
+
+def ptr_idx_sorts(w, k):
+    """The sorts of the index part of a pointer index: k pairs (index bv w,
+    stride other), then the constant and K (other)."""
+    return ["bv%d" % w, "other"] * k + ["other", "other"]
+
+
+def ptr_ok(name, ints, srt, args):
+    """Whether a node named as a pointer operator has the sorts of
+    PTR_DEFS (the checker of the Lean replay: Sem.ptrOk): result sort srt,
+    argument sorts args, ints the integers of its other-sorted arguments."""
+    w = width(srt)
+    if name.startswith("ptr-index"):
+        return (
+            w is not None
+            and len(ints) >= 2
+            and args == ["bv%d" % w] + ptr_idx_sorts(w, len(ints) - 2)
+        )
+    if name == "offset":
+        return (
+            w is not None and len(ints) >= 3 and args == ptr_idx_sorts(w, len(ints) - 2)
+        )
+    if name == "ptr-diff":
+        return w is not None and not ints and args == [srt, srt]
+    if name == "ptr-eq":
+        return (
+            srt == "bool"
+            and not ints
+            and len(args) == 2
+            and args[0] == args[1]
+            and width(args[0]) is not None
+        )
+    if name == "overlap":
+        v = width(args[0]) if args else None
+        return (
+            srt == "bool"
+            and v is not None
+            and len(args) == 4
+            and args == ["bv%d" % v, "other", "bv%d" % v, "other"]
+            and ints[0] >= 1
+            and ints[1] >= 1
+        )
+    return w is not None and not ints and args == [srt]
+
+
+def ptr_width(chk, n, ws, args):
+    """The width of pointer node n (bv(w)); args (erased) must have the
+    widths ws (None: any sort)."""
+    for i, (a, w) in enumerate(zip(args, ws)):
+        if w is not None and chk.sort[a] != w:
+            raise PtrUndefined(
+                "%s: argument %d is %s, not %s" % (chk.describe(n), i, chk.sort[a], w)
+            )
+
+
+def ptr_index_def(chk, n, args, scaled_one):
+    """b + sum x_k * s_k + c + K (mod 2^w): PTR_INDEX* (the promise of
+    -nusw / -nuw is not part of the value) and OFFSET (no base).
+    ExprOpPtr.hh PtrIndexExpander::arith and ::offsetArith."""
+    w = width(chk.sort[n])
+    if w is None:
+        raise PtrUndefined("%s is not of a bit-vector sort" % chk.describe(n))
+    bv = "bv%d" % w
+    base = None
+    if scaled_one is None:  # offset: no base
+        rest = args
+    else:
+        base, rest = args[0], args[1:]
+    if len(rest) < 2 or len(rest) % 2:
+        raise PtrUndefined("%s has %d arguments" % (chk.describe(n), len(args)))
+    mod = 1 << w
+    num = lambda v: chk.mk_internal("num", bv, v % mod, [])  # noqa: E731
+    pairs = [(rest[i], rest[i + 1]) for i in range(0, len(rest) - 2, 2)]
+    off = None
+    for x, sn in pairs:
+        k = ptr_int(chk, sn, "a stride of %s" % chk.describe(n)) % mod
+        ptr_width(chk, n, [bv], [x])
+        t = (
+            x
+            if (k == 1 and scaled_one)
+            else chk.mk_internal("bvmul", bv, None, [x, num(k)])
+        )
+        off = t if off is None else chk.mk_internal("bvadd", bv, None, [off, t])
+    ck = ptr_int(chk, rest[-2], "the constant of %s" % chk.describe(n)) + ptr_int(
+        chk, rest[-1], "the K of %s" % chk.describe(n)
+    )
+    if off is None:
+        if base is None:
+            raise PtrUndefined("%s has no index" % chk.describe(n))
+        off = num(ck)
+    elif ck != 0:
+        off = chk.mk_internal("bvadd", bv, None, [off, num(ck)])
+    if base is None:
+        return off
+    ptr_width(chk, n, [bv], [base])
+    return chk.mk_internal("bvadd", bv, None, [base, off])
+
+
+def ptr_overlap_def(chk, n, args):
+    """IS_OVERLAP(p, n, q, m): p = q for unit widths, true for a width of
+    2^w or more, else (q - p) <u n or (p - q) <u m (PtrIndexExpander::
+    overlapArith)."""
+    if len(args) != 4:
+        raise PtrUndefined("%s has %d arguments" % (chk.describe(n), len(args)))
+    p, q = args[0], args[2]
+    k = ptr_int(chk, args[1], "the width n of %s" % chk.describe(n))
+    m = ptr_int(chk, args[3], "the width m of %s" % chk.describe(n))
+    w = width(chk.sort[p])
+    if w is None or k < 1 or m < 1:
+        raise PtrUndefined("%s: not an overlap of widths >= 1" % chk.describe(n))
+    bv = "bv%d" % w
+    ptr_width(chk, n, [bv], [q])
+    if k == 1 and m == 1:
+        return chk.mk_internal("=", "bool", None, [p, q])
+    if k >= 1 << w or m >= 1 << w:
+        return chk.mk_internal("true", "bool", None, [])
+
+    def lt(x, y, v):
+        d = chk.mk_internal("bvsub", bv, None, [x, y])
+        return chk.mk_internal(
+            "bvult", "bool", None, [d, chk.mk_internal("num", bv, v, [])]
+        )
+
+    return chk.mk_internal("or", "bool", None, [lt(q, p, k), lt(p, q, m)])
+
+
+def ptr_same(chk, n, args):
+    """A marker (addr, ptr-to-int, ptr-from-int, ptr-to-bits,
+    ptr-from-bits): its argument (PtrIndexExpander::expand, isMarker)."""
+    if len(args) != 1:
+        raise PtrUndefined("%s has %d arguments" % (chk.describe(n), len(args)))
+    ptr_width(chk, n, [chk.sort[n]], args)
+    return args[0]
+
+
+def ptr_binary(op, rsort):
+    def define(chk, n, args):
+        if len(args) != 2 or chk.sort[args[0]] != chk.sort[args[1]]:
+            raise PtrUndefined("%s: not two pointers of one width" % chk.describe(n))
+        if width(chk.sort[args[0]]) is None:
+            raise PtrUndefined(
+                "%s: a pointer is not of a bit-vector sort" % chk.describe(n)
+            )
+        return chk.mk_internal(op, rsort(chk, n, args), None, list(args))
+
+    return define
+
+
+# operator name -> (definition, integer argument positions (None: all after
+# the first, the ptr-index layout)); ptr-segment (an object, whose twin
+# obj.<k> the boundary relates to its numeral by a layout fact) is not
+# defined: a step that needs it is rejected
+PTR_DEFS = {
+    "ptr-index": lambda c, n, a: ptr_index_def(c, n, a, True),
+    "ptr-index-nusw": lambda c, n, a: ptr_index_def(c, n, a, True),
+    "ptr-index-nuw": lambda c, n, a: ptr_index_def(c, n, a, True),
+    "offset": lambda c, n, a: ptr_index_def(c, n, a, None),
+    "ptr-diff": ptr_binary("bvsub", lambda c, n, a: c.sort[a[0]]),
+    "ptr-eq": ptr_binary("=", lambda c, n, a: "bool"),
+    "overlap": ptr_overlap_def,
+    "addr": ptr_same,
+    "ptr-to-int": ptr_same,
+    "ptr-from-int": ptr_same,
+    "ptr-to-bits": ptr_same,
+    "ptr-from-bits": ptr_same,
+}
+PTR_UNDEFINED = {"ptr-segment"}
+
+
+def erase(chk, root, memo):
+    """The erasure of node root over the current structure: pointer nodes
+    unfolded by PTR_DEFS (each a definitional fact n = def, stated by a
+    union), every node above one rebuilt over the erased arguments (an
+    internal node); a node without pointer nodes below is itself."""
+    stack = [root]
+    while stack:
+        n = stack[-1]
+        if n in memo:
+            stack.pop()
+            continue
+        op, args = chk.op[n], chk.cur[n]
+        todo = [a for a in args if a not in memo and not ptr_int_slot(chk, n, a)]
+        if todo:
+            stack.extend(todo)
+            continue
+        stack.pop()
+        name = op[len("opaque:") :] if op.startswith("opaque:") else None
+        if name in PTR_UNDEFINED:
+            raise PtrUndefined("%s has no definition here" % chk.describe(n))
+        ea = [memo.get(a, a) for a in args]
+        if name in PTR_DEFS:
+            e = PTR_DEFS[name](chk, n, ea)
+            if chk.sort[e] != chk.sort[n]:
+                raise PtrUndefined(
+                    "%s: its definition is of sort %s" % (chk.describe(n), chk.sort[e])
+                )
+            chk.union(n, e)
+            chk.ptr_defs += 1
+        elif ea == list(args):
+            e = n
+        else:
+            e = chk.mk_internal(op, chk.sort[n], chk.param[n], ea)
+        fold_constant(chk, e)
+        memo[n] = e
+    return memo[root]
+
+
+def fold_constant(chk, e):
+    """An erased node over constants (a pointer's address from numerals) is
+    its value: the fact e = value(e), by evaluation, so that the classes
+    of the erased sides see the constant (ptr-from-int 16 + 1 is 17)."""
+    if e >= 0 or chk.const[chk.find(e)] is not None:
+        return
+    v = chk.value(e)
+    if v is None:
+        return
+    srt = chk.sort[e]
+    if srt == "bool":
+        k = chk.mk_internal("true" if v else "false", "bool", None, [])
+    else:
+        k = chk.mk_internal("num", srt, v, [])
+    chk.union(e, k)
+
+
+def ptr_int_slot(chk, n, a):
+    """a is an integer argument of a pointer node n (not erased)."""
+    return (
+        chk.op[a] == "atom"
+        and chk.sort[a] == "other"
+        and chk.op[n].startswith("opaque:")
+    )
+
+
+def check_erased(chk, s, cls, inner):
+    """Class cls on the erased sides of step s (the pointer operators
+    unfolded by their definitions): None if it decides them, else why;
+    also why when neither side has a pointer node."""
+    memo = {}
+    try:
+        ea, eb = erase(chk, s.a, memo), erase(chk, s.b, memo)
+    except PtrUndefined as e:
+        return ["erasure: %s" % e]
+    if (ea, eb) == (s.a, s.b):
+        return ["no pointer node to erase"]
+    t = Step("e", s.line)
+    for k in Step.__slots__:
+        setattr(t, k, getattr(s, k))
+    t.a, t.b = ea, eb
+    # on erased sides, the compares of addresses are decided by their
+    # linear differences (an erased pointer is a sum of numerals and
+    # indices; no fact is cited for it)
+    chk.erased_lin = True
+    try:
+        why = RULE_CLASSES[cls](chk, t, inner)
+    finally:
+        chk.erased_lin = False
+    if why:
+        return (
+            ["erased %s" % why[0]]
+            + why[1:]
+            + ["erased sides: %s, %s" % (chk.describe(ea), chk.describe(eb))]
+        )
+    return None
+
+
+def check_ptr(chk, s, param):
+    """ptr(<class>), a step at a pointer operator: <class> decides the
+    sides, or else both sides erased. Needs the log's ptr-erasure
+    extension."""
+    if "ptr-erasure" not in chk.ext:
+        return ["the log does not declare the ptr-erasure extension"]
+    m = re.fullmatch(r"([a-z]+)(?:\(([^()]*)\))?", param or "")
+    if not m or m.group(1) not in RULE_CLASSES or m.group(1) == "ptr":
+        return ["ptr(%s): not a rule class to decide the erased sides" % param]
+    cls, inner = m.group(1), m.group(2)
+    # the class on the sides as they are (pointer nodes opaque: what holds
+    # for every reading of them holds for their definitions); else on the
+    # erased sides
+    if RULE_CLASSES[cls](chk, s, inner) is None:
+        return None
+    why = check_erased(chk, s, cls, inner)
+    if why is not None and cls == "lin" and chk.sort[s.a] == "bool":
+        # a cancellation below an ite (numeralPart reads the same numeral
+        # in every arm): the lin class keeps an ite as one leaf; the bool
+        # class opens it, comparing the arms by their linear differences
+        if check_erased(chk, s, "bool", None) is None:
+            why = None
+    if why is None:
+        chk.ptr_erased += 1
+    return why
+
+
 # The rule classes (docs/design/Arena.md, "Rule classes"): name -> check, or
 # None for a class not implemented yet. A check takes (checker, step,
 # parameter) and returns None (the fact holds) or a list of strings (what
@@ -2877,10 +3678,187 @@ RULE_CLASSES = {
     "bool": check_bool,
     "subst": check_subst,
     "cmp": check_cmp,
+    "ptr": check_ptr,
 }
 # Labels that do not start with a class name -> (class, parameter); P3
 # fills it for the rewriter's rule names.
 RULE_TABLE = {}
+
+
+# --------------------------------------------------------------------------
+# The oracle (--oracle=z3): untrusted, outside the trust base. A step that
+# no class decides is sent to z3 as `a != b`; unsat accepts it as a step
+# the verdict counts (partial, never ok). docs/design/RewriteLog.md, "The
+# oracle".
+# --------------------------------------------------------------------------
+
+SMT_SAME = {
+    "not",
+    "and",
+    "or",
+    "xor",
+    "=>",
+    "ite",
+    "=",
+    "distinct",
+    "bvnot",
+    "bvneg",
+    "bvadd",
+    "bvmul",
+    "bvand",
+    "bvor",
+    "bvxor",
+    "bvsub",
+    "bvudiv",
+    "bvurem",
+    "bvsdiv",
+    "bvsrem",
+    "bvsmod",
+    "bvshl",
+    "bvlshr",
+    "bvashr",
+    "bvult",
+    "bvule",
+    "bvugt",
+    "bvuge",
+    "bvslt",
+    "bvsle",
+    "bvsgt",
+    "bvsge",
+}
+SMT_NARY1 = {"and", "or", "xor", "bvadd", "bvmul", "bvand", "bvor", "bvxor", "concat"}
+
+
+class Oracle:
+    """z3 on `a != b` over the d trees of the two sides, bounded by a
+    resource limit (deterministic, not a timeout). First the trees cut at
+    `depth`: a node below it is a constant of its class (sound: the classes
+    are the log's facts); if that is not unsat, the whole trees. Atoms are
+    constants, foreign operators uninterpreted functions over one sort U for
+    `other`. Results: valid (unsat), refuted (sat, no foreign symbol in the
+    query: the step is false), undecided (unknown, the limit, or sat with a
+    foreign symbol: an uninterpreted reading is not, say, the array
+    theory)."""
+
+    def __init__(self, z3, rlimit, depth, on_fail):
+        self.z3, self.rlimit, self.depth, self.on_fail = z3, rlimit, depth, on_fail
+        self.calls = 0
+
+    def sort(self, srt):
+        if srt == "bool":
+            return "Bool"
+        if srt == "other":
+            return "U"
+        if ARRAYS is not None and ARRAYS.array_sort(srt):
+            return ARRAYS.smt_sort(srt)
+        w = width(srt)
+        return None if w is None else "(_ BitVec %d)" % w
+
+    def query(self, chk, a, b, depth):
+        decls, defs, names, foreign = [], [], {}, [False]
+        syms = {}
+
+        def sym(key, srt, args=()):
+            if key not in syms:
+                syms[key] = "s%d" % len(syms)
+                if args:
+                    decls.append(
+                        "(declare-fun %s (%s) %s)" % (syms[key], " ".join(args), srt)
+                    )
+                else:
+                    decls.append("(declare-const %s %s)" % (syms[key], srt))
+            return syms[key]
+
+        def name(n, d):
+            key = (n, d is not None and d <= 0)
+            if key in names:
+                return names[key]
+            op, srt = chk.op[n], self.sort(chk.sort[n])
+            if srt is None:
+                raise ValueError("node %d of sort %s" % (n, chk.sort[n]))
+            if srt == "U":
+                foreign[0] = True
+            args = chk.dargs[n]
+            if d is not None and d <= 0 and args:
+                t = sym(("class", chk.find(n)), srt)
+            elif op == "atom":
+                t = sym(("atom", chk.param[n], srt), srt)
+            elif op == "num":
+                t = "(_ bv%d %d)" % (
+                    chk.param[n] % (1 << width(chk.sort[n])),
+                    width(chk.sort[n]),
+                )
+            elif op in ("true", "false"):
+                t = op
+            else:
+                nd = None if d is None else d - 1
+                xs = [name(x, nd) for x in args]
+                if op in SMT_NARY1 and len(xs) == 1:
+                    t = xs[0]
+                elif op == "iff":
+                    t = "(= %s)" % " ".join(xs)
+                elif op == "concat":
+                    t = xs[0]
+                    for x in xs[1:]:
+                        t = "(concat %s %s)" % (t, x)
+                elif op == "extract":
+                    t = "((_ extract %d %d) %s)" % (chk.param[n] + (xs[0],))
+                elif op in ("zero_extend", "sign_extend"):
+                    k = chk.param[n] - width(chk.sort[args[0]])
+                    t = "((_ %s %d) %s)" % (op, k, xs[0])
+                elif op in SMT_SAME:
+                    t = "(%s %s)" % (op, " ".join(xs))
+                elif op in ARRAY_OPS:
+                    t = ARRAYS.smt_term(op, chk.sort[n], xs)
+                elif op.startswith("opaque:"):
+                    foreign[0] = True
+                    asorts = [self.sort(chk.sort[x]) for x in args]
+                    f = sym(("fun", op, tuple(asorts), srt), srt, asorts)
+                    t = "(%s %s)" % (f, " ".join(xs))
+                else:
+                    raise ValueError("operator %s" % op)
+            v = "n%d_%d" % (n, len(defs))
+            defs.append("(define-fun %s () %s %s)" % (v, srt, t))
+            names[key] = v
+            return v
+
+        ta, tb = name(a, depth), name(b, depth)
+        text = "(set-option :rlimit %d)\n(declare-sort U 0)\n" % self.rlimit
+        text += "\n".join(decls + defs)
+        text += "\n(assert (distinct %s %s))\n(check-sat)\n" % (ta, tb)
+        return text, foreign[0]
+
+    def run(self, text):
+        self.calls += 1
+        try:
+            r = subprocess.run(
+                [self.z3, "-in", "-smt2"],
+                input=text,
+                capture_output=True,
+                text=True,
+            )
+        except OSError as e:
+            raise Usage("--oracle: cannot run %s: %s" % (self.z3, e)) from None
+        out = r.stdout.split()
+        return out[0] if out and out[0] in ("sat", "unsat", "unknown") else "error"
+
+    def check(self, chk, a, b):
+        try:
+            tries = [self.depth, None] if self.depth else [None]
+            last = None
+            for d in tries:
+                text, foreign = self.query(chk, a, b, d)
+                r = self.run(text)
+                if r == "unsat":
+                    return "valid", None
+                last = (r, foreign, d)
+            r, foreign, _ = last
+            if r == "sat" and not foreign:
+                return "refuted", None
+            why = {"sat": "sat with foreign symbols", "unknown": "unknown or rlimit"}
+            return "undecided", why.get(r, "z3 " + r)
+        except ValueError as e:
+            return "undecided", str(e)
 
 
 # --------------------------------------------------------------------------
@@ -2890,6 +3868,9 @@ RULE_TABLE = {}
 # --------------------------------------------------------------------------
 
 TERMS_HEADER = ["sea-terms", "1"]
+# version 2: the header lists the file's layers, bv (the core) among them
+TERMS_V2 = "2"
+TERMS_LAYERS = ("bv", "ptr-erasure", "arrays")
 _TTOK = re.compile(r'[ \t]+|"((?:[ !#-\[\]-~]|\\["\\]|\\x[0-9a-f]{2})*)"|([!#-~]+)')
 _NAT = re.compile(r"0|[1-9][0-9]*")
 
@@ -2920,8 +3901,10 @@ def _tokens(line, fail):
     return out
 
 
-def read_terms(data, src):
-    """(d steps, root ids) of a term file (bytes)."""
+def read_terms(data, src, ext=None):
+    """(d steps, root ids) of a term file (bytes); its layers (the header's
+    words after the version: ptr-erasure, arrays) go to the set ext. A
+    file with a pointer operator lists ptr-erasure (terms.layer)."""
 
     def fail(msg):
         raise Reject("terms.format", "%s:%d: %s" % (src, lineno, msg))
@@ -2931,7 +3914,7 @@ def read_terms(data, src):
             fail("%r is not a natural number" % (tok[1],))
         return int(tok[1])
 
-    steps, roots, sorts, header = [], [], {}, False
+    steps, roots, sorts, header, layers = [], [], {}, False, set()
     lineno = 0
     try:
         text = data.decode("ascii")
@@ -2942,8 +3925,33 @@ def read_terms(data, src):
         if not t:
             continue
         if not header:
-            if t != [(False, w) for w in TERMS_HEADER]:
-                fail("no header %r" % " ".join(TERMS_HEADER))
+            if len(t) < 2 or t[0] != (False, "sea-terms") or t[1][0]:
+                fail("no header 'sea-terms <version>'")
+            layers = set()
+            if t[1][1] == TERMS_HEADER[1]:
+                # version 1: the bit-vector core alone
+                if len(t) != 2:
+                    fail("a version 1 header has no layers (they need version 2)")
+            elif t[1][1] == TERMS_V2:
+                for q, w in t[2:]:
+                    if q or w not in TERMS_LAYERS:
+                        raise Reject(
+                            "terms.layer",
+                            "%s:%d: %r is not a layer this checker supports (%s)"
+                            % (src, lineno, w, ", ".join(TERMS_LAYERS)),
+                        )
+                    if w in layers:
+                        fail("layer %r twice" % w)
+                    layers.add(w)
+                if "bv" not in layers:
+                    fail("a version 2 header lists the layer bv")
+                layers.discard("bv")
+            else:
+                fail("version %r: this checker reads 1 and 2" % t[1][1])
+            if "arrays" in layers:
+                load_arrays()
+            if ext is not None:
+                ext |= layers
             header = True
             continue
         if t[0] == (False, "assert"):
@@ -2962,6 +3970,7 @@ def read_terms(data, src):
         if not (
             s.sort in ("bool", "other")
             or (width(s.sort) and _NAT.fullmatch(s.sort[2:]))
+            or ("arrays" in layers and ARRAYS.array_sort(s.sort))
         ):
             fail("%r is not a sort" % s.sort)
         rest = t[3:]
@@ -2984,6 +3993,16 @@ def read_terms(data, src):
                 fail("extract needs hi and lo")
             s.hi, s.lo, rest = nat(rest[0]), nat(rest[1]), rest[2:]
         s.args = tuple(nat(a) for a in rest)
+        if (
+            s.opaque
+            and (s.op in PTR_DEFS or s.op in PTR_UNDEFINED)
+            and "ptr-erasure" not in layers
+        ):
+            raise Reject(
+                "terms.layer",
+                "%s:%d: the pointer operator %r needs the layer ptr-erasure "
+                "in the header" % (src, lineno, s.op),
+            )
         sorts.setdefault(s.id, s.sort)
         steps.append(s)
     if not header:
@@ -3149,7 +4168,8 @@ def is_terms(data):
     for line in data.split(b"\n"):
         w = line.split()
         if w and not w[0].startswith(b";"):
-            return w == [b"sea-terms", b"1"]
+            # any version: read_terms refuses one it does not read
+            return w[0] == b"sea-terms"
     return False
 
 
@@ -3176,7 +4196,7 @@ def read_term_file(path, flag):
         data = f.read()
     if not is_terms(data):
         raise Usage(
-            "%s %s is not a term file (no 'sea-terms 1' header): the checker "
+            "%s %s is not a term file (no 'sea-terms' header): the checker "
             "reads only the arena term format (docs/design/ArenaFormat.md), "
             "not SMT-LIB; write the files with sea-rewrite-bench "
             "--arena-dumps=terms or sea-vc --x-arena-dumps=terms" % (flag, path)
@@ -3199,6 +4219,14 @@ def check(args):
     if args.rules:
         rules, premise_defs, machine = load_rules(args.rules, meta.get("rules"))
     chk = Checker(args.allow_unchecked, rules, programs=not args.no_programs)
+    chk.ext = meta.get("ext", set())
+    chk.version = meta.get("version", 1)
+    if "arrays" in chk.ext:
+        load_arrays()
+    if getattr(args, "oracle", None):
+        chk.oracle = Oracle(
+            args.z3, args.oracle_rlimit, args.oracle_depth, args.oracle_on_fail
+        )
     if args.rules:
         chk.premise_defs = premise_defs
         chk.machine = machine
@@ -3210,10 +4238,22 @@ def check(args):
             check_input_hash(args, meta, terms[0])
             # the input by reference: its nodes are the term file's lines
             ichk = chk
-        isteps, iroots = read_terms(terms[0], args.input)
-        osteps, oroots = read_terms(terms[1], args.output)
+        iext, oext = set(), set()
+        isteps, iroots = read_terms(terms[0], args.input, iext)
+        osteps, oroots = read_terms(terms[1], args.output, oext)
+        # a file's layers are the log's: its claim is read with them
+        for path, fext in ((args.input, iext), (args.output, oext)):
+            if not fext <= chk.ext:
+                raise Reject(
+                    "terms.layer",
+                    "%s has the layer %s, which the log does not declare"
+                    % (path, ", ".join(sorted(fext - chk.ext))),
+                )
+        if ichk is not chk:
+            ichk.ext = iext
         load_terms(ichk, isteps)
         ochk = Checker(closure=False)
+        ochk.ext = oext
         load_terms(ochk, osteps)
         trees = Trees()
         imemo = trees.add(ichk, [s.id for s in isteps])
@@ -3301,11 +4341,43 @@ def main(argv=None):
         "discharged (status other than %s) makes the verdict partial"
         % " / ".join(("builtin",) + PROVED_STATUSES),
     )
+    ap.add_argument(
+        "--oracle",
+        choices=["z3"],
+        help="untrusted QA mode: a step no class decides goes to z3 (a != b "
+        "unsat: accepted, verdict at best partial)",
+    )
+    ap.add_argument(
+        "--oracle-rlimit",
+        type=int,
+        default=2000000,
+        help="z3's resource limit per oracle query (default 2000000)",
+    )
+    ap.add_argument(
+        "--oracle-depth",
+        type=int,
+        default=4,
+        help="first try the sides cut at this depth, classes below (0: "
+        "whole trees only; default 4)",
+    )
+    ap.add_argument(
+        "--oracle-on-fail",
+        action="store_true",
+        help="with --oracle: also a step its class rejects",
+    )
+    ap.add_argument(
+        "--z3",
+        default=os.environ.get("SEA_Z3", "z3"),
+        help="the z3 binary of the oracle (default $SEA_Z3, else z3)",
+    )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)
     if a.agent:
         print(AGENT, end="")
         return 0
+    if a.oracle_on_fail and not a.oracle:
+        print("arena-check: --oracle-on-fail needs --oracle", file=sys.stderr)
+        return 2
     if a.require_proved and not a.rules:
         print("arena-check: --require-proved needs --rules", file=sys.stderr)
         return 2
@@ -3333,6 +4405,12 @@ def main(argv=None):
     )
     for c in sorted(chk.by_class):
         print("rule.%s: %d" % (c, chk.by_class[c]))
+    if chk.version == 2:
+        print("layers: %s" % " ".join(["bv"] + sorted(chk.ext)))
+    if "ptr-erasure" in chk.ext:
+        print("ptr.defs: %d" % chk.ptr_defs)
+        print("ptr.erased: %d" % chk.ptr_erased)
+        print("ptr.retried: %d" % chk.ptr_retried)
     if chk.rules is not None or chk.n_prog["unchecked"]:
         print(
             "programs: replayed=%d builtin=%d unchecked=%d"
@@ -3348,6 +4426,18 @@ def main(argv=None):
         "unchecked: %d%s"
         % (nun, "".join(" %s=%d" % kv for kv in sorted(chk.unchecked.items())))
     )
+    noracle = sum(chk.by_oracle.values()) + sum(chk.by_fallback.values())
+    if chk.oracle is not None:
+        for key, d in (("oracle", chk.by_oracle), ("oracle-fallback", chk.by_fallback)):
+            print(
+                "%s: %d%s"
+                % (
+                    key,
+                    sum(d.values()),
+                    "".join(" %s=%d" % kv for kv in sorted(d.items())),
+                )
+            )
+        print("oracle.calls: %d" % chk.oracle.calls)
     unproved = 0
     if a.require_proved:
         # steps not replayed (no rule id, --no-programs) count as unproved
@@ -3364,14 +4454,29 @@ def main(argv=None):
         print("binding: terms")
         print("bound: input=%s output=%s" % bound)
         under = " under the premises" if prem else ""
-        if not chk.hidden:
+        if chk.ack_stats["steps"]:
+            print(
+                "ackermann: steps=%(steps)d cells=%(cells)d pairs=%(pairs)d "
+                "lemmas=%(lemmas)d" % chk.ack_stats
+            )
+        if not chk.hidden and not chk.hidden_out:
             print("claim: input <=> output%s" % under)
-        else:
+        elif not chk.hidden_out:
             print("hidden: %s" % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden)))
             print("claim: output <=> exists hidden . input%s" % under)
+        else:
+            print("hidden: %s" % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden)))
+            print(
+                "hidden-out: %s"
+                % " ".join(sorted("%s:%s" % h[1:] for h in chk.hidden_out))
+            )
+            print(
+                "claim: exists hidden-out . output <=> exists hidden . input%s" % under
+            )
     else:
         print("bound: no")
-    print("verdict: %s" % ("ok" if bound and not nun and not unproved else "partial"))
+    ok = bound and not nun and not unproved and not noracle
+    print("verdict: %s" % ("ok" if ok else "partial"))
     return 0
 
 

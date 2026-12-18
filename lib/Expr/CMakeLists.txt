@@ -29,6 +29,8 @@ add_mlir_library(SeaExpr
   ArenaSolver.cpp
   ArenaTerms.cpp
   ArenaTermsIO.cpp
+  ArenaRewriteLog.cpp
+  ArenaArrayTerms.cpp
   ExprCore.cpp
   ExprOpFp.cpp
   ExprToZ.cpp

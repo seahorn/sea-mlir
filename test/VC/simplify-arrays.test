@@ -1,0 +1,168 @@
+// sea-vc --simplify --simplify-arrays (include/sea/Expr/FlatArrayRules.hh;
+// docs/design/RewriteLog.md, "Arrays"): the flat array rules walk every
+// read down to a read of a base array. Each firing is a step of the class
+// array: the log checks with --rewrite-log-arrays. The second pass of a
+// fresh rewriter changes nothing, a counterexample still replays, and the
+// flag off leaves the query as --simplify makes it.
+RUN: rm -rf %t && mkdir -p %t && split-file %s %t
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+
+// the rules: hit after a skip (p vs p + 1), squash through a store at p + 1,
+// undecided reads expanded, a read of a join of memories split
+RUN: sea-vc %t/rules.mlir --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/r --rewrite-log-arrays --simplify-fixpoint-check --smt2 2>&1 >%t/r.smt2 | FileCheck %s --check-prefix=FIX
+FIX: rwlog.unclassed: 0
+FIX: simplify.fixpoint: yes
+FIX-NEXT: simplify.fixpoint-firings: 0{{$}}
+FIX-NEXT: simplify.fixpoint-counters:
+RUN: %{chk} %t/r.log --input %t/r.in.terms --output %t/r.out.terms | FileCheck %s --check-prefix=OK
+OK: rule.array: 7
+OK: layers: bv arrays ptr-erasure
+OK: unchecked: 0
+OK: verdict: ok
+RUN: FileCheck %s --check-prefix=LABELS < %t/r.log
+LABELS-DAG: "rule":"row.store-hit","class":"array"
+LABELS-DAG: "rule":"row.store-skip","class":"array"
+LABELS-DAG: "rule":"row.store","class":"array"
+LABELS-DAG: "rule":"row.ite","class":"array"
+LABELS-DAG: "rule":"wow.squash","class":"array"
+// a shadow memory keyed by a PTR_INDEX over a bit-vector base: its terms
+// have their sorts by structure (the type checker has none for them), with
+// and without the flag; a store-ite at a store the checker decides checks
+RUN: sea-vc %S/shadow/havoc-null.mlir --lower --simplify --ackermannize=off --rewrite-log=%t/h0 --rewrite-log-arrays --smt2 >/dev/null 2>&1
+RUN: %{chk} %t/h0.log --input %t/h0.in.terms --output %t/h0.out.terms | FileCheck %s --check-prefix=SHADOW
+RUN: sea-vc %S/shadow/havoc-null.mlir --lower --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/h1 --rewrite-log-arrays --smt2 >/dev/null 2>&1
+RUN: %{chk} %t/h1.log --input %t/h1.in.terms --output %t/h1.out.terms | FileCheck %s --check-prefix=SHADOW
+SHADOW: verdict: ok
+
+// reads resolved expose address compares the ptr class decides on the
+// erased sides: a compare of numeral addresses (folded), a cancellation
+// below an ite (linear differences), an equation decided through ites
+// (labelled cmp.ite-push)
+RUN: sea-vc %S/seam/store-map-abort-inb.mlir --lower --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/e1 --rewrite-log-arrays --smt2 >/dev/null 2>&1
+RUN: %{chk} %t/e1.log --input %t/e1.in.terms --output %t/e1.out.terms | FileCheck %s --check-prefix=SHADOW
+RUN: sea-vc %S/seam/pull-concat-ite-addr.mlir --lower --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/e2 --rewrite-log-arrays --smt2 >/dev/null 2>&1
+RUN: %{chk} %t/e2.log --input %t/e2.in.terms --output %t/e2.out.terms | FileCheck %s --check-prefix=SHADOW
+RUN: sea-vc %S/seam/join.mlir --lower --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/e3 --rewrite-log-arrays --smt2 >/dev/null 2>&1
+RUN: %{chk} %t/e3.log --input %t/e3.in.terms --output %t/e3.out.terms | FileCheck %s --check-prefix=SHADOW
+RUN: sea-vc %S/fold-top-eqs/layout-facts.mlir --lower --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/e4 --rewrite-log-arrays --smt2 >/dev/null 2>&1
+RUN: %{chk} %t/e4.log --input %t/e4.in.terms --output %t/e4.out.terms | FileCheck %s --check-prefix=SHADOW
+
+// the write rules: a store of the cell's own read, a store over a store at
+// the same index, a store of the fill value over a filled memory
+RUN: sea-vc %t/writes.mlir --simplify --simplify-arrays --ackermannize=off --rewrite-log=%t/w --rewrite-log-arrays --simplify-fixpoint-check --smt2 2>&1 >/dev/null | FileCheck %s --check-prefix=FIX
+RUN: %{chk} %t/w.log --input %t/w.in.terms --output %t/w.out.terms | FileCheck %s --check-prefix=SHADOW
+RUN: FileCheck %s --check-prefix=WLABELS < %t/w.log
+WLABELS-DAG: "rule":"wow.self","class":"array"
+WLABELS-DAG: "rule":"wow.collapse","class":"array"
+WLABELS-DAG: "rule":"wow.const-same","class":"array"
+
+// no read of anything but the base array is left
+RUN: FileCheck %s --check-prefix=NOSTORE < %t/r.smt2
+NOSTORE-NOT: store
+NOSTORE: select nd.1
+
+// a counterexample replays, with and without the Ackermann reduction
+RUN: sea-vc %t/sat.mlir --simplify --simplify-arrays | FileCheck %s --check-prefix=SAT
+RUN: sea-vc %t/sat.mlir --simplify --simplify-arrays --ackermannize=off | FileCheck %s --check-prefix=SAT
+SAT: replay: assert-failed
+SAT: result: sat
+
+// off (the default): --simplify keeps the stores (that the flag off
+// changes no query against the previous build is output-diff's gate)
+RUN: sea-vc %t/rules.mlir --simplify --ackermannize=off --smt2 > %t/plain.smt2
+RUN: FileCheck %s --check-prefix=PLAIN < %t/plain.smt2
+PLAIN: store
+// the flag needs --simplify without --seam; the fixpoint check --simplify
+RUN: not sea-vc %t/sat.mlir --simplify-arrays 2>&1 | FileCheck %s --check-prefix=NEEDS
+NEEDS: --simplify-arrays needs --simplify without --seam
+RUN: not sea-vc %t/sat.mlir --simplify-fixpoint-check 2>&1 | FileCheck %s --check-prefix=NEEDSFIX
+NEEDSFIX: --simplify-fixpoint-check needs --simplify
+
+//--- rules.mlir
+!am = !sea.mem<!sea.addr<8>, i8>
+sea.program @rules {
+  %a = sea.segment "heap.1" base 16 : i8 size 16 : i8 align 1 kind "heap" : !sea.addr<8>
+  %z = sea.const 0 : i8
+  %c1 = sea.const 1 : i8
+  %c2 = sea.const 2 : i8
+  %c3 = sea.const 3 : i8
+  %m0 = sea.mem.nondet "m" [1] : !am
+  %x = sea.nondet "x" [2] : i8
+  %y = sea.nondet "y" [3] : i8
+  %c = sea.nondet "c" [4] : i1
+  %p = sea.addr.add %a, %x : !sea.addr<8>, i8
+  %x1 = sea.add %x, %c1 : i8
+  %q = sea.addr.add %a, %x1 : !sea.addr<8>, i8
+  %r = sea.addr.add %a, %y : !sea.addr<8>, i8
+  %m1 = sea.store %m0[%p], %c1 : !am, i8
+  %m2 = sea.store %m1[%q], %c2 : !am, i8
+  %v1 = sea.load %m2[%p] : !am -> i8
+  %m3 = sea.store %m2[%p], %c3 : !am, i8
+  %v2 = sea.load %m3[%r] : !am -> i8
+  sea.cond_br %c, ^l(%m3 : !am), ^r(%m1 : !am)
+^l(%ml : !am):
+  sea.br ^j(%ml : !am)
+^r(%mr : !am):
+  sea.br ^j(%mr : !am)
+^j(%m : !am):
+  %v3 = sea.load %m[%q] : !am -> i8
+  %e1 = sea.icmp eq, %v1, %c1 : i8
+  %e2 = sea.icmp ne, %v2, %z : i8
+  %e3 = sea.icmp ne, %v3, %c3 : i8
+  %e12 = sea.and %e1, %e2 : i1
+  %ok = sea.and %e12, %e3 : i1
+  sea.assert %ok
+  sea.halt
+}
+//--- writes.mlir
+!am = !sea.mem<!sea.addr<8>, i8>
+sea.program @writes {
+  %a = sea.segment "heap.1" base 16 : i8 size 16 : i8 align 1 kind "heap" : !sea.addr<8>
+  %z = sea.const 0 : i8
+  %c1 = sea.const 1 : i8
+  %c2 = sea.const 2 : i8
+  %m0 = sea.mem.nondet "m" [1] : !am
+  %x = sea.nondet "x" [2] : i8
+  %y = sea.nondet "y" [3] : i8
+  %p = sea.addr.add %a, %x : !sea.addr<8>, i8
+  %r = sea.addr.add %a, %y : !sea.addr<8>, i8
+  %v = sea.load %m0[%p] : !am -> i8
+  %m1 = sea.store %m0[%p], %v : !am, i8
+  %m2 = sea.store %m1[%r], %c1 : !am, i8
+  %m3 = sea.store %m2[%r], %c2 : !am, i8
+  %k0 = sea.mem.const %z : !am
+  %k1 = sea.store %k0[%p], %z : !am, i8
+  %w = sea.load %m3[%p] : !am -> i8
+  %u = sea.load %k1[%r] : !am -> i8
+  %e1 = sea.icmp ne, %w, %c1 : i8
+  %e2 = sea.icmp eq, %u, %z : i8
+  %ok = sea.and %e1, %e2 : i1
+  sea.assert %ok
+  sea.halt
+}
+//--- sat.mlir
+!am = !sea.mem<!sea.addr<8>, i8>
+sea.program @sat {
+  %a = sea.segment "heap.1" base 16 : i8 size 16 : i8 align 1 kind "heap" : !sea.addr<8>
+  %c1 = sea.const 1 : i8
+  %c2 = sea.const 2 : i8
+  %m0 = sea.mem.nondet "m" [1] : !am
+  %x = sea.nondet "x" [2] : i8
+  %y = sea.nondet "y" [3] : i8
+  %p = sea.addr.add %a, %x : !sea.addr<8>, i8
+  %x1 = sea.add %x, %c1 : i8
+  %q = sea.addr.add %a, %x1 : !sea.addr<8>, i8
+  %r = sea.addr.add %a, %y : !sea.addr<8>, i8
+  %m1 = sea.store %m0[%p], %c1 inplace : !am, i8
+  %m2 = sea.store %m1[%q], %c2 inplace : !am, i8
+  %v = sea.load %m2[%r] : !am -> i8
+  %w = sea.load %m2[%p] : !am -> i8
+  %e1 = sea.icmp ne, %v, %c2 : i8
+  %e2 = sea.icmp eq, %w, %c1 : i8
+  %ok = sea.and %e1, %e2 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -15,7 +15,8 @@ depend on either. A converter to BTOR2 can be written later. A Lean
 checker is planned with its own term language that mirrors this format
 operator by operator, so every operator has a fixed meaning stated here.
 
-Status: version 1. The writer is `include/sea/Expr/Arena/TermFormat.hh`
+Status: versions 1 and 2 (the arrays layer). The writer is
+`include/sea/Expr/Arena/TermFormat.hh`
 (`lib/Expr/ArenaTerms.cpp`); the checker's reader is `read_terms` in
 `utils/arena-check.py`. The C++ converters to and from Expr are
 `include/sea/Expr/Arena/TermsIO.hh` (`lib/Expr/ArenaTermsIO.cpp`; the
@@ -107,7 +108,9 @@ defining them again (below, "The certificate").
 ## Lines
 
 The first line that is not empty or a comment is the header: `sea-terms
-<version>`. This document defines version 1.
+<version>`, in version 2 followed by the file's layers (section
+"Versions and layers"). This document defines versions 1 and 2 and the
+layers `bv` and `arrays`.
 
 Every other line is a node line or an assert line:
 
@@ -316,22 +319,66 @@ SMT-LIB binding (removed)").
 ## Versions and layers
 
 A layer is a set of operators, and possibly sorts, with their table rows and
-meanings. Version 1 is the core layer: Boolean and bit-vector operators, the
+meanings. The core layer `bv` is the Boolean and bit-vector operators, the
 sorts `bool`, `bv<w>` and `other`, and the foreign layer.
 
-A new layer:
+- Version 1 (`sea-terms 1`) is the core alone. Its header has no layer
+  list.
+- Version 2 lists the file's layers after the version, `bv` among them:
+  `sea-terms 2 bv ptr-erasure arrays`. The layers are `bv`, `ptr-erasure`
+  and `arrays`, in this order. A writer uses version 2 only when its log
+  declares a layer beyond `bv` or the file has a node of one; a file of the
+  core alone stays version 1, byte for byte.
 
-- adds operator names and, if needed, sort words, each with its table row
-  and its meaning in this document;
-- never changes the meaning of an existing operator or sort;
-- increments the version in the header. A reader rejects a version it does
-  not know, and an operator it does not know.
+The layer `ptr-erasure` has no sorts of its own: its operators (`ptr-index`,
+`ptr-index-nusw`, `ptr-index-nuw`, `offset`, `ptr-diff`, `ptr-eq`,
+`overlap`, `addr`, `ptr-to-int`, `ptr-from-int`, `ptr-to-bits`,
+`ptr-from-bits`, `ptr-segment`) are `app` nodes, and their meaning is their
+erasure, defined in RewriteLog.md, "Pointers". A term file with an `app` of one of
+these names lists the layer; the checker refuses one that does not
+(`terms.layer`). Under the layer these names are reserved: a node named as
+one of them (except `ptr-segment`) with the wrong number or sorts of
+arguments, an argument of sort `other` that is not an integer atom, or an
+overlap width below 1 is malformed and is `d.sort`, in a log's `d` step and
+in a term file.
 
-An array theory, for example, would add sorts `array<s,t>` and the
-operators `select`, `store` and `const-array` with the array axioms. Files
-of the new version would write arrays with them instead of `app`; files of
-version 1 keep their meaning, since `app "select"` stays an uninterpreted
-function.
+A reader rejects a version it does not read, a layer it does not support
+(`terms.layer`), a layer named twice, a version 2 header without `bv`, a
+sort or operator of a layer the header does not name, and an operator it
+does not know. A reader of version 1 alone (the Lean readers) rejects every
+version 2 file.
+
+A new layer adds operator names and, if needed, sort words, each with its
+table row and its meaning in this document, and never changes the meaning
+of an existing operator or sort. A layer is optional: a reader may
+implement a subset and reject the rest. A change of the core increments
+the version.
+
+The arena log (Arena.md, "Log format"; RewriteLog.md, "Header") follows the
+same scheme: `{"t":"arena","version":1}` is the core, version 2 has
+`"layers":["bv",...]`. A term file's layers are among its log's layers; the writers list all of
+them (RewriteLog.md, "Header"). The writers of ArenaCompare.cpp and
+`sea-rewrite-bench --to-terms` see only lowered queries and write
+`sea-terms 1`.
+
+### The arrays layer
+
+Layer name `arrays` (header `sea-terms 2 bv arrays`). Sorts `array<bvI,bvE>` (I, E > 0: arrays of
+bit-vectors indexed by bit-vectors). Operators, with the SMT-LIB array
+theory's meaning:
+
+| line | sort | meaning |
+|---|---|---|
+| `id select bvE a i` | the element sort | `(select a i)`; `a` of sort `array<bvI,bvE>`, `i` of `bvI` |
+| `id store array<bvI,bvE> a i v` | `a`'s sort | `(store a i v)`; `v` of `bvE` |
+| `id const-array array<bvI,bvE> v` | | `((as const (Array (_ BitVec I) (_ BitVec E))) v)`; the sort carries the index |
+
+`atom`, `ite` and `=` take arrays as they take any sort. Other arrays
+(of pointers, of arrays, of `other`) stay in the foreign layer, as do
+every array operator in a file without the layer: `app "select"` there
+is an uninterpreted function. `sea-vc --terms --terms-arrays` writes the
+layer, `--rewrite-log-arrays` writes logs with it (RewriteLog.md,
+"Arrays"); arena-check.py and sea-terms read it.
 
 ## The certificate
 

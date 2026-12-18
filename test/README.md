@@ -59,6 +59,17 @@ An oracle checks meaning against an independent reference. Today:
   `xor (icmp P a, b), true` for every predicate at widths 1-3; sea-run on
   the program and on its sea-normalize-bool and canonicalize results
   agree on every print for every input, and the rewrites happened.
+- `Expr/ptr-defs-check.test` + `unittests/PtrErase`: the meaning of the
+  pointer operators under the rewrite log's layer ptr-erasure
+  (`PTR_DEFS` in utils/arena-check.py) vs the solver boundary's erasures:
+  SeaMRewriter::expandPtrIndex (`Rules::flat`, the boundary of a sea-vc
+  --rewrite-log run) and PtrIndexExpander's default arithmetic (the
+  boundary without a rewriter). Generated pointer terms of every operator
+  at widths 1, 8, 16, 32 and 64 (strides, constants and K negative, 0, 1,
+  around 2^w and above 2^64; overlap widths up to and above 2^w; nested
+  operators), written by the rewrite log's writer; the integer arguments
+  read back as written and z3 proves each term's PTR_DEFS erasure equal to
+  both boundary erasures.
 - `VC/fuzz.test` + `utils/fuzz-vc.py`: VC vs interpreter on random programs
   in BMC form (scalars, and memory: in-place stores and loads with aliasing
   3-bit addresses, address ops, versions merged at joins): z3 and Yices

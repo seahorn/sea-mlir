@@ -13,7 +13,7 @@ DEFINE: %{status} = %python -c "import subprocess, sys; c = subprocess.call(sys.
 
 RUN: %{status} 2 %{chk} %t/ex.log --input %t/in.smt2 --output %t/out.smt2 2>&1 | FileCheck %s --check-prefix=SMT2
 RUN: %{status} 2 %{chk} %t/ex3.log --input %t/in.smt2 --output %t/out.smt2 2>&1 | FileCheck %s --check-prefix=SMT2
-SMT2: is not a term file (no 'sea-terms 1' header): the checker reads only the arena term format (docs/design/ArenaFormat.md), not SMT-LIB
+SMT2: is not a term file (no 'sea-terms' header): the checker reads only the arena term format (docs/design/ArenaFormat.md), not SMT-LIB
 
 RUN: not %{chk} %t/ex.log --input %t/in.terms --output %t/out.terms | FileCheck %s --check-prefix=KNOWN
 KNOWN: error: [d.sort] line 4 d 2: opaque:select of sort bv8: the term files' tree has the sorts bv16

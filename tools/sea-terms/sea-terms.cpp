@@ -265,6 +265,13 @@ static cl::opt<bool> solveEqsBatch(
              "(default on; false: one subst step per elimination)"),
     cl::init(true));
 
+static cl::opt<bool> solveEqsCensus(
+    "solve-eqs-census",
+    cl::desc("With --solve-eqs: build the congruence closure of the root "
+             "equalities each phase and count its classes (cc-* counters; "
+             "search only, nothing reads it; default off)"),
+    cl::init(false));
+
 static cl::opt<std::string> solveEqsDropDefs(
     "solve-eqs-drop-defs",
     cl::desc("With --solve-eqs: drop each root definition x = t whose atom "
@@ -495,8 +502,13 @@ INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
   file iff its first non-comment line starts with `sea-terms`). The term
   reader takes `sea-terms 1` files of the Boolean / bit-vector layer: an
   atom is the constant of its name and sort; app and the sort other are
-  refused (terms.not-bv). SMT-LIB: z3 parses it, the asserts conjoined;
-  distinct (pairwise disequalities), bvcomp, rotate_left / right,
+  refused (terms.not-bv). `sea-terms 2 bv arrays` (sea-vc --terms
+  --terms-arrays) adds bit-vector arrays: select, store, const-array;
+  another version or layer is refused (terms.format, terms.layer);
+  --out-terms keeps the layer. The layer ptr-erasure (`sea-terms 2 bv
+  ptr-erasure`, written by sea-vc --rewrite-log) is read as a header; its
+  operators are apps, so such a file is refused as terms.not-bv. SMT-LIB:
+  z3 parses it, the asserts conjoined; distinct (pairwise disequalities), bvcomp, rotate_left / right,
   ext_rotate_left / right and repeat are written with the operators of
   the term format; another operator z3 has and Expr has not is an error
   smt.unsupported naming it (z3's parse errors: smt.z3-internal).
@@ -686,7 +698,7 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
     cc-merges=<n> cc-const-atoms=<n> seconds=<s>
                                     (cc-*: the census of the congruence
                                     closure over the root equalities, last
-                                    phase)
+                                    phase; 0 unless --solve-eqs-census)
   rewrite.cost: after=<adderCost> residual=<adderCost> droppable=<n>
                                     (--report-cost, --solve-eqs; residual:
                                     without the definitions drop-def would
@@ -917,7 +929,7 @@ int main(int argc, char **argv) {
       solveEqsNonlinear.getNumOccurrences() ||
       solveEqsTrials.getNumOccurrences() ||
       solveEqsMinGain.getNumOccurrences() ||
-      solveEqsBatch.getNumOccurrences() ||
+      solveEqsBatch.getNumOccurrences() || solveEqsCensus.getNumOccurrences() ||
       solveEqsDropDefs.getNumOccurrences() || !solveEqsKeep.empty() ||
       !solveEqsMust.empty() || !solveEqsProject.empty();
   // solve-eqs: on by default with --rewrite=dag (root elimination stays
@@ -1152,6 +1164,7 @@ int main(int argc, char **argv) {
     seRun.must.assign(solveEqsMust.begin(), solveEqsMust.end());
     seRun.project.assign(solveEqsProject.begin(), solveEqsProject.end());
     seRun.options.batch = solveEqsBatch;
+    seRun.options.census = solveEqsCensus;
     // drop-def: on when the output goes to a solver, off when the rewritten
     // file is the output (or a model of the input is asked for: the model
     // extension over dropped definitions is not implemented)
@@ -1327,7 +1340,8 @@ int main(int argc, char **argv) {
     raw_string_ostream os(out);
     arena::TermsError err;
     arena::TermsWritten w;
-    if (!arena::writeExprTerms(os, efac, roots, /*pureBv=*/false, err, &w))
+    if (!arena::writeExprTerms(os, efac, roots, /*pureBv=*/false, err, &w,
+                               /*arrays=*/true))
       return fail(err.kind, err.msg);
     os.flush();
     if (!writeOut(outTerms, out, "--out-terms"))

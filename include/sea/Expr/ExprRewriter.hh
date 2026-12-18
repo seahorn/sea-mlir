@@ -175,6 +175,19 @@ public:
   void clear() { m_map.clear(); }
 };
 
+/// \brief An observer of the rule calls of the rewriter (the arena rewrite
+/// log, Arena/RewriteLog.hh). begin() and end() bracket each call of the
+/// config's doRewrite, note() gets every counter the call bumps; end() gets
+/// the term the rules saw and their result (equal if nothing fired). Off
+/// (null in RewriteStats) costs one pointer test per call.
+class RewriteListener {
+public:
+  virtual ~RewriteListener() = default;
+  virtual void begin() = 0;
+  virtual void note(llvm::StringRef rule) = 0;
+  virtual void end(const Expr &lhs, const Expr &rhs) = 0;
+};
+
 /// \brief Counters of the rewriter. Events are counted by the traversal,
 /// per-rule counters by the rules (count()).
 struct RewriteStats {
@@ -197,11 +210,15 @@ struct RewriteStats {
   llvm::StringMap<uint64_t> rules;
   /// the rule trail (RewriteTrail.hh); null: off, nothing recorded
   RewriteTrail *trail = nullptr;
+  /// the rewrite log (RewriteListener); null: off
+  RewriteListener *listener = nullptr;
 
   void count(llvm::StringRef rule) {
     ++rules[rule];
     if (trail)
       trail->note(rule);
+    if (listener)
+      listener->note(rule);
   }
   /// a rule's use of premises (seam::Premise bits), for the trail
   void notePremise(unsigned p) {
@@ -219,6 +236,8 @@ struct RewriteStats {
       rules[kv.first] += kv.second;
       if (trail)
         trail->note(kv.first);
+      if (listener)
+        listener->note(kv.first);
     }
   }
   uint64_t get(llvm::StringRef rule) const {
@@ -227,8 +246,10 @@ struct RewriteStats {
   }
   void reset() {
     RewriteTrail *t = trail;
+    RewriteListener *l = listener;
     *this = RewriteStats();
     trail = t;
+    listener = l;
   }
 
   /// \brief `<prefix><counter>: <n>` lines, rules (`<prefix>rule.<name>`)
@@ -428,11 +449,16 @@ public:
     // the trail: the rules counted in this call make one firing
     // newExp ~> rwRes.exp (a cache hit never gets here: counted only)
     RewriteTrail *trail = m_stats.trail;
+    RewriteListener *listener = m_stats.listener;
     if (trail)
       trail->begin();
+    if (listener)
+      listener->begin();
     RewriteResult rwRes = m_config.doRewrite(newExp);
     if (trail)
       trail->end(newExp, rwRes.exp);
+    if (listener)
+      listener->end(newExp, rwRes.exp);
     if (rwRes.exp != newExp || (rwRes.status != RWStatus::RW_DONE &&
                                 rwRes.status != RWStatus::RW_SKIP))
       ++m_stats.rulesFired;

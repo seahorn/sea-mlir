@@ -56,13 +56,21 @@ struct TermsWritten {
 /// `other`) is refused: false, nothing written, \p err of kind
 /// terms.not-bv listing the foreign operators and atoms (each with its
 /// count). A node whose sort the type checker does not know is terms.sort.
+/// With \p arrays, select / store / const-array of bit-vector arrays, the
+/// atoms and ites of such arrays, are written in the arrays layer
+/// (ArenaFormat.md, "Versions and layers"; header `sea-terms 2 bv [ptr-erasure]
+/// arrays` when the cone has one) and are not refused by \p pureBv.
 bool writeExprTerms(llvm::raw_ostream &os, ExprFactory &efac,
                     llvm::ArrayRef<Expr> roots, bool pureBv, TermsError &err,
-                    TermsWritten *written = nullptr);
+                    TermsWritten *written = nullptr, bool arrays = false);
 
 /// Reads the term file \p text (named \p src in messages) into \p roots, the
-/// asserted roots in order. False with \p err (kind terms.format or
-/// terms.not-bv); \p roots is then unspecified.
+/// asserted roots in order. A file with the arrays layer (`sea-terms 2 bv
+/// arrays`) has array sorts and select / store / const-array, read as Expr
+/// arrays. Version 1 and 2 headers are read; another version is
+/// terms.format, a layer other than bv / arrays terms.layer. False with \p
+/// err (kind terms.format, terms.layer or terms.not-bv); \p roots is then
+/// unspecified.
 bool readTerms(llvm::StringRef text, llvm::StringRef src, ExprFactory &efac,
                std::vector<Expr> &roots, TermsError &err);
 

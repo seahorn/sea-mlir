@@ -100,6 +100,12 @@ public:
 
   const BridgeStats &stats() const { return m_stats; }
 
+  /// Pointer sorts as their erasure: an atom or foreign node of sort ptr(w)
+  /// gets the sort bv(w) instead of other (the rewrite log's ptr-erasure
+  /// extension, docs/design/RewriteLog.md "Pointers"). Off by default; set
+  /// before the first import.
+  void setPtrSortAsBv(bool on) { m_ptrAsBv = on; }
+
   // LogNames
   void atomText(uint64_t key, llvm::raw_ostream &os) const override;
   std::string opaqueName(uint64_t key) const override;
@@ -135,6 +141,8 @@ private:
   std::unordered_map<const Operator *, uint32_t, OpHash, OpEq> m_opKey;
   std::unique_ptr<TypeChecker> m_tc;
   BridgeStats m_stats;
+  bool m_ptrAsBv = false;
+  Sort exprSort(const Expr &s) const;
 
   struct Plan;
   void classify(const Expr &e, Plan &p) const;

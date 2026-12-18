@@ -23,11 +23,30 @@ RUN: diff %t/in/multi.terms %t/multi.rt.terms
 RUN: sea-terms %t/in/lin.smt2 --out-terms=%t/lin.direct.terms | FileCheck %s --check-prefix=SMT
 SMT: format=smt2 roots=1
 RUN: diff %t/lin.terms %t/lin.direct.terms
-// an SMT-LIB query with arrays converts (app, other), but the reader does
-// not read it back
+// an SMT-LIB query with bit-vector arrays converts to the arrays layer
+// (`sea-terms 2 bv arrays`), reads back (a fixpoint after one round) with
+// the same result; an array of another element sort stays foreign (app, other),
+// which the reader refuses
 RUN: sea-terms %t/in/arr.smt2 --out-terms=%t/arr.terms > /dev/null
-RUN: not sea-terms %t/arr.terms 2>&1 | FileCheck %s --check-prefix=ARR
-ARR: {{.*}}arr.terms:{{[0-9]+}}: {{app|the sort other}} is outside the bit-vector layer {{.*}}[terms.not-bv]
+RUN: FileCheck %s --check-prefix=ARRL < %t/arr.terms
+ARRL: sea-terms 2 bv arrays
+ARRL: atom array<bv8,bv8> "m"
+RUN: sea-terms %t/arr.terms --out-terms=%t/arr.rt.terms > /dev/null
+RUN: sea-terms %t/arr.rt.terms --out-terms=%t/arr.rt2.terms > /dev/null
+RUN: diff %t/arr.rt.terms %t/arr.rt2.terms
+RUN: sea-terms %t/in/arr.smt2 --solve=z3 | FileCheck %s --check-prefix=ASAT
+RUN: sea-terms %t/arr.rt.terms --solve=z3 | FileCheck %s --check-prefix=ASAT
+ASAT: result: sat
+RUN: sea-terms %t/in/arr2.smt2 --out-terms=%t/arr2.terms > /dev/null
+RUN: FileCheck %s --check-prefix=ARR2 < %t/arr2.terms
+ARR2-DAG: const-array array<bv8,bv8>
+ARR2-DAG: store array<bv8,bv8>
+RUN: sea-terms %t/in/arr2.smt2 --solve=z3 | FileCheck %s --check-prefix=AUNSAT
+RUN: sea-terms %t/arr2.terms --solve=z3 | FileCheck %s --check-prefix=AUNSAT
+AUNSAT: result: unsat
+RUN: sea-terms %t/in/arrb.smt2 --out-terms=%t/arrb.terms > /dev/null
+RUN: not sea-terms %t/arrb.terms 2>&1 | FileCheck %s --check-prefix=ARR
+ARR: {{.*}}arrb.terms:{{[0-9]+}}: {{app|the sort other}} is outside the bit-vector layer {{.*}}[terms.not-bv]
 
 // solving; the model names the atoms (quoted as in the format)
 RUN: sea-terms %t/in/multi.terms --solve=z3 --model=%t/multi.model | FileCheck %s --check-prefix=SOLVE
@@ -77,9 +96,9 @@ RUN: diff %t/v0 %t/v1
 // malformed files: terms.format, the file and the line
 DEFINE: %{bad} = not sea-terms --from=terms
 RUN: %{bad} %t/in/noheader.terms 2>&1 | FileCheck %s --check-prefix=NOHEADER
-NOHEADER: noheader.terms:1: no header 'sea-terms 1' [terms.format]
+NOHEADER: noheader.terms:1: no header 'sea-terms <version>' [terms.format]
 RUN: %{bad} %t/in/version.terms 2>&1 | FileCheck %s --check-prefix=VERSION
-VERSION: version.terms:1: no header 'sea-terms 1' [terms.format]
+VERSION: version.terms:1: version '9': this reader reads 1 and 2 [terms.format]
 RUN: %{bad} %t/in/touch.terms 2>&1 | FileCheck %s --check-prefix=TOUCH
 TOUCH: touch.terms:2: no blank after the token at column 8 [terms.format]
 RUN: %{bad} %t/in/escape.terms 2>&1 | FileCheck %s --check-prefix=ESCAPE
@@ -205,6 +224,15 @@ AGENT: EXIT:
 (declare-const x (_ BitVec 8))
 (declare-const m (Array (_ BitVec 8) (_ BitVec 8)))
 (assert (bvult (select m x) x))
+//--- arr2.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(assert (= (select (store ((as const (Array (_ BitVec 8) (_ BitVec 8))) #x00) x #x01) y) #x01))
+(assert (not (= x y)))
+//--- arrb.smt2
+(declare-const x (_ BitVec 8))
+(declare-const m (Array (_ BitVec 8) Bool))
+(assert (select m x))
 //--- empty.smt2
 //--- multi.terms
 sea-terms 1
@@ -231,7 +259,7 @@ assert 2
 //--- noheader.terms
 0 atom bv8 "x"
 //--- version.terms
-sea-terms 2
+sea-terms 9
 //--- touch.terms
 sea-terms 1
 0 atom bv8"x"

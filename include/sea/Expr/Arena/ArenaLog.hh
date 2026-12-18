@@ -9,7 +9,10 @@
 //        + "rules":"<hash>" (below); "input":"<file>","input-hash":
 //          "sha256:<hex>" (the input by reference: the log has no d step
 //          of the input, whose nodes are the lines of that term file,
-//          docs/design/ArenaFormat.md)
+//          docs/design/ArenaFormat.md). A log with a layer beyond the
+//          bit-vector core is version 2 and lists its layers:
+//          {"t":"arena","version":2,"layers":["bv","ptr-erasure"]}
+//          (docs/design/RewriteLog.md, "Header")
 //   {"t":"d","id":N,"op":"bvadd","sort":"bv8","args":[..]}
 //        + "hi","lo" (extract), "val":"<decimal>" (num, as written),
 //          "text":"..." (atom: the printed leaf), "opaque":true (Opaque:
@@ -67,9 +70,15 @@ public:
   /// inputFile, if not empty, names the term file of the input and \p
   /// inputHash its hash (TermFormat.hh, termsHash): the log refers to its
   /// nodes, the caller attaches the log after the import.
+  /// \p ext, if not empty, lists the layers beyond the bit-vector core the
+  /// term files and steps use (ptr-erasure, arrays): the header is then
+  /// version 2 with "layers":["bv", ext...] (docs/design/RewriteLog.md,
+  /// "Header"); a checker refuses a layer it does not know. Empty: version
+  /// 1, the core only.
   explicit ArenaLog(llvm::raw_ostream &os, llvm::StringRef rulesHash = {},
                     llvm::StringRef inputFile = {},
-                    llvm::StringRef inputHash = {});
+                    llvm::StringRef inputHash = {},
+                    llvm::ArrayRef<llvm::StringRef> ext = {});
   void setNames(const LogNames *n) { m_names = n; }
   /// Records written (the header excluded).
   uint64_t steps() const { return m_steps; }
