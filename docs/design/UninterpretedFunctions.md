@@ -145,10 +145,12 @@ path, once there is a use.
   reference body is how a counterexample of an external function is
   confirmed. Without a body, every sat is unconfirmed (exit 10), with
   the table printed; sea-run alone refuses the call as today (**D4**).
-- **n-ary.** The tuple as the index (a concatenation, or a tuple-shaped
-  `Read` / `Constraint` in a small lowering class that reuses
-  `LinearForms` and the deciders, rather than threading tuples through
-  `Ackermannizer`); `query-diff` on the array corpus as its gate.
+- **n-ary.** A tuple-shaped `Read` / `Constraint` in a small lowering
+  class that reuses `LinearForms` and the deciders, rather than threading
+  tuples through `Ackermannizer` or concatenating the arguments into one
+  index (which the rewriter may normalize, losing the tuple that lemma
+  triggers match on, 9.7); `query-diff` on the array corpus as its
+  gate.
 - **Audit list** (every place that sees calls after inlining, or treats
   an `FAPP` generically): `--split-asserts` / `--check-inb` parts and the
   forwarding of the new flags to their sub-processes; sea-summarize-loops,
@@ -185,138 +187,190 @@ function (`exp(x) > 0` for a number x, monotonicity, special values,
 `to_int(from_int(x)) = x` across two functions). Instantiation, by hand,
 by an agent or by a heuristic, must be possible and cheap to add. This
 section is the design that keeps it so; none of it is in the first
-version, but the first version must not close any of it off (9.7).
+version, but the first version must not close any of it off (9.8).
 
 ### 9.1 What a lemma over a UF is
 
 Today a lemma is a theorem: `assume R; B; assert E` is an obligation
 that sea-vc proves, and an application `assert R(t); assume E(t)` uses
-it (Lemmas.md). Over a UF the obligation cannot be proved in the same
-VC: with f abstract it says "for every function f", which is false for
-`exp(x) > 0`. A lemma over a UF therefore has one of two kinds:
+it (Lemmas.md). Over a UF the obligation cannot be proved with f
+abstract: it then says "for every function f", which is false for
+`exp(x) > 0`. A lemma over a UF has one of two kinds:
 
-- **axiom** (new; a unit attribute `axiom` on `sea.lemma`, no body):
-  no obligation in the VC. Evidence instead: the interpreter evaluates
-  it with the real function wherever it runs (9.5), and a separate
-  check where one exists (exhaustive for 16-bit floats, sampled above,
-  as `just fp-exhaustive`; a reference body). Counted:
-  `assume.uf-axiom: lemmas=<n> instances=<n>`. For a body-less external
-  function it is the front end's or the agent's claim, as the function
-  itself is.
-- **theorem** (the existing lemma) about a function that has a body:
-  its obligation is a job of its own in which f is concrete (inlined),
-  the `sea-split-lemmas` part `which=lemma.<L>`. In the program's VC it
-  is applied with f abstract and rests on that part (`rests_on`).
+- **axiom** (new; a unit attribute `axiom` on `sea.lemma`, no body): no
+  obligation in the VC; its evidence and accounting are in 9.6. A
+  built-in such as `sea.fp.exp` has no body, so lemmas about it are
+  axioms. So are lemmas about a body-less external function.
+- **theorem** (the existing lemma) about a function with a body: its
+  obligation is proved with f concrete. `sea-lower-lemmas` copies R, B
+  and E into the obligation branch before sea-inline-calls; it tags the
+  `sea.call` copies it makes there (`sea.uf_concrete`), and
+  sea-inline-calls inlines tagged calls of a `sea.uf` function. The
+  program's branch keeps f abstract, the obligation's branch has it
+  concrete, and the branches are separate executions, so one query
+  still works; the `sea-split-lemmas` part `which=lemma.<L>` gets the same
+  tag. The choice is per call site, not per function.
 
-The unexpected effect to avoid: `sea-lower-lemmas` puts every lemma's
-obligation into every program, before inlining. With f abstract there,
-a true lemma about f fails as a spurious counterexample. So the
-abstraction is a choice per job, not only per function: a program job
-abstracts f, the obligation part of a lemma about f does not.
+The unexpected effect this avoids: without the tag, the obligation lands
+in the program's query with f abstract, and a true lemma about f fails
+with a spurious counterexample.
 
 ### 9.2 What an instance is
 
-An instance of an axiom over UFs is `R(t) -> E(t)`, not
-`assert R(t); assume E(t)`:
+An instance of an axiom is `R(t) -> E(t)`, not `assert R(t); assume
+E(t)`:
 
 - an automatic instance at every application cannot assert R (R is
   often "x is not NaN", false at some applications);
 - the existing `mode=assume-implication` form is this, per module; an
-  axiom gets it per lemma.
+  axiom gets it per lemma, with its name (`apply.L.k.implication`), so a
+  false instance is reported as such in run B and never confused with a
+  blocked assume.
 
-An instance is also **global**: a fact about the function's table, true
-on every path. It is a conjunct of the query next to the Ackermann
-constraints, not an `assume` in the block of the application. An assume
-in a block constrains f only on executions through that block; the same
-fact is just as true elsewhere, and the table is shared by all paths.
-Placement in the IR then matters only for the dominance of the
-operands.
+An instance is **global**: an unguarded conjunct of the query
+(`OpSemContext::addSide`), not an assume in the block of the
+application (`addScopedSide`, guarded by the path). This is sound for
+any operands: every SSA value is a total term of the VC, defined whether
+or not its block runs (block arguments are ites over edges or fresh
+constants with edge implications), and an axiom holds for the real
+function at every argument value, so `R(t) -> E(t)` is valid whatever t
+denotes. It is not vacuous: it constrains the table constants that the
+pairs connect to the executed applications. A pass that treats an
+instance as an ordinary block assume (sink-assumes, assume-fold, cone
+pruning) only weakens it to the guarded form, which is still sound.
+
+A `sea.apply` needs its operands in scope: an instance over two calls in
+sibling branches has no point both dominate. That limits manual
+instances of binary axioms and is one reason binary instantiation runs
+at the Expr level (9.5).
 
 ### 9.3 One table of applications
 
 The applications of a UF come from three sources: the program's calls,
-the terms of instances (an instance of `to_int(from_int(x)) = x` makes
-the application `to_int(from_int(x))`), and later automatic instances.
+the terms of manual instances (an instance of `to_int(from_int(x)) = x`
+makes the application `to_int(from_int(x))`), and automatic instances.
 All of them go into one table per function before the Ackermann pairs
-are made. The pairs connect an instance to the program's applications
-whenever their arguments are equal, not only when they are the same
-term.
+are made. OpSem records each application's argument list where it
+creates it, so the table never recovers arguments from a rewritten
+index.
 
-This is a reason for eager Ackermann beyond cost: with hash-consing
-only, an instance about `exp(x)` says nothing about `exp(y)` where y = x
-holds but y and x are different terms (a value loaded from memory, a
-sum written another way). With the pairs, `x = y -> exp(x) = exp(y)`
-carries the instance over.
+For manual instances this is a reason for eager Ackermann beyond cost:
+with hash-consing only, an instance about `exp(x)` says nothing about
+`exp(y)` where y = x holds but y and x are different terms (a value
+loaded from memory, a sum written another way); the pair
+`x = y -> exp(x) = exp(y)` carries the instance over. Automatic unary
+instances do not need the pairs: every application gets its own.
 
-### 9.4 Who instantiates
+### 9.4 Triggers
 
-One representation for all three:
-
-1. **By hand or by an agent**: `sea.apply @L(%x)` of an axiom in the
-   program, on SSA values. The agent sees the IR and the model's table
-   (`uf.value:` lines of an unconfirmed counterexample) and adds the
-   instance that rules the table out. This is the first way, and it
-   needs no matching.
-2. **Per-function triggers** (direction 1): an axiom with one argument
-   tuple and one application `f(x...)` covering all its variables is
-   instantiated at every distinct application of f in the table. This is
-   E-matching with a single trigger, done on the table, after
-   hash-consing and linear-form sharing. A binary axiom (monotonicity,
-   `x <= y -> f(x) <= f(y)`) is instantiated per pair of applications,
-   exactly as Ackermann instantiates congruence; the pair enumerator and
-   its deciders are shared (a pair whose premise is decided false needs
-   no instance).
-3. **Patterns over several functions** (direction 2), such as
-   `to_int(from_int(x))`: by hand first. A nested trigger (an
-   application of `to_int` whose argument is an application of
-   `from_int`) matches on the table syntactically; matching modulo
-   equalities is not needed with eager pairs (9.3).
+- **Unary** (direction 1): an axiom whose variables are covered by one
+  application `f(x...)` is instantiated at every distinct application of
+  f.
+- **Nested patterns** (direction 2), such as `to_int(from_int(x)) = x`:
+  the trigger is a minimal sub-application covering all variables,
+  here `from_int(x)`; the instance creates the rest (`to_int(from_int(x))`)
+  and the pairs connect it. Matching the whole pattern syntactically
+  would miss `a = from_int(x)` stored, loaded as b and passed to
+  `to_int(b)`: no application of `to_int` has an application as its
+  argument. With the inner trigger, the instance's `to_int(from_int(x))`
+  and the pair `from_int(x) = b -> to_int(from_int(x)) = to_int(b)` give
+  `to_int(b) = x`.
+- **Binary** (monotonicity, `x <= y -> f(x) <= f(y)`): one instance per
+  ordered pair of applications, n(n-1). Only the pair enumerator of the
+  Ackermann lowering is shared, not its deciders: they decide `x = y`
+  impossible, while a monotonicity instance matters exactly when x and y
+  differ.
 
 Automatic instantiation runs one round: the applications an instance
 creates join the table (for the pairs) but are not instantiated again.
 Deeper rounds are an option when a use needs them. Counters per lemma
-(`uf.instances: lemma=<L> n=<n>`) and a tripwire warning on a large
-count, as for the pairs.
+(`uf.instances: lemma=<L> n=<n>`) and a tripwire on instance count and
+on instance term size (an axiom with arithmetic in E, such as
+`exp(x + y) = exp(x) * exp(y)`, costs one `fp.mul` per ordered pair).
 
-Later, model-based instantiation fits the same table: after a sat,
+Later, model-based instantiation uses the same table: after a sat,
 evaluate each axiom on the model's table and add the instances it
 violates (the `--ack-relax` loop, with axiom instances as candidates
 next to the pairs).
 
-### 9.5 Checking axioms against the real function
+### 9.5 Where instantiation runs
 
-An axiom written by an agent can be false. Three checks, all cheap:
+- **By hand or by an agent**: `sea.apply @L(%x)` of an axiom in the
+  program. The agent sees the IR and the model's table (`uf.value:`
+  lines of an unconfirmed counterexample) and adds the instance that
+  rules the table out. First to build; it needs no matching.
+- **Unary triggers**: an IR pass that inserts `sea.apply @L(args)` after
+  each UF op or call, before sea-lower-lemmas. Then OpSem, the rewriter,
+  `solverTerm`, the unique-name check, Origins (callsite locations),
+  `--smt2`, unrolled copies, sea-run and replay all apply unchanged;
+  duplicate instances hash-cons away.
+- **Binary and nested triggers**: at the Expr level, on the table,
+  because two applications need not share a dominating point. This needs
+  OpSem to execute a lemma region over placeholder arguments (a
+  template), passed through `solverTerm` before substitution, with an
+  Origin naming the lemma and the triggering applications. Built when a
+  use needs it.
 
-- sea-run at a `sea.apply` of an axiom evaluates `R(t) -> E(t)` with
-  the real function (`lemma-violated` as today), so every run, fuzz run
-  and replay tests the axioms it applies;
-- run B (section 6) evaluates every axiom of the module on every
-  application it executes, and reports a violation as an error: the
-  axiom, not the program, is wrong;
-- an axiom check job per lemma over the real function (exhaustive or
-  sampled) where the function is computable.
+### 9.6 Evidence and accounting
 
-### 9.6 Effects on the rest
+The checks on concrete runs find false axioms in counterexamples, not
+in proofs:
 
-- `--split-asserts` / `--check-inb` parts: global instances do not
-  depend on asserts, so every part takes them.
+- sea-run at a `sea.apply` of an axiom evaluates `R(t) -> E(t)` with the
+  real function (`lemma-violated` as today), so every run, fuzz run and
+  replay tests the axioms it applies;
+- run B (section 6) evaluates every axiom on every application it
+  executes and reports a violation as an error: the axiom is wrong, not
+  the program.
+
+An unsat has no run, so it rests on the axioms of its instances:
+
+- `assume.uf-axiom: lemmas=<n> instances=<n>` whenever an instance is
+  in the query, with each lemma's check state
+  `check=exhaustive|sampled|none`. Only an exhaustive check over the real
+  function discharges an axiom (16-bit floats; a single f32 argument is
+  feasible); sampled and none leave it trusted.
+- A consistency query: the side conditions, pairs and instances without
+  the negated property must be sat, else error `uf.axioms-inconsistent`.
+  It catches contradictory axioms that make every query unsat.
+- Later: which axioms an unsat needed (assumption literals, or a solve
+  without them).
+- Axioms are not obligations: they are left out of
+  `assume.lemma-obligations`, get their own role in the `sea-split-lemmas`
+  manifest, and the rule that unused lemmas are checked too means, for
+  an axiom, its check job.
+
+### 9.7 Effects on the rest
+
+- `--split-asserts` parts: global instances do not depend on asserts,
+  so every part should take them. To check: sea-split-asserts prunes a
+  part to its assert's cone, and may drop an instance outside it (sound,
+  less precise).
 - Lemma regions may mention a UF: `sea.fp.exp`, or a call of a `sea.uf`
   function, which sea-inline-calls keeps in the copies of R and E it
-  inlines, so the instance's application is the program's UF.
-- `--reach`, the paranoid jobs that drop the program's asserts: an axiom
+  inlines (untagged), so the instance's application is the program's UF.
+- `--reach` and the jobs that drop the program's asserts: an axiom
   instance is a fact about functions, not about the program, so these
   jobs keep it.
+- n-ary functions: the tuple-shaped table entry (section 7), not a
+  concatenated index, which the rewriter may normalize and so lose the
+  tuple that triggers match on.
 - The arena paths refuse, as for UF reads.
 
-### 9.7 What the first version must do now
+### 9.8 What the first version must do now
 
 - Refuse a lemma whose regions mention a UF (`lemma.uf`) until the axiom
-  kind exists: otherwise its obligation lands in the program with f
-  abstract (9.1).
+  kind and the call-site tag exist: otherwise its obligation lands in
+  the program with f abstract (9.1).
 - Build the UF table in a step that can take applications from other
-  sources than OpSem (9.3), before the pairs.
+  sources than OpSem, and record each application's argument list where
+  OpSem creates it (9.3).
 - Name each UF once (`fn.sea.fp.exp.<type>`), so that a lemma's
   `sea.fp.exp` is the program's.
+- Keep instances named and located (`apply.L.k.implication`) when they
+  come, never plain assumes.
+- Do not let OpSem assume that a lemma region runs inside a program
+  block (no code now; it keeps the template path of 9.5 open).
 
 ## 10. Risks
 
@@ -348,7 +402,12 @@ An axiom written by an agent can be false. Three checks, all cheap:
 - **D7.** No separate check of a `sea.uf` macro's body: run B runs the
   same body. Define the sea-link rule of section 7 instead. Recommended.
 - **D8.** Lemmas over UFs (section 9): an `axiom` kind with no
-  obligation in the VC, instances `R -> E` as global conjuncts, one table
-  of applications shared with the Ackermann pairs, and instantiation by
-  hand first, per-function single triggers next. Until then the first
-  version refuses a lemma that mentions a UF (`lemma.uf`). Recommended.
+  obligation in the VC; theorems about a function with a body proved
+  with a call-site tag that keeps f concrete in the obligation; instances
+  `R -> E` as named global conjuncts; one table of applications shared
+  with the Ackermann pairs; triggers on a minimal sub-application. Order:
+  manual `sea.apply` of an axiom, then an IR pass for unary triggers,
+  then binary and nested triggers at the Expr level with a use. An unsat
+  that rests on axioms says so (`assume.uf-axiom`, check state per
+  lemma), with a consistency query. Until then the first version refuses
+  a lemma that mentions a UF (`lemma.uf`). Recommended.
