@@ -19,6 +19,11 @@ RUN: tr -s ' \n' ' ' < %t/t01.smt2 | FileCheck %s --check-prefix=T01OUT
 T01OUT-DAG: (= x (bvmul a b))
 T01OUT-DAG: (bvult (bvadd (bvmul a b) #x05) z)
 T01OUT-NOT: (bvult x
+// the census of the congruence closure only on request
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs | FileCheck %s --check-prefix=CENOFF
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve-eqs --solve-eqs-census | FileCheck %s --check-prefix=CENON
+CENOFF: cc-classes=0 cc-members=0
+CENON: cc-classes=3 cc-members=6
 // one batch subst step (adv of both definitions, x after y: none mentions
 // the other, constants first), or two single steps with
 // --solve-eqs-batch=false

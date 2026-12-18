@@ -122,7 +122,8 @@ then the first acyclic non-variable".
 
 ### Classes
 
-The engine builds, per phase, a congruence closure over the root
+With `--solve-eqs-census` (`Options::census`; off by default) the
+engine builds, per phase, a congruence closure over the root
 equalities: `x = t`, `t = x`, `T = t` and `iff` as unions of their two
 sides, `l` and `not l` as unions with `true` and `false`. The closure
 lives beside the arena in side arrays indexed by node id; it makes no
@@ -814,7 +815,10 @@ wants in between (runArena runs the size rules after each phase).
    unioned (`x` with true, `not x` with false), closed under congruence
    by passes over the root's cone (a signature table per pass, at most
    64 passes). Search only; in v1 its only output is the census
-   (`cc-classes`, `cc-members`, `cc-merges`, `cc-const-atoms`).
+   (`cc-classes`, `cc-members`, `cc-merges`, `cc-const-atoms`). It is
+   built only with `--solve-eqs-census` (off by default; the counters
+   then print 0): nothing reads it, and its rebuild each phase was
+   14-22% of the rewrite time on some query families.
    Selection does not read it: the batch substitution composes chains
    (x := y, y := 5 gives x the term 5), and `mkShared` finds the merges
    congruence predicts.
@@ -1108,10 +1112,11 @@ the open question is W3 and W2; steps 3 to 6 depend on its outcome.
   adderCost and lower on 13 ("Results: the 311 queries"); root
   elimination stays until the CNF and certificate gates hold, then its
   selection can be replaced.
-- The census of the closure counts a kept definition `x = c` as a class
-  of two members; with definitions kept the census cannot answer the
-  census hypothesis. It needs the classes without the definitions of
-  eliminated symbols (with drop-def, or by excluding them).
+- The census of the closure (`--solve-eqs-census`, off by default)
+  counts a kept definition `x = c` as a class of two members; with
+  definitions kept the census cannot answer the census hypothesis. It
+  needs the classes without the definitions of eliminated symbols
+  (with drop-def, or by excluding them).
 - The cost of the improvement step's trials: each costs the whole plan's
   substitution; with many T3 moves in one phase this is quadratic, bounded
   by `--solve-eqs-trials`.

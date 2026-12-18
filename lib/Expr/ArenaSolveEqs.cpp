@@ -1486,7 +1486,7 @@ public:
     if (A.numRoots() != 1 || A.op(A.root(0)) != Op::And)
       return 0;
     const NodeId R = A.root(0);
-    {
+    if (o.census) {
       EqClasses cc;
       cc.build(A, R);
       s.ccClasses = cc.classes();

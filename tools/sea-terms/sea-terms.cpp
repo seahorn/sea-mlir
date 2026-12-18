@@ -265,6 +265,13 @@ static cl::opt<bool> solveEqsBatch(
              "(default on; false: one subst step per elimination)"),
     cl::init(true));
 
+static cl::opt<bool> solveEqsCensus(
+    "solve-eqs-census",
+    cl::desc("With --solve-eqs: build the congruence closure of the root "
+             "equalities each phase and count its classes (cc-* counters; "
+             "search only, nothing reads it; default off)"),
+    cl::init(false));
+
 static cl::opt<std::string> solveEqsDropDefs(
     "solve-eqs-drop-defs",
     cl::desc("With --solve-eqs: drop each root definition x = t whose atom "
@@ -686,7 +693,7 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
     cc-merges=<n> cc-const-atoms=<n> seconds=<s>
                                     (cc-*: the census of the congruence
                                     closure over the root equalities, last
-                                    phase)
+                                    phase; 0 unless --solve-eqs-census)
   rewrite.cost: after=<adderCost> residual=<adderCost> droppable=<n>
                                     (--report-cost, --solve-eqs; residual:
                                     without the definitions drop-def would
@@ -917,7 +924,7 @@ int main(int argc, char **argv) {
       solveEqsNonlinear.getNumOccurrences() ||
       solveEqsTrials.getNumOccurrences() ||
       solveEqsMinGain.getNumOccurrences() ||
-      solveEqsBatch.getNumOccurrences() ||
+      solveEqsBatch.getNumOccurrences() || solveEqsCensus.getNumOccurrences() ||
       solveEqsDropDefs.getNumOccurrences() || !solveEqsKeep.empty() ||
       !solveEqsMust.empty() || !solveEqsProject.empty();
   // solve-eqs: on by default with --rewrite=dag (root elimination stays
@@ -1152,6 +1159,7 @@ int main(int argc, char **argv) {
     seRun.must.assign(solveEqsMust.begin(), solveEqsMust.end());
     seRun.project.assign(solveEqsProject.begin(), solveEqsProject.end());
     seRun.options.batch = solveEqsBatch;
+    seRun.options.census = solveEqsCensus;
     // drop-def: on when the output goes to a solver, off when the rewritten
     // file is the output (or a model of the input is asked for: the model
     // extension over dropped definitions is not implemented)
