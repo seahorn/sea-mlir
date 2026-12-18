@@ -203,8 +203,8 @@ Each item is described in full in its entry below.
   `--bitwuzla-fp-stride <n>` (under `--bitwuzla`, every n-th line with FP
   nodes goes to Bitwuzla; default 1; the gate uses 8),
   `--fp-sample <n>` (every n-th sea.fp case of each op and type, and the
-  exp cases, the all-special cases under to_nearest_even, zero pairs and
-  fma (x, 1, -x); default 1: all; `check-sea` uses 16, 32 for Bitwuzla),
+  exp cases, the all-special cases under to_nearest_even, zero pairs,
+  fma (x, 1, -x) and from_si / from_ui of i1 and i2; default 1: all; `check-sea` uses 16, 32 for Bitwuzla),
   `--exhaustive-fp` (every 16-bit input of the unary f16 and bf16 ops and
   the i16 conversions under the five rounding modes, f64 samples of edge
   values, `exp` on every f16 and bf16 input and 2^16 inputs of f32 and

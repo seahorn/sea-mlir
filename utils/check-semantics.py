@@ -3096,9 +3096,10 @@ def fp_sample(cases, n):
     sea.fp.exp (its hard inputs, 0x1F79 and 0x25CF among them); a case with
     a float operand and only special float operands (zeros, infinities,
     NaNs), under to_nearest_even or no mode; add / sub / mul / div with two
-    zero operands; fma (x, 1, -x), whose result is an exact zero. Integer
-    operands do not count. Other cases and the order are kept; n = 1 keeps
-    all."""
+    zero operands; fma (x, 1, -x), whose result is an exact zero;
+    from_si / from_ui of an i1 or i2 (the sign bit is the whole or half of
+    the value: from_si of i1 1 is -1). Integer operands do not count
+    otherwise. Other cases and the order are kept; n = 1 keeps all."""
     modes = set(FP_MODES) - {"to_nearest_even"}
     fmts = {ft: (e, p) for ft, e, p in FP_FORMATS}
     fmts["f64"] = FP_F64[1:]
@@ -3122,6 +3123,8 @@ def fp_sample(cases, n):
                 pinned |= b == ((1 << (e - 1)) - 1) << (p - 1) and d == a ^ (
                     1 << (e + p - 1)
                 )
+            if c[0] in ("sea.fp.from_si", "sea.fp.from_ui"):
+                pinned |= c[2][0][1] in (1, 2)
             if not pinned:
                 k = (c[0], c[3].rsplit(" : ", 1)[-1])
                 i = seen[k] = seen.get(k, -1) + 1
@@ -3162,7 +3165,8 @@ def main():
         help="keep every Nth sea.fp case of each op and type, and always: "
         "sea.fp.exp; cases with only special float operands (zeros, "
         "infinities, NaNs) under to_nearest_even; add / sub / mul / div of "
-        "two zeros and fma (x, 1, -x) under every mode. Default 1: all (the "
+        "two zeros, fma (x, 1, -x) and from_si / from_ui of i1 and i2 under "
+        "every mode. Default 1: all (the "
         "gate; check-sea samples)",
     )
     ap.add_argument(
