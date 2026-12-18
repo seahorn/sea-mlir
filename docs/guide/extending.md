@@ -93,7 +93,7 @@ The targets are imported as `SeaMLIR::<library>`:
 | `SeaReduce`, `SeaReduceInterface` | the patterns and passes of `sea-reduce` |
 
 Their dependencies come with them: the MLIR libraries by target name, and
-z3, GMP, Yices and Bitwuzla by the paths the sea-mlir build found (an
+z3, GMP, Yices, Bitwuzla and the Boost headers by the paths the sea-mlir build found (an
 install is not relocatable). The drivers themselves (the code in `tools/`)
 are not libraries.
 
@@ -125,11 +125,16 @@ The driver's `main` registers the upstream passes
 (`mlir::registerTransformsPasses()`), the sea passes
 (`sea::registerPasses()`) and its own, inserts `sea::SeaDialect` and
 `sea::imp::SeaImpDialect` into the registry and calls `MlirOptMain`.
+Unlike `sea-opt`, a plain `MlirOptMain` driver does not fill in the
+input positions of the parsed module (`sea::copyInputPositions`, public in
+`SeaInterp`, does it for a driver that wants them).
 `test/DevPackage/Inputs/ext` is a complete example: a driver with one pass
 of its own, `sea-ext-count-asserts`. `just dev-package-check` turns the
-option on in a build directory, builds, and builds that example against the
-build tree and against an install, with `sea-vc` on its output (about 30
-seconds). `check-sea` runs these tests only in a build with the option on.
+option on in a build directory, builds, builds that example against the
+build tree and against an install, with `sea-vc` on its output, and turns
+the option off again, also after a failure (about 30 seconds;
+`utils/dev-package-check.sh`). `check-sea` runs these tests only in a build
+with the option on; `just release-check` runs them on its Release build.
 
 ## ABI: what must match
 

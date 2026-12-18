@@ -262,6 +262,11 @@ untested there ([BuildMacOS.md](BuildMacOS.md)).
 - a Release build in `build-rc`, which takes its settings from
   `build-release/CMakeCache.txt` when no `-D` arguments are given;
 - lit;
+- the developer package (`utils/dev-package-check.sh`, about 30 s): the
+  build turns on `SEA_INSTALL_DEV`, builds the external example project of
+  `test/DevPackage` against it and turns the option off again, so the
+  install below has no headers or libraries
+  ([Extending sea-mlir from outside](guide/extending.md));
 - an install to a temporary prefix, which must hold every tool and
   script of [What is installed](#what-is-installed);
 - smoke runs of the installed tools: one sat program with replay and
@@ -282,6 +287,7 @@ other gates are run by hand.
 |---|---|---|
 | lit | the regression suite (includes small fuzz runs) | `ninja -C <build> check-sea`; in `release-check` |
 | installed smoke | the install: tools, profiles, shared libraries, replay | `just release-check` |
+| developer package | an external driver built against the build tree and an install of the developer package | `just dev-package-check`; in `release-check` |
 | fuzz | low-level code: VC vs interpreter, SeaM vs plain, placement | longer runs than lit's: `python3 utils/fuzz-vc.py --sea-vc <bin>/sea-vc --sea-run <bin>/sea-run --sea-opt <bin>/sea-opt --seed <s> -n 500`; `python3 utils/fuzz-seam.py --sea-vc <bin>/sea-vc --seed <s> -n 200 --accesses=<bases\|any\|wide\|cells\|circular\|ptrmem\|addr-forms>` (addr-forms: completeness, the SeaM counters must not depend on the address form); `utils/fuzz-place.py` (each `--agent` / `--help`) |
 | vcc gate | the aws-c-common (vcc) suite: expected verdicts, replay | `python3 utils/bench.py gate quick --suite public/vcc` (needs `just bench-connect`) |
 | benchmark canary | a few jobs per family (tag `canary`): verdicts and completeness counter bounds (Ackermann constraints / reads) | `just bench-canary` ([Benchmarks.md](Benchmarks.md), counter expectations) |

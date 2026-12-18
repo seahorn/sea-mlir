@@ -17,6 +17,9 @@ RUN: test -f %t/prefix/lib/libSeaTransforms.a
 Only the developer files: no tool, no docs.
 RUN: not ls %t/prefix/bin %t/prefix/share
 
+The installed package names no path of the source or build tree.
+RUN: not grep -r -e %sea_src_root -e %sea_obj_root %t/prefix/lib/cmake/sea-mlir
+
 RUN: %dev_ext_cmake -S %S/Inputs/ext -B %t/ext -DSeaMLIR_DIR=%t/prefix/lib/cmake/sea-mlir > %t/configure.log
 RUN: %cmake --build %t/ext > %t/build.log
 RUN: %t/ext/bin/sea-ext-opt %S/Inputs/program.mlir --sea-ext-count-asserts --sea-merge-asserts --mlir-print-op-on-diagnostic=false -o %t/out.mlir 2> %t/remarks
@@ -25,7 +28,7 @@ REMARK: remark: sea-ext: asserts=2
 RUN: sea-vc %t/out.mlir --lower | FileCheck %s --check-prefix=VC
 VC: {{^}}result: sat
 
-The driver is linked: the installed libraries can go.
+Remove the installed copy (about 400 MB in a Debug build).
 RUN: rm -rf %t/prefix
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors

@@ -68,7 +68,7 @@ if(NOT "${LLVM_ENABLE_ASSERTIONS}" STREQUAL SeaMLIR_LLVM_ENABLE_ASSERTIONS)
     "${LLVM_ENABLE_ASSERTIONS}.")
 endif()
 # The same path may hold an LLVM rebuilt at another commit since.
-if(SeaMLIR_LLVM_VCS_REVISION)
+if(NOT SeaMLIR_LLVM_VCS_REVISION STREQUAL "")
   set(_sea_rev "")
   foreach(_sea_d ${LLVM_INCLUDE_DIRS})
     if(EXISTS "${_sea_d}/llvm/Support/VCSRevision.h")
@@ -93,8 +93,7 @@ if(NOT TARGET SeaMLIR::SeaSupport)
   # The include directories, and SEA_EXPENSIVE_CHECKS: headers have inline
   # code under it (include/sea/Support/ExpensiveChecks.h), which must be
   # compiled as in the libraries (one definition rule).
-  foreach(_sea_t SeaSupport SeaAnalysis SeaExpr MLIRSea MLIRSeaImp SeaInterp
-                 SeaVC SeaTransforms SeaReduce SeaReduceInterface)
+  foreach(_sea_t @SEA_DEV_LIBRARIES@)
     set_property(TARGET SeaMLIR::${_sea_t} APPEND PROPERTY
       INTERFACE_INCLUDE_DIRECTORIES ${SeaMLIR_INCLUDE_DIRS})
     if(SeaMLIR_EXPENSIVE_CHECKS)

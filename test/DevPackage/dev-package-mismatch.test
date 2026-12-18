@@ -1,0 +1,28 @@
+find_package(SeaMLIR) refuses an MLIR other than the one sea-mlir was
+built against (docs/guide/extending.md, "ABI"): a project that found
+another MLIR first gets the reason, not a build that mixes the two.
+REQUIRES: dev-package
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: not %cmake -S %S/Inputs/mismatch -B %t/build -DMLIR_DIR=%S/Inputs/fake-mlir -DSeaMLIR_DIR=%sea_obj_root/lib/cmake/sea-mlir > %t/log 2>&1
+RUN: FileCheck %s < %t/log
+CHECK: SeaMLIRConfig.cmake
+CHECK: sea-mlir was built against the MLIR in
+
+The same MLIR, but the package records another LLVM commit (an LLVM
+rebuilt in place since), or another assertion setting: a copy of the
+build-tree package with the recorded value changed.
+RUN: cp -r %sea_obj_root/lib/cmake/sea-mlir %t/commit
+RUN: sed -i -e 's/^set(SeaMLIR_LLVM_VCS_REVISION ".*")$/set(SeaMLIR_LLVM_VCS_REVISION "0")/' %t/commit/SeaMLIRConfig.cmake
+RUN: not %dev_ext_cmake -S %S/Inputs/ext -B %t/build-commit -DSeaMLIR_DIR=%t/commit > %t/log-commit 2>&1
+RUN: FileCheck %s --check-prefix=COMMIT < %t/log-commit
+COMMIT: sea-mlir was built against LLVM commit 0,
+
+RUN: cp -r %sea_obj_root/lib/cmake/sea-mlir %t/asserts
+RUN: sed -i -e 's/^set(SeaMLIR_LLVM_ENABLE_ASSERTIONS ".*")$/set(SeaMLIR_LLVM_ENABLE_ASSERTIONS "X")/' %t/asserts/SeaMLIRConfig.cmake
+RUN: not %dev_ext_cmake -S %S/Inputs/ext -B %t/build-asserts -DSeaMLIR_DIR=%t/asserts > %t/log-asserts 2>&1
+RUN: FileCheck %s --check-prefix=ASSERTS < %t/log-asserts
+ASSERTS: LLVM_ENABLE_ASSERTIONS was X for sea-mlir
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -44,11 +44,9 @@ release-check build="build-rc" *cmake_args="":
       utils/release-check.sh "$build"
     fi
 
-# the developer package (docs/guide/extending.md): turn on SEA_INSTALL_DEV in BUILD (it stays on; the tools are the same), build, and run test/DevPackage: an external project built against the build tree and an install; about 30 s
+# the developer package (docs/guide/extending.md): in BUILD, SEA_INSTALL_DEV on, build, lit test/DevPackage (an external project built against the build tree and an install), then the option off again and the build-tree package removed, also after a failure (utils/dev-package-check.sh); about 30 s
 dev-package-check build="build":
-    cmake -B {{build}} -DSEA_INSTALL_DEV=ON .
-    ninja -C {{build}} -j8
-    lit -sv {{build}}/test/DevPackage
+    utils/dev-package-check.sh {{build}} 8
 
 # the exhaustive floating-point gate (docs/agents/gates.md, "Floating point"): every 16-bit input of the unary f16 / bf16 ops and i16 conversions against z3 and the host, and the z3 proofs of the compare and class encodings; not in check-sea; solvers from BUILD
 fp-exhaustive build="build-release" *args="":
