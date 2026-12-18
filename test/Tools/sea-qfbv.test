@@ -65,6 +65,14 @@ SATLIMIT-NEXT: stats: mode=cert {{.*}} total={{[0-9.]+}} lean-bin=[[DIR]] {{.*}}
 RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/lean127 | FileCheck %s --check-prefix=SATEXIT -DDIR=%t/lean127
 SATEXIT: {{^unknown$}}
 SATEXIT-NEXT: stats: mode=cert {{.*}}lean-bin=[[DIR]] {{.*}}reason=error:solve:sat-exit-127{{$}}
+// sea-arena-solve's uninterpreted-sat (exit 11): sat only with the
+// foreign functions uninterpreted, so unknown, not rejected
+RUN: mkdir -p %t/leanuf
+RUN: sh %t/in/mklean.sh %t/in %t/leanuf 0
+RUN: cp %t/in/solve-uf.sh %t/leanuf/sea-arena-solve && chmod +x %t/leanuf/sea-arena-solve
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/leanuf | FileCheck %s --check-prefix=UFSAT
+UFSAT: {{^unknown$}}
+UFSAT-NEXT: stats: mode=cert {{.*}} uninterpreted=f,g%7Cx%20y%7C reason=solver-unknown:uninterpreted-sat{{$}}
 // SEA_ARENA_LEAN when no --lean-bin
 RUN: env SEA_ARENA_LEAN=%t/lean127 %{qfbv} %t/in/sat.smt2 | FileCheck %s --check-prefix=SATEXIT -DDIR=%t/lean127
 // z3 mode runs no Lean tool and names none
@@ -116,6 +124,11 @@ printf '#!/bin/sh\necho "claim: the output is equivalent to the input"\necho "ve
 printf '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done\n' > "$2/sea-arena-elab"
 printf '#!/bin/sh\necho "solve.sat-exit: %s"\necho "verdict: unknown"\n' "$3" > "$2/sea-arena-solve"
 chmod +x "$2/sea-arena-vcheck" "$2/sea-arena-elab" "$2/sea-arena-solve"
+//--- solve-uf.sh
+#!/bin/sh
+echo "solve.uninterpreted: f,g|x y|"
+echo "verdict: uninterpreted-sat"
+exit 11
 //--- license.txt
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

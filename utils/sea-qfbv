@@ -45,7 +45,9 @@ OPTIONS: --drop-defs (cert mode: drop-def, default off),
   --keep DIR (the intermediate files).
 FINDING THE TOOLS (the first that applies):
   sea-terms: --bin DIR; $SEA_BIN; the directory of this script (an
-    install: bin/sea-qfbv next to bin/sea-terms); <source>/build/bin.
+    install: bin/sea-qfbv next to bin/sea-terms); <source>/build/bin only
+    when this script is utils/sea-qfbv of a source tree (else a usage
+    error).
   sea-arena-vcheck / -elab / -solve (cert mode, --check): --lean-bin DIR,
     else $SEA_ARENA_LEAN; it must hold all three. Nothing else: never PATH
     and no directory next to this script or the source tree (Lean has many
@@ -57,14 +59,17 @@ OUTPUT: two lines on stdout:
   sat|unsat|unknown
   stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [lean-bin=
     nodes-before= nodes-after= check-path=direct|elab claim=equivalence|
-    exists cnf-vars= cnf-clauses= z3-tactic= rlimit-count=] reason=<r>
+    exists cnf-vars= cnf-clauses= uninterpreted= z3-tactic= rlimit-count=]
+    reason=<r>
   lean-bin: the Lean tools' directory (cert mode, --check; URL-quoted,
-  so a space is %20).
+  so a space is %20). uninterpreted: the foreign functions
+  sea-arena-solve left uninterpreted (comma-separated, URL-quoted).
   reason (unknown): unsupported:<construct>, parse-error, not-bv,
   timeout:<stage>, rejected:<stage>, solver-unknown:<why> (sat-limit:
-  CaDiCaL stopped at a limit), error:<stage>:<what> (error:solve:sat-exit-
-  <n>: CaDiCaL exited <n>, not 0, e.g. 127 when it did not run); ok
-  otherwise. Times are wall seconds of each stage (rewrite
+  CaDiCaL stopped at a limit; uninterpreted-sat: sat only with foreign
+  functions uninterpreted, sea-arena-solve exit 11),
+  error:<stage>:<what> (error:solve:sat-exit-<n>: CaDiCaL exited <n>,
+  not 0, e.g. 127 when it did not run); ok otherwise. Times are wall seconds of each stage (rewrite
   includes parsing and conversion). Exit 0 for any answer, 2 for usage.
 """
 
@@ -83,11 +88,16 @@ def is_exe(p):
 
 
 def default_bin():
-    """sea-terms next to this script (an install), else the build of the
-    source tree."""
+    """sea-terms next to this script (an install), else <source>/build/bin
+    when this script runs from a source tree (utils/ of a directory with a
+    CMakeLists.txt); None otherwise."""
     if is_exe(os.path.join(HERE, "sea-terms")):
         return HERE
-    return os.path.join(SRC, "build", "bin")
+    if os.path.basename(HERE) == "utils" and os.path.isfile(
+        os.path.join(SRC, "CMakeLists.txt")
+    ):
+        return os.path.join(SRC, "build", "bin")
+    return None
 
 
 class Stage:
@@ -338,6 +348,13 @@ class Driver:
             return self.finish("sat", "ok")
         if sv.rc == 20 and verdict == "unsat":
             return self.finish("unsat", "ok")
+        if sv.rc == 11 and verdict == "uninterpreted-sat":
+            # sat with the foreign functions uninterpreted: no answer for
+            # the query (their SMT-LIB meaning may refute the model)
+            names = line_value(sv.out, "solve.uninterpreted")
+            if names:
+                self.extra["uninterpreted"] = urllib.parse.quote(names, safe="/,")
+            return self.finish("unknown", "solver-unknown:uninterpreted-sat")
         if sv.rc == 0:
             # CaDiCaL's own exit status: 0 is its unknown (a limit); any
             # other (127: no cadical found) is an error, not a limit
@@ -381,6 +398,11 @@ def main():
         ap.error("--z3-tactic needs --mode=z3")
     if not a.bin:
         a.bin = default_bin()
+    if not a.bin:
+        ap.error(
+            "no sea-terms next to %s and not a source tree; --bin DIR or "
+            "SEA_BIN names its directory" % HERE
+        )
     if not is_exe(os.path.join(a.bin, "sea-terms")):
         ap.error(
             "no executable %s (--bin / SEA_BIN)" % os.path.join(a.bin, "sea-terms")

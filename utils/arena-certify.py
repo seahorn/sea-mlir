@@ -30,10 +30,10 @@ in the source tree). Checkers:
           directory below: the reference checker; replays rule programs
           with --rules
   both    the two, differential: the run fails if their verdicts differ
-SEA-MLIR DIRECTORY (the first that applies): --bin DIR; $SEA_BIN; the
-  directory of this script (an install: bin/; the source tree: utils/).
-  The first two must hold sea-arena-check or arena-check.py (else a usage
-  error, when the Python checker runs).
+SEA-MLIR DIRECTORY: --bin DIR, else the directory of this script (an
+  install: bin/; the source tree: utils/). It must hold sea-arena-check
+  or arena-check.py (else a usage error, when the Python checker runs).
+  $SEA_BIN is not read (it is sea-qfbv's: the directory of sea-terms).
 LEAN DIRECTORY: --lean-bin DIR, else $SEA_ARENA_LEAN; it must hold
   sea-arena-elab and sea-arena-vcheck (else a usage error). Nothing else:
   never PATH (Lean has many versions; the tools must not depend on the one
@@ -86,7 +86,6 @@ EXIT: 0 ok or partial, 1 rejected or differ, 2 usage (or a checker's usage
 # the real path: a Homebrew-style bin/ link finds the files of its prefix
 HERE = os.path.dirname(os.path.realpath(__file__))
 LEAN_ENV = "SEA_ARENA_LEAN"
-BIN_ENV = "SEA_BIN"
 LEAN_ELAB = "sea-arena-elab"
 LEAN_VCHECK = "sea-arena-vcheck"
 PY_CHECK = ("sea-arena-check", "arena-check.py")
@@ -116,21 +115,14 @@ def is_exe(p):
 
 def py_check(flag):
     """The Python checker: sea-arena-check, else arena-check.py, in --bin,
-    $SEA_BIN or the directory of this script (an install: bin/; the source
-    tree: utils/), the first given."""
-    for d, what in (
-        (flag, "--bin"),
-        (os.environ.get(BIN_ENV, ""), BIN_ENV),
-        (HERE, "the directory of arena-certify"),
-    ):
-        if not d:
-            continue
-        for name in PY_CHECK:
-            p = os.path.join(d, name)
-            if os.path.isfile(p):
-                return p
-        raise Usage("%s=%s has no %s or %s" % (what, d, PY_CHECK[0], PY_CHECK[1]))
-    raise Usage("no Python checker")  # unreachable: HERE is never empty
+    else the directory of this script (an install: bin/; the source tree:
+    utils/)."""
+    d, what = (flag, "--bin") if flag else (HERE, "the directory of arena-certify")
+    for name in PY_CHECK:
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return p
+    raise Usage("%s=%s has no %s or %s" % (what, d, PY_CHECK[0], PY_CHECK[1]))
 
 
 def lean_dir(flag):
@@ -251,8 +243,8 @@ def main(argv=None):
     ap.add_argument(
         "--bin",
         metavar="DIR",
-        help="the directory of sea-arena-check or arena-check.py (before $%s)"
-        % BIN_ENV,
+        help="the directory of sea-arena-check or arena-check.py (default: "
+        "this script's)",
     )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)

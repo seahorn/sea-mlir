@@ -418,7 +418,8 @@ static cl::opt<std::string>
 static cl::opt<std::string>
     seaBin("bin", cl::value_desc("dir"),
            cl::desc("With --certify: the directory of sea-arena-certify or "
-                    "arena-certify.py (before $SEA_BIN)"),
+                    "arena-certify.py (default: next to sea-terms, else the "
+                    "source tree's utils/)"),
            cl::init(""));
 
 static cl::opt<std::string>
@@ -635,10 +636,11 @@ WORKLOAD: --workload=w1|w3 transforms the input first (a test and
   (lean: the Lean checker; python: sea-arena-check with the rule file;
   auto: lean with a Lean directory, else python); rejected ->
   terms.certify, exit 1. sea-arena-certify (or arena-certify.py): --bin
-  DIR, $SEA_BIN, next to sea-terms (an install), utils/ of this build's
-  source tree. Lean tools (experiments and validation; not shipped):
-  --lean-bin DIR, else $SEA_ARENA_LEAN (must hold sea-arena-elab and
-  sea-arena-vcheck); nothing else, never PATH (Lean has many versions).
+  DIR, else next to sea-terms (an install), else utils/ of this build's
+  source tree ($SEA_BIN is sea-qfbv's, not read here). Lean tools
+  (experiments and validation; not shipped): --lean-bin DIR, else
+  $SEA_ARENA_LEAN (must hold sea-arena-elab and sea-arena-vcheck);
+  nothing else, never PATH (Lean has many versions).
   sea-terms passes what it found: --checker=lean|both --lean-bin=<dir>,
   or --checker=python, and --bin=<the script's dir>.
 OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
@@ -814,10 +816,11 @@ bool findLeanDir(std::string &out) {
   return true;
 }
 
-/// sea-arena-certify (or arena-certify.py) of --certify: in --bin, else
-/// $SEA_BIN (each must hold one), else next to this binary (an install),
-/// else utils/ of this build's source tree. False after a terms.usage or
-/// terms.certify error.
+/// sea-arena-certify (or arena-certify.py) of --certify: in --bin (it
+/// must hold one), else next to this binary (an install), else utils/ of
+/// this build's source tree. $SEA_BIN is not read (sea-qfbv's: the
+/// directory of sea-terms). False after a terms.usage or terms.certify
+/// error.
 bool findCertifyScript(const char *argv0, CertifyTools &t) {
   auto inDir = [&](StringRef d) {
     for (StringRef name : {"sea-arena-certify", "arena-certify.py"})
@@ -828,16 +831,11 @@ bool findCertifyScript(const char *argv0, CertifyTools &t) {
       }
     return false;
   };
-  const char *env = std::getenv("SEA_BIN");
-  for (auto [d, what] :
-       {std::pair<std::string, const char *>(seaBin.getValue(), "--bin"),
-        {env ? env : "", "SEA_BIN"}}) {
-    if (d.empty())
-      continue;
-    if (inDir(d))
+  if (!seaBin.empty()) {
+    if (inDir(seaBin))
       return true;
-    fail("terms.usage", Twine(what) + "=" + d +
-                            " has no sea-arena-certify or arena-certify.py");
+    fail("terms.usage",
+         "--bin=" + seaBin + " has no sea-arena-certify or arena-certify.py");
     return false;
   }
   std::string exe = sea::mainExecutableRealPath(argv0);

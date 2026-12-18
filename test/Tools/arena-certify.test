@@ -81,13 +81,13 @@ RUN: env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output 
 FLAG: {{^}}lean-bin: {{.*}}fakelean{{$}}
 RUN: env -u SEA_ARENA_LEAN %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=NOLEANLINE
 NOLEANLINE-NOT: lean-bin
-// the Python checker from --bin, else SEA_BIN; a directory without it is
-// a usage error, never the one next to the script
+// the Python checker from --bin, else next to the script; a --bin without
+// it is a usage error, never the one next to the script; SEA_BIN is not
+// read (sea-qfbv's)
 RUN: %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python --bin %sea_src_root/utils | FileCheck %s --check-prefix=OK
 RUN: not %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python --bin %t 2>&1 | FileCheck %s --check-prefix=NOBIN
 NOBIN: arena-certify: --bin={{.*}} has no sea-arena-check or arena-check.py
-RUN: not env SEA_BIN=%t %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python 2>&1 | FileCheck %s --check-prefix=NOENVBIN
-NOENVBIN: arena-certify: SEA_BIN={{.*}} has no sea-arena-check or arena-check.py
+RUN: env SEA_BIN=%t %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=OK
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

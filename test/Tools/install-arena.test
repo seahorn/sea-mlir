@@ -2,7 +2,7 @@ The certified workflow of the arena rewriter from an install, away from the
 source tree (docs/Release.md, "Certified workflow"): bin/sea-terms,
 bin/sea-arena-check (with share/sea-mlir/python/arena_arrays.py),
 bin/sea-arena-certify and bin/sea-qfbv find each other next to themselves
-(or in --bin, $SEA_BIN), and the Lean tools only in --lean-bin, else
+(or in --bin; sea-qfbv also $SEA_BIN), and the Lean tools only in --lean-bin, else
 $SEA_ARENA_LEAN: never next to the tools or on PATH. Stand-ins of the Lean
 tools pin that; the real ones run with the feature arena-lean.
 REQUIRES: z3
@@ -55,6 +55,16 @@ QSAT-NEXT: {{^}}stats: mode=z3 {{.*}}reason=ok
 RUN: mkdir -p %t/brew/bin && ln -s %{bin}/sea-qfbv %t/brew/bin/sea-qfbv
 RUN: cd %t/work && %{env} %t/brew/bin/sea-qfbv %t/in/unsat.smt2 --mode=z3 | FileCheck %s --check-prefix=QUNSAT
 QUNSAT: {{^}}unsat{{$}}
+An installed sea-qfbv with no sea-terms next to it is a usage error (the
+source-tree fallback needs utils/ of a tree with a CMakeLists.txt), also
+in a directory named utils; $SEA_BIN names the directory.
+RUN: mkdir -p %t/lone/bin %t/lone/utils
+RUN: cp %{bin}/sea-qfbv %t/lone/bin/sea-qfbv
+RUN: cp %{bin}/sea-qfbv %t/lone/utils/sea-qfbv
+RUN: cd %t/work && not %{env} %t/lone/bin/sea-qfbv %t/in/sat.smt2 --mode=z3 2>&1 | FileCheck %s --check-prefix=QLONE
+RUN: cd %t/work && not %{env} %t/lone/utils/sea-qfbv %t/in/sat.smt2 --mode=z3 2>&1 | FileCheck %s --check-prefix=QLONE
+QLONE: no sea-terms next to {{.*}}lone/{{bin|utils}} and not a source tree; --bin DIR or SEA_BIN names its directory
+RUN: cd %t/work && %{env} SEA_BIN=%{bin} %t/lone/bin/sea-qfbv %t/in/sat.smt2 --mode=z3 | FileCheck %s --check-prefix=QSAT
 
 Without the Lean tools, the Lean paths are usage errors that say where the
 tools come from.
@@ -84,8 +94,8 @@ AUTOPY-NOT: lean
 AUTOPY: {{^}}verdict: ok{{$}}
 
 sea-terms --certify resolves the checker and the directories itself and
-passes them explicitly (a stand-in sea-arena-certify in --bin / $SEA_BIN
-records its arguments): --checker=python with no Lean directory, never a
+passes them explicitly (a stand-in sea-arena-certify in --bin records
+its arguments; $SEA_BIN, sea-qfbv's, is not read): --checker=python with no Lean directory, never a
 bare auto; --checker=lean with the --lean-bin it chose; --bin, the
 directory of the script.
 RUN: mkdir -p %t/fakebin && cp %t/in/certify.py %t/fakebin/sea-arena-certify
@@ -93,16 +103,16 @@ RUN: cd %t/work && env -u SEA_ARENA_LEAN PATH=%t/pathlean:%bare_path %{bin}/sea-
 FAKE: {{^}}certify: ok checker=stand-in claim=none{{$}}
 RUN: FileCheck %s --check-prefix=ARGPY -DBIN=%t/fakebin < %t/work/certify-argv.txt
 ARGPY: {{^}}f1.log --input f1.in.terms --output f1.out.terms --rules f1.rules.json --checker=python --bin=[[BIN]]{{$}}
-RUN: cd %t/work && %{env} SEA_BIN=%t/fakebin SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f2 --certify | FileCheck %s --check-prefix=FAKE
+RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f2 --certify --bin=%t/fakebin | FileCheck %s --check-prefix=FAKE
 RUN: FileCheck %s --check-prefix=ARGENV -DBIN=%t/fakebin -DLEAN=%t/envlean < %t/work/certify-argv.txt
 ARGENV: {{^}}f2.log {{.*}} --checker=lean --bin=[[BIN]] --lean-bin=[[LEAN]]{{$}}
-RUN: cd %t/work && %{env} SEA_BIN=%t/fakebin SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f3 --certify=both --lean-bin=%t/flaglean | FileCheck %s --check-prefix=FAKE
+RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f3 --certify=both --lean-bin=%t/flaglean --bin=%t/fakebin | FileCheck %s --check-prefix=FAKE
 RUN: FileCheck %s --check-prefix=ARGFLAG -DBIN=%t/fakebin -DLEAN=%t/flaglean < %t/work/certify-argv.txt
 ARGFLAG: {{^}}f3.log {{.*}} --checker=both --bin=[[BIN]] --lean-bin=[[LEAN]]{{$}}
---bin / $SEA_BIN without the script, --lean-bin without the Lean tools:
-usage errors, before the rewrite.
-RUN: cd %t/work && not %{env} SEA_BIN=%t/work %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f4 --certify 2>&1 | FileCheck %s --check-prefix=NOBIN
-NOBIN: SEA_BIN={{.*}}work has no sea-arena-certify or arena-certify.py [terms.usage]
+--bin without the script, --lean-bin without the Lean tools: usage
+errors, before the rewrite.
+RUN: cd %t/work && not %{env} %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f4 --certify --bin=%t/work 2>&1 | FileCheck %s --check-prefix=NOBIN
+NOBIN: --bin={{.*}}work has no sea-arena-certify or arena-certify.py [terms.usage]
 RUN: cd %t/work && not %{env} %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=f5 --certify --lean-bin=%t/work 2>&1 | FileCheck %s --check-prefix=BADLEAN
 BADLEAN: --lean-bin={{.*}}work has no executable sea-arena-elab
 RUN: test ! -e %t/work/f4.log && test ! -e %t/work/f5.log
@@ -111,7 +121,7 @@ tools of $SEA_ARENA_LEAN: sea-terms names the directory that ran.
 RUN: cd %t/work && %{env} SEA_ARENA_LEAN=%t/envlean %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=c2 --certify | FileCheck %s --check-prefix=CERTLEAN -DDIR=%t/envlean
 CERTLEAN: {{^}}certify: ok checker=lean claim=equivalence{{$}}
 CERTLEAN-NEXT: {{^}}certify.lean-bin: [[DIR]]{{$}}
-RUN: cd %t/work && env -u SEA_ARENA_LEAN PATH=%t/pathlean:%bare_path %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=c3 --certify | FileCheck %s --check-prefix=CERTPY
+RUN: cd %t/work && env -u SEA_ARENA_LEAN SEA_BIN=%t/fakebin PATH=%t/pathlean:%bare_path %{bin}/sea-terms %t/in/unsat.smt2 --rewrite=dag --arena-log=c3 --certify | FileCheck %s --check-prefix=CERTPY
 RUN: rm %{bin}/sea-arena-vcheck %{bin}/sea-arena-elab %{bin}/sea-arena-solve
 
 The real Lean tools, named by --lean-bin.

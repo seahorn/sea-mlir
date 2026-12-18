@@ -455,8 +455,9 @@ usage errors that say where to get it.
 
 The sea-mlir tools a tool starts (`sea-qfbv`: `sea-terms`; `sea-terms
 --certify`: `sea-arena-certify`; `sea-arena-certify`: `sea-arena-check`)
-come from `--bin DIR`, else `SEA_BIN`, else next to the tool's own real
-path, else the source tree. A tool passes the directories it found to
+come from `--bin DIR` (`sea-qfbv` also reads `SEA_BIN`), else next to
+the tool's own real path, else the source tree (only for a tool that
+runs from one). A tool passes the directories it found to
 the tool it starts (`--bin`, `--lean-bin`, the resolved `--checker`), so
 the two never choose differently.
 
