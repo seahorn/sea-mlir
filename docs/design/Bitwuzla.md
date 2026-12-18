@@ -35,8 +35,10 @@ BitwuzlaModelImpl}.cpp`, mirroring the Yices backend.
 - A Bitwuzla constant is a fresh term per `mk_const`: the Expr -> Term cache
   is shared by solver and model, and survives `reset()` (new `Bitwuzla`
   instance, same `TermManager`).
-- n-ary `and/or/xor/bvadd/bvmul/bvand/bvor/bvxor/concat` are left folds;
-  other operators of arity > 2 are rejected. Extension by 0 bits is the
+- n-ary `and/or/xor/bvadd/bvmul/bvand/bvor/bvxor/concat` are left folds,
+  and one argument is the argument; another argument count of any other
+  operator is refused (`bitwuzla.encode`, message `expr.arity: ...`;
+  `sea/Expr/ExprArity.hh`, the same rule as z3 and Yices). Extension by 0 bits is the
   identity (Bitwuzla rejects it). Shift operands must have equal widths
   (SMT-LIB); Expr's type checker already enforces it.
 - Mul overflow is native, like z3: `bvumulo` / `bvsmulo`; z3's separate

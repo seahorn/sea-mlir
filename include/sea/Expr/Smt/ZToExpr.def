@@ -3,8 +3,10 @@
 
 #pragma once
 #include "sea/Expr/ExprAPInt.hh"
+#include "sea/Expr/ExprArity.hh"
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/Smt/ExprToZ.hh"
+#include "sea/Expr/Smt/Z3Error.h"
 #include "sea/Support/SeaLog.hh"
 
 #include "boost/lexical_cast.hpp"
@@ -274,25 +276,28 @@ expr::Expr ZToExpr::unmarshal(const z3::ast &z, expr::ExprFactory &efac,
     e = mknary<XOR>(args.begin(), args.end());
     break;
   case Z3_OP_IFF:
-    e = mknary<IFF>(args.begin(), args.end());
+    e = op::arity::mkChain<IFF>(args.begin(), args.end());
     break;
   case Z3_OP_IMPLIES:
-    e = mknary<IMPL>(args.begin(), args.end());
+    e = op::arity::mkRightFold<IMPL>(args.begin(), args.end());
     break;
   case Z3_OP_EQ:
-    e = mknary<EQ>(args.begin(), args.end());
+    e = op::arity::mkChain<EQ>(args.begin(), args.end());
+    break;
+  case Z3_OP_DISTINCT:
+    e = op::arity::mkDistinct(args.begin(), args.end());
     break;
   case Z3_OP_LT:
-    e = mknary<LT>(args.begin(), args.end());
+    e = op::arity::mkChain<LT>(args.begin(), args.end());
     break;
   case Z3_OP_GT:
-    e = mknary<GT>(args.begin(), args.end());
+    e = op::arity::mkChain<GT>(args.begin(), args.end());
     break;
   case Z3_OP_LE:
-    e = mknary<LEQ>(args.begin(), args.end());
+    e = op::arity::mkChain<LEQ>(args.begin(), args.end());
     break;
   case Z3_OP_GE:
-    e = mknary<GEQ>(args.begin(), args.end());
+    e = op::arity::mkChain<GEQ>(args.begin(), args.end());
     break;
   case Z3_OP_ADD:
     e = mknary<PLUS>(args.begin(), args.end());
@@ -304,12 +309,14 @@ expr::Expr ZToExpr::unmarshal(const z3::ast &z, expr::ExprFactory &efac,
     e = mknary<MULT>(args.begin(), args.end());
     break;
   case Z3_OP_DIV:
-    e = mknary<DIV>(args.begin(), args.end());
+    e = op::bv::mkLeftFold<DIV>(args.begin(), args.end());
     break;
   case Z3_OP_IDIV:
-    e = mknary<IDIV>(args.begin(), args.end());
+    e = op::bv::mkLeftFold<IDIV>(args.begin(), args.end());
     break;
   case Z3_OP_MOD:
+    // SMT-LIB mod/rem are binary (z3 refuses more); another count is
+    // refused downstream (expr.arity)
     e = mknary<MOD>(args.begin(), args.end());
     break;
   case Z3_OP_REM:
@@ -424,8 +431,8 @@ expr::Expr ZToExpr::unmarshal(const z3::ast &z, expr::ExprFactory &efac,
     break;
   default:
     e = Expr();
-    ERR << "unknown expression: " << z.to_string() << "\n";
-    llvm_unreachable("unknown z3 expression");
+    // a z3 operator Expr has no case for: an error, never a guess
+    z3ReportUnsupported(z.to_string());
   }
 
   seen[z] = e;

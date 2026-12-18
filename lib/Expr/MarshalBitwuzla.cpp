@@ -4,6 +4,7 @@
 #ifdef WITH_BITWUZLA
 
 #include "sea/Expr/Smt/MarshalBitwuzla.hh"
+#include "sea/Expr/ExprArity.hh"
 #include "sea/Expr/ExprInterp.hh"
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/ExprOpFp.hh"
@@ -335,6 +336,14 @@ Term encode_node(Expr e, TermManager &tm, bzcache_t &cache,
                      : tm.mk_term(isOpX<BSEXT>(e) ? Kind::BV_SIGN_EXTEND
                                                   : Kind::BV_ZERO_EXTEND,
                                   {t}, {to - from});
+  } else if (auto why = op::arity::error(e)) {
+    // the argument count first: Bitwuzla gives its own meaning to some
+    // longer lists (chained EQUAL, right-assoc IMPLIES, n-ary BV_SUB) that
+    // Expr's binary operators do not have (ExprArity.hh)
+    unsupported(e, ("expr.arity: " + *why).c_str());
+  } else if (op::arity::isUnitAssoc(e)) {
+    // an associative operator of one argument is the argument
+    res = encoded(e->arg(0), tm, cache);
   } else {
     Args a;
     for (auto it = e->args_begin(), end = e->args_end(); it != end; ++it)
@@ -445,15 +454,11 @@ Term encode_node(Expr e, TermManager &tm, bzcache_t &cache,
     } else if (isOpX<SMUL_NO_UNDERFLOW>(e) && arity == 2) {
       res = signedMulNo(tm, a, /*upward=*/false);
     } else if (auto ent = simple(e)) {
-      if (!ent->assoc || arity == 2) {
-        // -- the argument count of fixed arity kinds (unary, ite, store, ...)
-        // -- is checked by Bitwuzla, which throws on a wrong one
+      // -- the argument count is checked above (op::arity::error)
+      if (!ent->assoc || arity == 2)
         res = tm.mk_term(ent->kind, a);
-      } else if (arity > 2) {
+      else
         res = foldLeft(tm, ent->kind, a);
-      } else {
-        unsupported(e, "operator with fewer than two arguments");
-      }
     } else if (isOpX<UN_MINUS>(e) || isOpX<REM>(e) || isOpX<PLUS>(e) ||
                isOpX<MINUS>(e) || isOpX<MULT>(e) || isOpX<DIV>(e) ||
                isOpX<IDIV>(e) || isOpX<MOD>(e) || isOpX<LEQ>(e) ||

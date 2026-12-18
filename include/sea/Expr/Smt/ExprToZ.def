@@ -5,8 +5,10 @@
 
 #include "sea/Expr/Expr.hh"
 #include "sea/Expr/ExprAPInt.hh"
+#include "sea/Expr/ExprArity.hh"
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/Smt/ExprToZ.hh"
+#include "sea/Support/Diag.h"
 #include "sea/Support/SeaLog.hh"
 
 #include "boost/lexical_cast.hpp"
@@ -40,8 +42,14 @@ inline Z3_ast mk_boolop_core(z3::context &ctx, const expr::Operator &op,
     return Z3_mk_and(ctx, arity, &zargs[0]);
   case BoolOpKind::OR:
     return Z3_mk_or(ctx, arity, &zargs[0]);
-  case BoolOpKind::XOR:
-    return Z3_mk_xor(ctx, zargs[0], zargs[1]);
+  case BoolOpKind::XOR: {
+    // SMT-LIB's left-assoc xor: the parity of the arguments (Z3_mk_xor is
+    // binary)
+    Z3_ast res = zargs[0];
+    for (unsigned i = 1; i < arity; ++i)
+      res = Z3_mk_xor(ctx, res, zargs[i]);
+    return res;
+  }
   case BoolOpKind::NEG:
     return Z3_mk_not(ctx, zargs[0]);
   case BoolOpKind::IMPL:
@@ -595,6 +603,24 @@ z3::ast ExprToZ::marshal(const expr::Expr &_e, z3::context &ctx, C &cache,
     }
 
     // all arguments are ready, construct expression
+
+    // the argument count first: the makers below read the arguments a
+    // binary operator has, never the first two of a longer list
+    // (sea/Expr/ExprArity.hh)
+    if (auto why = op::arity::error(e)) {
+      std::string msg;
+      llvm::raw_string_ostream os(msg);
+      os << *why << ": " << *e;
+      sea::diag::error("expr.arity", os.str());
+      std::exit(1);
+    }
+    if (op::arity::isUnitAssoc(e)) {
+      // an associative operator of one argument is the argument
+      todo.pop_back();
+      visited.insert({e, z3::ast(ctx, zargs[0])});
+      res = zargs[0];
+      continue;
+    }
 
     switch (family_id) {
     case OpFamilyId::Terminal:

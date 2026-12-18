@@ -336,6 +336,26 @@ Each item is described in full in its entry below.
 - Expr type checker: `bvredand` and `bvredor` were typed as their
   operand's sort (a `bvredor` of a bv8 was bv8); they are bv1, as in
   SMT-LIB and z3.
+- Solver boundary, n-ary terms: the z3 marshal read the first two
+  arguments of Boolean `xor`, `=>`, `iff`, `=`, `bvsub`, `bvnand` /
+  `bvnor` / `bvxnor` and `div` / `mod` / `rem` and dropped the rest (a
+  3-argument `xor` made z3 answer sat on an unsat query), and an arity-1
+  `xor` read past its arguments. Yices stopped on any arity-1 term and
+  Bitwuzla refused it. z3, Yices and Bitwuzla now take the argument counts
+  of one table (`include/sea/Expr/ExprArity.hh`): `and`, `or`, `xor`,
+  `+`, `*`, `bvadd`, `bvmul`, `bvand`, `bvor`, `bvxor`, `concat` of one or
+  more arguments (one is the argument itself, `xor` of more their parity),
+  `-` of two or more, every other Boolean, comparison, numeric,
+  bit-vector and array operator its sort rule's count; another count is
+  the error `expr.arity` (z3 and Yices; Bitwuzla's add fails with
+  `bitwuzla.encode`, message `expr.arity: ...`). The sort rules of
+  `bvnand` / `bvnor` / `bvxnor` and `div` / `idiv` / `mod` / `rem` are
+  binary, unary minus unary. The z3 unmarshallers read `=`, `iff` and the
+  comparisons of more arguments as SMT-LIB chains, `=>` as a right fold,
+  `div` as a left fold and `distinct` as pairwise `!=` (true for one
+  argument); the recursive
+  unmarshaller now reports a z3 operator it has no case for as
+  `smt.unsupported` (it aborted).
 - `bench.py`: the wall-clock kill of a run killed only the parent sea-vc
   and left the running child of `--check-inb`, `--split-asserts` or
   `--unroll-check-cuts` behind, and so did a parent that died on its CPU

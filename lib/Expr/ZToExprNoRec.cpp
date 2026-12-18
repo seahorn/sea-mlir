@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "sea/Expr/ExprArity.hh"
 #include "sea/Expr/Smt/EZ3.hh"
 #include "sea/Expr/Smt/ExprToZ.hh"
+#include "sea/Support/Diag.h"
 
 #include "sea/Expr/Smt/Z3.hh"
 
@@ -554,25 +556,28 @@ private:
         res = mknary<XOR>(kids_it, kids_it_end);
         break;
       case Z3_OP_IFF:
-        res = mknary<IFF>(kids_it, kids_it_end);
+        res = op::arity::mkChain<IFF>(kids_it, kids_it_end);
         break;
       case Z3_OP_IMPLIES:
-        res = mknary<IMPL>(kids_it, kids_it_end);
+        res = op::arity::mkRightFold<IMPL>(kids_it, kids_it_end);
         break;
       case Z3_OP_EQ:
-        res = mknary<EQ>(kids_it, kids_it_end);
+        res = op::arity::mkChain<EQ>(kids_it, kids_it_end);
+        break;
+      case Z3_OP_DISTINCT:
+        res = op::arity::mkDistinct(kids_it, kids_it_end);
         break;
       case Z3_OP_LT:
-        res = mknary<LT>(kids_it, kids_it_end);
+        res = op::arity::mkChain<LT>(kids_it, kids_it_end);
         break;
       case Z3_OP_GT:
-        res = mknary<GT>(kids_it, kids_it_end);
+        res = op::arity::mkChain<GT>(kids_it, kids_it_end);
         break;
       case Z3_OP_LE:
-        res = mknary<LEQ>(kids_it, kids_it_end);
+        res = op::arity::mkChain<LEQ>(kids_it, kids_it_end);
         break;
       case Z3_OP_GE:
-        res = mknary<GEQ>(kids_it, kids_it_end);
+        res = op::arity::mkChain<GEQ>(kids_it, kids_it_end);
         break;
       case Z3_OP_ADD:
         res = mknary<PLUS>(kids_it, kids_it_end);
@@ -584,12 +589,14 @@ private:
         res = mknary<MULT>(kids_it, kids_it_end);
         break;
       case Z3_OP_DIV:
-        res = mknary<DIV>(kids_it, kids_it_end);
+        res = op::bv::mkLeftFold<DIV>(kids_it, kids_it_end);
         break;
       case Z3_OP_IDIV:
-        res = mknary<IDIV>(kids_it, kids_it_end);
+        res = op::bv::mkLeftFold<IDIV>(kids_it, kids_it_end);
         break;
       case Z3_OP_MOD:
+        // SMT-LIB mod/rem are binary (z3 refuses more); another count is
+        // refused downstream (expr.arity)
         res = mknary<MOD>(kids_it, kids_it_end);
         break;
       case Z3_OP_REM:
@@ -711,18 +718,6 @@ private:
         break;
       // SMT-LIB operators without an Expr operator of their own: written
       // with the ones Expr has (and the arena reads)
-      case Z3_OP_DISTINCT: {
-        // pairwise disequalities
-        SmallVector<Expr, 8> args(kids_it, kids_it_end);
-        SmallVector<Expr, 8> neqs;
-        for (size_t i = 0; i < args.size(); ++i)
-          for (size_t j = i + 1; j < args.size(); ++j)
-            neqs.push_back(mk<NEQ>(args[i], args[j]));
-        res = neqs.empty()       ? mk<TRUE>(m_efac)
-              : neqs.size() == 1 ? neqs.front()
-                                 : mknary<AND>(neqs.begin(), neqs.end());
-        break;
-      }
       case Z3_OP_BCOMP: {
         // (bvcomp a b) = (ite (= a b) #b1 #b0)
         auto &a = *(kids_it++);
