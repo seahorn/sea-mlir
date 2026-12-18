@@ -691,13 +691,14 @@ sea-opt's input: the parts of `sea-split-lemmas` and of
 the positions before the first pass of its pipeline: diagnostics of the
 parser and of the verifier after parsing show a name-only location
 without a position. To an empty pipeline sea-opt adds the pass
-`sea-input-positions`, which changes nothing itself: IR dumps, timings and
-reproducers show it as "sea-opt input step". Bytecode input has no text
-positions and is read as it is, and so is a module parsed with
-`--mlir-very-unsafe-disable-verifier-on-parsing` when no pass runs. When
-sea-opt cannot pair its second parse of the text with the module (a
-`distinct` attribute is a new one on every parse), it warns
-`opt.input-positions` and the module keeps its locations as parsed. With `--split-input-file` each chunk gets the positions in the
+`sea-input-positions`, which changes nothing itself: IR dumps and timings
+show it as "sea-opt input step", reproducers as `sea-input-positions`.
+Bytecode input has no text positions and is read as it is, and so is a
+module parsed with `--mlir-very-unsafe-disable-verifier-on-parsing` when
+no pass runs. When sea-opt cannot pair its second parse of the text with
+the module (a `distinct` attribute is a new one on every parse), it warns
+`opt.input-positions` and the module keeps its locations as parsed.
+With `--split-input-file` each chunk gets the positions in the
 whole file (the lines MLIR gives the chunk's other ops); with
 `--verify-diagnostics` the same, so a diagnostic of a pass at a
 name-only location is expected at the op's line.

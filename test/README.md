@@ -41,11 +41,11 @@ An oracle checks meaning against an independent reference. Today:
   their definition (not z3's fp.max), and exp against Python's decimal
   module (docs/design/FloatingPoint.md, "As implemented (numerics)").
   The semantics tests run `--fp-sample 16` (`semantics-bitwuzla.test`:
-  32): of each op and type of sea.fp, every 16th case; besides, all of sea.fp.exp, the cases with
-  only special float operands (zeros, infinities, NaNs) under
-  to_nearest_even, add / sub / mul / div of two zeros, fma (x, 1, -x)
-  and from_si / from_ui of an i1 or i2 under every mode (integer operands
-  do not count otherwise). The FP share stays
+  32): of each op and type of sea.fp, every 16th case; besides, all of
+  sea.fp.exp, the cases with only special float operands (zeros,
+  infinities, NaNs) under to_nearest_even, add / sub / mul / div of two
+  zeros, fma (x, 1, -x) and from_si / from_ui of an i1 or i2 under every
+  mode (integer operands do not count otherwise). The FP share stays
   at a few seconds (about 70,000 of 109,000 default cases are FP).
   Bitwuzla solves every sampled line there (no stride); every op,
   float format and rounding mode keeps lines. The default of the option keeps every case;

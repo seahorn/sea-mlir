@@ -268,8 +268,8 @@ private:
 /// (MlirOptMain has no other hook between parsing and printing): it
 /// changes nothing itself, InputPositions fills before it; all analyses
 /// preserved, so the pass manager does not verify after it. It shows in
-/// IR dumps, timings and reproducers under the name "sea-opt input step";
-/// registered, so that a reproducer naming it replays.
+/// IR dumps and timings under the name "sea-opt input step" (reproducers
+/// use its argument); registered, so that a reproducer naming it replays.
 class InputPositionsPass
     : public mlir::PassWrapper<InputPositionsPass, mlir::OperationPass<>> {
 public:
