@@ -295,7 +295,7 @@ checks="libs version version-tag agent-docs sat-z3 unsat-profile sat-yices sat-b
 if command -v python3 > /dev/null; then
   checks="$checks reduce-test scripts arena-check"
 else
-  # the standalone runtime of docs/Release.md installs no Python
+  # a hand run without Python; run.sh and release-test.yml install it
   printf 'check: reduce-test skipped (no python3)\n'
   printf 'check: scripts skipped (no python3)\n'
   printf 'check: arena-check skipped (no python3)\n'

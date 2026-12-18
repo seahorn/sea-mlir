@@ -319,8 +319,8 @@ each on the maintainer's word:
    for a trial tag whose name is not `v<version>`). On GitHub's
    Ubuntu 24.04 and 26.04 runners it downloads each tarball, checks its
    SHA-256 file, installs the runtime packages below (the bundle also
-   `clang-18` and `python3`), extracts it outside
-   the checkout and runs `docker/smoke/test-tarball.sh`: every tool runs
+   `clang-18`; both get `python3`, for the scripts' smoke only, not as a
+   standalone requirement), extracts it outside the checkout and runs `docker/smoke/test-tarball.sh`: every tool runs
    (for a tag `v<version>` each reports `(v<version>)` and its `--agent`
    DOCS-WEB link uses that tag; trial tags skip this),
    the `DOCS:` line of `--agent` names the extracted tree, sat with

@@ -20,8 +20,9 @@
 # check.sh's $tools, sea-terms included; scripts: sea-qfbv,
 # sea-arena-check, sea-arena-certify; arena-terms, arena-check: the
 # certified workflow). scripts and arena-check exist only with python3,
-# which the hosted runners have; SMOKE_XFAIL naming a check that does not
-# run is an error, so a run without python3 drops those two.
+# which this workflow installs for both packages; SMOKE_XFAIL naming a
+# check that does not run is an error, so a run without python3 drops
+# those two.
 # (version: of the tarballs, default the tag without its `v`; a trial tag
 # such as v0.5.0-ci-trial holding 0.5.0 tarballs needs -f version=0.5.0.)
 # A release whose tag's commit lacks this file never starts it: GitHub runs
@@ -100,14 +101,16 @@ jobs:
           gh release download "$TAG" --repo "$REPO" \
             --dir "$RUNNER_TEMP/assets" --pattern "$pattern"
           ls -l "$RUNNER_TEMP/assets"
-      - name: Install the runtime packages of docs/Release.md
+      - name: Install the runtime packages of docs/Release.md and python3
         # Only these packages count: the hosted image already has many
         # (clang, LLVM, Python), which can hide a missing one; the local
         # check in a clean ubuntu container does not (docs/Release.md).
+        # python3 is no runtime requirement of the standalone tarball; it
+        # is installed for both packages so the smoke runs the scripts.
         run: |
-          packages="libgmpxx4ldbl libmpfr6"
+          packages="libgmpxx4ldbl libmpfr6 python3"
           if [ "$PACKAGE" = bundle ]; then
-            packages="$packages clang-18 python3"
+            packages="$packages clang-18"
           fi
           sudo apt-get update -q
           # shellcheck disable=SC2086 # a list of package names
