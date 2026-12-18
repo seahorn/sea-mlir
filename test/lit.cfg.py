@@ -235,6 +235,25 @@ build_feature(
     and bool(shutil.which("git")),
 )
 
+# The developer package (-DSEA_INSTALL_DEV=ON, docs/guide/extending.md):
+# test/DevPackage configures and builds an external project against it
+# (about 30 s), only in builds that enable it. %dev_ext_cmake: cmake with
+# this build's generator, compilers and build type.
+build_feature("dev-package", config.sea_install_dev.upper() in ("ON", "1", "TRUE"))
+_ext = [
+    config.cmake,
+    "-G",
+    '"%s"' % config.cmake_generator,
+    "-DCMAKE_MAKE_PROGRAM=" + config.cmake_make_program,
+    "-DCMAKE_BUILD_TYPE=" + config.sea_build_type,
+    "-DCMAKE_C_COMPILER=" + config.cmake_c_compiler,
+    "-DCMAKE_CXX_COMPILER=" + config.cmake_cxx_compiler,
+    "-DLLVM_ENABLE_LLD=" + (config.llvm_enable_lld or "OFF"),
+]
+if config.cmake_cxx_compiler_launcher:
+    _ext.append("-DCMAKE_CXX_COMPILER_LAUNCHER=" + config.cmake_cxx_compiler_launcher)
+config.substitutions.append(("%dev_ext_cmake", " ".join(_ext)))
+
 # jq is on PATH (tests of the jq one-liners the --agent guides show).
 build_feature("jq", bool(shutil.which("jq")))
 

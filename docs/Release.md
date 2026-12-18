@@ -337,7 +337,10 @@ each on the maintainer's word:
 
 The following are not installed:
 - `sea-expr-eval`, `sea-rewrite-bench` and the `unittests/` drivers: they are test utilities.
-- The C++ libraries and headers: there is no released API.
+- The C++ libraries and headers: there is no released API. A build with
+  `-DSEA_INSTALL_DEV=ON` installs them for projects that pin a sea-mlir
+  commit ([Extending sea-mlir from outside](guide/extending.md)); release
+  builds leave it off.
 - The other `utils/` scripts. They are development tools that work in a
   source checkout: `bench.py` (benchmarks), the comparisons of builds,
   lowerings and encodings (`query-diff.py`, `encoding-diff.py`,

@@ -88,6 +88,7 @@ nav:
       - "Lemmas: guided proofs": guide/lemmas.md
       - Proving what loops write: guide/loop-rules.md
       - "Quantified claims: box.all, box.set": guide/quantifiers.md
+      - Extending sea-mlir from outside: guide/extending.md
   - Applications:
       - tutorials/index.md
       - NKI kernels: tutorials/nki.md

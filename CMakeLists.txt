@@ -37,7 +37,8 @@ add_definitions(${LLVM_DEFINITIONS_LIST})
 
 # An install is the tools, profiles, sea-reduce-test and the docs: no C++
 # libraries or headers (no API is released; add_mlir_library would install
-# the static libraries otherwise)
+# the static libraries otherwise). SEA_INSTALL_DEV (below) adds them with
+# install rules of its own, outside MLIR's export set.
 set(LLVM_INSTALL_TOOLCHAIN_ONLY ON)
 # Installed tools keep the RUNPATH of the solver libraries they linked
 # (Z3_ROOT, YICES2_ROOT, BITWUZLA_ROOT outside the system directories), as
@@ -186,6 +187,15 @@ endif()
 
 add_subdirectory(include)
 add_subdirectory(lib)
+# The developer package (docs/guide/extending.md): headers, static libraries
+# and a CMake package (lib/cmake/sea-mlir, also in the build tree) for
+# projects that build their own driver over the sea dialects and passes.
+# Off by default: a release install has no C++ API. No API stability.
+option(SEA_INSTALL_DEV
+  "Install headers, static libraries and the SeaMLIR CMake package" OFF)
+if(SEA_INSTALL_DEV)
+  include(cmake/SeaDevPackage.cmake)
+endif()
 add_subdirectory(tools)
 add_subdirectory(unittests)
 add_subdirectory(test)

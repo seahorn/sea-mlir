@@ -68,6 +68,7 @@ RULES = [
     ("**.sh", "#", "top"),
     ("**.rb", "#", "top"),
     ("**.cmake", "#", "top"),
+    ("**.cmake.in", "#", "top"),
     ("**CMakeLists.txt", "#", "top"),
     ("**requirements.txt", "#", "top"),
     ("**.cfg", "#", "top"),

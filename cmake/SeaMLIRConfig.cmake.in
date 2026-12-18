@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# SeaMLIRConfig.cmake: the sea-mlir developer package (-DSEA_INSTALL_DEV=ON;
+# docs/guide/extending.md). No API stability: build against the sea-mlir
+# commit you pin, with the LLVM / MLIR it was built against.
+#
+#   find_package(SeaMLIR REQUIRED CONFIG)  # also finds that MLIR
+#   target_link_libraries(my-opt PRIVATE SeaMLIR::SeaTransforms ...)
+#
+# Refuses (SeaMLIR_FOUND false, with the reason) an MLIR other than the
+# one sea-mlir was built against: another MLIR_DIR, LLVM version, LLVM
+# assertion setting or LLVM commit.
+
+set(SeaMLIR_VERSION "@PROJECT_VERSION@")
+# the LLVM pin of the sea-mlir sources (LLVM_REVISION)
+set(SeaMLIR_LLVM_PIN "@SEA_DEV_LLVM_PIN@")
+# the LLVM / MLIR sea-mlir was built against
+set(SeaMLIR_MLIR_DIR "@SEA_DEV_MLIR_DIR@")
+set(SeaMLIR_LLVM_VERSION "@LLVM_PACKAGE_VERSION@")
+set(SeaMLIR_LLVM_ENABLE_ASSERTIONS "@LLVM_ENABLE_ASSERTIONS@")
+set(SeaMLIR_LLVM_VCS_REVISION "@SEA_DEV_LLVM_VCS_REVISION@")
+# recorded, not checked (docs/guide/extending.md, "ABI")
+set(SeaMLIR_BUILD_TYPE "@CMAKE_BUILD_TYPE@")
+set(SeaMLIR_CXX_COMPILER_ID "@CMAKE_CXX_COMPILER_ID@")
+set(SeaMLIR_CXX_COMPILER_VERSION "@CMAKE_CXX_COMPILER_VERSION@")
+set(SeaMLIR_LLVM_USE_SANITIZER "@LLVM_USE_SANITIZER@")
+# set on the targets (below and SeaMLIRTargets.cmake)
+set(SeaMLIR_EXPENSIVE_CHECKS "@SEA_EXPENSIVE_CHECKS@")
+set(SeaMLIR_WITH_YICES "@SEA_WITH_YICES@")
+set(SeaMLIR_WITH_BITWUZLA "@SEA_WITH_BITWUZLA@")
+set(SeaMLIR_INCLUDE_DIRS "@SEA_DEV_INCLUDE_DIRS@")
+foreach(_sea_d IN LISTS SeaMLIR_INCLUDE_DIRS)
+  get_filename_component(_sea_d "${_sea_d}" REALPATH)
+  list(APPEND _sea_inc "${_sea_d}")
+endforeach()
+set(SeaMLIR_INCLUDE_DIRS "${_sea_inc}")
+unset(_sea_inc)
+unset(_sea_d)
+
+# a macro: its return() leaves this file
+macro(_sea_mlir_refuse)
+  string(CONCAT SeaMLIR_NOT_FOUND_MESSAGE ${ARGN} " Build sea-mlir against "
+    "the MLIR you use, or use the MLIR it was built against (MLIR_DIR="
+    "${SeaMLIR_MLIR_DIR}).")
+  set(SeaMLIR_FOUND FALSE)
+  return()
+endmacro()
+
+# The MLIR: found here unless the project found one before.
+if(NOT MLIR_FOUND)
+  include(CMakeFindDependencyMacro)
+  find_dependency(MLIR CONFIG PATHS "${SeaMLIR_MLIR_DIR}" NO_DEFAULT_PATH)
+endif()
+get_filename_component(_sea_mlir_dir "${MLIR_DIR}" REALPATH)
+if(NOT _sea_mlir_dir STREQUAL SeaMLIR_MLIR_DIR)
+  _sea_mlir_refuse("sea-mlir was built against the MLIR in "
+    "${SeaMLIR_MLIR_DIR}, this project uses ${_sea_mlir_dir}.")
+endif()
+unset(_sea_mlir_dir)
+if(NOT "${LLVM_PACKAGE_VERSION}" STREQUAL SeaMLIR_LLVM_VERSION)
+  _sea_mlir_refuse("sea-mlir was built against LLVM "
+    "${SeaMLIR_LLVM_VERSION}, this project uses LLVM ${LLVM_PACKAGE_VERSION}.")
+endif()
+if(NOT "${LLVM_ENABLE_ASSERTIONS}" STREQUAL SeaMLIR_LLVM_ENABLE_ASSERTIONS)
+  _sea_mlir_refuse("LLVM_ENABLE_ASSERTIONS was "
+    "${SeaMLIR_LLVM_ENABLE_ASSERTIONS} for sea-mlir, here it is "
+    "${LLVM_ENABLE_ASSERTIONS}.")
+endif()
+# The same path may hold an LLVM rebuilt at another commit since.
+if(SeaMLIR_LLVM_VCS_REVISION)
+  set(_sea_rev "")
+  foreach(_sea_d ${LLVM_INCLUDE_DIRS})
+    if(EXISTS "${_sea_d}/llvm/Support/VCSRevision.h")
+      file(STRINGS "${_sea_d}/llvm/Support/VCSRevision.h" _sea_rev
+        REGEX "^#define LLVM_REVISION ")
+      string(REGEX REPLACE "^#define LLVM_REVISION R?\"\\(?([0-9a-f]*)\\)?\"$"
+        "\\1" _sea_rev "${_sea_rev}")
+      break()
+    endif()
+  endforeach()
+  if(NOT _sea_rev STREQUAL SeaMLIR_LLVM_VCS_REVISION)
+    _sea_mlir_refuse("sea-mlir was built against LLVM commit "
+      "${SeaMLIR_LLVM_VCS_REVISION}, the LLVM in ${MLIR_DIR} is at "
+      "'${_sea_rev}' now.")
+  endif()
+  unset(_sea_rev)
+  unset(_sea_d)
+endif()
+
+if(NOT TARGET SeaMLIR::SeaSupport)
+  include("${CMAKE_CURRENT_LIST_DIR}/SeaMLIRTargets.cmake")
+  # The include directories, and SEA_EXPENSIVE_CHECKS: headers have inline
+  # code under it (include/sea/Support/ExpensiveChecks.h), which must be
+  # compiled as in the libraries (one definition rule).
+  foreach(_sea_t SeaSupport SeaAnalysis SeaExpr MLIRSea MLIRSeaImp SeaInterp
+                 SeaVC SeaTransforms SeaReduce SeaReduceInterface)
+    set_property(TARGET SeaMLIR::${_sea_t} APPEND PROPERTY
+      INTERFACE_INCLUDE_DIRECTORIES ${SeaMLIR_INCLUDE_DIRS})
+    if(SeaMLIR_EXPENSIVE_CHECKS)
+      set_property(TARGET SeaMLIR::${_sea_t} APPEND PROPERTY
+        INTERFACE_COMPILE_DEFINITIONS SEA_EXPENSIVE_CHECKS=1)
+    endif()
+  endforeach()
+  unset(_sea_t)
+endif()

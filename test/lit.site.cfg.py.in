@@ -16,6 +16,13 @@ config.yices = "@SEA_WITH_YICES@"
 config.yices_smt2 = "@SEA_YICES_SMT2@"
 config.bitwuzla_bin = "@SEA_BITWUZLA_BIN@"
 config.arena_lean = "@SEA_ARENA_LEAN@"
+config.sea_install_dev = "@SEA_INSTALL_DEV@"
+config.cmake_generator = "@CMAKE_GENERATOR@"
+config.cmake_make_program = "@CMAKE_MAKE_PROGRAM@"
+config.cmake_c_compiler = "@CMAKE_C_COMPILER@"
+config.cmake_cxx_compiler = "@CMAKE_CXX_COMPILER@"
+config.cmake_cxx_compiler_launcher = "@CMAKE_CXX_COMPILER_LAUNCHER@"
+config.llvm_enable_lld = "@LLVM_ENABLE_LLD@"
 
 import lit.llvm
 lit.llvm.initialize(lit_config, config)

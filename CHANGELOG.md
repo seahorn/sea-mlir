@@ -104,6 +104,15 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- The developer package, for projects that extend sea-mlir from outside
+  with their own passes and drivers: `-DSEA_INSTALL_DEV=ON` (off by
+  default; release installs are unchanged) installs the headers, the
+  static libraries and the CMake package `SeaMLIR`
+  (`find_package(SeaMLIR CONFIG)`, also from the build tree). The package
+  refuses an MLIR other than the one sea-mlir was built against. No API
+  stability: such a project pins a sea-mlir commit and hands its output
+  to the stock `sea-vc` and `sea-run` as text
+  (docs/guide/extending.md; `just dev-package-check`).
 - Float values. `f64`, `f32`, `f16` and `bf16` are value types of moves
   (`sea.const 1.5 : f32`, `sea.select`, block arguments, `sea.nondet`,
   prints, struct leaves, `seaimp` variables, `sea.func` / `sea.call`,

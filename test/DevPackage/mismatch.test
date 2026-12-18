@@ -1,0 +1,13 @@
+find_package(SeaMLIR) refuses an MLIR other than the one sea-mlir was
+built against (docs/guide/extending.md, "ABI"): a project that found
+another MLIR first gets the reason, not a build that mixes the two.
+REQUIRES: dev-package
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: not %cmake -S %S/Inputs/mismatch -B %t/build -DMLIR_DIR=%S/Inputs/fake-mlir -DSeaMLIR_DIR=%sea_obj_root/lib/cmake/sea-mlir > %t/log 2>&1
+RUN: FileCheck %s < %t/log
+CHECK: SeaMLIRConfig.cmake
+CHECK: sea-mlir was built against the MLIR in
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
