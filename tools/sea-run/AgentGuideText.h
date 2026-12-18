@@ -440,8 +440,8 @@ COMBINATIONS (goal -> flags):
                                   --log-file=f
 
 LOCATIONS (<where>): <file>:<line>:<col> [inlined-at=<f:l:c>,...] [name=<n>]
-  the source position, else the .mlir position, `-` if none; inlined: the
-  innermost first. jsonl: at, at_inlined, at_name (op_*, path,
+  the source position, else the .mlir position (one that sea-opt wrote
+  keeps its input's), `-` if none; inlined: the innermost first. jsonl: at, at_inlined, at_name (op_*, path,
   path_inlined alike).
 
 FOOT-GUNS:

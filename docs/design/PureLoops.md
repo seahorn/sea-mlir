@@ -1104,11 +1104,12 @@ the order), versioned like the loops file (docs/reference/loops-file.md):
   location is a name has the op's position: sea-opt reads `loc("w0")`
   in a text file with the op's position there, as sea-vc does
   (docs/reference/output-formats.md, "Locations"). A name that still has
-  no position (bytecode input, a name a pass made) is located `w0:0:0`,
-  the name as the file and no line: sea-vc would give it the position
-  of its op in sea-vc's own input, which the manifest cannot know, so the
-  pass gives it one that both name alike. Two asserts of a program at one location make the match
-  ambiguous: warning `summarize.manifest-ambiguous`, naming the location.
+  no position (bytecode written without the fill) is located `w0:0:0`,
+  the name as the file and no line: sea-vc would give it the position of
+  its op in sea-vc's own input, which the manifest cannot know, so the
+  pass gives it one that both name alike. Two asserts of a program at one
+  location make the match ambiguous: warning
+  `summarize.manifest-ambiguous`, naming the location.
 - `stripped`: whether the markers were dropped.
 
 Sites are site numbers, stable within the obligation program (VC name

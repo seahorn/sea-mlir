@@ -71,6 +71,18 @@ static Location withPosition(Location loc, const llvm::SourceMgr &sm,
   return child == n.getChildLoc() ? loc : NameLoc::get(n.getName(), child);
 }
 
+/// Whether withPosition changes `loc` (for a valid position): a chain of
+/// names over the unknown location, or a fused location without a file
+/// position, at the top or under names.
+static bool needsPosition(Location loc) {
+  if (isa<FusedLoc>(loc))
+    return !fileLocOf(loc);
+  auto n = dyn_cast<NameLoc>(loc);
+  if (!n)
+    return false;
+  return isa<UnknownLoc>(n.getChildLoc()) || needsPosition(n.getChildLoc());
+}
+
 void fillPositions(const AsmParserState &state, const llvm::SourceMgr &sm) {
   for (const AsmParserState::OperationDefinition &def : state.getOpDefs())
     def.op->setLoc(withPosition(def.op->getLoc(), sm, def.loc.Start));
@@ -81,12 +93,18 @@ void fillPositions(const AsmParserState &state, const llvm::SourceMgr &sm) {
 
 /// Appends `a` and `b` and the ops nested in them pairwise to `ops`, in
 /// pre-order, their blocks' arguments to `args`; false when the two differ
-/// in shape, op name or location.
+/// in shape (regions, blocks, operand and result counts), op name,
+/// location, attributes (the discardable dictionary and the properties),
+/// result types or block argument types and locations.
 static bool pairUp(Operation *a, Operation *b,
                    SmallVectorImpl<std::pair<Operation *, Operation *>> &ops,
                    SmallVectorImpl<std::pair<Value, Value>> &args) {
   if (a->getName() != b->getName() || a->getLoc() != b->getLoc() ||
-      a->getNumRegions() != b->getNumRegions())
+      a->getNumRegions() != b->getNumRegions() ||
+      a->getNumOperands() != b->getNumOperands() ||
+      a->getResultTypes() != b->getResultTypes() ||
+      a->getRawDictionaryAttrs() != b->getRawDictionaryAttrs() ||
+      a->getPropertiesAsAttribute() != b->getPropertiesAsAttribute())
     return false;
   ops.push_back({a, b});
   for (auto [ra, rb] : llvm::zip(a->getRegions(), b->getRegions())) {
@@ -97,7 +115,7 @@ static bool pairUp(Operation *a, Operation *b,
           ba.getOperations().size() != bb.getOperations().size())
         return false;
       for (auto [x, y] : llvm::zip(ba.getArguments(), bb.getArguments())) {
-        if (x.getLoc() != y.getLoc())
+        if (x.getType() != y.getType() || x.getLoc() != y.getLoc())
           return false;
         args.push_back({x, y});
       }
@@ -112,6 +130,18 @@ static bool pairUp(Operation *a, Operation *b,
 LogicalResult copyInputPositions(Operation *top, llvm::MemoryBufferRef input,
                                  StringRef chunk) {
   MLIRContext *ctx = top->getContext();
+  // nothing to fill: no second parse
+  bool needed = false;
+  top->walk([&](Operation *op) {
+    needed = needsPosition(op->getLoc());
+    for (Region &r : op->getRegions())
+      for (Block &b : r)
+        for (BlockArgument arg : b.getArguments())
+          needed = needed || needsPosition(arg.getLoc());
+    return needed ? WalkResult::interrupt() : WalkResult::advance();
+  });
+  if (!needed)
+    return success();
   // as MlirOptMain's processBuffer: the input first (it names the file and
   // counts the lines), the chunk last (the lexer reads it)
   llvm::SourceMgr sm;

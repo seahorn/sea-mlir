@@ -5,28 +5,45 @@
 // gets its write's position: the manifest's `at` tells the asserts of
 // differently named writes apart (no warning summarize.manifest-ambiguous)
 // and names them as sea-vc does; a write with a file position keeps it.
-// (The position `<name>:0:0` is left for a name without a position, which
-// a text input no longer has.)
+// The position `<name>:0:0` is left for a name without a position.
 // RUN: rm -rf %t && split-file --leading-lines %s %t
 // RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 strip-markers=true manifest=%t/m.json' %t/fill.mlir -o %t/obl.mlir 2>%t/err
 // RUN: FileCheck %s --check-prefix=MAN < %t/m.json
 // RUN: FileCheck %s --check-prefix=ERR --allow-empty < %t/err
 // RUN: sea-vc %t/obl.mlir --link=%t/defs.mlir --lower --seam --split-asserts | FileCheck %s --check-prefix=VC
+//
+// The fallback `<name>:0:0`, for a name without a position: bytecode that
+// sea-opt wrote without filling (an empty pipeline under
+// --mlir-very-unsafe-disable-verifier-on-parsing).
+// RUN: sea-opt --mlir-very-unsafe-disable-verifier-on-parsing --mlir-print-debuginfo --emit-bytecode %t/fill.mlir -o %t/fill.mlirbc
+// RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv footprint=1 strip-markers=true manifest=%t/mbc.json' %t/fill.mlirbc -o %t/oblbc.mlir 2>%t/errbc
+// RUN: FileCheck %s --check-prefix=MANBC < %t/mbc.json
+// RUN: FileCheck %s --check-prefix=ERR --allow-empty < %t/errbc
+// RUN: sea-vc %t/oblbc.mlir --link=%t/defs.mlir --lower --seam --split-asserts | FileCheck %s --check-prefix=VCBC
 
-// MAN:      "at": "{{.*}}fill.mlir:55:11",
+// MAN:      "at": "{{.*}}fill.mlir:72:11",
 // MAN-NEXT: "at_name": "sea.loop.within",
 // MAN-NEXT: "role": "within"
-// MAN:      "at": "{{.*}}fill.mlir:58:11",
+// MAN:      "at": "{{.*}}fill.mlir:75:11",
 // MAN-NEXT: "at_name": "sea.loop.within",
 // MAN-NEXT: "role": "within"
 // MAN:      "at": "gen.c:11:1",
 // MAN-NEXT: "at_name": "sea.loop.within",
 // MAN-NEXT: "role": "within"
 
+// MANBC:      "at": "w0:0:0",
+// MANBC-NEXT: "at_name": "sea.loop.within",
+// MANBC:      "at": "w1:0:0",
+// MANBC-NEXT: "at_name": "sea.loop.within",
+
 // ERR-NOT: manifest-ambiguous
 
-// VC-DAG: split-asserts.part: {{[0-9]+}} at={{.*}}fill.mlir:55:11 name=sea.loop.within {{.*}}result=unsat
-// VC-DAG: split-asserts.part: {{[0-9]+}} at={{.*}}fill.mlir:58:11 name=sea.loop.within {{.*}}result=unsat
+// VCBC-DAG: split-asserts.part: {{[0-9]+}} at=w0:0:0 name=sea.loop.within {{.*}}result=unsat
+// VCBC-DAG: split-asserts.part: {{[0-9]+}} at=w1:0:0 name=sea.loop.within {{.*}}result=unsat
+// VCBC: result: unsat
+
+// VC-DAG: split-asserts.part: {{[0-9]+}} at={{.*}}fill.mlir:72:11 name=sea.loop.within {{.*}}result=unsat
+// VC-DAG: split-asserts.part: {{[0-9]+}} at={{.*}}fill.mlir:75:11 name=sea.loop.within {{.*}}result=unsat
 // VC: result: unsat
 
 //--- fill.mlir

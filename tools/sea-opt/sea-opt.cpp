@@ -14,6 +14,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -184,7 +185,9 @@ LOCATIONS: a name-only location, loc("a"), gets its op's position in the
 input file before the first pass, as sea-vc reads it: loc("a"("f.mlir":7:3))
 (docs/reference/output-formats.md, "Locations"); keep
 --mlir-print-debuginfo (or --emit-bytecode) so a file sea-opt writes keeps
-it. Parse and verifier diagnostics come before it.
+it. Parse and verifier diagnostics come before it. Not filled: bytecode
+input, and an empty pipeline with
+--mlir-very-unsafe-disable-verifier-on-parsing.
 
 STATUS CODES: 0 ok; 1 parse, verify or pass failure.
 )";
@@ -195,8 +198,33 @@ namespace {
 struct InputChunks {
   llvm::MemoryBufferRef input;
   std::vector<llvm::StringRef> chunks;
-  /// the chunk after the last one filled (MlirOptMain runs them in order)
+  /// the chunk after the last one MlirOptMain parsed (it runs them in
+  /// order); used only when the module's location does not name its chunk
   size_t next = 0;
+
+  /// The chunk `top` was parsed from: the one holding the position of
+  /// `top`'s location in the input (the container MlirOptMain makes is
+  /// located at its chunk's start, the input's first chunk at 0:0; an
+  /// explicit module at its own position), else `next`.
+  size_t chunkOf(mlir::Operation *top) const {
+    auto f = llvm::dyn_cast<mlir::FileLineColLoc>(top->getLoc());
+    if (!f || f.getFilename() != input.getBufferIdentifier())
+      return next;
+    if (f.getLine() == 0)
+      return 0;
+    llvm::SourceMgr sm;
+    sm.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBuffer(
+                              input, /*RequiresNullTerminator=*/false),
+                          llvm::SMLoc());
+    auto pos = std::make_pair(f.getLine(), f.getColumn());
+    for (size_t i = chunks.size(); i-- > 0;) {
+      auto start =
+          sm.getLineAndColumn(llvm::SMLoc::getFromPointer(chunks[i].data()));
+      if (start <= pos)
+        return i;
+    }
+    return next;
+  }
 };
 
 /// The parsed module `top` gets the positions of its name-only locations,
@@ -204,17 +232,16 @@ struct InputChunks {
 /// include/sea/Interp/ParseInput.h), from the chunk of the input it was
 /// parsed from.
 void fillInput(InputChunks &in, mlir::Operation *top) {
-  size_t n = in.chunks.size();
-  for (size_t k = 0; k < n; ++k) {
-    size_t i = (in.next + k) % n;
-    if (mlir::succeeded(sea::copyInputPositions(top, in.input, in.chunks[i]))) {
-      in.next = i + 1;
+  size_t i = in.chunkOf(top);
+  if (i < in.chunks.size()) {
+    in.next = i + 1;
+    if (mlir::succeeded(sea::copyInputPositions(top, in.input, in.chunks[i])))
       return;
-    }
   }
   sea::diag::warn("opt.input-positions",
-                  "sea-opt: the parsed module pairs with no chunk of the "
-                  "input: its name-only locations keep no position",
+                  "sea-opt: the parsed module does not pair with its "
+                  "chunk of the input: its name-only locations keep no "
+                  "position",
                   top->getLoc());
 }
 
@@ -312,7 +339,9 @@ int main(int argc, char **argv) {
     config.setPassPipelineSetupFn([base, &chunks](mlir::PassManager &pm) {
       if (mlir::failed(base.setupPassPipeline(pm)))
         return mlir::failure();
-      if (pm.size() == 0)
+      // without verification on parsing, an empty pipeline stays empty (the
+      // printer then verifies and falls back to the generic form): no fill
+      if (pm.size() == 0 && base.shouldVerifyOnParsing())
         pm.addPass(std::make_unique<InputPositionsPass>());
       pm.addInstrumentation(std::make_unique<InputPositions>(&chunks));
       return mlir::success();

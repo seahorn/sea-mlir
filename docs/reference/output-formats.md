@@ -691,15 +691,16 @@ sea-opt's input: the parts of `sea-split-lemmas` and of
 the positions before the first pass of its pipeline: diagnostics of the
 parser and of the verifier after parsing show a name-only location
 without a position. Bytecode input has no text positions and is read
-as it is. With `--split-input-file` each chunk gets the positions in the
+as it is, and so is a module parsed with
+`--mlir-very-unsafe-disable-verifier-on-parsing` when no pass runs. With `--split-input-file` each chunk gets the positions in the
 whole file (the lines MLIR gives the chunk's other ops); with
 `--verify-diagnostics` the same, so a diagnostic of a pass at a
 name-only location is expected at the op's line.
 
 An assert that `sea-summarize-loops` or `sea-instantiate-assumes` adds
-for an op located only by a name and no position (bytecode input, or a
-name a pass made), `loc("w0")`, has the position `w0:0:0`: the name as the
-file, line 0 meaning no line; it is not a file on disk.
+for an op located only by a name and no position (bytecode written
+without the fill), `loc("w0")`, has the position `w0:0:0`: the name as
+the file, line 0 meaning no line; it is not a file on disk.
 
 ### Placement files
 

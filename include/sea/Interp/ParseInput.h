@@ -86,11 +86,13 @@ void fillPositions(const mlir::AsmParserState &state,
 
 /// sea-opt's side of the rule: `top`, the op MlirOptMain parsed from
 /// `chunk` (a part of `input`, the whole input without
-/// --split-input-file), gets the positions fillPositions gives. Parses the
-/// chunk again in `top`'s context, quietly, and pairs its ops and block
-/// arguments with `top`'s in pre-order; failure, `top` unchanged, when
-/// the chunk does not parse or does not pair up (another chunk, or a pass
-/// ran before).
+/// --split-input-file), gets the positions fillPositions gives. Success at
+/// once when no location of `top` needs one; else parses the chunk again in
+/// `top`'s context, quietly, and pairs its ops and block arguments with
+/// `top`'s in pre-order (same names, locations, attributes, properties,
+/// operand counts, result and argument types, shape); failure, `top`
+/// unchanged, when the chunk does not parse or does not pair up (another
+/// chunk, or a pass ran before).
 mlir::LogicalResult copyInputPositions(mlir::Operation *top,
                                        llvm::MemoryBufferRef input,
                                        llvm::StringRef chunk);
