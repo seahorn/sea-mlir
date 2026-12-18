@@ -4,8 +4,9 @@
 
 """arena-certify: checks an arena certificate log with the Lean checker or
 the Python reference checker (utils/arena-check.py), under the interface of
-arena-check.py. docs/design/Arena.md ("Checkers"). Run with --agent for the
-guide."""
+arena-check.py. docs/design/Arena.md ("Checkers"). Installed as
+bin/sea-arena-certify (docs/Release.md, "Certified workflow"). Run with
+--agent for the guide."""
 
 import argparse
 import os
@@ -14,32 +15,39 @@ import sys
 import tempfile
 import time
 
-AGENT = """arena-certify.py agent guide (plain, terse)
+AGENT = """arena-certify agent guide (plain, terse)
 
 WHAT: checks the certificate log of an arena rewrite (docs/design/Arena.md,
-"Checkers") with the arguments of utils/arena-check.py: a log, --input /
+"Checkers") with the arguments of arena-check: a log, --input /
 --output term files (or --unbound), logs that refer to their input by
-reference included. Checkers:
+reference included. Installed as sea-arena-certify (utils/arena-certify.py
+in the source tree). Checkers:
   lean    sea-arena-elab (the log -> an elaborated log) then
           sea-arena-vcheck (the checker whose code carries the soundness
-          theorem V.check_sound; every rule class verified), from the
-          directory named by the environment variable SEA_ARENA_LEAN
-  python  utils/arena-check.py (the reference checker; replays rule
-          programs with --rules)
+          theorem V.check_sound; every rule class verified), from the Lean
+          directory below
+  python  sea-arena-check next to this script (an install), else
+          arena-check.py (the source tree): the reference checker; replays
+          rule programs with --rules
   both    the two, differential: the run fails if their verdicts differ
---checker=auto (default): lean when SEA_ARENA_LEAN is set, else python.
---checker=lean without SEA_ARENA_LEAN (or without the two binaries there)
-is a usage error, never a silent fall-back.
+LEAN DIRECTORY (the first that applies): --lean-bin DIR; $SEA_ARENA_LEAN;
+  <dir of this script>/../libexec/sea-arena-lean/bin; the directory of this
+  script. The first two must hold sea-arena-elab and sea-arena-vcheck (else
+  a usage error); the last two count only when they hold both. The Lean
+  tools come from the sea-arena-lean release tarball (its bin/; see
+  docs/Release.md, "Certified workflow").
+--checker=auto (default): lean when a Lean directory is found, else python.
+--checker=lean without one is a usage error, never a silent fall-back.
 
 WHY: one entry point for tools and tests: sea-terms --certify, lit (python
 by default; lit's feature arena-lean runs both), gates.
 
 TYPICAL:
-  arena-certify.py run.log --input run.in.terms --output run.out.terms \\
+  sea-arena-certify run.log --input run.in.terms --output run.out.terms \\
       --rules run.rules.json
-  SEA_ARENA_LEAN=<lean bin dir> arena-certify.py run.log --input ... \\
-      --output ... --checker=both
-  arena-certify.py run.log --unbound            # the log alone: partial
+  sea-arena-certify run.log --input ... --output ... --checker=both \\
+      --lean-bin <sea-arena-lean>/bin
+  sea-arena-certify run.log --unbound           # the log alone: partial
 
 OPTIONS passed on: --allow-unchecked LABEL (both checkers; but the Lean
   elaborator refuses a step with no class, elab.unsupported, exit 2 from
@@ -69,11 +77,17 @@ EXIT: 0 ok or partial, 1 rejected or differ, 2 usage (or a checker's usage
   error / unreadable file).
 """
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-PY_CHECK = os.path.join(HERE, "arena-check.py")
+# the real path: a Homebrew-style bin/ link finds the files of its prefix
+HERE = os.path.dirname(os.path.realpath(__file__))
 LEAN_ENV = "SEA_ARENA_LEAN"
 LEAN_ELAB = "sea-arena-elab"
 LEAN_VCHECK = "sea-arena-vcheck"
+LEAN_HOW = (
+    "the Lean tools are in the sea-arena-lean release tarball: pass its "
+    "bin/ as --lean-bin or %s, or unpack it into "
+    '<prefix>/libexec/sea-arena-lean (docs/Release.md, "Certified '
+    'workflow")' % LEAN_ENV
+)
 
 # a checker's verdict -> the common scale
 NORMAL = {
@@ -89,16 +103,36 @@ class Usage(Exception):
     pass
 
 
-def lean_dir():
-    """The Lean binaries' directory, or None if SEA_ARENA_LEAN is unset."""
-    d = os.environ.get(LEAN_ENV, "")
-    if not d:
-        return None
-    for exe in (LEAN_ELAB, LEAN_VCHECK):
-        p = os.path.join(d, exe)
-        if not (os.path.isfile(p) and os.access(p, os.X_OK)):
-            raise Usage("%s=%s has no executable %s" % (LEAN_ENV, d, exe))
-    return d
+def is_exe(p):
+    return os.path.isfile(p) and os.access(p, os.X_OK)
+
+
+def py_check():
+    """The Python checker: sea-arena-check next to this script (an install),
+    else arena-check.py (the source tree)."""
+    for name in ("sea-arena-check", "arena-check.py"):
+        p = os.path.join(HERE, name)
+        if os.path.isfile(p):
+            return p
+    raise Usage("no sea-arena-check or arena-check.py next to %s" % HERE)
+
+
+def lean_dir(flag):
+    """The Lean binaries' directory: --lean-bin, $SEA_ARENA_LEAN (each must
+    hold both tools), else <here>/../libexec/sea-arena-lean/bin or <here>
+    when it holds both; None if none applies."""
+    for d, what in ((flag, "--lean-bin"), (os.environ.get(LEAN_ENV, ""), LEAN_ENV)):
+        if not d:
+            continue
+        for exe in (LEAN_ELAB, LEAN_VCHECK):
+            if not is_exe(os.path.join(d, exe)):
+                raise Usage("%s=%s has no executable %s; %s" % (what, d, exe, LEAN_HOW))
+        return d
+    for d in (os.path.join(HERE, "..", "libexec", "sea-arena-lean", "bin"), HERE):
+        d = os.path.normpath(d)
+        if all(is_exe(os.path.join(d, exe)) for exe in (LEAN_ELAB, LEAN_VCHECK)):
+            return d
+    return None
 
 
 def split_verdict(text):
@@ -113,7 +147,8 @@ def split_verdict(text):
 
 
 def run_python(a):
-    cmd = [sys.executable, PY_CHECK, a.log]
+    script = py_check()
+    cmd = [sys.executable, script, a.log]
     if a.unbound:
         cmd.append("--unbound")
     if a.input:
@@ -134,7 +169,9 @@ def run_python(a):
     sys.stderr.write(r.stderr)
     lines, verdict = split_verdict(r.stdout)
     if r.returncode == 2 or verdict is None:
-        raise Usage("arena-check.py exited %d without a verdict" % r.returncode)
+        raise Usage(
+            "%s exited %d without a verdict" % (os.path.basename(script), r.returncode)
+        )
     return lines, verdict, secs
 
 
@@ -194,6 +231,11 @@ def main(argv=None):
     ap.add_argument(
         "--checker", choices=("auto", "lean", "python", "both"), default="auto"
     )
+    ap.add_argument(
+        "--lean-bin",
+        metavar="DIR",
+        help="the Lean tools' directory (before $%s)" % LEAN_ENV,
+    )
     ap.add_argument("--agent", action="store_true")
     a = ap.parse_args(argv)
     if a.agent:
@@ -203,13 +245,14 @@ def main(argv=None):
         if not a.log or (not a.unbound and not (a.input and a.output)):
             raise Usage("a log and --input / --output (or --unbound)")
         checker = a.checker
-        # the variable matters only when the Lean checker may run
-        d = None if checker == "python" else lean_dir()
+        # the Lean directory matters only when the Lean checker may run
+        d = None if checker == "python" else lean_dir(a.lean_bin)
         if checker == "auto":
             checker = "lean" if d else "python"
         if checker in ("lean", "both") and not d:
             raise Usage(
-                "--checker=%s needs %s (the Lean binaries)" % (checker, LEAN_ENV)
+                "--checker=%s needs %s or --lean-bin (the directory of %s and "
+                "%s); %s" % (checker, LEAN_ENV, LEAN_ELAB, LEAN_VCHECK, LEAN_HOW)
             )
         if checker in ("lean", "both") and a.require_proved:
             raise Usage("--require-proved is a python option (--checker=python)")

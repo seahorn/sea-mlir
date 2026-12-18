@@ -368,6 +368,9 @@ class LicenseGateTests(unittest.TestCase):
             "fuzz-par",
             "fuzz-driver",
             "seam-trail",
+            "qfbv",
+            "arena-check",
+            "arena-certify",
         ):
             path = "bin/sea-" + name
             self.assertEqual(pr.file_component(path), "sea-mlir", path)

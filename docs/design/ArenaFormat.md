@@ -533,12 +533,14 @@ differences from `--smt2`:
   arrays remain, and uninterpreted functions. `--smt2` prints such a
   query.
 
-`sea-terms` (`tools/sea-terms`, a test utility, not installed) is the
+`sea-terms` (`tools/sea-terms`, installed: docs/Release.md, "Certified
+workflow") is the
 driver around the format: it reads a term file (the C++ reader, the
 Boolean / bit-vector layer) or SMT-LIB (z3's parser), optionally rewrites
 it in the arena (`--rewrite=port|dag`, with `--arena-log=<p>` for the
 certificate; `--certify[=auto|lean|python|both]` checks it right away
-through `utils/arena-certify.py` and prints `certify: <verdict>
+through `sea-arena-certify` next to it (an install) or
+`utils/arena-certify.py` (a build directory) and prints `certify: <verdict>
 checker=<c>`, a rejection is the error `terms.certify`), and writes it
 (`--out-terms`, `--out-smt2` with `--smt2-dialect`) or solves it
 (`--solve=z3|yices|bitwuzla`, `--rlimit` for z3, `--timeout`, `--model`).

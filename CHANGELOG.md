@@ -104,6 +104,23 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- The release installs the tools of the certified workflow of the arena
+  rewriter (docs/Release.md, "Certified workflow"): `bin/sea-terms`, and
+  the scripts `bin/sea-qfbv` (`utils/sea-qfbv`), `bin/sea-arena-check`
+  (`utils/arena-check.py`, with its arrays module in
+  `share/sea-mlir/python/`) and `bin/sea-arena-certify`
+  (`utils/arena-certify.py`). Each finds its sibling tools next to itself
+  first, the source tree second; `sea-terms --certify` runs the
+  `sea-arena-certify` next to it. The Lean checker is not shipped: it
+  comes from the sea-arena-lean release tarball, found through
+  `--lean-bin` (new in `arena-certify`), `SEA_ARENA_LEAN`,
+  `<prefix>/libexec/sea-arena-lean/bin` or the scripts' own `bin/`, in
+  that order (also for `sea-terms --certify=auto`, which looked at
+  `SEA_ARENA_LEAN` only). Without it, the Lean paths are usage errors that
+  name the tarball. `sea-qfbv` reports a CaDiCaL that did not run
+  (`solve.sat-exit` other than 0, e.g. 127 when it is not found) as
+  `reason=error:solve:sat-exit-<n>`, no longer as
+  `solver-unknown:sat-limit`.
 - The developer package, for projects that extend sea-mlir from outside
   with their own passes and drivers: `-DSEA_INSTALL_DEV=ON` (off by
   default; release installs are unchanged) installs the headers, the

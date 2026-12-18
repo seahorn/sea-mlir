@@ -46,7 +46,7 @@ AUTO: checker: python
 RUN: not %{cert} %t/m.log 2>&1 | FileCheck %s --check-prefix=USAGE
 USAGE: a log and --input / --output (or --unbound)
 RUN: %{cert} --agent | FileCheck %s --check-prefix=AGENT
-AGENT: arena-certify.py agent guide
+AGENT: arena-certify agent guide
 AGENT: EXIT:
 
 // the Lean checker (feature arena-lean): checked, unbound, rejected

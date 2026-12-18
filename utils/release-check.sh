@@ -21,8 +21,11 @@
 # 4. smoke-run the installed tools from outside the source tree: every
 #    tool's --version, no missing shared library (ldd), one sat program
 #    with replay and prints, one unsat program with --seam through the
-#    installed `seam` profile, sea-run, sea-opt, sea-reduce-test, and the
-#    other installed utils/ scripts (--help; a generated lemma module);
+#    installed `seam` profile, sea-run, sea-opt, sea-reduce-test, the
+#    other installed utils/ scripts (--help; a generated lemma module),
+#    and the certified workflow without the Lean tools (sea-terms with a
+#    certificate log checked by sea-arena-check, sat and unsat;
+#    sea-terms --certify=python; sea-qfbv --mode=z3);
 # 5. `bench.py gate smoke --no-record` with the installed sea-vc if a
 #    benchmark checkout is connected (bench/work/, `just bench-connect`);
 #    skipped with a message otherwise.
@@ -104,8 +107,9 @@ echo "prefix: $PREFIX"
 (cd "$PREFIX" && find . -type f -not -path './share/doc/sea-mlir/docs/*' | sort | sed 's|^\./|  |')
 BIN="$PREFIX/bin"
 # the utils/ scripts of user workflows (docs/Release.md, "What is installed")
-SCRIPTS=(sea-reduce-test sea-gen-straddle-lemmas sea-fuzz-par sea-fuzz-driver sea-seam-trail)
-for t in sea-vc sea-run sea-opt sea-reduce sea-seam-export "${SCRIPTS[@]}"; do
+SCRIPTS=(sea-reduce-test sea-gen-straddle-lemmas sea-fuzz-par sea-fuzz-driver sea-seam-trail
+  sea-qfbv sea-arena-check sea-arena-certify)
+for t in sea-vc sea-run sea-opt sea-reduce sea-seam-export sea-terms "${SCRIPTS[@]}"; do
   [[ -x "$BIN/$t" ]] || fail "install: no $t"
 done
 for t in sea-expr-eval sea-expr-rewriter-test; do
@@ -114,11 +118,12 @@ done
 [[ -f "$PREFIX/share/sea-mlir/profiles/seam.cfg" ]] || fail "install: no profiles"
 [[ -f "$PREFIX/share/sea-mlir/profiles/canonical.cfg" ]] || fail "install: no canonical profile"
 [[ -f "$PREFIX/share/doc/sea-mlir/docs/Release.md" ]] || fail "install: no docs"
+[[ -f "$PREFIX/share/sea-mlir/python/arena_arrays.py" ]] || fail "install: no arena_arrays.py"
 
 step "smoke: the installed tools (cwd $WORK, no SEA_MLIR_PROFILE_PATH)"
 cd "$WORK" || fail smoke
 unset SEA_MLIR_PROFILE_PATH
-for t in sea-vc sea-run sea-opt sea-reduce sea-seam-export; do
+for t in sea-vc sea-run sea-opt sea-reduce sea-seam-export sea-terms; do
   # no ldd on macOS: dyld refuses a missing library when --version runs
   if command -v ldd > /dev/null && ldd "$BIN/$t" | grep -q 'not found'; then
     ldd "$BIN/$t" | grep 'not found'
@@ -184,6 +189,27 @@ done
 "$BIN/sea-vc" "$WORK/straddle.mlir" --lower --split-asserts > "$WORK/straddle.out" 2>&1
 expect "$WORK/straddle.out" '^result: unsat$'
 echo "scripts: ${SCRIPTS[*]} (--help); straddle lemmas unsat"
+
+# the certified workflow without the Lean tools (docs/Release.md,
+# "Certified workflow"): a certificate log of sea-terms checked by the
+# installed Python checker, sat and unsat; --certify through the
+# sea-arena-certify next to sea-terms; sea-qfbv finds sea-terms
+printf '(declare-fun x () (_ BitVec 8))\n(declare-fun y () (_ BitVec 8))\n(assert (= (bvadd x y) #x10))\n(assert (bvult x #x03))\n' > "$WORK/q-sat.smt2"
+printf '(declare-fun x () (_ BitVec 8))\n(declare-fun y () (_ BitVec 8))\n(assert (= (bvudiv x #x02) y))\n(assert (bvugt y #x7f))\n' > "$WORK/q-unsat.smt2"
+for v in sat unsat; do
+  env -u SEA_ARENA_LEAN "$BIN/sea-terms" "$WORK/q-$v.smt2" --rewrite=dag --arena-log="$WORK/a-$v" \
+    --solve=z3 > "$WORK/terms-$v.out" 2>&1
+  expect "$WORK/terms-$v.out" "^result: $v\$"
+  env -u SEA_ARENA_LEAN "$BIN/sea-arena-check" "$WORK/a-$v.log" --input "$WORK/a-$v.in.terms" \
+    --output "$WORK/a-$v.out.terms" --rules "$WORK/a-$v.rules.json" > "$WORK/check-$v.out" 2>&1
+  expect "$WORK/check-$v.out" '^verdict: ok$'
+  env -u SEA_ARENA_LEAN "$BIN/sea-qfbv" "$WORK/q-$v.smt2" --mode=z3 > "$WORK/qfbv-$v.out" 2>&1
+  expect "$WORK/qfbv-$v.out" "^$v\$"
+done
+env -u SEA_ARENA_LEAN "$BIN/sea-terms" "$WORK/q-unsat.smt2" --rewrite=dag --arena-log="$WORK/a-cert" \
+  --certify=python > "$WORK/certify.out" 2>&1
+expect "$WORK/certify.out" '^certify: ok checker=python '
+echo "arena: sea-terms + sea-arena-check sat/unsat ok; --certify=python ok; sea-qfbv --mode=z3 ok"
 
 step "bench gate smoke"
 if [[ -d "$SRC/bench/work" ]] && [[ -n "$(ls -A "$SRC/bench/work" 2>/dev/null)" ]]; then

@@ -300,6 +300,9 @@ SEA_MLIR_SCRIPTS = tuple(
         "fuzz-par",
         "fuzz-driver",
         "seam-trail",
+        "qfbv",
+        "arena-check",
+        "arena-certify",
     )
 )
 

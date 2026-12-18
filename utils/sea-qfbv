@@ -41,9 +41,15 @@ OPTIONS: --drop-defs (cert mode: drop-def, default off),
   --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
   --rewrite-timeout / --check-timeout / --solve-timeout S (per stage; default
   what is left), --rlimit N (z3 mode: z3's deterministic budget),
-  --keep DIR (the intermediate files), --bin DIR (sea-terms; default
-  <source>/build/bin or $SEA_BIN), --lean-bin DIR (default $SEA_ARENA_LEAN
-  or ../sea-arena-lean/.lake/build/bin).
+  --keep DIR (the intermediate files).
+FINDING THE TOOLS (the first that applies):
+  sea-terms: --bin DIR; $SEA_BIN; the directory of this script (an
+    install: bin/sea-qfbv next to bin/sea-terms); <source>/build/bin.
+  sea-arena-vcheck / -elab / -solve (cert mode, --check): --lean-bin DIR;
+    $SEA_ARENA_LEAN; <dir of this script>/../libexec/sea-arena-lean/bin;
+    the directory of this script; ../sea-arena-lean/.lake/build/bin next to
+    the source tree. The Lean tools come from the sea-arena-lean release
+    tarball (docs/Release.md, "Certified workflow").
 OUTPUT: two lines on stdout:
   sat|unsat|unknown
   stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [nodes-before=
@@ -57,6 +63,39 @@ OUTPUT: two lines on stdout:
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SRC = os.path.dirname(HERE)
+LEAN_TOOLS = ("sea-arena-vcheck", "sea-arena-elab", "sea-arena-solve")
+LEAN_HOW = (
+    "the Lean tools are in the sea-arena-lean release tarball: pass its "
+    "bin/ as --lean-bin or SEA_ARENA_LEAN, or unpack it into "
+    '<prefix>/libexec/sea-arena-lean (docs/Release.md, "Certified workflow")'
+)
+
+
+def is_exe(p):
+    return os.path.isfile(p) and os.access(p, os.X_OK)
+
+
+def default_bin():
+    """sea-terms next to this script (an install), else the build of the
+    source tree."""
+    if is_exe(os.path.join(HERE, "sea-terms")):
+        return HERE
+    return os.path.join(SRC, "build", "bin")
+
+
+def default_lean_bin():
+    """The first directory holding the Lean tools: the bundled
+    libexec/sea-arena-lean/bin, this script's own, the sibling checkout's
+    build; None if none does."""
+    for d in (
+        os.path.join(HERE, "..", "libexec", "sea-arena-lean", "bin"),
+        HERE,
+        os.path.join(os.path.dirname(SRC), "sea-arena-lean", ".lake", "build", "bin"),
+    ):
+        d = os.path.normpath(d)
+        if all(is_exe(os.path.join(d, t)) for t in LEAN_TOOLS):
+            return d
+    return None
 
 
 class Stage:
@@ -305,6 +344,11 @@ class Driver:
         if sv.rc == 20 and verdict == "unsat":
             return self.finish("unsat", "ok")
         if sv.rc == 0:
+            # CaDiCaL's own exit status: 0 is its unknown (a limit); any
+            # other (127: no cadical found) is an error, not a limit
+            code = line_value(sv.out, "solve.sat-exit")
+            if code not in (None, "0"):
+                return self.finish("unknown", "error:solve:sat-exit-" + code)
             return self.finish("unknown", "solver-unknown:sat-limit")
         return self.finish("unknown", "rejected:solve:%s:%s" % (sv.rc, verdict))
 
@@ -341,20 +385,22 @@ def main():
     if a.z3_tactic != "aig" and a.mode != "z3":
         ap.error("--z3-tactic needs --mode=z3")
     if not a.bin:
-        a.bin = os.path.join(SRC, "build", "bin")
-    if not a.lean_bin:
-        a.lean_bin = os.path.join(
-            os.path.dirname(SRC), "sea-arena-lean", ".lake", "build", "bin"
+        a.bin = default_bin()
+    if not is_exe(os.path.join(a.bin, "sea-terms")):
+        ap.error(
+            "no executable %s (--bin / SEA_BIN)" % os.path.join(a.bin, "sea-terms")
         )
-    need = [os.path.join(a.bin, "sea-terms")]
     if a.mode == "cert" or a.check:
-        need += [
-            os.path.join(a.lean_bin, t)
-            for t in ("sea-arena-vcheck", "sea-arena-elab", "sea-arena-solve")
-        ]
-    for exe in need:
-        if not os.access(exe, os.X_OK):
-            ap.error("no executable %s (--bin / --lean-bin)" % exe)
+        if not a.lean_bin:
+            a.lean_bin = default_lean_bin()
+        if not a.lean_bin:
+            ap.error("no Lean tools (%s) found; %s" % (", ".join(LEAN_TOOLS), LEAN_HOW))
+        for t in LEAN_TOOLS:
+            if not is_exe(os.path.join(a.lean_bin, t)):
+                ap.error(
+                    "no executable %s (--lean-bin / SEA_ARENA_LEAN); %s"
+                    % (os.path.join(a.lean_bin, t), LEAN_HOW)
+                )
     if not os.path.isfile(a.file):
         ap.error("no file %s" % a.file)
     d = Driver(a)

@@ -3,23 +3,34 @@ The utils/ scripts that user workflows name are installed as bin/sea-<name>
 installed"). The list here is independent of the install rules: a script
 dropped from the install, or one installed but not listed here, fails.
 Each installed copy runs on its own, away from the source tree (no import
-of a utils/ sibling).
+of a utils/ sibling; sea-arena-check's arrays module is installed with it,
+in share/sea-mlir/python). Tools/install-arena.test runs the certified
+workflow from a full install.
 
 RUN: rm -rf %t && mkdir -p %t
 RUN: %cmake --install %sea_obj_root --component sea-scripts --prefix %t/prefix > %t/install.log
 RUN: ls %t/prefix/bin | FileCheck %s --check-prefix=BIN
-BIN: {{^}}sea-fuzz-driver{{$}}
+BIN: {{^}}sea-arena-certify{{$}}
+BIN-NEXT: {{^}}sea-arena-check{{$}}
+BIN-NEXT: {{^}}sea-fuzz-driver{{$}}
 BIN-NEXT: {{^}}sea-fuzz-par{{$}}
 BIN-NEXT: {{^}}sea-gen-straddle-lemmas{{$}}
+BIN-NEXT: {{^}}sea-qfbv{{$}}
 BIN-NEXT: {{^}}sea-reduce-test{{$}}
 BIN-NEXT: {{^}}sea-seam-trail{{$}}
 BIN-NOT: {{.}}
+RUN: ls %t/prefix/share/sea-mlir/python | FileCheck %s --check-prefix=PYMOD
+PYMOD: {{^}}arena_arrays.py{{$}}
+PYMOD-NOT: {{.}}
 
 RUN: test -x %t/prefix/bin/sea-fuzz-driver
 RUN: test -x %t/prefix/bin/sea-fuzz-par
 RUN: test -x %t/prefix/bin/sea-gen-straddle-lemmas
 RUN: test -x %t/prefix/bin/sea-reduce-test
 RUN: test -x %t/prefix/bin/sea-seam-trail
+RUN: test -x %t/prefix/bin/sea-qfbv
+RUN: test -x %t/prefix/bin/sea-arena-check
+RUN: test -x %t/prefix/bin/sea-arena-certify
 
 RUN: cd %t && %t/prefix/bin/sea-fuzz-driver --help | FileCheck %s --check-prefix=DRIVER
 DRIVER: usage: sea-fuzz-driver
@@ -29,6 +40,12 @@ RUN: cd %t && %t/prefix/bin/sea-reduce-test --help | FileCheck %s --check-prefix
 REDUCE: usage: sea-reduce-test
 RUN: cd %t && %t/prefix/bin/sea-seam-trail --help | FileCheck %s --check-prefix=TRAIL
 TRAIL: usage: sea-seam-trail
+RUN: cd %t && %t/prefix/bin/sea-qfbv --help | FileCheck %s --check-prefix=QFBV
+QFBV: usage: sea-qfbv
+RUN: cd %t && %t/prefix/bin/sea-arena-check --help | FileCheck %s --check-prefix=ACHECK
+ACHECK: usage: sea-arena-check
+RUN: cd %t && %t/prefix/bin/sea-arena-certify --help | FileCheck %s --check-prefix=ACERT
+ACERT: usage: sea-arena-certify
 
 The installed generator writes the module the guide checks
 (docs/guide/lemmas.md).
@@ -67,6 +84,11 @@ DOC: `bin/sea-gen-straddle-lemmas`
 DOC: `bin/sea-fuzz-par`
 DOC: `bin/sea-fuzz-driver`
 DOC: `bin/sea-seam-trail`
+DOC: `bin/sea-terms`
+DOC: `bin/sea-qfbv`
+DOC: `bin/sea-arena-check`
+DOC: `bin/sea-arena-certify`
+DOC: `share/sea-mlir/python/`
 DOC: The following are not installed:
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

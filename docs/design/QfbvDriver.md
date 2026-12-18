@@ -32,7 +32,9 @@ answer is unknown:
 `--check-timeout` and `--solve-timeout` each stage (default: what is
 left). These are wall limits, fine for a study; `--rlimit N` gives z3 a
 deterministic budget. `--keep DIR` keeps the intermediate files.
-`utils/sea-qfbv --agent` is the guide.
+`utils/sea-qfbv --agent` is the guide. A release installs it as
+`bin/sea-qfbv`, next to `sea-terms`; the Lean tools come from the
+sea-arena-lean release tarball (docs/Release.md, "Certified workflow").
 
 ## The two modes
 

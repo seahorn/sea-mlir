@@ -42,6 +42,7 @@
 #include "llvm/Support/Format.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -483,19 +484,20 @@ static const char *const agentGuide =
 WHAT: the driver of the arena term format (docs/design/ArenaFormat.md):
   reads a term file (sea-vc --terms; the Boolean / bit-vector layer) or an
   SMT-LIB file, optionally rewrites it in the arena with a certificate log,
-  and writes a term file, SMT-LIB, or solves it. A test utility, not
-  installed. The converters (SMT-LIB -> Expr, term file -> Expr, Expr ->
-  term file / SMT-LIB) are untrusted: the certificate covers only the
-  arena's .in.terms -> .out.terms (utils/arena-certify.py: the Lean
-  checker or utils/arena-check.py).
+  and writes a term file, SMT-LIB, or solves it. Installed with
+  sea-arena-check, sea-arena-certify and sea-qfbv (docs/Release.md,
+  "Certified workflow"). The converters (SMT-LIB -> Expr, term file ->
+  Expr, Expr -> term file / SMT-LIB) are untrusted: the certificate covers
+  only the arena's .in.terms -> .out.terms (sea-arena-certify: the Lean
+  checker or sea-arena-check).
 TYPICAL:
   sea-vc p.mlir --seam --terms > q.terms     # the query sea-vc solves
   sea-terms q.terms --solve=z3 --rlimit=50000000
   sea-terms q.terms --solve=yices --model=m.txt
   sea-terms q.terms --out-smt2=q.smt2 --smt2-dialect=portable
   sea-terms q.terms --rewrite=dag --arena-log=p --out-terms=r.terms
-  python3 utils/arena-certify.py p.log --input p.in.terms --output \
-    p.out.terms --rules p.rules.json
+  sea-arena-check p.log --input p.in.terms --output p.out.terms \
+    --rules p.rules.json
   sea-terms q.terms --rewrite=dag --arena-log=p --certify=both
   sea-terms q.smt2 --out-terms=q.terms        # SMT-LIB -> terms (arrays: app)
 INPUT: positional file or - (stdin); --from=auto|terms|smt2 (auto: a term
@@ -615,10 +617,12 @@ WORKLOAD: --workload=w1|w3 transforms the input first (a test and
   and shuffles the root; --workload-seed (1). The output files and the
   rewrite take the transformed query.
   The outputs below are of the rewritten query. --certify[=auto|lean|
-  python|both]: check the certificate just written with utils/arena-
-  certify.py of this build's source tree (lean: the Lean checker, with
-  SEA_ARENA_LEAN set; python: utils/arena-check.py with the rule file;
-  auto: lean if SEA_ARENA_LEAN is set); rejected -> terms.certify, exit 1.
+  python|both]: check the certificate just written with the
+  sea-arena-certify next to sea-terms (an install), else utils/arena-
+  certify.py of this build's source tree (lean: the Lean checker, from
+  $SEA_ARENA_LEAN, else ../libexec/sea-arena-lean/bin or the directory of
+  sea-terms; python: sea-arena-check with the rule file; auto: lean if
+  one is found); rejected -> terms.certify, exit 1.
 OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
   term file read and written again is byte-identical); --out-smt2=<f>
   (--smt2-dialect=z3|portable); --model=<f> (below). - is stdout; then
@@ -745,20 +749,53 @@ bool writeOut(StringRef path, StringRef text, StringRef what) {
       "terms.write", what));
 }
 
-/// Runs utils/arena-certify.py (this build's source tree) on the files of
-/// --arena-log; \p checker / \p verdict from its lines, \p errors its
-/// error lines. 0, or the exit status after a terms.certify error.
-int runCertify(const char *argv0, StringRef which, std::string &checker,
-               std::string &verdict, std::string &claim,
+/// The Lean tools' directory of --certify, found as sea-arena-certify
+/// finds it (utils/arena-certify.py, lean_dir): $SEA_ARENA_LEAN, else
+/// <exe dir>/../libexec/sea-arena-lean/bin or <exe dir> when it holds
+/// sea-arena-elab and sea-arena-vcheck; empty if none. So --certify=auto
+/// and the drop-def default see the checker that runs.
+std::string findLeanDir(const char *argv0) {
+  if (const char *env = std::getenv("SEA_ARENA_LEAN"); env && *env)
+    return env;
+  std::string exe = sea::mainExecutableRealPath(argv0);
+  if (exe.empty())
+    return "";
+  StringRef dir = sys::path::parent_path(exe);
+  for (SmallString<256> d :
+       {sea::joinClean(dir, "..", "libexec", "sea-arena-lean", "bin"),
+        SmallString<256>(dir)}) {
+    if (sys::fs::can_execute(sea::joinClean(d, "sea-arena-elab")) &&
+        sys::fs::can_execute(sea::joinClean(d, "sea-arena-vcheck")))
+      return std::string(d);
+  }
+  return "";
+}
+
+/// Runs sea-arena-certify next to this binary (an install), else
+/// utils/arena-certify.py of this build's source tree, on the files of
+/// --arena-log; \p leanDir (if any) as its --lean-bin; \p checker /
+/// \p verdict from its lines, \p errors its error lines. 0, or the exit
+/// status after a terms.certify error.
+int runCertify(const char *argv0, StringRef which, const std::string &leanDir,
+               std::string &checker, std::string &verdict, std::string &claim,
                std::vector<std::string> &errors) {
-  std::string src = sea::buildSourceTree(sea::mainExecutableRealPath(argv0));
+  std::string exe = sea::mainExecutableRealPath(argv0);
   std::string script;
-  if (!src.empty())
-    script = std::string(sea::joinClean(src, "utils", "arena-certify.py"));
+  if (!exe.empty()) {
+    SmallString<256> sibling =
+        sea::joinClean(sys::path::parent_path(exe), "sea-arena-certify");
+    if (sys::fs::exists(sibling))
+      script = std::string(sibling);
+  }
+  if (script.empty()) {
+    std::string src = sea::buildSourceTree(exe);
+    if (!src.empty())
+      script = std::string(sea::joinClean(src, "utils", "arena-certify.py"));
+  }
   if (script.empty() || !sys::fs::exists(script))
     return fail("terms.certify",
-                "no utils/arena-certify.py: sea-terms runs from a build "
-                "directory of the source tree");
+                "no sea-arena-certify next to sea-terms (an install) and no "
+                "utils/arena-certify.py of a source tree (a build directory)");
   auto python = sys::findProgramByName("python3");
   if (!python)
     return fail("terms.certify", "no python3 on PATH");
@@ -769,6 +806,8 @@ int runCertify(const char *argv0, StringRef which, std::string &checker,
       p + ".in.terms",   "--output",
       p + ".out.terms",  "--rules",
       p + ".rules.json", "--checker=" + which.str()};
+  if (!leanDir.empty() && which != "python")
+    args.push_back("--lean-bin=" + leanDir);
   SmallString<128> outPath;
   if (sys::fs::createTemporaryFile("sea-terms-certify", "txt", outPath))
     return fail("terms.certify", "cannot create a temporary file");
@@ -803,7 +842,7 @@ int runCertify(const char *argv0, StringRef which, std::string &checker,
   }
   if (rc < 0 || rc == 2 || verdict.empty())
     return fail("terms.certify",
-                "arena-certify.py exited " + Twine(rc) +
+                sys::path::filename(script) + " exited " + Twine(rc) +
                     (err.empty() ? "" : ": " + err) +
                     " without a verdict (its stderr has the reason)");
   return 0;
@@ -982,10 +1021,10 @@ int main(int argc, char **argv) {
   std::string certifyChecker = certify.empty() ? "auto" : certify.getValue();
   // auto keeps drop-def off under a Lean certificate (a deliberate default,
   // docs/design/SolveEqs.md, "drop-def"); =on is checked by Lean's w step
-  const char *leanEnv = std::getenv("SEA_ARENA_LEAN");
+  const std::string leanDir = doCertify ? findLeanDir(argv[0]) : "";
   const bool certifyLean =
       doCertify && (certifyChecker == "lean" || certifyChecker == "both" ||
-                    (certifyChecker == "auto" && leanEnv && *leanEnv));
+                    (certifyChecker == "auto" && !leanDir.empty()));
   if (solveEqsDropDefs == "on" && !modelOut.empty())
     return fail("terms.usage",
                 "--model needs the definitions (the model extension of "
@@ -1314,8 +1353,8 @@ int main(int argc, char **argv) {
       std::string checker, verdict;
       std::vector<std::string> errors;
       std::string claim = "none";
-      if (int rc = runCertify(argv[0], certifyChecker, checker, verdict, claim,
-                              errors))
+      if (int rc = runCertify(argv[0], certifyChecker, leanDir, checker,
+                              verdict, claim, errors))
         return rc;
       lines << "certify: " << verdict << " checker=" << checker
             << " claim=" << claim << "\n";

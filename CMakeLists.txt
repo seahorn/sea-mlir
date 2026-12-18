@@ -207,14 +207,23 @@ install(DIRECTORY profiles/ DESTINATION share/sea-mlir/profiles)
 # sea-reduce's interestingness tests (docs/Reducer.md; finds the tools next
 # to itself), the straddle lemma generator (docs/guide/lemmas.md), the
 # parallel fuzzer and the --fuzz-serve driver (docs/reference/fuzzing.md)
-# and the SeaM rule trail reader (sea-vc --seam-trail). The other utils/
-# scripts are development tools of the source tree. Component sea-scripts:
-# test/Tools/install-scripts.test installs it alone; utils/release-check.sh
-# checks the full install.
-foreach(_script reduce-test gen-straddle-lemmas fuzz-par fuzz-driver seam-trail)
+# and the SeaM rule trail reader (sea-vc --seam-trail); the certified
+# workflow of the arena rewriter (docs/Release.md, "Certified workflow"):
+# the QF_BV driver sea-qfbv, the Python certificate checker and its wrapper
+# over the Lean checker (each finds its sibling tools next to itself first),
+# and the checker's arrays module, in share/sea-mlir/python where
+# sea-arena-check looks for it (a module, not a program: not in bin/). The
+# other utils/ scripts are development tools of the source tree. Component
+# sea-scripts: test/Tools/install-scripts.test installs it alone;
+# utils/release-check.sh checks the full install.
+foreach(_script reduce-test gen-straddle-lemmas fuzz-par fuzz-driver seam-trail
+    arena-check arena-certify)
   install(PROGRAMS utils/${_script}.py DESTINATION bin
     RENAME sea-${_script} COMPONENT sea-scripts)
 endforeach()
+install(PROGRAMS utils/sea-qfbv DESTINATION bin COMPONENT sea-scripts)
+install(FILES utils/arena_arrays.py DESTINATION share/sea-mlir/python
+  COMPONENT sea-scripts)
 # documentation
 install(FILES README.md CHANGELOG.md LICENSE DESTINATION share/doc/sea-mlir
   OPTIONAL)
