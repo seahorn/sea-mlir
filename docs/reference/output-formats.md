@@ -696,9 +696,9 @@ show it as "sea-opt input step", reproducers as `sea-input-positions`.
 Bytecode input has no text positions and is read as it is, and so is a
 module parsed with `--mlir-very-unsafe-disable-verifier-on-parsing` when
 no pass runs. sea-opt pairs the module with a second parse of the text;
-a `distinct` attribute, a new one on every parse (as in LLVM-style debug
-information), pairs with the other parse's by what it references, one to
-one, and the module keeps its own. When the two parses do not pair (a
+a `distinct` attribute, a new one on every parse (a fused location's
+distinct metadata), pairs with the other parse's by what it references,
+one to one, and the module keeps its own. When the two parses do not pair (a
 `dense_resource` blob gets a new name on the second parse), sea-opt warns
 `opt.input-positions` and the module keeps its locations as parsed.
 With `--split-input-file` each chunk gets the positions in the

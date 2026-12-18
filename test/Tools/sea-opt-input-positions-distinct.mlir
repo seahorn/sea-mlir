@@ -4,9 +4,9 @@
 // sea-opt pairs the parsed module with a second parse of its chunk to fill
 // name-only locations (sea::copyInputPositions). A distinct attribute is a
 // new attribute on every parse; the pairing compares the two parses' by
-// what they reference, so a module with distinct attributes (as in
-// LLVM-style debug information) gets its positions, and keeps its own
-// distinct attributes: the one in the location is the one in the
+// what they reference, so a module with distinct attributes (here also a
+// fused location's distinct metadata) gets its positions, and keeps its
+// own distinct attributes: the one in the location is the one in the
 // attribute.
 
 // ERR: [opt.input-positions]
