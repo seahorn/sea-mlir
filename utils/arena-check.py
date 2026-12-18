@@ -673,10 +673,21 @@ def load_arrays():
     """Loads the arrays extension: its operators and its class `array`."""
     global ARRAYS
     if ARRAYS is None:
-        # next to this file (also when it is loaded as a module)
-        here = os.path.dirname(os.path.abspath(__file__))
-        if here not in sys.path:
-            sys.path.insert(0, here)
+        # next to this file's real path (the source tree, also when it is
+        # loaded as a module), else where an install keeps it:
+        # <prefix>/bin/sea-arena-check -> <prefix>/share/sea-mlir/python
+        here = os.path.dirname(os.path.realpath(__file__))
+        for d in (here, os.path.join(here, "..", "share", "sea-mlir", "python")):
+            d = os.path.normpath(d)
+            if os.path.isfile(os.path.join(d, "arena_arrays.py")):
+                if d not in sys.path:
+                    sys.path.insert(0, d)
+                break
+        else:
+            raise Usage(
+                "no arena_arrays.py next to %s or in ../share/sea-mlir/python "
+                "(the arrays layer needs it)" % here
+            )
         import arena_arrays
 
         arena_arrays.install(

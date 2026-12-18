@@ -11,7 +11,7 @@ its goal is core solving, not compliance.
 ```console
 $ utils/sea-qfbv q.smt2 --mode=cert
 sat
-stats: mode=cert rewrite=0.081 check=0.115 solve=0.128 total=0.326 nodes-before=36 nodes-after=27 check-path=direct claim=equivalence cnf-vars=486 cnf-clauses=843 reason=ok
+stats: mode=cert rewrite=0.081 check=0.115 solve=0.128 total=0.326 lean-bin=/opt/sea-arena-lean/bin nodes-before=36 nodes-after=27 check-path=direct claim=equivalence cnf-vars=486 cnf-clauses=843 reason=ok
 ```
 
 The input is SMT-LIB (z3's parser) or a term file (`sea-terms 1`). The
@@ -26,13 +26,22 @@ answer is unknown:
 | `not-bv` | a term outside the Boolean / bit-vector layer (`sea-terms --bv-only`) |
 | `timeout:<stage>` | the stage (rewrite, check, elab, solve) ran out of time |
 | `rejected:<stage>` | a verified step did not accept (the checker, or sea-arena-solve's LRAT or model check) |
+| `solver-unknown:sat-limit` | CaDiCaL stopped at a limit (`solve.sat-exit: 0`) |
+| `solver-unknown:uninterpreted-sat` | sea-arena-solve found the query satisfiable only with foreign functions or values of sort other uninterpreted (`verdict: uninterpreted-sat`, exit 11): no answer for the query; `uninterpreted=` / `uninterpreted-atoms=` list the foreign functions / the atoms of sort other left uninterpreted (comma-separated, each name URL-quoted). A malformed `solve.uninterpreted` line gives `error:solve:uninterpreted-line` |
 | `solver-unknown:<why>` | the solver gave up for another reason |
+| `error:solve:sat-exit-<n>` | CaDiCaL exited `<n>`, not 0 (127: it did not run) |
+
+`lean-bin=` (cert mode, `--check`) is the directory of the Lean tools that
+ran, URL-quoted.
 
 `--timeout S` bounds the whole run (300 s), `--rewrite-timeout`,
 `--check-timeout` and `--solve-timeout` each stage (default: what is
 left). These are wall limits, fine for a study; `--rlimit N` gives z3 a
 deterministic budget. `--keep DIR` keeps the intermediate files.
-`utils/sea-qfbv --agent` is the guide.
+`utils/sea-qfbv --agent` is the guide. A release installs it as
+`bin/sea-qfbv`, next to `sea-terms`; the Lean tools of cert mode come
+from the sea-arena-lean binary release, named by `--lean-bin` or
+`SEA_ARENA_LEAN` (docs/Release.md, "Certified workflow").
 
 ## The two modes
 

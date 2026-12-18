@@ -78,6 +78,10 @@ include it (see [Reporting a bug](#reporting-a-bug)).
   modules), `sea-fuzz-par` and `sea-fuzz-driver` (fuzzing with
   `sea-run`), `sea-seam-trail` (the SeaM rule trail). The other `utils/`
   scripts work in a source checkout only.
+- **The arena term tools** (`sea-terms`, `sea-qfbv`, `sea-arena-check`,
+  `sea-arena-certify`): the arena rewriter on SMT-LIB and term files with
+  certificate logs, and their checkers
+  ([Certified workflow](#certified-workflow)).
 - **Machine-readable output**: `--format=jsonl` (`sea-vc`, `sea-run`) and
   `--agent` (a terse guide to each tool; `sea-vc --agent` and
   `sea-run --agent` are maps of workflows and exit codes,
@@ -271,8 +275,11 @@ untested there ([BuildMacOS.md](BuildMacOS.md)).
   script of [What is installed](#what-is-installed);
 - smoke runs of the installed tools: one sat program with replay and
   prints, one unsat program with `--seam` through the installed
-  profile, `sea-reduce-test` on the sat program, and the other installed
-  scripts (`--help`; a straddle lemma module that `sea-vc` proves);
+  profile, `sea-reduce-test` on the sat program, the other installed
+  scripts (`--help`; a straddle lemma module that `sea-vc` proves), and
+  the [certified workflow](#certified-workflow) without the Lean tools
+  (`sea-terms` certificate logs checked by `sea-arena-check`, sat and
+  unsat; `sea-terms --certify=python`; `sea-qfbv --mode=z3`);
 - `bench.py gate smoke` when a benchmark checkout is connected
   ([Benchmarks.md](Benchmarks.md)).
 
@@ -312,8 +319,8 @@ each on the maintainer's word:
    for a trial tag whose name is not `v<version>`). On GitHub's
    Ubuntu 24.04 and 26.04 runners it downloads each tarball, checks its
    SHA-256 file, installs the runtime packages below (the bundle also
-   `clang-18` and `python3`), extracts it outside
-   the checkout and runs `docker/smoke/test-tarball.sh`: every tool runs
+   `clang-18`; both get `python3`, for the scripts' smoke only, not as a
+   standalone requirement), extracts it outside the checkout and runs `docker/smoke/test-tarball.sh`: every tool runs
    (for a tag `v<version>` each reports `(v<version>)` and its `--agent`
    DOCS-WEB link uses that tag; trial tags skip this),
    the `DOCS:` line of `--agent` names the extracted tree, sat with
@@ -338,6 +345,11 @@ each on the maintainer's word:
 | `bin/sea-fuzz-par` | `utils/fuzz-par.py`, runs several `sea-run --fuzz` processes ([Fuzzing](reference/fuzzing.md)) |
 | `bin/sea-fuzz-driver` | `utils/fuzz-driver.py`, the reference driver of `sea-run --fuzz-serve` ([Fuzzing](reference/fuzzing.md)) |
 | `bin/sea-seam-trail` | `utils/seam-trail.py`, queries the rule trail of `sea-vc --seam-trail` |
+| `bin/sea-terms` | the driver of the arena term format: SMT-LIB or term file in, arena rewrite with a certificate log (`--arena-log`), term file / SMT-LIB out, or a solver run ([design/ArenaFormat.md](design/ArenaFormat.md), "Tools") |
+| `bin/sea-qfbv` | `utils/sea-qfbv`, the QF_BV driver: `--mode=z3` (`sea-terms` and z3), `--mode=cert` (with the Lean checker and back end) ([design/QfbvDriver.md](design/QfbvDriver.md)) |
+| `bin/sea-arena-check` | `utils/arena-check.py`, the Python reference checker of certificate logs ([design/Arena.md](design/Arena.md), "Checkers") |
+| `bin/sea-arena-certify` | `utils/arena-certify.py`, checks a certificate log with the Lean checker, `sea-arena-check`, or both |
+| `share/sea-mlir/python/` | `arena_arrays.py`, the arrays layer of `sea-arena-check` (a module, not a program) |
 | `share/sea-mlir/profiles/` | the example profiles (`sea-vc --config=seam`) |
 | `share/doc/sea-mlir/` | `README.md`, `CHANGELOG.md`, `docs/` (this file, the design notes); the `DOCS:` line of every `--agent` guide names this directory |
 
@@ -352,19 +364,24 @@ The following are not installed:
   lowerings and encodings (`query-diff.py`, `encoding-diff.py`,
   `output-diff.py`, `cover-diff.py`), the fuzzers of sea-mlir itself
   (`fuzz-vc.py`, `fuzz-seam.py`, `fuzz-place.py`), the oracles and gates
-  (`check-semantics.py`, `check-straddle-lemmas.py`, `arena-certify.py`,
+  (`check-semantics.py`, `check-straddle-lemmas.py`,
   `arena-obligations.py`, `derive-*.py`) and `run-seahorn-tests.py`.
+- The Lean checker of certificate logs (`sea-arena-vcheck`,
+  `sea-arena-elab`, `sea-arena-solve`): it is released by sea-arena-lean
+  ([Certified workflow](#certified-workflow)).
 
 ### Runtime requirements
 
 `sea-run`, `sea-opt` and `sea-reduce` need only the C/C++ runtime, zlib
 and zstd. LLVM and MLIR are linked statically. `sea-reduce-test`,
-`sea-gen-straddle-lemmas`, `sea-fuzz-par`, `sea-fuzz-driver` and
-`sea-seam-trail` are Python 3 scripts that use the standard library only
-(`apt-get install python3`).
+`sea-gen-straddle-lemmas`, `sea-fuzz-par`, `sea-fuzz-driver`,
+`sea-seam-trail`, `sea-qfbv`, `sea-arena-check` and `sea-arena-certify`
+are Python 3 scripts that use the standard library only
+(`apt-get install python3`; the standalone tarball's requirements leave
+it out, so these scripts need it installed separately).
 
-`sea-vc` and `sea-seam-export` (which links the VC library but runs no
-solver) link the solvers as shared libraries:
+`sea-vc`, `sea-terms` and `sea-seam-export` (which links the VC library
+but runs no solver) link the solvers as shared libraries:
 - `libz3.so`, with `libgmp` and `libgmpxx`;
 - with Bitwuzla, `libbitwuzla*.so` and `libmpfr`;
 - with Yices, `libyices.so.2.*` (and `libpoly` if Yices was built with
@@ -390,6 +407,59 @@ system-wide. To check, run `ldd <prefix>/bin/sea-vc`: no line may say
 
 Release builds against an LLVM built with assertions have assertions on.
 `--version` says so (`build: Release, assertions on`).
+
+### Certified workflow
+
+The arena rewriter writes a certificate log of every rewrite; a checker
+confirms that the output query is equivalent to the input (or, with
+dropped definitions, equisatisfiable) ([design/Arena.md](design/Arena.md),
+[design/QfbvDriver.md](design/QfbvDriver.md)). The release installs the
+sea-mlir side:
+- `sea-terms q.smt2 --rewrite=dag --arena-log=p` writes `p.log`,
+  `p.rules.json`, `p.in.terms` and `p.out.terms`; `--certify` checks them
+  right away through `sea-arena-certify`. `sea-vc --rewrite-log=p` writes
+  the same files for the rewrites of a VC.
+- `sea-arena-check p.log --input p.in.terms --output p.out.terms --rules
+  p.rules.json`: the Python reference checker (not verified).
+- `sea-arena-certify` (same arguments, `--checker=auto|lean|python|both`):
+  the Lean checker, the Python one, or both.
+- `sea-qfbv q.smt2`: decides a QF_BV query through the rewriter, the Lean
+  checker and the Lean SAT back end (`--mode=cert`, the default), or
+  through z3 (`--mode=z3`, no Lean tools needed).
+
+The Lean checker (`sea-arena-vcheck`, `sea-arena-elab`, and
+`sea-arena-solve` with CaDiCaL), whose soundness theorems are proved in
+Lean, is a separate project with its own binary release; sea-mlir does not
+ship it and does not need it: the dependency goes the other way
+(sea-arena-lean checks what the arena writes). In sea-mlir, the Lean checker and
+`sea-qfbv --mode=cert` are an experiment and validation path, not part of
+the production flow. To use them, install the sea-arena-lean binary
+release (Linux x86-64) anywhere and name its `bin/`:
+
+```bash
+# from github.com/seahorn/sea-arena-lean/releases
+sha256sum -c sea-arena-lean-<version>-linux-x86_64.tar.gz.sha256
+tar -xzf sea-arena-lean-<version>-linux-x86_64.tar.gz -C <dir>
+export SEA_ARENA_LEAN=<dir>/sea-arena-lean-<version>-linux-x86_64/bin
+```
+
+The tools take the Lean directory only from `--lean-bin DIR` or, without
+it, `SEA_ARENA_LEAN`; never from `PATH` or a directory next to the tools.
+Lean has many versions, and the tools must not depend on the one that
+happens to be found. The directory used is printed (`lean-bin:` of
+`sea-arena-certify`, `certify.lean-bin:` of `sea-terms --certify`,
+`lean-bin=` in `sea-qfbv`'s stats line). With no Lean directory,
+`sea-terms --certify=auto` and `sea-arena-certify --checker=auto` use the
+Python checker; `--checker=lean|both` and `sea-qfbv --mode=cert` are
+usage errors that say where to get it.
+
+The sea-mlir tools a tool starts (`sea-qfbv`: `sea-terms`; `sea-terms
+--certify`: `sea-arena-certify`; `sea-arena-certify`: `sea-arena-check`)
+come from `--bin DIR` (`sea-qfbv` also reads `SEA_BIN`), else next to
+the tool's own real path, else the source tree (only for a tool that
+runs from one). A tool passes the directories it found to
+the tool it starts (`--bin`, `--lean-bin`, the resolved `--checker`), so
+the two never choose differently.
 
 ## Running
 

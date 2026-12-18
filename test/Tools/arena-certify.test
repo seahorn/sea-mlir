@@ -38,6 +38,9 @@ RUN: not env -u SEA_ARENA_LEAN %{cert} %t/m.log --input %t/m.in.terms --output %
 NOLEAN: arena-certify: --checker=lean needs SEA_ARENA_LEAN
 RUN: not env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms 2>&1 | FileCheck %s --check-prefix=NOEXE
 NOEXE: has no executable sea-arena-elab
+// an explicit --lean-bin with the python checker is a usage error
+RUN: not %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python --lean-bin %t/none 2>&1 | FileCheck %s --check-prefix=PYLEAN
+PYLEAN: arena-certify: --lean-bin needs a Lean checker
 // --checker=python does not look at the variable
 RUN: env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=OK
 // auto without the variable: python
@@ -46,7 +49,7 @@ AUTO: checker: python
 RUN: not %{cert} %t/m.log 2>&1 | FileCheck %s --check-prefix=USAGE
 USAGE: a log and --input / --output (or --unbound)
 RUN: %{cert} --agent | FileCheck %s --check-prefix=AGENT
-AGENT: arena-certify.py agent guide
+AGENT: arena-certify agent guide
 AGENT: EXIT:
 
 // the Lean checker (feature arena-lean): checked, unbound, rejected
@@ -71,9 +74,23 @@ RUN: echo 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; do
 RUN: printf '#!/bin/sh\necho "verdict: checked"\n' > %t/fakelean/sea-arena-vcheck
 RUN: chmod +x %t/fakelean/sea-arena-elab %t/fakelean/sea-arena-vcheck
 RUN: not env SEA_ARENA_LEAN=%t/fakelean %{cert} %t/bad.log --input %t/m.in.terms --output %t/m.out.terms --checker=both | FileCheck %s --check-prefix=DIFFER
+DIFFER: {{^}}checker: both{{$}}
+DIFFER-NEXT: {{^}}lean-bin: {{.*}}fakelean{{$}}
 DIFFER: python.verdict: rejected
 DIFFER: lean.verdict: checked
 DIFFER: verdict: differ
+// --lean-bin before the variable; no lean-bin line under python
+RUN: env SEA_ARENA_LEAN=%t/none %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=lean --lean-bin %t/fakelean | FileCheck %s --check-prefix=FLAG
+FLAG: {{^}}lean-bin: {{.*}}fakelean{{$}}
+RUN: env -u SEA_ARENA_LEAN %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=NOLEANLINE
+NOLEANLINE-NOT: lean-bin
+// the Python checker from --bin, else next to the script; a --bin without
+// it is a usage error, never the one next to the script; SEA_BIN is not
+// read (sea-qfbv's)
+RUN: %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python --bin %sea_src_root/utils | FileCheck %s --check-prefix=OK
+RUN: not %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python --bin %t 2>&1 | FileCheck %s --check-prefix=NOBIN
+NOBIN: arena-certify: --bin={{.*}} has no sea-arena-check or arena-check.py
+RUN: env SEA_BIN=%t %{cert} %t/m.log --input %t/m.in.terms --output %t/m.out.terms --checker=python | FileCheck %s --check-prefix=OK
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

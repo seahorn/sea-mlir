@@ -22,7 +22,7 @@ fixtures=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 export PATH="$prefix/bin:$PATH"
 unset LD_LIBRARY_PATH SEA_MLIR_PROFILE_PATH
 os=$(uname -s)
-tools="sea-vc sea-run sea-opt sea-reduce sea-seam-export"
+tools="sea-vc sea-run sea-opt sea-reduce sea-seam-export sea-terms"
 xfail=$(printf '%s' "${SMOKE_XFAIL:-}" | tr ',' ' ')
 failed=''
 xfailed=''
@@ -118,9 +118,51 @@ check_reduce_test() {
 # the other installed utils/ scripts (docs/Release.md, "What is installed")
 # run from the tree, Python 3 standard library only
 check_scripts() {
-  for script in sea-gen-straddle-lemmas sea-fuzz-par sea-fuzz-driver sea-seam-trail; do
+  for script in sea-gen-straddle-lemmas sea-fuzz-par sea-fuzz-driver sea-seam-trail \
+    sea-qfbv sea-arena-check sea-arena-certify; do
     "$script" --help > "$script.help" 2>&1 || { cat "$script.help"; return 1; }
   done
+}
+
+# the certified workflow without the Lean tools (docs/Release.md,
+# "Certified workflow"): sea-terms rewrites an SMT-LIB query with a
+# certificate log and solves it with z3 (no Python)
+arena_queries() {
+  printf '(declare-fun x () (_ BitVec 8))\n(declare-fun y () (_ BitVec 8))\n(assert (= (bvadd x y) #x10))\n(assert (bvult x #x03))\n' > q-sat.smt2
+  printf '(declare-fun x () (_ BitVec 8))\n(declare-fun y () (_ BitVec 8))\n(assert (= (bvudiv x #x02) y))\n(assert (bvugt y #x7f))\n' > q-unsat.smt2
+}
+
+check_arena_terms() {
+  arena_queries
+  for verdict in sat unsat; do
+    sea-terms "q-$verdict.smt2" --rewrite=dag --arena-log="a-$verdict" --solve=z3 > "terms-$verdict.log"
+    cat "terms-$verdict.log"
+    grep -q "^result: $verdict\$" "terms-$verdict.log"
+    test -f "a-$verdict.rules.json"
+  done
+}
+
+# the installed Python checker on sea-terms' certificates (its arrays
+# module from share/sea-mlir/python is not needed here), sea-terms
+# --certify through the sea-arena-certify next to it, and sea-qfbv
+# finding the sea-terms next to it
+check_arena_check() {
+  arena_queries
+  unset SEA_ARENA_LEAN
+  for verdict in sat unsat; do
+    sea-terms "q-$verdict.smt2" --rewrite=dag --arena-log="c-$verdict" > /dev/null
+    sea-arena-check "c-$verdict.log" --input "c-$verdict.in.terms" \
+      --output "c-$verdict.out.terms" --rules "c-$verdict.rules.json" > "check-$verdict.log"
+    cat "check-$verdict.log"
+    grep -q '^verdict: ok$' "check-$verdict.log"
+    sea-qfbv "q-$verdict.smt2" --mode=z3 > "qfbv-$verdict.log"
+    cat "qfbv-$verdict.log"
+    grep -q "^$verdict\$" "qfbv-$verdict.log"
+  done
+  sea-terms q-unsat.smt2 --rewrite=dag --arena-log=cert --certify=python > certify.log
+  cat certify.log
+  grep -q '^certify: ok checker=python ' certify.log
+  test -f "$prefix/share/sea-mlir/python/arena_arrays.py"
 }
 
 # `--agent` names the docs inside this tree, and the web site
@@ -249,13 +291,14 @@ run() { # name
   printf 'check: %s %s\n' "$name" "$status"
 }
 
-checks="libs version version-tag agent-docs sat-z3 unsat-profile sat-yices sat-bitwuzla build-paths"
+checks="libs version version-tag agent-docs sat-z3 unsat-profile sat-yices sat-bitwuzla build-paths arena-terms"
 if command -v python3 > /dev/null; then
-  checks="$checks reduce-test scripts"
+  checks="$checks reduce-test scripts arena-check"
 else
-  # the standalone runtime of docs/Release.md installs no Python
+  # a hand run without Python; run.sh and release-test.yml install it
   printf 'check: reduce-test skipped (no python3)\n'
   printf 'check: scripts skipped (no python3)\n'
+  printf 'check: arena-check skipped (no python3)\n'
 fi
 [ "$mode" = standalone ] || checks="$checks bundle-tools bundle-export bundle-bmc-yices"
 for name in $xfail; do

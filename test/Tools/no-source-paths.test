@@ -10,9 +10,9 @@
 # libraries) and the RUNPATH entries of the solver libraries; Docker
 # release builds carry only container paths there (docs/Release.md).
 REQUIRES: release-build
-RUN: %python %S/Inputs/no-paths-check.py --path %sea_src_root/ --path %sea_obj_root/ %sea_bin/sea-vc %sea_bin/sea-run %sea_bin/sea-opt %sea_bin/sea-reduce %sea_bin/sea-seam-export | FileCheck %s
+RUN: %python %S/Inputs/no-paths-check.py --path %sea_src_root/ --path %sea_obj_root/ %sea_bin/sea-vc %sea_bin/sea-run %sea_bin/sea-opt %sea_bin/sea-reduce %sea_bin/sea-seam-export %sea_bin/sea-terms | FileCheck %s
 CHECK-NOT: no-paths.found
-CHECK: no-paths.checked: 5 binaries
+CHECK: no-paths.checked: 6 binaries
 
 # The check finds a path.
 RUN: echo "x%sea_src_root/profiles" > %t.bin

@@ -55,10 +55,16 @@ RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 | FileCheck %s --check-pr
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --out-terms=%t/x.terms | FileCheck %s --check-prefix=NODROP
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --out-smt2=%t/x.smt2 | FileCheck %s --check-prefix=NODROP
 RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --model=%t/x.model | FileCheck %s --check-prefix=NODROP
-// a Lean certificate keeps auto off (the certificate itself fails without
-// SEA_ARENA_LEAN; the rewrite line comes first)
-RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --arena-log=%t/nl --certify=lean > %t/nl.out 2>/dev/null || true
+// a Lean certificate keeps auto off (stand-in Lean tools that print no
+// verdict: the certificate run fails; the rewrite line comes first)
+RUN: mkdir -p %t/nolean
+RUN: printf '#!/bin/sh\nexit 2\n' > %t/nolean/sea-arena-elab
+RUN: cp %t/nolean/sea-arena-elab %t/nolean/sea-arena-vcheck
+RUN: chmod +x %t/nolean/sea-arena-elab %t/nolean/sea-arena-vcheck
+RUN: sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --arena-log=%t/nl --certify=lean --lean-bin=%t/nolean > %t/nl.out 2>/dev/null || true
 RUN: FileCheck %s --check-prefix=NODROP --input-file=%t/nl.out
+RUN: env SEA_ARENA_LEAN=%t/nolean sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --arena-log=%t/na --certify > %t/na.out 2>/dev/null || true
+RUN: FileCheck %s --check-prefix=NODROP --input-file=%t/na.out
 // on with --model: a usage error
 RUN: not sea-terms %t/in/t01.smt2 --rewrite=dag --solve=z3 --solve-eqs-drop-defs=on --model=%t/y.model 2>&1 | FileCheck %s --check-prefix=DMOD
 DMOD: --model needs the definitions (the model extension of drop-def is not implemented) [terms.usage]

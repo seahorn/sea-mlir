@@ -48,6 +48,44 @@ XNOR: {{^unsat$}}
 RUN: not %{qfbv} %t/in/sat.smt2 --mode=cert --rlimit=5 2>&1 | FileCheck %s --check-prefix=USAGE
 USAGE: --rlimit needs --mode=z3
 
+// cert mode reads the Lean tools only from --lean-bin or SEA_ARENA_LEAN
+RUN: not env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --mode=cert 2>&1 | FileCheck %s --check-prefix=NOLEAN
+NOLEAN: --mode=cert and --check need the Lean tools
+NOLEAN-SAME: --lean-bin or set SEA_ARENA_LEAN
+
+// CaDiCaL's exit status, with stand-in Lean tools (the checker accepts;
+// sea-arena-solve answers unknown): 0 is a limit, any other an error; the
+// stats name the Lean directory that ran
+RUN: mkdir -p %t/lean0 %t/lean127
+RUN: sh %t/in/mklean.sh %t/in %t/lean0 0
+RUN: sh %t/in/mklean.sh %t/in %t/lean127 127
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/lean0 | FileCheck %s --check-prefix=SATLIMIT -DDIR=%t/lean0
+SATLIMIT: {{^unknown$}}
+SATLIMIT-NEXT: stats: mode=cert {{.*}} total={{[0-9.]+}} lean-bin=[[DIR]] {{.*}}reason=solver-unknown:sat-limit{{$}}
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/lean127 | FileCheck %s --check-prefix=SATEXIT -DDIR=%t/lean127
+SATEXIT: {{^unknown$}}
+SATEXIT-NEXT: stats: mode=cert {{.*}}lean-bin=[[DIR]] {{.*}}reason=error:solve:sat-exit-127{{$}}
+// sea-arena-solve's uninterpreted-sat (exit 11): sat only with the
+// foreign functions uninterpreted, so unknown, not rejected
+RUN: mkdir -p %t/leanuf
+RUN: sh %t/in/mklean.sh %t/in %t/leanuf 0
+RUN: cp %t/in/solve-uf.sh %t/leanuf/sea-arena-solve && chmod +x %t/leanuf/sea-arena-solve
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/leanuf | FileCheck %s --check-prefix=UFSAT
+UFSAT: {{^unknown$}}
+UFSAT-NEXT: stats: mode=cert {{.*}} uninterpreted=f%2Cg,x%20y,q%22%01 uninterpreted-atoms=nd.0_0 reason=solver-unknown:uninterpreted-sat{{$}}
+RUN: mkdir -p %t/leanufbad
+RUN: sh %t/in/mklean.sh %t/in %t/leanufbad 0
+RUN: cp %t/in/solve-ufbad.sh %t/leanufbad/sea-arena-solve && chmod +x %t/leanufbad/sea-arena-solve
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/leanufbad | FileCheck %s --check-prefix=UFBAD
+UFBAD: {{^unknown$}}
+UFBAD-NEXT: stats: mode=cert {{.*}} reason=error:solve:uninterpreted-line{{$}}
+// SEA_ARENA_LEAN when no --lean-bin
+RUN: env SEA_ARENA_LEAN=%t/lean127 %{qfbv} %t/in/sat.smt2 | FileCheck %s --check-prefix=SATEXIT -DDIR=%t/lean127
+// z3 mode runs no Lean tool and names none
+RUN: env SEA_ARENA_LEAN=%t/lean0 %{qfbv} %t/in/sat.smt2 --mode=z3 | FileCheck %s --check-prefix=Z3NOLEAN
+Z3NOLEAN: stats: mode=z3
+Z3NOLEAN-NOT: lean-bin
+
 //--- sat.smt2
 (set-logic QF_BV)
 (declare-fun x () (_ BitVec 8))
@@ -85,6 +123,26 @@ USAGE: --rlimit needs --mode=z3
 //--- bad.smt2
 (declare-fun x () (_ BitVec 4))
 (assert (= (bvadd x
+//--- mklean.sh
+# stand-in Lean tools in $2: sea-arena-vcheck accepts the log,
+# sea-arena-solve reports CaDiCaL's exit status $3 and unknown (exit 0)
+printf '#!/bin/sh\necho "claim: the output is equivalent to the input"\necho "verdict: checked"\n' > "$2/sea-arena-vcheck"
+printf '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done\n' > "$2/sea-arena-elab"
+printf '#!/bin/sh\necho "solve.sat-exit: %s"\necho "verdict: unknown"\n' "$3" > "$2/sea-arena-solve"
+chmod +x "$2/sea-arena-vcheck" "$2/sea-arena-elab" "$2/sea-arena-solve"
+//--- solve-uf.sh
+#!/bin/sh
+printf '%s\n' 'solve.uninterpreted: function "f,g"'
+printf '%s\n' 'solve.uninterpreted: function "x y"'
+printf '%s\n' 'solve.uninterpreted: function "q\"\x01"'
+printf '%s\n' 'solve.uninterpreted: atom other "nd.0_0"'
+echo "verdict: uninterpreted-sat"
+exit 11
+//--- solve-ufbad.sh
+#!/bin/sh
+printf '%s\n' 'solve.uninterpreted: function f'
+echo "verdict: uninterpreted-sat"
+exit 11
 //--- license.txt
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

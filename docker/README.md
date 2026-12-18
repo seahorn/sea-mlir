@@ -147,7 +147,10 @@ so a GPL file added to one of them fails the gate. The manifest's
 `docker/test_package_release.py` tests the gate.
 
 The smoke test (`docker/smoke/test-tarball.sh`, then `check.sh`) runs in a
-fresh container on the extracted tarball: every tool's version (with Yices
+fresh container on the extracted tarball (the container installs the
+runtime packages and `python3`, also for the standalone tarball, so the
+scripts and arena-check checks run; `python3` is not a requirement of
+that tarball): every tool's version (with Yices
 and Bitwuzla), the `--agent` `DOCS:` line, SAT with counterexample replay
 (z3, Yices, Bitwuzla), UNSAT through the installed profile, every library
 resolving inside the tree or the system's library directories, and no

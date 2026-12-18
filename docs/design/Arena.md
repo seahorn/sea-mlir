@@ -596,10 +596,13 @@ Two checkers read the same log and term files:
 
 `utils/arena-certify.py` is the entry point that tools and tests use. It
 takes the arguments of `arena-check.py` and runs the Lean checker when
-the environment variable `SEA_ARENA_LEAN` names the directory of its
-binaries, else the Python checker; `--checker=lean|python|both` picks one
-(`both`: the run fails with `verdict: differ` when the verdicts differ;
-`lean` without the variable is a usage error, not a fall-back). It prints
+the directory of its binaries is named (`--lean-bin`, else the
+environment variable `SEA_ARENA_LEAN`; never PATH: docs/Release.md,
+"Certified workflow"), else the Python
+checker; `--checker=lean|python|both` picks one (`both`: the run fails
+with `verdict: differ` when the verdicts differ; `lean` without a Lean
+directory is a usage error, not a fall-back). A release installs the two
+scripts as `bin/sea-arena-certify` and `bin/sea-arena-check`. It prints
 each checker's verdict and a common `verdict: ok | partial | rejected |
 differ` (Lean `checked` is `ok`, `unbound` is `partial`).
 `--require-proved` and `--rules` are Python options; the Lean elaborator

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 AGENT = """sea-qfbv agent guide (plain, terse)
 
@@ -41,22 +42,65 @@ OPTIONS: --drop-defs (cert mode: drop-def, default off),
   --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
   --rewrite-timeout / --check-timeout / --solve-timeout S (per stage; default
   what is left), --rlimit N (z3 mode: z3's deterministic budget),
-  --keep DIR (the intermediate files), --bin DIR (sea-terms; default
-  <source>/build/bin or $SEA_BIN), --lean-bin DIR (default $SEA_ARENA_LEAN
-  or ../sea-arena-lean/.lake/build/bin).
+  --keep DIR (the intermediate files).
+FINDING THE TOOLS (the first that applies):
+  sea-terms: --bin DIR; $SEA_BIN; the directory of this script (an
+    install: bin/sea-qfbv next to bin/sea-terms); <source>/build/bin only
+    when this script is utils/sea-qfbv of a source tree (else a usage
+    error).
+  sea-arena-vcheck / -elab / -solve (cert mode, --check): --lean-bin DIR,
+    else $SEA_ARENA_LEAN; it must hold all three. Nothing else: never PATH
+    and no directory next to this script or the source tree (Lean has many
+    versions; the tools must not depend on the one that happens to be
+    found). They come from the sea-arena-lean binary release
+    (docs/Release.md, "Certified workflow"); cert mode is an experiment and
+    validation path.
 OUTPUT: two lines on stdout:
   sat|unsat|unknown
-  stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [nodes-before=
-    nodes-after= check-path=direct|elab claim=equivalence|exists cnf-vars=
-    cnf-clauses= z3-tactic= rlimit-count=] reason=<r>
+  stats: mode=<m> rewrite=<s> check=<s> solve=<s> total=<s> [lean-bin=
+    nodes-before= nodes-after= check-path=direct|elab claim=equivalence|
+    exists cnf-vars= cnf-clauses= uninterpreted= uninterpreted-atoms=
+    z3-tactic= rlimit-count=] reason=<r>
+  lean-bin: the Lean tools' directory (cert mode, --check; URL-quoted,
+  so a space is %20). uninterpreted / uninterpreted-atoms: the foreign
+  functions / the atoms of sort other that sea-arena-solve left
+  uninterpreted (comma-separated, each name URL-quoted).
   reason (unknown): unsupported:<construct>, parse-error, not-bv,
-  timeout:<stage>, rejected:<stage>, solver-unknown:<why>, error:<stage>:
-  <what>; ok otherwise. Times are wall seconds of each stage (rewrite
-  includes parsing and conversion). Exit 0 for any answer, 2 for usage.
+  timeout:<stage>, rejected:<stage>, solver-unknown:<why> (sat-limit:
+  CaDiCaL stopped at a limit; uninterpreted-sat: sat only with foreign
+  functions or values of sort other uninterpreted, sea-arena-solve exit 11),
+  error:<stage>:<what> (error:solve:sat-exit-<n>: CaDiCaL exited <n>,
+  not 0, e.g. 127 when it did not run; error:solve:uninterpreted-line: a
+  malformed solve.uninterpreted line); ok otherwise. Times are wall
+  seconds of each stage (rewrite includes parsing and conversion). Exit 0
+  for any answer, 2 for usage.
 """
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SRC = os.path.dirname(HERE)
+LEAN_TOOLS = ("sea-arena-vcheck", "sea-arena-elab", "sea-arena-solve")
+LEAN_HOW = (
+    "install the sea-arena-lean binary release "
+    "(github.com/seahorn/sea-arena-lean/releases), then pass its bin/ as "
+    "--lean-bin or set SEA_ARENA_LEAN"
+)
+
+
+def is_exe(p):
+    return os.path.isfile(p) and os.access(p, os.X_OK)
+
+
+def default_bin():
+    """sea-terms next to this script (an install), else <source>/build/bin
+    when this script runs from a source tree (utils/ of a directory with a
+    CMakeLists.txt); None otherwise."""
+    if is_exe(os.path.join(HERE, "sea-terms")):
+        return HERE
+    if os.path.basename(HERE) == "utils" and os.path.isfile(
+        os.path.join(SRC, "CMakeLists.txt")
+    ):
+        return os.path.join(SRC, "build", "bin")
+    return None
 
 
 class Stage:
@@ -113,6 +157,24 @@ def line_value(text, key):
     return None
 
 
+UNINTERPRETED_LINE = re.compile(r'^(function|atom other) "((?:[^"\\]|\\.)*)"$')
+UNQUOTE = re.compile(r'\\(["\\]|x[0-9A-Fa-f]{2})')
+
+
+def quote_name(text):
+    """A quoted name of sea-arena-solve (escapes: backslash-quote,
+    backslash-backslash, backslash-xHH) as a URL-quoted string; the bytes
+    are kept as they are, never decoded."""
+    out, pos = bytearray(), 0
+    for m in UNQUOTE.finditer(text):
+        out += text[pos : m.start()].encode("utf-8", "surrogateescape")
+        e = m.group(1)
+        out += bytes([int(e[1:], 16)]) if e[0] == "x" else e.encode()
+        pos = m.end()
+    out += text[pos:].encode("utf-8", "surrogateescape")
+    return urllib.parse.quote_from_bytes(bytes(out), safe="/")
+
+
 def sea_terms_failure(st):
     """The reason of a failed sea-terms run."""
     if st.timed_out:
@@ -135,6 +197,9 @@ class Driver:
         self.t0 = time.monotonic()
         self.stats = {"mode": a.mode, "rewrite": 0.0, "check": 0.0, "solve": 0.0}
         self.extra = {}
+        if a.lean_bin:
+            # which Lean tools ran (their version is the directory's)
+            self.extra["lean-bin"] = urllib.parse.quote(a.lean_bin)
 
     def left(self, stage_limit):
         rest = self.a.timeout - (time.monotonic() - self.t0)
@@ -304,7 +369,30 @@ class Driver:
             return self.finish("sat", "ok")
         if sv.rc == 20 and verdict == "unsat":
             return self.finish("unsat", "ok")
+        if sv.rc == 11 and verdict == "uninterpreted-sat":
+            # sat with the foreign functions uninterpreted: no answer for
+            # the query (their SMT-LIB meaning may refute the model)
+            funs, atoms = [], []
+            for line in sv.out.splitlines():
+                if not line.startswith("solve.uninterpreted: "):
+                    continue
+                m = UNINTERPRETED_LINE.match(line[len("solve.uninterpreted: ") :])
+                if not m:
+                    return self.finish("unknown", "error:solve:uninterpreted-line")
+                (funs if m.group(1) == "function" else atoms).append(
+                    quote_name(m.group(2))
+                )
+            if funs:
+                self.extra["uninterpreted"] = ",".join(funs)
+            if atoms:
+                self.extra["uninterpreted-atoms"] = ",".join(atoms)
+            return self.finish("unknown", "solver-unknown:uninterpreted-sat")
         if sv.rc == 0:
+            # CaDiCaL's own exit status: 0 is its unknown (a limit); any
+            # other (127: no cadical found) is an error, not a limit
+            code = line_value(sv.out, "solve.sat-exit")
+            if code not in (None, "0"):
+                return self.finish("unknown", "error:solve:sat-exit-" + code)
             return self.finish("unknown", "solver-unknown:sat-limit")
         return self.finish("unknown", "rejected:solve:%s:%s" % (sv.rc, verdict))
 
@@ -341,20 +429,30 @@ def main():
     if a.z3_tactic != "aig" and a.mode != "z3":
         ap.error("--z3-tactic needs --mode=z3")
     if not a.bin:
-        a.bin = os.path.join(SRC, "build", "bin")
-    if not a.lean_bin:
-        a.lean_bin = os.path.join(
-            os.path.dirname(SRC), "sea-arena-lean", ".lake", "build", "bin"
+        a.bin = default_bin()
+    if not a.bin:
+        ap.error(
+            "no sea-terms next to %s and not a source tree; --bin DIR or "
+            "SEA_BIN names its directory" % HERE
         )
-    need = [os.path.join(a.bin, "sea-terms")]
-    if a.mode == "cert" or a.check:
-        need += [
-            os.path.join(a.lean_bin, t)
-            for t in ("sea-arena-vcheck", "sea-arena-elab", "sea-arena-solve")
-        ]
-    for exe in need:
-        if not os.access(exe, os.X_OK):
-            ap.error("no executable %s (--bin / --lean-bin)" % exe)
+    if not is_exe(os.path.join(a.bin, "sea-terms")):
+        ap.error(
+            "no executable %s (--bin / SEA_BIN)" % os.path.join(a.bin, "sea-terms")
+        )
+    if a.mode != "cert" and not a.check:
+        a.lean_bin = None  # not used: not reported
+    else:
+        if not a.lean_bin:
+            ap.error(
+                "--mode=cert and --check need the Lean tools (%s): %s"
+                % (", ".join(LEAN_TOOLS), LEAN_HOW)
+            )
+        for t in LEAN_TOOLS:
+            if not is_exe(os.path.join(a.lean_bin, t)):
+                ap.error(
+                    "no executable %s (--lean-bin / SEA_ARENA_LEAN); %s"
+                    % (os.path.join(a.lean_bin, t), LEAN_HOW)
+                )
     if not os.path.isfile(a.file):
         ap.error("no file %s" % a.file)
     d = Driver(a)

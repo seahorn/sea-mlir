@@ -29,9 +29,11 @@ docker run --name "$container" --label sea-mlir.release-smoke=true \
   ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 \
   sh -ec '
     # GMP, GMPXX, MPFR (LGPL) come from Ubuntu, not the tarball
-    packages="libgmpxx4ldbl libmpfr6"
+    # python3 is no runtime requirement of the standalone tarball; the
+    # smoke installs it to run the scripts and arena-check checks
+    packages="libgmpxx4ldbl libmpfr6 python3"
     if [ "$MODE" = --bundle ]; then
-      packages="$packages clang-18 python3"
+      packages="$packages clang-18"
     fi
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
