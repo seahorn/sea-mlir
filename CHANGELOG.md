@@ -1,17 +1,38 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
+
+A minor release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.11.x: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. New for users of 0.11.1:
+floating point as an experiment (the types `f64`, `f32`, `f16` and `bf16`,
+the `sea.fp` ops, `sea-run` and `sea-vc` on programs with floats); lemmas
+as separate jobs (an `engine` per `sea.lemma`, `sea-opt
+--sea-split-lemmas`); the installed tools of the certified workflow of the
+arena rewriter (`sea-terms`, `sea-qfbv`, `sea-arena-check`,
+`sea-arena-certify`); the developer package `SeaMLIR`; hidden options for
+rewrite logs of `--simplify` and flat array rules, with pointer and array
+layers in the arena formats (version 2) and the `bv.cmp.refl` rule; the
+solve-eqs census only on request. Fixes: the solver back ends read every
+argument of an n-ary term or refuse it (z3 read two arguments of `xor`
+and others: a 3-argument `xor` could turn unsat into sat), `bvredand` and
+`bvredor` are bv1, `sea-opt` keeps the input positions of name-only
+locations, `sea-link` refuses side-file module attributes that differ
+from the main module's, `sea-split-asserts` refuses lemma applications,
+`bench.py` stops a run's whole process group, and `overlap` refuses sizes
+below 1. Some output formats change; the entries under "Changes that
+affect parsers of the output" list them.
 
 Floating point, as an experiment: float values and ops in the dialect,
-the interpreter and the VC. New for users of 0.11.1: the types `f64`,
-`f32`, `f16` and `bf16` and the `sea.fp` ops (rounding mode required),
-among them division, the IEEE 754-2019 maximum and minimum and a correctly
-rounded `exp` (sea-run only), the module attribute `sea.fp_env` that fixes
-what the engines leave open (canonical NaN, IEEE subnormals, saturating
-float-to-int), `sea-run` on programs with floats (in `sea.loop` state
-too), and `sea-vc` on them with z3 (all ops but `exp`) and Bitwuzla (all
-but `exp` and bf16 arithmetic and conversions), also under `--seam`,
-`--simplify` and `--check-inb`. The over-definitions are counted in the assumption ledger,
+the interpreter and the VC. The types `f64`, `f32`, `f16` and `bf16` and
+the `sea.fp` ops (rounding mode required), among them division, the
+IEEE 754-2019 maximum and minimum and a correctly rounded `exp` (sea-run
+only), the module attribute `sea.fp_env` that fixes what the engines
+leave open (canonical NaN, IEEE subnormals, saturating float-to-int),
+`sea-run` on programs with floats (in `sea.loop` state too), and `sea-vc`
+on them with z3 (all ops but `exp`) and Bitwuzla (all but `exp` and bf16
+arithmetic and conversions), also under `--seam`, `--simplify` and
+`--check-inb`. The over-definitions are counted in the assumption ledger,
 not discharged yet. Unsupported combinations are refused by name, never
 answered. No change to programs without floats beyond the output lines
 listed below. Floating point is not part of the stable surface: expect the
