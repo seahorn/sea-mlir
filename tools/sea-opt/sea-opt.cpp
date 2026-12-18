@@ -185,9 +185,11 @@ LOCATIONS: a name-only location, loc("a"), gets its op's position in the
 input file before the first pass, as sea-vc reads it: loc("a"("f.mlir":7:3))
 (docs/reference/output-formats.md, "Locations"); keep
 --mlir-print-debuginfo (or --emit-bytecode) so a file sea-opt writes keeps
-it. Parse and verifier diagnostics come before it. Not filled: bytecode
-input, and an empty pipeline with
---mlir-very-unsafe-disable-verifier-on-parsing.
+it. Parse and verifier diagnostics come before it. An empty pipeline gets
+the pass sea-input-positions ("sea-opt input step" in IR dumps and
+timings), which changes nothing itself. Not filled: bytecode input, an
+empty pipeline with --mlir-very-unsafe-disable-verifier-on-parsing, and a
+module with a distinct attribute (warning opt.input-positions).
 
 STATUS CODES: 0 ok; 1 parse, verify or pass failure.
 )";
@@ -262,16 +264,23 @@ private:
   bool done = false;
 };
 
-/// The pass of an empty pipeline, so that fillInput runs: locations only
-/// (all analyses preserved: the pass manager does not verify after it).
+/// The pass sea-opt adds to an empty pipeline, so that fillInput runs
+/// (MlirOptMain has no other hook between parsing and printing): it
+/// changes nothing itself, InputPositions fills before it; all analyses
+/// preserved, so the pass manager does not verify after it. It shows in
+/// IR dumps, timings and reproducers under the name "sea-opt input step";
+/// registered, so that a reproducer naming it replays.
 class InputPositionsPass
     : public mlir::PassWrapper<InputPositionsPass, mlir::OperationPass<>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InputPositionsPass)
 
+  llvm::StringRef getName() const final { return "sea-opt input step"; }
   llvm::StringRef getArgument() const final { return "sea-input-positions"; }
   llvm::StringRef getDescription() const final {
-    return "sea-opt's input: the positions of name-only locations";
+    return "sea-opt's input step, added to an empty pipeline: the positions "
+           "of name-only locations (filled before the first pass of any "
+           "pipeline; the pass itself changes nothing)";
   }
   void runOnOperation() override { markAllAnalysesPreserved(); }
 };
@@ -289,6 +298,7 @@ int main(int argc, char **argv) {
   mlir::registerTransformsPasses();
   sea::registerPasses();
   sea::registerReducePasses();
+  mlir::PassRegistration<InputPositionsPass>();
   struct Summary {
     ~Summary() { sea::diag::printSummary(); }
   } summary;

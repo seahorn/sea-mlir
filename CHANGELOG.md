@@ -296,8 +296,10 @@ Each item is described in full in its entry below.
   `sea-split-asserts` parts then report the same `at=` as the unsplit
   module, where they used to report positions in the part file or `<stdin>`.
   With `--mlir-very-unsafe-disable-verifier-on-parsing` and no passes,
-  nothing is filled. Warning `opt.input-positions` when the input cannot
-  be matched.
+  nothing is filled; with no passes otherwise, `sea-opt` adds the pass
+  `sea-input-positions`, shown as "sea-opt input step" in IR dumps,
+  timings and reproducers. Warning `opt.input-positions` when the input
+  cannot be matched (a `distinct` attribute in the module).
 
 ## 0.11.1
 
