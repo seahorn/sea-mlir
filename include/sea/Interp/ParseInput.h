@@ -7,14 +7,18 @@
 // The MLIR parser turns `loc("name")` into a NameLoc over an unknown
 // location: the op's position in the .mlir file is lost. Reports of a run
 // (assert-at, assert-op, print at=) show a name together with a position,
-// so the tools that report runs parse through parseInputFile, which gives
+// so the tools parse through one rule (fillPositions), which gives
 // every name-only location of an op or block argument its .mlir position
 // as the child: loc("name") on line 7, column 3 becomes
 // loc("name"("<file>":7:3)) (also at the bottom of a chain of names,
 // loc("a"("b"))). A fused location without a file position (a producer's
 // link as metadata, loc(fused<"llvm @f %bb #3">[])) gets the position as
 // an element: loc(fused<"llvm @f %bb #3">["<file>":7:3]). Names (VC
-// symbols, weak print references) do not change.
+// symbols, weak print references) do not change. sea-vc, sea-run and
+// sea-link read through parseInputFile; sea-opt applies the rule to the
+// module MlirOptMain parsed, before its first pass (copyInputPositions),
+// so a module sea-opt writes with --mlir-print-debuginfo or as bytecode
+// keeps the positions a reader of its input would see.
 //
 //===----------------------------------------------------------------------===//
 
@@ -24,10 +28,18 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/MemoryBufferRef.h"
 
 #include <map>
 #include <string>
 #include <vector>
+
+namespace mlir {
+class AsmParserState;
+} // namespace mlir
+namespace llvm {
+class SourceMgr;
+} // namespace llvm
 
 namespace sea {
 
@@ -65,6 +77,25 @@ struct InputNameQuery {
 mlir::OwningOpRef<mlir::ModuleOp>
 parseInputFile(llvm::StringRef filename, mlir::MLIRContext *context,
                InputNameQuery *query = nullptr, bool verify = true);
+
+/// Gives the ops and block arguments the parser defined (`state`, over
+/// the text of `sm`) their positions, as parseInputFile does (see above).
+/// The one implementation of the rule: parseInputFile and sea-opt use it.
+void fillPositions(const mlir::AsmParserState &state,
+                   const llvm::SourceMgr &sm);
+
+/// sea-opt's side of the rule: `top`, the op MlirOptMain parsed from
+/// `chunk` (a part of `input`, the whole input without
+/// --split-input-file), gets the positions fillPositions gives. Success at
+/// once when no location of `top` needs one; else parses the chunk again in
+/// `top`'s context, quietly, and pairs its ops and block arguments with
+/// `top`'s in pre-order (same names, locations, attributes, properties,
+/// operand counts, result and argument types, shape); failure, `top`
+/// unchanged, when the chunk does not parse or does not pair up (another
+/// chunk, or a pass ran before).
+mlir::LogicalResult copyInputPositions(mlir::Operation *top,
+                                       llvm::MemoryBufferRef input,
+                                       llvm::StringRef chunk);
 
 /// The ops of \p module's body are `sea.program` and `sea.func` only (the
 /// tools select programs and skip macros; anything else would be skipped

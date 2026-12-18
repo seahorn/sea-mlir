@@ -921,6 +921,126 @@ void testRandom(unsigned count, bool withMemoryRules) {
                << "\n";
 }
 
+//===----------------------------------------------------------------------===//
+// floating-point nodes (include/sea/Expr/ExprOpFp.hh): opaque to the rules.
+// No rule matches an FP node (the configs dispatch on bit-vector, Boolean,
+// array and pointer operators only); the rules rewrite the bit-vector kids of
+// one (FP_FROM_BITS's operand) and treat a term with an FP node on top
+// (FP_TO_BITS, FP_TO_SBV, FP_LEQ, ...) as an atom. Soundness is checked with
+// z3 only (Yices takes no FP term).
+//===----------------------------------------------------------------------===//
+
+void testFp() {
+  Fixture F;
+  const op::fp::Format f16{5, 11};
+  Expr a = F.var("a", 16), b = F.var("b", 16);
+  auto rne = op::fp::Rm::RNE;
+  auto zEquivalent = [&](const Expr &in, const Expr &out) {
+    return F.validWith<sea::solver::z3_solver_impl>(in, out);
+  };
+  auto check = [&](const char *name, const Expr &in, const Expr &expect) {
+    RewriteStats st;
+    Expr out = F.rewrite(in, st);
+    CHECK(out == expect,
+          name << ": got " << str(out) << ", expected " << str(expect));
+    std::string why;
+    CHECK(wellTyped(out, &why), name << ": result ill-typed: " << why);
+    CHECK(zEquivalent(in, out),
+          name << ": unsound (" << str(in) << " vs " << str(out) << ")");
+  };
+  // hash-consing: one node per (operator, kids)
+  Expr add = op::fp::binary<FP_ADD>(rne, a, b, f16);
+  CHECK(add == op::fp::binary<FP_ADD>(rne, a, b, f16), "fp: not hash-consed");
+  CHECK(add != op::fp::binary<FP_ADD>(op::fp::Rm::RTZ, a, b, f16),
+        "fp: two rounding modes, one node");
+  CHECK(add != op::fp::binary<FP_ADD>(rne, b, a, f16),
+        "fp: operands swapped, one node");
+  // an FP term is left as it is
+  check("node", add, add);
+  check("fma", op::fp::fma(rne, a, b, a, f16), op::fp::fma(rne, a, b, a, f16));
+  Expr toSi = op::fp::toInt(true, op::fp::Rm::RTZ, a, f16, 8);
+  check("to-int", toSi, toSi);
+  // the kids of an FP node are rewritten: a + 0 is a under FP_FROM_BITS
+  check("kid",
+        op::fp::binary<FP_ADD>(rne, F.nary<BADD>({a, F.num(0, 16)}), b, f16),
+        add);
+  // no rule sees through the bits of an FP value: to_ieee_bv(to_fp(a)) is
+  // not a (a NaN has more than one encoding; z3: the two differ)
+  Expr round = mk<EQ>(mk<FP_TO_BITS>(op::fp::fromBits(a, f16)), a);
+  {
+    RewriteStats st;
+    Expr out = F.rewrite(round, st);
+    CHECK(out != F.t && isOpX<EQ>(out) && op::fp::hasFpNode(out),
+          "roundtrip: got " << str(out) << ", expected the equality");
+    CHECK(zEquivalent(round, out), "roundtrip: unsound (" << str(out) << ")");
+  }
+  CHECK(!F.validWith<sea::solver::z3_solver_impl>(round, F.t),
+        "fp: vacuity: z3 takes to_ieee_bv(to_fp(a)) = a as valid");
+  // a term with an FP node on top is an atom of the bit-vector rules: the
+  // bytes of the bits of a sum reassemble to the bits
+  Expr bits = mk<FP_TO_BITS>(add->arg(2)->arg(0));
+  check("atom", F.cat({F.ex(15, 8, bits), F.ex(7, 0, bits)}), bits);
+}
+
+/// The random terms of testRandom with FP atoms: x the bits of an FP sum of
+/// y and to_si(y), z the saturating to_si of y, p an FP compare of y and
+/// to_si(y) (z is replaced last, so it is to_si(y) inside the sum and the
+/// compare too; an 8-bit format, e = p = 4, so z3 decides each case quickly).
+void testRandomFp(unsigned count, bool withMemoryRules) {
+  unsigned unsound = 0, notNormal = 0, changed = 0, illTyped = 0, kept = 0;
+  const op::fp::Format f8{4, 4};
+  for (unsigned i = 0; i < count; ++i) {
+    SeaMOptions opts = simpOpts();
+    opts.memoryRules = withMemoryRules;
+    Fixture F;
+    Gen g(F, 5000 + i);
+    Expr in = (i % 3 == 0) ? Expr(g.bv(8 + 8 * (i % 2), 3)) : g.boolean(3);
+    Expr fy = op::fp::fromBits(F.y, f8), fz = op::fp::fromBits(F.z, f8);
+    in = replaceAll(in, F.p, mk<FP_LEQ>(fy, fz));
+    in = replaceAll(in, F.x,
+                    op::fp::binary<FP_ADD>(op::fp::Rm::RNE, F.y, F.z, f8));
+    in = replaceAll(in, F.z, op::fp::toInt(true, op::fp::Rm::RTZ, F.y, f8, 8));
+    RewriteStats st;
+    Expr out = F.rewrite(in, st, opts);
+    changed += out != in;
+    kept += op::fp::hasFpNode(out);
+    if (getenv("BV_TEST_VERBOSE"))
+      llvm::errs() << i << ": " << str(in) << "\n  ~> " << str(out) << "\n";
+    std::string why;
+    if (!wellTyped(out, &why)) {
+      ++illTyped;
+      llvm::errs() << "FAIL: random-fp " << i << " ill-typed: " << str(out)
+                   << ": " << why << "\n";
+    }
+    if (!F.validWith<sea::solver::z3_solver_impl>(in, out)) {
+      ++unsound;
+      llvm::errs() << "FAIL: random-fp " << i << " unsound: " << str(in)
+                   << " ~> " << str(out) << "\n";
+    }
+    RewriteStats st2;
+    Expr again = F.rewrite(out, st2, opts);
+    if (again != out) {
+      ++notNormal;
+      llvm::errs() << "FAIL: random-fp " << i
+                   << " not a normal form: " << str(out) << " ~> " << str(again)
+                   << "\n";
+    }
+  }
+  CHECK(unsound == 0, "random-fp: " << unsound << " unsound rewrites");
+  CHECK(illTyped == 0, "random-fp: " << illTyped << " ill-typed results");
+  CHECK(notNormal == 0,
+        "random-fp: " << notNormal << " results are not normal forms");
+  CHECK(changed > count / 4,
+        "random-fp: too few terms changed (" << changed << ")");
+  CHECK(kept > count / 4,
+        "random-fp: too few results keep an FP node (" << kept << ")");
+  llvm::outs() << "random-fp" << (withMemoryRules ? "-mem" : "")
+               << ": terms=" << count << " changed=" << changed
+               << " fp-kept=" << kept << " unsound=" << unsound
+               << " not-normal=" << notNormal << " ill-typed=" << illTyped
+               << "\n";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -933,7 +1053,7 @@ int main(int argc, char **argv) {
   } tests[] = {{"extract", testExtract}, {"concat", testConcat},
                {"ac", testAc},           {"eq", testEq},
                {"ite", testIte},         {"guards", testGuards},
-               {"views", testViews}};
+               {"views", testViews},     {"fp", testFp}};
   for (const Test &t : tests) {
     int before = failures;
     t.fn();
@@ -947,6 +1067,10 @@ int main(int argc, char **argv) {
   before = failures;
   testRandom(randomCount / 2, true);
   llvm::outs() << "test: random-mem " << (failures == before ? "ok" : "FAILED")
+               << "\n";
+  before = failures;
+  testRandomFp(randomCount / 4, false);
+  llvm::outs() << "test: random-fp " << (failures == before ? "ok" : "FAILED")
                << "\n";
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

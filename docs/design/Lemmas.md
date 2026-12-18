@@ -15,7 +15,7 @@ proof at 64 bits, not run by the suite:
 `utils/gen-straddle-lemmas.py` (`test/VC/straddle-lemmas.test`).
 
 Status: implemented (first cut). Pure lemmas over integers and floats
-(`f32`, `f16`, `bf16`: their bits, docs/design/FloatingPoint.md) only.
+(`f64`, `f32`, `f16`, `bf16`: their bits, docs/design/FloatingPoint.md) only.
 
 ## Why
 
@@ -65,8 +65,13 @@ sea.program @main {
   `sea.apply` of another lemma, `sea.br` / `sea.cond_br` (case splits) and
   `sea.lemma.end`, the end of a proof path. An empty proof is a body of one
   `sea.lemma.end`.
+- `engine` (optional): `"z3"`, `"yices"` or `"bitwuzla"`, the solver
+  that proves the lemma's obligation (below; docs/design/LemmaJobs.md,
+  section 5). Without it, the run's solver. Another name is
+  `lemma.engine`.
 - `z3_params` (optional): z3 parameters, each `key=value`, for the parts
-  of the lemma's obligation (below).
+  of the lemma's obligation (below). Only with no `engine` or
+  `engine "z3"`, else `lemma.engine-params`.
 - `sea.apply @name(%a, ... : types)`: an application, in a block of a
   `sea.program` or of a lemma's body. Operand types are the lemma's
   argument types.
@@ -150,8 +155,9 @@ name as the label (the verifier reserves the lowering's labels,
 gets `assert<i>` (its index among L's guides), the requires of an
 application of K in the body is `apply.K.<j>.requires` (j its index
 among the applications of K in L's body), the ensures is `ensures`. It
-carries the discardable attributes `sea.lemma = "L"` and, when L has
-`z3_params`, `sea.lemma_z3_params`. Program asserts keep their
+carries the discardable attributes `sea.lemma = "L"`, when L has an
+`engine`, `sea.lemma_engine`, and, when L has `z3_params`,
+`sea.lemma_z3_params`. Program asserts keep their
 names; their application checks are `apply.L.k.requires`.
 
 The result is an ordinary program: one safety query, and P is safe iff P
@@ -205,8 +211,37 @@ is `mode=obligations`, the lowering above.
   checks every obligation and lists none.
 - Without `--split-asserts` there is one query with the command line's
   solver options; a lemma's `z3_params` are not used (warning
-  `lemma.z3-params-unused`). With a solver other than z3 they are not
-  used either (warning `lemma.z3-params-ignored`).
+  `lemma.z3-params-unused`), except when every assert of the program
+  belongs to that one lemma (the program's own code has none): the query
+  is then the lemma's obligation, and its `z3_params` apply, merged with
+  `--z3-param` as for a part (the lemma's keys win; the
+  `solver.z3-param` lines show the result). With a solver other than z3
+  they are not used either (warning `lemma.z3-params-ignored`).
+- Engines (docs/design/LemmaJobs.md, section 5). An obligation assert's
+  engine is its `sea.lemma_engine`, else the run's solver; the rules read
+  the assert attributes, so they hold the same for a module, a file lowered
+  by `sea-lower-lemmas` and a part; a fully lowered file (`--print-lowered`)
+  merges the asserts, keeps no engine, and its answer rests on the
+  obligations (`assume.lemma-obligations`). One query (no `--split-asserts`) with an obligation whose engine
+  is not `--solver` is refused, `lemma.engine-mismatch`: no other solver
+  stands in for the lemma's. Under `--split-asserts` each part of such a
+  lemma runs its engine (`--solver=<engine>` on the part's `argv`,
+  ` solver=<engine>` at the end of its `split-asserts.part` line, field
+  `solver` in jsonl); the parts of the program's own asserts run the
+  job's solver. The options of another solver (`--z3-*` and
+  `--seam-check-rlimit` for z3, `--yices-*`, `--arena-*`) then leave
+  `parts.cfg` for the `argv` of each part whose solver takes them, and
+  the job warns once, `lemma.engine-option-ignored`, naming the options a
+  lemma's part does not get. Each part's lowering tail follows its own
+  solver: mul overflow is expanded in a Yices part and kept in a z3 or
+  Bitwuzla part, whatever the job's solver. An engine this sea-vc was
+  built without is refused before any query or part runs,
+  `lemma.engine-unavailable`. An engine that refuses the lemma's content
+  (bf16 terms under Bitwuzla, FP terms under Yices: `vc.fp-solver`)
+  fails that part (`result=error`), so the job gets no unsat; nothing
+  reruns it with another solver. `--reach` checks no assert and the jobs
+  that drop the program's asserts have no obligation branch: neither
+  refuses an engine.
 - The three jobs whose property is not the program's asserts,
   `--check-inb`, `--check-align` and `--check-ptr-index`, lower the lemmas
   with `mode=assume-implication` and rest on the obligations (next
@@ -238,11 +273,13 @@ is `mode=obligations`, the lowering above.
   `sea-lower-lemmas` (its header says so).
 - A lowered program keeps the lemmas' names (the program attribute
   `sea.lemmas`), also in a file: `sea-opt --sea-lower-lemmas`, the R_T
-  programs of `--reach-programs`. sea-vc on such a program prints
-  `assume.lemma-obligations: lemmas=<n>` when some lemma it names has no
-  assert of its obligation left (read before any pass, by the asserts'
-  `sea.lemma` attribute): an R_T keeps no assert, so its `unsat` rests on
-  the obligations. A program lowered by `sea-lower-lemmas` alone keeps
+  programs of `--reach-programs`, the parts of `sea-split-lemmas`
+  (LemmaJobs.md). sea-vc on such a program prints
+  `assume.lemma-obligations: lemmas=<n>`, n the lemmas it names that have
+  no assert of their obligation left (read before any pass, by the
+  asserts' `sea.lemma` attribute; none: no line): an R_T keeps no assert,
+  so its `unsat` rests on every obligation; a `lemma.<L>` part keeps L's,
+  so its `unsat` rests on the lemmas L applies. A program lowered by `sea-lower-lemmas` alone keeps
   every obligation, and its own run checks them. The rule errs on the
   side of printing the line: a pass that erased an obligation's only
   assert (one true by its folds) prints it too. It misses an obligation
@@ -430,10 +467,16 @@ Verifier errors name their kind:
   program lowered before; lemmas without `--lower`.
 - `lemma.option`: `sea-lower-lemmas` with a `mode` other than
   `obligations` or `assume-implication`.
+- `split-lemmas.*`: `sea-split-lemmas` options and inputs it does not
+  take (LemmaJobs.md, "Refusals"), among them a program lowered before,
+  `split-lemmas.lowered`.
 - sea-seam-export refuses a module with lemmas: it exports one
   straight-line program.
 - `lemma.z3-params`: an entry of `z3_params` that is not one `key=value`
   (a comma would split it on the parts' command line).
+- `lemma.engine`: an `engine` other than `z3`, `yices` or `bitwuzla`.
+- `lemma.engine-params`: `z3_params` on a lemma whose engine is not z3.
+- sea-vc: `lemma.engine-mismatch`, `lemma.engine-unavailable` (above).
 
 ## Limits
 
@@ -454,9 +497,15 @@ Verifier errors name their kind:
   program's run.
 - Explicit instantiation only: a lemma holds where it is applied, with the
   terms given. There are no quantifiers and no triggers.
-- `z3_params` apply to split parts only; another solver per lemma is not
-  built.
+- `z3_params` apply to split parts, and to a query whose asserts are all
+  one lemma's. An `engine` other than the run's solver needs
+  `--split-asserts` or `sea-split-lemmas` (the obligations as separate
+  jobs, docs/design/LemmaJobs.md).
 - Each program of a module gets every lemma's obligation; sea-vc checks one
-  program per run, so each run checks the lemmas again.
+  program per run, so each run checks the lemmas again. `sea-opt
+  --sea-split-lemmas` (LemmaJobs.md, section 4) makes the obligations
+  separate programs, one per lemma for the module, and `main`, the
+  programs without them; a driver runs the parts and closes each part's
+  `rests_on`.
 - An application in a `sea.loop` body is refused: lemma lowering runs
   before loops are inlined, and nothing needs it yet.

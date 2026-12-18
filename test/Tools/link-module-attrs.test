@@ -1,0 +1,80 @@
+// sea-link and module attributes other than sea.fp_env
+// (docs/design/PureFunctions.md, section 4): the linked module keeps the
+// main module's attributes; a side file states each with the module's
+// value or not at all (link.module-attr-mismatch otherwise). None is
+// carried into the module, and none is dropped silently.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+
+// The module's attribute with the module's value, or no attribute: linked.
+// RUN: sea-vc %t/main-tag.mlir --link=%t/same.mlir | FileCheck %s --check-prefix=OK
+// RUN: sea-vc %t/main-tag.mlir --link=%t/plain.mlir | FileCheck %s --check-prefix=OK
+// OK: link: files=1 funcs=1
+// OK: result: unsat
+
+// A side attribute the module does not have, or has with another value.
+// RUN: not sea-vc %t/main.mlir --link=%t/same.mlir 2>&1 | FileCheck %s --check-prefix=NOMAIN
+// RUN: not sea-run %t/main.mlir --link=%t/same.mlir --input=0=0 2>&1 | FileCheck %s --check-prefix=NOMAIN
+// NOMAIN: side file '{{.*}}same.mlir' has the module attribute sea.tag = "a", the module none {{.*}}[link.module-attr-mismatch]
+// RUN: not sea-run %t/main-tag.mlir --link=%t/other.mlir --input=0=0 2>&1 | FileCheck %s --check-prefix=OTHER
+// OTHER: side file '{{.*}}other.mlir' has the module attribute sea.tag = "b", the module "a" {{.*}}[link.module-attr-mismatch]
+
+// The sea-link pass of sea-opt reports the same.
+// RUN: not sea-opt %t/main.mlir --mlir-very-unsafe-disable-verifier-on-parsing --pass-pipeline='builtin.module(sea-link{files=%t/same.mlir})' 2>&1 | FileCheck %s --check-prefix=NOMAIN
+
+// The side module's name is its own: not linked, not an attribute.
+// RUN: sea-opt %t/main.mlir --mlir-very-unsafe-disable-verifier-on-parsing --pass-pipeline='builtin.module(sea-link{files=%t/named.mlir})' | FileCheck %s --check-prefix=NAMED
+// NAMED: module {
+// NAMED: sea.func @le
+
+//--- main.mlir
+sea.func private @le(i32, i32) -> i1
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %ok = sea.call @le(%x, %x) : (i32, i32) -> i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- main-tag.mlir
+module attributes {sea.tag = "a"} {
+  sea.func private @le(i32, i32) -> i1
+  sea.program @main {
+    %x = sea.nondet "x" [0] : i32
+    %ok = sea.call @le(%x, %x) : (i32, i32) -> i1
+    sea.assert %ok
+    sea.halt
+  }
+}
+
+//--- same.mlir
+module attributes {sea.tag = "a"} {
+  sea.func @le(%a: i32, %b: i32) -> i1 {
+    %c = sea.icmp ule, %a, %b : i32
+    sea.return %c : i1
+  }
+}
+
+//--- other.mlir
+module attributes {sea.tag = "b"} {
+  sea.func @le(%a: i32, %b: i32) -> i1 {
+    %c = sea.icmp ule, %a, %b : i32
+    sea.return %c : i1
+  }
+}
+
+//--- plain.mlir
+sea.func @le(%a: i32, %b: i32) -> i1 {
+  %c = sea.icmp ule, %a, %b : i32
+  sea.return %c : i1
+}
+
+//--- named.mlir
+module @side {
+  sea.func @le(%a: i32, %b: i32) -> i1 {
+    %c = sea.icmp ule, %a, %b : i32
+    sea.return %c : i1
+  }
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

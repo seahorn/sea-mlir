@@ -186,6 +186,19 @@ The job's own options go to every part, with two defaults of the job:
   (`yices (default)`, `z3 (no yices in this build)`, `z3 (--solver)`). An
   explicit `--solver=` on the job's command line (or in its profile) wins
   and is passed through, whatever it is.
+- A part whose program, after its optimize, has an op encoded with
+  floating-point terms (`sea.fp` arithmetic and conversions,
+  `sea::encodesFpTerms`; docs/design/FloatingPoint.md) runs with z3 when
+  the parts' solver is Yices by default: Yices takes no FP term. The part's
+  command line ends with `--solver=z3` (and `--ro-arrays=uf` unless the
+  command line gave `--ro-arrays=`), as the job would pick for a build
+  without Yices; the solver line counts these parts (`fp-parts=<n>
+  fp-solver=z3 fp-ro-arrays=<mode>`; the mode is `uf` unless the command
+  line gave `--ro-arrays=`) and each part's line ends with ` solver=z3`. Only the
+  default is replaced: a solver the command line names, Yices included,
+  is kept, and Yices then refuses the part (`vc.fp-solver`, the part's
+  `result=error`). The job's lowering was made for Yices (mul overflow
+  expanded): exact under z3 too.
 - A z3-only option (`--z3-tactic`, `--z3-logic`, `--z3-param`,
   `--z3-aig-max-memory`, `--z3-plant-error`, `--seam-check-rlimit`)
   without `--solver` keeps z3 for the parts (a neutral value does not
@@ -196,7 +209,9 @@ The job's own options go to every part, with two defaults of the job:
   z3 parameters, which the auxiliary z3 checks of a part may still see),
   and the job warns once
   (`check-inb.z3-option-ignored`; `--z3-logic` with another solver is an
-  error of sea-vc as everywhere).
+  error of sea-vc as everywhere). A `--yices-param`, `--yices-config` or
+  `--yices-logic` on the command line does not reach a part that runs z3
+  for FP terms: the job warns once (`check-inb.yices-option-ignored`).
 - The job's lowering follows the parts' solver, not the job's own: the
   choice that depends on the solver is mul overflow (`sea.umulo` /
   `sea.smulo` stay for z3 and Bitwuzla, are expanded for Yices), decided

@@ -1,0 +1,205 @@
+// RUN: rm -rf %t && split-file %s %t
+//
+// An engine per lemma (docs/design/LemmaJobs.md, section 5): the solver that
+// proves a lemma's obligation, never replaced by another.
+//
+// One query whose obligation has another engine than --solver is refused;
+// with the engine as --solver it runs; --reach checks no assert and runs.
+// RUN: not sea-vc %t/main.mlir --lower 2>&1 | FileCheck %s --check-prefix=MISMATCH
+// RUN: sea-vc %t/main.mlir --lower --solver=bitwuzla | FileCheck %s --check-prefix=UNSAT
+// RUN: sea-vc %t/main.mlir --lower --reach | FileCheck %s --check-prefix=REACH
+// MISMATCH: lemma @k has engine bitwuzla, but this one query runs --solver=z3{{.*}}--split-asserts{{.*}}sea-split-lemmas{{.*}}[lemma.engine-mismatch]
+// UNSAT: result: unsat
+// REACH: reach.summary:
+//
+// --split-asserts: the lemma's parts run its engine (` solver=` on the part
+// line and in jsonl, --solver= on the part's argv); the program's parts the
+// job's solver. A z3 option does not reach a Bitwuzla part: one warning,
+// and it stays on the argv of the z3 parts.
+// RUN: sea-vc %t/main.mlir --lower --split-asserts --z3-tactic=qfbv --split-asserts-dir=%t/d 2>&1 | FileCheck %s --check-prefix=SPLIT
+// RUN: %python %t/show.py %t/d | FileCheck %s --check-prefix=ARGV
+// RUN: %python %t/show.py %t/d --cfg | FileCheck %s --check-prefix=CFG
+// RUN: sea-vc %t/main.mlir --lower --split-asserts --format=jsonl | FileCheck %s --check-prefix=JSONL
+// parts.cfg holds the options of every part: with engine parts it keeps
+// no z3 option (each z3 part has its own on the manifest's argv)
+// CFG: cfg: --ptr-mode=opaque
+// CFG-NOT: --z3-
+// SPLIT: Warning: the parts of lemmas with engine bitwuzla run that solver, which ignores --z3-tactic [lemma.engine-option-ignored]
+// SPLIT: split-asserts.part: {{[0-9]+}} {{.*}}name=lemma.k.ensures {{.*}}result=unsat {{.*}}solver=bitwuzla{{$}}
+// SPLIT: split-asserts.part: {{[0-9]+}} {{.*}}name=own {{.*}}result=unsat
+// SPLIT-NOT: solver=
+// SPLIT: result: unsat
+// ARGV-DAG: lemma.k.ensures solver=bitwuzla options=
+// ARGV-DAG: own solver= options=--z3-tactic=qfbv
+// JSONL: "at_name":"lemma.k.ensures"{{.*}}"solver":"bitwuzla"
+//
+// An engine this sea-vc lacks: refused before any part runs (the test
+// option takes Bitwuzla as not built).
+// RUN: not sea-vc %t/main.mlir --lower --split-asserts --x-solver-unbuilt=bitwuzla 2>&1 | FileCheck %s --check-prefix=UNBUILT
+// UNBUILT: lemma @k has engine bitwuzla, which this sea-vc was built without{{.*}}[lemma.engine-unavailable]
+// UNBUILT-NOT: split-asserts.part:
+//
+// An engine that refuses the lemma (bf16 terms under Bitwuzla): its part is
+// an error, the job gets no unsat, no other solver runs it.
+// RUN: not sea-vc %t/bf16.mlir --lower --split-asserts | FileCheck %s --check-prefix=BF16
+// BF16: split-asserts.part: {{[0-9]+}} {{.*}}name=lemma.dbl.ensures {{.*}}result=error {{.*}}error=vc.fp-solver solver=bitwuzla
+// BF16-NOT: result: unsat
+// BF16: result: unknown
+//
+// Mul overflow follows each part's solver: expanded for Yices, kept for z3
+// and Bitwuzla, whatever the job's solver.
+// RUN: sea-vc %t/mulo.mlir --lower --split-asserts --split-asserts-dir=%t/z3 | FileCheck %s --check-prefix=UNSAT
+// RUN: %python %t/show.py %t/z3 --mulo | FileCheck %s --check-prefix=MULO-Z3
+// RUN: sea-vc %t/mulo.mlir --lower --split-asserts --solver=yices --split-asserts-dir=%t/yices | FileCheck %s --check-prefix=UNSAT
+// RUN: %python %t/show.py %t/yices --mulo | FileCheck %s --check-prefix=MULO-YICES
+// MULO-Z3-DAG: own solver= umulo
+// MULO-Z3-DAG: lemma.by_yices.ensures solver=yices expanded
+// MULO-Z3-DAG: lemma.by_z3.ensures solver= umulo
+// MULO-Z3-DAG: lemma.by_bitwuzla.ensures solver=bitwuzla umulo
+// MULO-YICES-DAG: own solver= expanded
+// MULO-YICES-DAG: lemma.by_yices.ensures solver= expanded
+// MULO-YICES-DAG: lemma.by_z3.ensures solver=z3 umulo
+// MULO-YICES-DAG: lemma.by_bitwuzla.ensures solver=bitwuzla umulo
+//
+// REQUIRES: bitwuzla, yices
+
+//--- show.py
+# (--cfg: the lines of parts.cfg) each part of a job directory: its assert's name, its own --solver= and
+# (--mulo) whether its program keeps sea.umulo, else its solver options
+import json, os, sys
+d = sys.argv[1]
+if "--cfg" in sys.argv:
+    for l in open(os.path.join(d, "parts.cfg")):
+        if not l.startswith("#") and l.strip():
+            print("cfg: " + l.strip())
+    sys.exit(0)
+m = json.load(open(os.path.join(d, "manifest.json")))
+for p in m["parts"]:
+    solver = [a[len("--solver="):] for a in p["argv"] if a.startswith("--solver=")]
+    line = p.get("at_name", "") + " solver=" + ",".join(solver)
+    if "--mulo" in sys.argv:
+        text = open(os.path.join(d, p["mlir"])).read()
+        line += " umulo" if "sea.umulo" in text else " expanded"
+    else:
+        opts = [a for a in p["argv"] if a.startswith("--z3-")]
+        line += " options=" + ",".join(opts)
+    print(line)
+
+//--- main.mlir
+sea.lemma @k engine "bitwuzla" requires {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c3 = sea.const 3 : i8
+  %r = sea.urem %x, %c3 : i8
+  %ok = sea.icmp ult, %r, %c3 : i8
+  sea.yield %ok
+}
+
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  sea.apply @k(%x : i8)
+  %c1 = sea.const 1 : i8
+  %y = sea.add %x, %c1 : i8
+  %b = sea.icmp ne, %y, %x : i8
+  sea.assert %b loc("own")
+  sea.halt
+}
+
+//--- bf16.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.lemma @dbl engine "bitwuzla" requires {
+  ^bb0(%x: bf16):
+    %ok = sea.const 1 : i1
+    sea.yield %ok
+  } body {
+  ^bb0(%x: bf16):
+    sea.lemma.end
+  } ensures {
+  ^bb0(%x: bf16):
+    %two = sea.const 2.0 : bf16
+    %s = sea.fp.add to_nearest_even %x, %x : bf16
+    %m = sea.fp.mul to_nearest_even %x, %two : bf16
+    %sb = sea.bitcast %s : bf16 to i16
+    %mb = sea.bitcast %m : bf16 to i16
+    %ok = sea.icmp eq, %sb, %mb : i16
+    sea.yield %ok
+  }
+  sea.program @main {
+    %c = sea.const 1 : i1
+    sea.assert %c loc("own")
+    sea.halt
+  }
+}
+
+//--- mulo.mlir
+sea.lemma @by_yices engine "yices" requires {
+^bb0(%x: i8):
+  %c16 = sea.const 16 : i8
+  %ok = sea.icmp ult, %x, %c16 : i8
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c3 = sea.const 3 : i8
+  %o = sea.umulo %x, %c3 : i8
+  %t = sea.const 1 : i1
+  %ok = sea.xor %o, %t : i1
+  sea.yield %ok
+}
+sea.lemma @by_z3 engine "z3" requires {
+^bb0(%x: i8):
+  %c16 = sea.const 16 : i8
+  %ok = sea.icmp ult, %x, %c16 : i8
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c3 = sea.const 3 : i8
+  %o = sea.umulo %x, %c3 : i8
+  %t = sea.const 1 : i1
+  %ok = sea.xor %o, %t : i1
+  sea.yield %ok
+}
+sea.lemma @by_bitwuzla engine "bitwuzla" requires {
+^bb0(%x: i8):
+  %c16 = sea.const 16 : i8
+  %ok = sea.icmp ult, %x, %c16 : i8
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %c3 = sea.const 3 : i8
+  %o = sea.umulo %x, %c3 : i8
+  %t = sea.const 1 : i1
+  %ok = sea.xor %o, %t : i1
+  sea.yield %ok
+}
+
+sea.program @main {
+  %x = sea.nondet "x" [0] : i8
+  %c16 = sea.const 16 : i8
+  %lt = sea.icmp ult, %x, %c16 : i8
+  sea.assume %lt
+  %c3 = sea.const 3 : i8
+  %o = sea.umulo %x, %c3 : i8
+  %t = sea.const 1 : i1
+  %ok = sea.xor %o, %t : i1
+  sea.assert %ok loc("own")
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

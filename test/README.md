@@ -36,7 +36,21 @@ An oracle checks meaning against an independent reference. Today:
   overflow and tie) against z3, to_si / to_ui against the design's
   saturation formula, a convert with a NaN result and a saturating
   conversion without `saturating` never folding, and the f32 / f16 cases
-  the host computes exactly against the host.
+  the host computes exactly against the host; f64 cases (a sample, also
+  against the host's double), div, the IEEE 754-2019 max / min against
+  their definition (not z3's fp.max), and exp against Python's decimal
+  module (docs/design/FloatingPoint.md, "As implemented (numerics)").
+  The semantics tests run `--fp-sample 16` (`semantics-bitwuzla.test`:
+  32): of each op and type of sea.fp, every 16th case; besides, all of
+  sea.fp.exp, the cases with only special float operands (zeros,
+  infinities, NaNs) under to_nearest_even, add / sub / mul / div of two
+  zeros, fma (x, 1, -x) and from_si / from_ui of an i1 or i2 under every
+  mode (integer operands do not count otherwise). The FP share stays
+  at a few seconds (about 70,000 of 109,000 default cases are FP).
+  Bitwuzla solves every sampled line there (no stride); every op,
+  float format and rounding mode keeps lines. The default of the option keeps every case;
+  `just fp-exhaustive` runs the semantics checks with it
+  (docs/agents/gates.md, "Floating point").
 - `Transforms/bool-normal-forms-exhaustive.test` +
   `utils/check-bool-normal-forms.py`: the i1 normal forms
   (docs/design/FactFolds.md, K8) that are not folds to a constant or the
@@ -98,7 +112,16 @@ An oracle checks meaning against an independent reference. Today:
   `sea.ptr.index` accesses; each printed value is also tested by a
   `sea.assert` against a constant), `--level=abstract --outer=loop` (the
   CFG loop is a `sea.loop` too: no CFG cycle, contexts `[k, i, ...]`), and
-  `--outer=none`. `--dump <dir>` writes the corpus (program, per-input
+  `--outer=none`. `--float=f32|f64` (a few seeds per run, picked so that
+  `--coverage`, the coverage checks under `--seeds`, holds; the sweep is
+  a gate, docs/agents/gates.md, "Floating point"): every sea.loop also
+  carries a float accumulator and a float `ins`, updated by sea.fp ops
+  (add, sub, mul, div, fma, maximum / minimum and their `num` forms)
+  under random rounding modes, from float nondets that include NaNs with
+  payloads, infinities and subnormals, and flowing into the integer
+  accumulator (saturating to_si / to_ui), asserts and assumes, prints
+  (bits) and every exit; the integer draws are those of the default run,
+  whose programs this option leaves unchanged. `--dump <dir>` writes the corpus (program, per-input
   `--input-file` and expected status/reads) for an external checker; in
   abstract mode the dumped program has no `sea.print` (prints read nothing
   and change no status), and the test replays it on the written inputs
@@ -222,6 +245,39 @@ An oracle checks meaning against an independent reference. Today:
   program and its isolated form reach the same status with the same prints
   and the same error, and every object gets the verdict its kind expects
   (docs/design/PromoteAllocas.md, section 6).
+
+- `VC/lemma-split-oracle.test` (and `-engines.test`, Yices and Bitwuzla) +
+  `utils/check-lemma-split.py`: the split by lemma is exact
+  (docs/design/LemmaJobs.md, sections 3 and 7). For each lemma module of a
+  corpus and each program P: each part of `sea-split-lemmas` (main run for
+  P, a lemma part under its manifest engine) has the verdict of the
+  disjunction of its asserts' verdicts in `sea-vc --lower --program=P
+  --split-asserts` on the module (an assert belongs to `lemma.L` when its
+  part file has `sea.lemma = "L"`, else to main); the module's verdict
+  (one query, and `--split-asserts`; only the latter when a lemma's engine
+  is not the run's solver: then a cross-check of two splits) is sat iff
+  some part is sat; the manifest (parts, programs, `rests_on`, engines)
+  and each part's `sea.lemmas` match the module as `sea-opt` prints it.
+  A sat part must replay to a failed assert with a `validate:` line
+  without mismatch, and each part's `assume.lemma-obligations` must count
+  its manifest `rests_on`; the program's property (main and the lemma
+  parts reachable over `rests_on`) must imply the one-query verdict. A
+  verdict needs exit status 0; any run without one (unknown, timeout,
+  error, crash) is OPEN and fails, even when another part is sat; a
+  module sea-vc refuses (exit 1 before a result, no bug kind) is listed
+  as REFUSED. The tests check that the oracle fails on wrong splits
+  (requires asserts or ensures assumes dropped in main or a lemma part,
+  a manifest part dropped, a crashing split, wrong `rests_on`, engine,
+  part names or `sea.lemmas`). The whole corpus, every
+  lemma module of the tests, is the gate `just lemma-split-gate` (about 2
+  minutes; docs/agents/gates.md, "Lemma split oracle"): its OPEN (per
+  program) and REFUSED (per module, with the refused programs and their
+  refusal kinds) outcomes are
+  expected only as listed, exactly, in `VC/lemma-split-gate.expected`
+  (`--expect`; an entry that no longer occurs as stated fails as STALE, a
+  REFUSED module not listed as UNLISTED; DISAGREE and BAD cannot be
+  listed; no patterns). `VC/lemma-split-expect.test` tests that
+  mechanism.
 
 Coming: expected verdicts of benchmark programs, verdict diffs against
 SeaHorn BMC.

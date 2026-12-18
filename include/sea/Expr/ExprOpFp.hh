@@ -30,7 +30,7 @@
     FP_TO_BITS(x)                               bv(e + p)   (z3's
         fp.to_ieee_bv: its bits of a NaN are unspecified, so the VC reads
         it only under `not FP_IS_NAN`)
-    FP_ADD / FP_SUB / FP_MUL(rm, x, y)          FP_TY(e, p)
+    FP_ADD / FP_SUB / FP_MUL / FP_DIV(rm, x, y) FP_TY(e, p)
     FP_FMA(rm, x, y, z)                         FP_TY(e, p)  (x * y + z,
         rounded once)
     FP_LEQ / FP_GEQ(x, y)                       Bool  (fp.leq / fp.geq)
@@ -49,8 +49,12 @@
   FP_TO_BITS as fresh bits with a side constraint, bz_fp_bits; formats
   Float16 / 32 / 64 / 128 only, so no bf16) marshal these nodes. sea-vc
   refuses them before encoding for Yices, the arena rewriter and --terms,
-  and bf16 ones for Bitwuzla (vc.fp-solver), and under --seam / --simplify
-  (vc.fp-rewrite).
+  and bf16 ones for Bitwuzla (vc.fp-solver). The rewriter of --seam /
+  --simplify (SeaMRewriteConfig) keeps them opaque: it has no rule for an
+  FP node (an operator without rules is final), it rewrites the
+  bit-vector kids of one (FP_FROM_BITS's operand), and its rules and
+  analyses take a term with an FP node on top as an atom of its sort
+  (unit test: sea-bv-rules-test, fp and random-fp).
 
   The encodings of the sea.fp ops over bits are the functions of namespace
   op::fp below, shared by the VC (SeaOpSem) and tools/sea-expr-eval (so
@@ -76,6 +80,7 @@ enum class FpOpKind {
   FP_ADD,
   FP_SUB,
   FP_MUL,
+  FP_DIV,
   FP_FMA,
   FP_LEQ,
   FP_GEQ,
@@ -127,7 +132,8 @@ struct ToBits : public TypeCheckBase {
   Expr inferType(Expr exp, TypeChecker &tc) override;
 };
 
-/// FP_ADD / FP_SUB / FP_MUL (rm, x, y), FP_FMA (rm, x, y, z), FP_RTI (rm, x):
+/// FP_ADD / FP_SUB / FP_MUL / FP_DIV (rm, x, y), FP_FMA (rm, x, y, z), FP_RTI
+/// (rm, x):
 /// the operands' FP sort
 struct Arith : public TypeCheckBase {
   Expr inferType(Expr exp, TypeChecker &tc) override;
@@ -165,6 +171,7 @@ NOP(FP_TO_BITS, "fp.to_ieee_bv", PREFIX, FpOp, typeCheck::fpType::ToBits)
 NOP(FP_ADD, "fp.add", PREFIX, FpOp, typeCheck::fpType::Arith)
 NOP(FP_SUB, "fp.sub", PREFIX, FpOp, typeCheck::fpType::Arith)
 NOP(FP_MUL, "fp.mul", PREFIX, FpOp, typeCheck::fpType::Arith)
+NOP(FP_DIV, "fp.div", PREFIX, FpOp, typeCheck::fpType::Arith)
 NOP(FP_FMA, "fp.fma", PREFIX, FpOp, typeCheck::fpType::Arith)
 NOP(FP_LEQ, "fp.leq", PREFIX, FpOp, typeCheck::fpType::Pred)
 NOP(FP_GEQ, "fp.geq", PREFIX, FpOp, typeCheck::fpType::Pred)
@@ -227,7 +234,8 @@ inline Expr fromBits(const Expr &b, Format f) {
 }
 
 /// The environment's NaN (`nan = canonical`): sign 0, exponent all ones,
-/// quiet bit 1, payload 0 (f32 0x7FC00000, f16 0x7E00, bf16 0x7FC0).
+/// quiet bit 1, payload 0 (f64 0x7FF8000000000000, f32 0x7FC00000, f16
+/// 0x7E00, bf16 0x7FC0).
 inline mpz_class canonicalNaN(Format f) {
   mpz_class exp = (mpz_class(1UL) << f.e) - 1;
   return (exp << (f.p - 1)) | (mpz_class(1UL) << (f.p - 2));
@@ -244,7 +252,7 @@ inline Expr resultBits(const Expr &r, Format f) {
 }
 
 /// The arithmetic ops over bits: `Op(rm, from_bits a, from_bits b)`, its
-/// result bits under the environment. Op: FP_ADD, FP_SUB, FP_MUL.
+/// result bits under the environment. Op: FP_ADD, FP_SUB, FP_MUL, FP_DIV.
 template <typename Op>
 Expr binary(Rm m, const Expr &a, const Expr &b, Format f) {
   Expr r = mk<Op>(rm(m, a->efac()), fromBits(a, f), fromBits(b, f));
@@ -380,6 +388,39 @@ inline Expr cmpBits(unsigned outcomes, const Expr &a, const Expr &b, Format f) {
   if (outcomes & kCmpUnord)
     parts.push_back(u);
   return boolop::lor(parts, efac);
+}
+
+/// sea.fp.maximum / minimum / maximumnum / minimumnum over bits
+/// (FloatingPoint.md, D23; no FP node, every solver): IEEE 754-2019's
+/// maximum / minimum (a NaN operand gives the canonical NaN) and
+/// maximumNumber / minimumNumber (\p number: a NaN operand loses, two NaNs
+/// give the canonical NaN), with -0 below +0. Two non-NaN operands are
+/// ordered by their totalOrder key, the bits as unsigned with the sign bit
+/// flipped for a positive value and every bit flipped for a negative one
+/// (so -0 < +0, and the order of the values otherwise); the result is an
+/// operand's bits (equal keys: equal bits). z3 proves each equal to its
+/// definition over fp.lt / fp.isZero / fp.isNegative / fp.isNaN for every
+/// format (utils/check-semantics.py --exhaustive-fp); z3's fp.max / fp.min
+/// leave the result for +0 and -0 open and are not used.
+inline Expr minMaxBits(bool isMax, bool number, const Expr &a, const Expr &b,
+                       Format f) {
+  ExprFactory &efac = a->efac();
+  unsigned n = f.width();
+  Expr signBit = bv::bvnum(mpz_class(1UL) << (n - 1), n, efac);
+  auto key = [&](const Expr &x) {
+    Expr neg = mk<EQ>(bv::extract(n - 1, n - 1, x),
+                      bv::bvnum(mpz_class(1UL), 1, efac));
+    return boolop::lite(neg, mk<BNOT>(x), mk<BXOR>(x, signBit));
+  };
+  // a < b in the order
+  Expr lt = mk<BULT>(key(a), key(b));
+  Expr ordered = isMax ? boolop::lite(lt, b, a) : boolop::lite(lt, a, b);
+  Expr nanA = isNanBits(a, f), nanB = isNanBits(b, f);
+  Expr canon = bv::bvnum(canonicalNaN(f), n, efac);
+  if (!number)
+    return boolop::lite(boolop::lor(nanA, nanB), canon, ordered);
+  return boolop::lite(nanA, boolop::lite(nanB, canon, b),
+                      boolop::lite(nanB, a, ordered));
 }
 
 /// The class bits of sea.fp.class (those of llvm.is.fpclass): bit 0 snan,

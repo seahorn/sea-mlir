@@ -1304,6 +1304,24 @@ OpFoldResult FpSubOp::fold(FoldAdaptor a) {
 OpFoldResult FpMulOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
+OpFoldResult FpExpOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpDivOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMaximumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMinimumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMaximumNumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpMinimumNumOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
 OpFoldResult FpFmaOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
@@ -2791,22 +2809,10 @@ LogicalResult LoopOp::verifyRegions() {
 }
 
 LogicalResult LoopOp::verify() {
-  // floats in the state and inputs: not audited (the passes over sea.loop,
-  // docs/design/FloatingPoint.md, 7.1 item 2)
-  for (Value v : getOperands())
-    if (containsSeaFloat(v.getType()))
-      return emitOpError("float-typed state or input ")
-             << v.getType()
-             << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
-                "(loop.float-value)";
-  // the results: the arguments of the exit blocks
-  for (Block *exit : getExits())
-    for (BlockArgument a : exit->getArguments())
-      if (containsSeaFloat(a.getType()))
-        return emitOpError("float-typed result ")
-               << a.getType()
-               << " is not supported yet (docs/design/FloatingPoint.md, 7.1) "
-                  "(loop.float-value)";
+  // float state, inputs and results are moves (docs/design/FloatingPoint.md,
+  // "As implemented (numerics)"): the interpreter and sea-inline-loops carry
+  // them as any value; the passes over sea.loop that are not audited for
+  // floats refuse them at their start (<pass>.float-value)
   // one memory version is not both state and input (in place, the input
   // would see the state's updates)
   llvm::SmallPtrSet<Value, 4> state;
@@ -3379,7 +3385,7 @@ LogicalResult FuncOp::verify() {
   if (!llvm::all_of(getArgumentTypes(), isValue) ||
       !llvm::all_of(getResultTypes(), isValue))
     return emitOpError("arguments and results must be signless integers or "
-                       "floats (f32, f16, bf16) (a macro is a function of "
+                       "floats (f64, f32, f16, bf16) (a macro is a function of "
                        "values; memory, pointers and structs are later "
                        "work)");
   if (getResultTypes().empty())
@@ -3467,6 +3473,16 @@ Value LemmaOp::getPostValue() {
 }
 
 LogicalResult LemmaOp::verify() {
+  // the solvers sea-vc runs (docs/design/LemmaJobs.md, section 5)
+  std::optional<StringRef> engine = getEngine();
+  if (engine && !llvm::is_contained({"z3", "yices", "bitwuzla"}, *engine))
+    return emitOpError("engine '")
+           << *engine << "' is not z3, yices or bitwuzla (lemma.engine)";
+  if (engine && *engine != "z3" && getZ3Params())
+    return emitOpError("z3_params with engine '")
+           << *engine
+           << "': z3 parameters are for a lemma that z3 proves (no engine, "
+              "or engine \"z3\") (lemma.engine-params)";
   if (std::optional<ArrayAttr> ps = getZ3Params())
     for (Attribute a : *ps) {
       StringRef kv = cast<StringAttr>(a).getValue();
@@ -3514,10 +3530,11 @@ LogicalResult LemmaOp::verifyRegions() {
   // floats are bits (docs/design/FloatingPoint.md, 5.1)
   auto isValue = [](Type t) { return t.isSignlessInteger() || isSeaFloat(t); };
   if (!llvm::all_of(args, isValue))
-    return emitOpError("arguments must be signless integers or floats (f32, "
-                       "f16, bf16) (a lemma is a fact over values; memory, "
-                       "pointers and structs are not supported) "
-                       "(lemma.signature)");
+    return emitOpError(
+        "arguments must be signless integers or floats (f64, "
+        "f32, f16, bf16) (a lemma is a fact over values; memory, "
+        "pointers and structs are not supported) "
+        "(lemma.signature)");
   if (getBody().front().getArgumentTypes() != args ||
       getPost().front().getArgumentTypes() != args)
     return emitOpError("requires, body and ensures must have the same "

@@ -20,9 +20,11 @@
 //   extract <w> <low> <ew> <a>   ew bits of a from bit low
 //   mulo u|s <w> <a> <b>         the VC's native mul overflow; result 0/1
 // The encodings of the sea.fp ops over bits (op::fp in ExprOpFp.hh, what
-// the VC builds; <fmt> f32 | f16 | bf16, <rm> RNE | RNA | RTP | RTN | RTZ,
-// values the operands' bits):
-//   fpbin fp.add|fp.sub|fp.mul <fmt> <rm> <a> <b>    result bits
+// the VC builds; <fmt> f64 | f32 | f16 | bf16, <rm> RNE | RNA | RTP | RTN |
+// RTZ, values the operands' bits):
+//   fpbin fp.add|fp.sub|fp.mul|fp.div <fmt> <rm> <a> <b>    result bits
+//   fpminmax max|min num|nan <fmt> <a> <b>   sea.fp.maximumnum (max num),
+//                                    maximum (max nan), minimumnum, minimum
 //   fpfma <fmt> <rm> <a> <b> <c>
 //   fpconv <rm> <src fmt> <dst fmt> <a>
 //   fpfromint s|u <rm> <w> <fmt> <a>                  a: an integer of w bits
@@ -105,10 +107,10 @@ INPUT (one term per line, unsigned decimal values):
   bin <bvadd|bvsub|...|bvashr> <w> <a> <b>
   cmp <=|distinct|bvult|...> <w> <a> <b>     (prints 0 or 1)
   zext|sext <w> <w2> <a>    trunc <w> <w2> <a>    ite <w> <c> <a> <b>
-  the sea.fp encodings (z3 and Bitwuzla for the FP nodes, Bitwuzla f32 /
-  f16 only; fpcmp / fpclass are bit-vector logic):
+  the sea.fp encodings (z3 and Bitwuzla for the FP nodes, Bitwuzla not
+  bf16; fpcmp / fpclass / fpminmax are bit-vector logic):
   fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv, fpfromint, fptoint,
-  fpcmp <outcomes> <fmt> <a> <b>,
+  fpcmp <outcomes> <fmt> <a> <b>, fpminmax max|min num|nan <fmt> <a> <b>,
   fpclass <mask> <fmt> <a>  (see the source header)
   an operand ?<name>: a free constant (then use --smt2)
 
@@ -235,6 +237,8 @@ struct TermBuilder {
     }
     // the sea.fp encodings
     auto fmt = [](StringRef n) -> std::optional<fp::Format> {
+      if (n == "f64")
+        return fp::Format{11, 53};
       if (n == "f32")
         return fp::Format{8, 24};
       if (n == "f16")
@@ -266,7 +270,18 @@ struct TermBuilder {
         return fp::binary<FP_SUB>(*m, a, b, *F);
       if (f[1] == "fp.mul")
         return fp::binary<FP_MUL>(*m, a, b, *F);
+      if (f[1] == "fp.div")
+        return fp::binary<FP_DIV>(*m, a, b, *F);
       return Expr();
+    }
+    if (f.size() == 6 && f[0] == "fpminmax" &&
+        (f[1] == "max" || f[1] == "min") && (f[2] == "num" || f[2] == "nan")) {
+      auto F = fmt(f[3]);
+      if (!F)
+        return Expr();
+      width = F->width();
+      return fp::minMaxBits(f[1] == "max", f[2] == "num", num(f[4], width),
+                            num(f[5], width), *F);
     }
     if (f.size() == 6 && f[0] == "fpfma") {
       auto F = fmt(f[1]);

@@ -102,6 +102,18 @@ LogicalResult FpClassOp::verify() {
   return success();
 }
 
+LogicalResult FpExpOp::verify() {
+  // correct rounding is implemented to nearest even only (FloatingPoint.md,
+  // D24)
+  if (getRoundingmode() != FpRoundingMode::to_nearest_even)
+    return emitOpError("rounding mode ")
+           << stringifyFpRoundingMode(getRoundingmode())
+           << " is not supported: sea.fp.exp is correctly rounded to nearest "
+              "even only (docs/design/FloatingPoint.md, D24) "
+              "(fp.exp-rounding-mode)";
+  return success();
+}
+
 LogicalResult FpConvertOp::verify() {
   if (getInput().getType() == getType())
     return emitOpError("converts ")
@@ -110,8 +122,8 @@ LogicalResult FpConvertOp::verify() {
 }
 
 bool encodesFpTerms(Operation *op) {
-  return isa<FpAddOp, FpSubOp, FpMulOp, FpFmaOp, FpConvertOp, FpFromSIOp,
-             FpFromUIOp, FpToSIOp, FpToUIOp>(op);
+  return isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpConvertOp,
+             FpFromSIOp, FpFromUIOp, FpToSIOp, FpToUIOp>(op);
 }
 
 bool isSaturatingFpToInt(Operation *op) {

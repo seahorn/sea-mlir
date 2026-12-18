@@ -14,6 +14,10 @@
 //     positions); no override, no renaming;
 //   - a side file states the module's sea.fp_env or none; with none it has
 //     no FP op (error link.fp-env-mismatch);
+//   - every other module attribute of a side file is the module's, same
+//     name, equal value (error link.module-attr-mismatch): none is carried
+//     into the module; the side module's name and visibility are not
+//     linked;
 //   - the ops keep their positions in the side file (parseInputFile), so
 //     a report of an inlined macro names the side file with inlined-at=
 //     the call;
@@ -39,8 +43,8 @@ namespace sea {
 /// macros may call macros of the module or of a file linked later) and
 /// moves its sea.func ops to the end of `dst`'s body. Returns the number
 /// of macros moved, or failure with an error (a parse error, link.side-op,
-/// link.symbol-clash, link.fp-env-mismatch; nothing is moved then). Does not
-/// verify `dst`.
+/// link.symbol-clash, link.fp-env-mismatch, link.module-attr-mismatch;
+/// nothing is moved then). Does not verify `dst`.
 mlir::FailureOr<unsigned> linkFile(mlir::ModuleOp dst, llvm::StringRef file);
 
 /// linkFile of each of `files` in order, then the verifier and the

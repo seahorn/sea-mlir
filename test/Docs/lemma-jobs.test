@@ -1,0 +1,52 @@
+# docs/guide/lemmas.md, "An engine per lemma" and "Lemmas as separate
+# jobs", runs as written: the page shows Inputs/twice.mlir verbatim, its
+# commands are RUN lines here (lemmas.test checks the page's commands
+# against both files), and the checks pin the lines the page explains.
+REQUIRES: z3, bitwuzla
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/twice.mlir %t/
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/guide/lemmas.md twice.mlir %S/Inputs/twice.mlir | FileCheck %s --check-prefix=SRC
+SRC: doc-source: twice.mlir ok
+RUN: cd %t
+
+# An engine per lemma: one query refuses, the split runs the lemma's
+# parts under its engine
+RUN: not sea-vc twice.mlir --lower 2>&1 | FileCheck %s --check-prefix=ONE
+ONE: lemma @twice has engine bitwuzla, but this one query runs --solver=z3:{{.*}}[lemma.engine-mismatch]
+RUN: sea-vc twice.mlir --lower --split-asserts | FileCheck %s --check-prefix=SPLIT
+SPLIT: {{^}}split-asserts.part: 1 at=twice.mlir:10:5 name=lemma.twice.ensures assumed=0 result=unsat status=0 {{.*}} solver=bitwuzla{{$}}
+SPLIT: {{^}}split-asserts.part: 0 at=twice.mlir:31:5 name=claim assumed=0 result=unsat status=0 {{.*}}solve-time={{[0-9.]+$}}
+SPLIT: {{^}}split-asserts.part: 2 at=twice.mlir:24:5 name=apply.twice.0.requires result=unsat status=0 folded=split
+SPLIT: {{^}}split-asserts.under: fp-nan-bits{{$}}
+SPLIT: {{^}}result: unsat
+
+# Lemmas as separate jobs: the manifest, the parts, each part's run
+RUN: sea-opt --sea-split-lemmas='which=list manifest=-' twice.mlir -o /dev/null > manifest.json
+RUN: %python -c "import json,sys; m=json.load(open(sys.argv[1])); print(m['format'], m['version'], m['lemmas']); [print(p['role'], p.get('engine', '-'), p['rests_on'], [(q['name'], q['rests_on']) for q in p.get('programs', [])]) for p in m['parts']]" manifest.json | FileCheck %s --check-prefix=LIST
+LIST: sea-split-lemmas 1 1
+LIST-NEXT: main - ['lemma.twice'] [('main', ['lemma.twice'])]
+LIST-NEXT: lemma.twice bitwuzla [] []
+RUN: %python %S/Inputs/doc-source-check.py output %sea_src_root/docs/guide/lemmas.md "which=list manifest=-" manifest.json | FileCheck %s --check-prefix=SHOWN
+SHOWN: doc-output: manifest.json ok
+# the check fails when the manifest drifts from the page
+RUN: sed 's/bitwuzla/z3/' manifest.json > manifest-drift.json
+RUN: not %python %S/Inputs/doc-source-check.py output %sea_src_root/docs/guide/lemmas.md "which=list manifest=-" manifest-drift.json | FileCheck %s --check-prefix=SHOWN-DRIFT
+SHOWN-DRIFT: doc-output.mismatch: manifest-drift.json
+RUN: sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=main twice.mlir -o main.mlir
+RUN: sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=lemma.twice twice.mlir -o lemma.twice.mlir
+RUN: sea-vc main.mlir --lower | FileCheck %s --check-prefix=MAIN
+MAIN: {{^}}assume.lemma-obligations: lemmas=1{{$}}
+MAIN: {{^}}result: unsat
+RUN: sea-vc lemma.twice.mlir --lower --solver=bitwuzla | FileCheck %s --check-prefix=LEMMA
+LEMMA: {{^}}program: @lemma.twice
+LEMMA-NOT: assume.lemma-obligations
+LEMMA: {{^}}result: unsat
+# under z3 the lemma part is refused, as the page says
+RUN: not sea-vc lemma.twice.mlir --lower 2>&1 | FileCheck %s --check-prefix=Z3
+Z3: [lemma.engine-mismatch]
+# a part as text without debug info is refused
+RUN: not sea-opt --sea-split-lemmas=which=main twice.mlir 2>&1 | FileCheck %s --check-prefix=NODBG
+NODBG: [split-lemmas.no-debuginfo]
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

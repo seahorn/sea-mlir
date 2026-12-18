@@ -88,5 +88,21 @@ RUN: diff %t/lp-c.sel %t/lp-c.want
 RUN: FileCheck %s --check-prefix=LBLOCK --input-file=%t/lp-c.want
 LBLOCK: status: assume-blocked
 
+With --float=f32 (a float accumulator in every sea.loop): the dumped input,
+float nondets given by their bits, replays to the dumped status and prints
+(float prints carry the bits): seed 0 input 4, halted with NaN prints.
+
+RUN: mkdir -p %t/fl
+RUN: sea-inline-loops-test --float=f32 --seeds=0 --dump %t/fl | FileCheck %s --check-prefix=FL
+FL: failures: 0
+
+RUN: sea-run %t/fl/seed-0.mlir --input-file=%t/fl/seed-0.input-4.txt > %t/fl-a.txt || true
+RUN: grep -E '^(status|print):' %t/fl-a.txt | sort > %t/fl-a.sel
+RUN: grep -E '^(status|print):' %t/fl/seed-0.expect-4.txt | sort > %t/fl-a.want
+RUN: diff %t/fl-a.sel %t/fl-a.want
+RUN: FileCheck %s --check-prefix=FHALT --input-file=%t/fl-a.want
+FHALT: print: f = nan : f32 (0x7fc00000)
+FHALT: status: halted
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

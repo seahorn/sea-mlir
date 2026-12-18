@@ -16,7 +16,9 @@ Stage 4 implemented: `sea::linkFile` / `linkFiles`
 (`include/sea/Transforms/Link.h`), `--link=<file>` (repeatable) on sea-vc
 and sea-run, applied right after parsing (sea-vc: before the inlining),
 the `sea-link{files=...}` pass of sea-opt, the `link: files= funcs=` line
-of sea-vc, errors `link.side-op` and `link.symbol-clash`
+of sea-vc, errors `link.side-op`, `link.symbol-clash`,
+`link.signature-mismatch`, `link.fp-env-mismatch` and
+`link.module-attr-mismatch`
 (`test/Tools/link.test`). Declarations (a body-less `sea.func`, resolved
 by `--link`, `call.undefined` / `interp.call-undefined` when left
 undefined): section 4, "Declarations".
@@ -341,6 +343,14 @@ Rules of the first version:
   (`link.symbol-clash`, naming both positions). No override, no weak
   definitions, no renaming; visibility (`private`) has no linking meaning
   yet.
+- Module attributes: the merged module keeps the main module's. A side
+  file states each of its module attributes with the main module's value
+  (`link.module-attr-mismatch` otherwise, naming the attribute and both
+  values); none is carried into the module, since a module attribute
+  holds for every program of the merged module. `sea.fp_env` has its own
+  form of the rule ([FloatingPoint.md](FloatingPoint.md), section 6,
+  `link.fp-env-mismatch`). The side module's name and visibility (the
+  inherent attributes of `builtin.module`) are not linked.
 - Unused functions stay and are verified like the rest.
 - The merged module is verified once more (calls resolved, recursion
   refused across files).

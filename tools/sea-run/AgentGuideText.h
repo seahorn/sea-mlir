@@ -89,7 +89,7 @@ INPUT KEYS (--input, corpus lines; one value per site, context and cell):
   2@heap.3+8=7  a cell of an abstract memory: object + offset
   7@[3,0]=5     site 7 in loop context [3,0] only (7=5: every context)
   values: decimal, negative decimal, 0x-hex; each must fit its width.
-  A float site (f32, f16, bf16) takes the format's bits: 0x3FC00000 = 1.5.
+  A float site (f64, f32, f16, bf16) takes the format's bits: 0x3FC00000 = 1.5.
 
 COMBINATIONS (goal -> flags):
   the other sites 0, or random  --missing=zero | --missing=random --seed=7
@@ -122,6 +122,7 @@ FOOT-GUNS:
     it. A to_si / to_ui without `saturating` given a NaN or a value out of
     range saturates: warning interp.fp-to-int-saturated, counted in
     assume.fp-to-int-in-range: uses=<n> (docs/design/FloatingPoint.md).
+    sea.fp.exp is correctly rounded (to_nearest_even only); sea-run only.
 
 MORE: docs/agents/sea-run/run.md (inputs, contexts, keys),
 docs/agents/sea-run/memory.md, docs/reference/semantics.md;
@@ -439,8 +440,8 @@ COMBINATIONS (goal -> flags):
                                   --log-file=f
 
 LOCATIONS (<where>): <file>:<line>:<col> [inlined-at=<f:l:c>,...] [name=<n>]
-  the source position, else the .mlir position, `-` if none; inlined: the
-  innermost first. jsonl: at, at_inlined, at_name (op_*, path,
+  the source position, else the .mlir position (one that sea-opt wrote
+  keeps its input's), `-` if none; inlined: the innermost first. jsonl: at, at_inlined, at_name (op_*, path,
   path_inlined alike).
 
 FOOT-GUNS:

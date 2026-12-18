@@ -7,9 +7,6 @@
 #include "sea/Expr/Smt/ConstArrayDefs.hh"
 #include "sea/Expr/Smt/MarshalBitwuzla.hh"
 #include "sea/Expr/Smt/Solver.hh"
-
-#include "llvm/ADT/DenseMap.h"
-
 #include <bitwuzla/cpp/bitwuzla.h>
 
 #include <map>

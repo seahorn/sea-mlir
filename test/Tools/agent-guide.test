@@ -22,9 +22,9 @@ RUN: sea-vc --agent=output > %t/topic-output.txt
 RUN: sea-vc --agent=status > %t/topic-status.txt
 RUN: sea-vc --help > %t/help.txt
 
-# Budgets: the router 3 KB without its DOCS and DOCS-WEB lines (paths of
-# the build's source tree and the web site: their length is not the
-# guide's), a topic 6 KB, --help 13.125 KB (every visible
+# Budgets, without the DOCS and DOCS-WEB lines (paths of the build's
+# source tree and the web site: their length is not the guide's;
+# agent-budget.py skips them): the router 3 KB, a topic 6 KB, --help 13.125 KB (every visible
 # option states its default).
 RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt

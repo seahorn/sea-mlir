@@ -1,7 +1,8 @@
 // Bit-vector and Boolean normalization rules (include/sea/Expr/BvRules.hh):
 // one case per rule, each checked for soundness with Yices (`in = out`
 // valid with no assumption), and a seeded random test (sound, a normal form,
-// the same result in two fresh factories). The views group checks that the
+// the same result in two fresh factories). The fp group and random-fp: FP
+// nodes are opaque to the rules (sound with z3, FP nodes kept). The views group checks that the
 // Lean formalization's zext / sext / shl views equal Expr's operators (z3 and
 // Yices validity).
 RUN: sea-bv-rules-test 300 | FileCheck %s
@@ -14,8 +15,11 @@ CHECK: test: ite ok
 CHECK: test: guards ok
 CHECK: views: queries=
 CHECK: test: views ok
+CHECK: test: fp ok
 CHECK: random: terms=300
 CHECK: random-mem: terms=150
+CHECK: random-fp: terms=75 {{.*}} unsound=0
+CHECK: test: random-fp ok
 CHECK: failures: 0
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

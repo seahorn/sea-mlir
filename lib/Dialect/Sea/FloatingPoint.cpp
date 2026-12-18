@@ -17,7 +17,7 @@ using namespace mlir;
 namespace sea {
 
 bool isSeaFloat(Type t) {
-  return isa<Float32Type, Float16Type, BFloat16Type>(t);
+  return isa<Float64Type, Float32Type, Float16Type, BFloat16Type>(t);
 }
 
 bool containsSeaFloat(Type t) {

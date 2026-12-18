@@ -39,6 +39,10 @@
 //     per part, a hook for parts of g asserts merged within each part,
 //     only 1 built (another g: error split-asserts.group). The block of a split
 //     assert must not lie on a CFG cycle (error split-asserts.cycle).
+//     No sea.lemma and no sea.apply in the module (error
+//     split-asserts.lemma; lower them first: sea-lower-lemmas): an
+//     application after a program's last assert is in no part, so its
+//     requires would be checked by none.
 //   Produces: in place of each split program with k > 0 asserts, its k
 //     parts, right after where it was; each part has exactly one assert,
 //     followed by sea.halt in its block, and no other halt (checked). A
@@ -243,6 +247,21 @@ void SplitAssertsPass::runOnOperation() {
                 module.getLoc());
     return signalPassFailure();
   }
+  // unlowered lemmas: an apply after the last assert is cut from every part
+  WalkResult lemmas = module.walk([&](Operation *op) {
+    if (!isa<LemmaOp, ApplyOp>(op))
+      return WalkResult::advance();
+    diag::error("split-asserts.lemma",
+                "sea-split-asserts: the module has " +
+                    Twine(op->getName().getStringRef()) +
+                    ", which a part would drop or leave unchecked (lower "
+                    "the lemmas first: sea-lower-lemmas; sea-vc "
+                    "--split-asserts does)",
+                op->getLoc());
+    return WalkResult::interrupt();
+  });
+  if (lemmas.wasInterrupted())
+    return signalPassFailure();
   SmallVector<ProgramOp> todo;
   for (auto p : module.getOps<ProgramOp>())
     if (program.empty() || p.getSymName() == program)
@@ -272,6 +291,16 @@ std::unique_ptr<Pass> createSplitAssertsPass(std::string program) {
 }
 
 FailureOr<unsigned> splitAssertsCount(ProgramOp program) {
+  // an application would be cut from the parts after the last assert
+  WalkResult applies = program.walk([&](ApplyOp a) {
+    diag::error("split-asserts.lemma",
+                "sea-split-asserts: the program has a sea.apply (lower the "
+                "lemmas first: sea-lower-lemmas)",
+                a.getLoc());
+    return WalkResult::interrupt();
+  });
+  if (applies.wasInterrupted())
+    return failure();
   // a part keeps its assert's cone only: covers elsewhere would be
   // dropped, and a cover is no claim a part could check
   WalkResult covers = program.walk([&](CoverOp c) {

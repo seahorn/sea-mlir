@@ -71,6 +71,123 @@ static Location withPosition(Location loc, const llvm::SourceMgr &sm,
   return child == n.getChildLoc() ? loc : NameLoc::get(n.getName(), child);
 }
 
+/// Whether withPosition changes `loc` (for a valid position): a chain of
+/// names over the unknown location, or a fused location without a file
+/// position, at the top or under names.
+static bool needsPosition(Location loc) {
+  if (isa<FusedLoc>(loc))
+    return !fileLocOf(loc);
+  auto n = dyn_cast<NameLoc>(loc);
+  if (!n)
+    return false;
+  return isa<UnknownLoc>(n.getChildLoc()) || needsPosition(n.getChildLoc());
+}
+
+void fillPositions(const AsmParserState &state, const llvm::SourceMgr &sm) {
+  for (const AsmParserState::OperationDefinition &def : state.getOpDefs())
+    def.op->setLoc(withPosition(def.op->getLoc(), sm, def.loc.Start));
+  for (const AsmParserState::BlockDefinition &def : state.getBlockDefs())
+    for (auto [arg, adef] : llvm::zip(def.block->getArguments(), def.arguments))
+      arg.setLoc(withPosition(arg.getLoc(), sm, adef.loc.Start));
+}
+
+/// Appends `a` and `b` and the ops nested in them pairwise to `ops`, in
+/// pre-order, their blocks' arguments to `args`; false when the two differ
+/// in shape (regions, blocks, operand and result counts), op name,
+/// location, attributes (the discardable dictionary and the properties),
+/// result types or block argument types and locations.
+static bool pairUp(Operation *a, Operation *b,
+                   SmallVectorImpl<std::pair<Operation *, Operation *>> &ops,
+                   SmallVectorImpl<std::pair<Value, Value>> &args) {
+  if (a->getName() != b->getName() || a->getLoc() != b->getLoc() ||
+      a->getNumRegions() != b->getNumRegions() ||
+      a->getNumOperands() != b->getNumOperands() ||
+      a->getResultTypes() != b->getResultTypes() ||
+      a->getRawDictionaryAttrs() != b->getRawDictionaryAttrs() ||
+      a->getPropertiesAsAttribute() != b->getPropertiesAsAttribute())
+    return false;
+  ops.push_back({a, b});
+  for (auto [ra, rb] : llvm::zip(a->getRegions(), b->getRegions())) {
+    if (ra.getBlocks().size() != rb.getBlocks().size())
+      return false;
+    for (auto [ba, bb] : llvm::zip(ra, rb)) {
+      if (ba.getNumArguments() != bb.getNumArguments() ||
+          ba.getOperations().size() != bb.getOperations().size())
+        return false;
+      for (auto [x, y] : llvm::zip(ba.getArguments(), bb.getArguments())) {
+        if (x.getType() != y.getType() || x.getLoc() != y.getLoc())
+          return false;
+        args.push_back({x, y});
+      }
+      for (auto [x, y] : llvm::zip(ba, bb))
+        if (!pairUp(&x, &y, ops, args))
+          return false;
+    }
+  }
+  return true;
+}
+
+LogicalResult copyInputPositions(Operation *top, llvm::MemoryBufferRef input,
+                                 StringRef chunk) {
+  MLIRContext *ctx = top->getContext();
+  // nothing to fill: no second parse
+  bool needed = false;
+  top->walk([&](Operation *op) {
+    needed = needsPosition(op->getLoc());
+    for (Region &r : op->getRegions())
+      for (Block &b : r)
+        for (BlockArgument arg : b.getArguments())
+          needed = needed || needsPosition(arg.getLoc());
+    return needed ? WalkResult::interrupt() : WalkResult::advance();
+  });
+  if (!needed)
+    return success();
+  // as MlirOptMain's processBuffer: the input first (it names the file and
+  // counts the lines), the chunk last (the lexer reads it)
+  llvm::SourceMgr sm;
+  sm.AddNewSourceBuffer(
+      llvm::MemoryBuffer::getMemBuffer(input, /*RequiresNullTerminator=*/false),
+      llvm::SMLoc());
+  sm.AddNewSourceBuffer(
+      llvm::MemoryBuffer::getMemBuffer(
+          llvm::MemoryBufferRef(chunk, input.getBufferIdentifier()),
+          /*RequiresNullTerminator=*/false),
+      llvm::SMLoc());
+  Block block;
+  AsmParserState state;
+  {
+    // the driver parsed this text already and reported its errors
+    ScopedDiagnosticHandler quiet(ctx, [](Diagnostic &) { return success(); });
+    ParserConfig config(ctx, /*verifyAfterParse=*/false);
+    if (failed(parseAsmSourceFile(sm, &block, config, &state)))
+      return failure();
+  }
+  SmallVector<std::pair<Operation *, Operation *>> ops;
+  SmallVector<std::pair<Value, Value>> args;
+  // the parsed op is the chunk's one op (an explicit module), else the
+  // container the driver made around its ops
+  bool same = block.getOperations().size() == 1 &&
+              pairUp(&block.front(), top, ops, args);
+  if (!same) {
+    ops.clear();
+    args.clear();
+    if (top->getNumRegions() != 1 || !top->getRegion(0).hasOneBlock())
+      return failure();
+    Block &body = top->getRegion(0).front();
+    if (body.getOperations().size() != block.getOperations().size())
+      return failure();
+    for (auto [x, y] : llvm::zip(block, body))
+      if (!pairUp(&x, &y, ops, args))
+        return failure();
+  }
+  fillPositions(state, sm);
+  for (auto [from, to] : ops)
+    to->setLoc(from->getLoc());
+  for (auto [from, to] : args)
+    to.setLoc(from.getLoc());
+  return success();
+}
+
 /// The program `op` is or is in, by symbol name ("" outside one).
 static std::string programOf(Operation *op) {
   auto p = !op                  ? ProgramOp()
@@ -136,10 +253,13 @@ static void lookUpNames(const AsmParserState &state, InputNameQuery &query) {
       add(
           text(def.definition.loc), parent, [] { return std::string("block"); },
           b->front().getLoc());
-    for (auto [arg, adef] : llvm::zip(b->getArguments(), def.arguments))
+    for (auto ad : llvm::zip(b->getArguments(), def.arguments)) {
+      mlir::BlockArgument arg = std::get<0>(ad);
+      const auto &adef = std::get<1>(ad);
       add(
           text(adef.loc), parent, [&] { return describeValue(arg); },
           arg.getLoc());
+    }
   }
 }
 
@@ -168,11 +288,7 @@ OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context,
   AsmParserState state;
   if (failed(parseAsmSourceFile(sm, &block, config, &state)))
     return nullptr;
-  for (const AsmParserState::OperationDefinition &def : state.getOpDefs())
-    def.op->setLoc(withPosition(def.op->getLoc(), sm, def.loc.Start));
-  for (const AsmParserState::BlockDefinition &def : state.getBlockDefs())
-    for (auto [arg, adef] : llvm::zip(def.block->getArguments(), def.arguments))
-      arg.setLoc(withPosition(arg.getLoc(), sm, adef.loc.Start));
+  fillPositions(state, sm);
   if (query)
     lookUpNames(state, *query);
   OwningOpRef<ModuleOp> module =

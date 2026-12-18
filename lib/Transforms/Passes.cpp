@@ -151,7 +151,7 @@
 // Each pass states its contract (accepted input, postcondition, errors) at
 // the top of its file.
 //
-// Float values (f32, f16, bf16; docs/design/FloatingPoint.md, 7.1 item 8):
+// Float values (f64, f32, f16, bf16; docs/design/FloatingPoint.md, 7.1 item 8):
 // every pass of this lowering, and the passes sea-vc runs around it, is
 // audited for them. Floats are bits; they appear only as operands of moves
 // (select, branches, struct leaves, seaimp get / set, prints, calls,
@@ -165,8 +165,8 @@
 // (PassUtils.h): sea-promote-allocas, sea-isolate-allocas,
 // sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes,
 // sea-test-loop-writes; sea-lift-loops leaves a loop carrying a float as
-// CFG (lift.float-value), and sea.loop refuses float state, inputs and
-// results in its verifier (loop.float-value).
+// CFG (lift.float-value). sea.loop takes float state, inputs and results:
+// sea-inline-loops moves them as any value.
 //
 //===----------------------------------------------------------------------===//
 
@@ -580,6 +580,7 @@ void registerPasses() {
   registerPass([] { return createTestInsertPrintsPass(); });
   registerPass([] { return createInlineCallsPass(); });
   registerPass([] { return createLowerLemmasPass(); });
+  registerPass([] { return createSplitLemmasPass(); });
   registerPass([] { return createLinkPass(); });
   registerPass([] { return createInlineLoopsPass(); });
   registerPass([] { return createStampBlockIdsPass(); });

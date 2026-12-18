@@ -637,9 +637,10 @@ Expr marshal_yices::decode_yval(yval_t &yval, ExprFactory &efac, model_t *model,
     // our sequence of mappings
     std::vector<mapping_t> entries(num_mappings);
     for (unsigned i = 0; i < num_mappings; i++) {
-      yval_t args[arity];
+      std::vector<yval_t> args(arity);
       yval_t val;
-      errcode = yices_val_expand_mapping(model, &yvec.data[i], args, &val);
+      errcode =
+          yices_val_expand_mapping(model, &yvec.data[i], args.data(), &val);
       if (errcode == -1) {
         decode_term_fail("yices_val_expand_mapping failed: ",
                          yices::error_string());

@@ -65,9 +65,9 @@ sea.program @mixed_widths {
 // -----
 
 sea.program @not_bv {
-  // f32 / f16 / bf16 are values (docs/design/FloatingPoint.md); f64 is not
+  // f64 / f32 / f16 / bf16 are values (docs/design/FloatingPoint.md); f80 is not
   // expected-error@+1 {{must be signless integer}}
-  %a = sea.const 1.0 : f64
+  %a = sea.const 1.0 : f80
   sea.halt
 }
 

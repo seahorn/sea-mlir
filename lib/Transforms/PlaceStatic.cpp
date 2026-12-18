@@ -145,7 +145,7 @@ struct Object {
   uint64_t align = 1;
   bool symbolicSize = false;
   uint64_t base = 0;
-  StringAttr label; // the producer's label (alloca / malloc / global)
+  StringAttr label = {}; // the producer's label (alloca / malloc / global)
   uint64_t redzone = kPlaceRedzoneDefault; // free units after the room
 };
 

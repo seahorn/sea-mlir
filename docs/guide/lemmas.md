@@ -11,8 +11,9 @@ place in the program by instantiating its arguments. The lemma is proved
 in a query of its own; at each application, the program only checks the
 lemma's precondition and then assumes its conclusion.
 
-Lemmas are pure: their arguments are integers, and their regions contain
-integer operations only. There are no quantifiers. A lemma holds where it
+Lemmas are pure: their arguments are integers or floats, and their
+regions contain integer and float operations only. There are no
+quantifiers. A lemma holds where it
 is applied, for the terms it is applied to.
 
 ## A lemma and two applications
@@ -90,7 +91,7 @@ is there to show the form. The same structure carries over to facts at
 $ sea-vc div-mono.mlir --lower
 tool.version: sea-mlir ...
 lemmas: count=1 applies=2
-Warning: a lemma has z3_params: they apply to its parts under --split-asserts; this one query runs with the command line's solver options [lemma.z3-params-unused]
+Warning: a lemma has z3_params: they apply to its parts under --split-asserts, or to a query whose asserts are all its own; this one query runs with the command line's solver options [lemma.z3-params-unused]
 ...
 program: @main
 ...
@@ -307,19 +308,224 @@ answers rest on the obligations, again reported as
 `check-inb.discharges: ... under=`). The program's own run checks them.
 `--recover-asserts` refuses a module with lemmas.
 
+## An engine per lemma
+
+A lemma can name the solver that proves its obligation. This is useful
+when the program's queries suit one solver and a lemma's suit another,
+for example a floating-point fact for Bitwuzla in a program checked with
+z3. Save this as `twice.mlir`:
+
+```mlir
+// x + x equals 2 * x, bit for bit (f32, rounded to nearest even)
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.lemma @twice engine "bitwuzla" requires {
+  ^bb0(%x: f32):
+    %t = sea.const 1 : i1
+    sea.yield %t
+  } body {
+  ^bb0(%x: f32):
+    sea.lemma.end
+  } ensures {
+  ^bb0(%x: f32):
+    %two = sea.const 2.0 : f32
+    %s = sea.fp.add to_nearest_even %x, %x : f32
+    %m = sea.fp.mul to_nearest_even %two, %x : f32
+    %sb = sea.bitcast %s : f32 to i32
+    %mb = sea.bitcast %m : f32 to i32
+    %ok = sea.icmp eq, %sb, %mb : i32
+    sea.yield %ok
+  }
+
+  sea.program @main {
+    %a = sea.nondet "a" [0] : f32
+    sea.apply @twice(%a : f32)
+    %two = sea.const 2.0 : f32
+    %s = sea.fp.add to_nearest_even %a, %a : f32
+    %m = sea.fp.mul to_nearest_even %two, %a : f32
+    %le = sea.fp.cmp ole, %s, %m : f32
+    %nan = sea.fp.class %s [snan, qnan] : f32
+    %ok = sea.or %le, %nan : i1
+    sea.assert %ok loc("claim")
+    sea.halt
+  }
+}
+```
+
+`engine` is `z3`, `yices` or `bitwuzla`. The module attribute
+`sea.fp_env` is required by any module with `sea.fp` ops
+([floating point](https://github.com/seahorn/sea-mlir/blob/main/docs/design/FloatingPoint.md)).
+The conclusion compares bits, so it also holds when both sides are NaN
+(every NaN result is the canonical one). The program's claim follows
+from the conclusion: equal values compare `ole` unless they are NaN.
+
+One query runs one solver, so it refuses a lemma whose engine is not
+`--solver`:
+
+```console
+$ sea-vc twice.mlir --lower
+...
+Error: lemma @twice has engine bitwuzla, but this one query runs --solver=z3: ... [lemma.engine-mismatch]
+```
+
+Split by assertion, each part runs as a process of its own, and the
+parts of the lemma's obligation run its engine:
+
+```console
+$ sea-vc twice.mlir --lower --split-asserts
+...
+split-asserts.part: 1 at=twice.mlir:10:5 name=lemma.twice.ensures assumed=0 result=unsat status=0 ... solver=bitwuzla
+split-asserts.part: 0 at=twice.mlir:31:5 name=claim assumed=0 result=unsat status=0 ...
+split-asserts.part: 2 at=twice.mlir:24:5 name=apply.twice.0.requires result=unsat status=0 folded=split
+...
+split-asserts.under: fp-nan-bits
+result: unsat
+```
+
+`solver=bitwuzla` marks a part that runs a solver other than the job's.
+The other parts run z3. `fp-nan-bits` in `split-asserts.under` is the
+assumption that the bits of NaN results do not matter, which every query
+with `sea.fp` arithmetic rests on; it is unrelated to the lemma.
+
+The engine is never replaced. A sea-vc built without the engine refuses
+the module before any part runs (`lemma.engine-unavailable`), and a part
+whose engine refuses the lemma's content (bf16 arithmetic under
+Bitwuzla, `vc.fp-solver`) ends with `result=error`, so the job has no
+`unsat`. `z3_params` are allowed only on a lemma without an engine or
+with `engine "z3"`.
+
+## Lemmas as separate jobs: sea-split-lemmas
+
+`--split-asserts` runs every part in one sea-vc job. A driver that
+schedules, caches or distributes the work needs the parts as files.
+`sea-opt --sea-split-lemmas` writes them: one part for the programs and
+one per lemma. The split is exact: the module is `unsat` if and only if
+every part is (the soundness argument is in
+[LemmaJobs.md](https://github.com/seahorn/sea-mlir/blob/main/docs/design/LemmaJobs.md),
+section 3).
+
+First, the list of parts:
+
+```console
+$ sea-opt --sea-split-lemmas='which=list manifest=-' twice.mlir -o /dev/null
+{
+  "format": "sea-split-lemmas",
+  "lemmas": 1,
+  "parts": [
+    {
+      "programs": [
+        {
+          "name": "main",
+          "rests_on": [
+            "lemma.twice"
+          ]
+        }
+      ],
+      "rests_on": [
+        "lemma.twice"
+      ],
+      "role": "main"
+    },
+    {
+      "engine": "bitwuzla",
+      "lemma": "twice",
+      "program": "lemma.twice",
+      "rests_on": [],
+      "role": "lemma.twice"
+    }
+  ],
+  "version": 1
+}
+```
+
+The manifest (format `sea-split-lemmas`, version 1; fields are only
+added, so a reader ignores the ones it does not know) has one entry per
+part: `main` first, then one per lemma in module order.
+
+- `role`: the value of `which=` that writes the part.
+- `rests_on`: the lemma parts whose obligations this part's `unsat`
+  relies on, the lemmas it applies directly. For `main`, the union over
+  the programs, and `programs` gives each program's own list.
+- `engine`: the lemma's `engine`, absent when it has none (the part then
+  runs the driver's solver). `z3_params`: the lemma's, when it has them.
+
+Then each part:
+
+```console
+$ sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=main twice.mlir -o main.mlir
+$ sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=lemma.twice twice.mlir -o lemma.twice.mlir
+```
+
+`main` holds the programs, each application lowered to
+`assert requires; assume ensures`, and no lemma. `lemma.twice` holds one
+program, `@lemma.twice`, the lemma's obligation, with the module
+attributes and only the macros it uses. Assertion names are locations,
+so a part written as text needs `--mlir-print-debuginfo`, or
+`--emit-bytecode` (otherwise error `split-lemmas.no-debuginfo`).
+
+Each part is an ordinary sea-vc job:
+
+```console
+$ sea-vc main.mlir --lower
+...
+assume.lemma-obligations: lemmas=1
+...
+result: unsat
+$ sea-vc lemma.twice.mlir --lower --solver=bitwuzla
+...
+program: @lemma.twice
+...
+result: unsat
+```
+
+`assume.lemma-obligations: lemmas=1` says that the `unsat` of `main`
+rests on one lemma whose obligation this run did not check: the
+`rests_on` entry of the manifest. The lemma part runs under its engine;
+under z3 it is refused as above. A part can also be split further with
+`--split-asserts`.
+
+A driver combines the verdicts:
+
+- The module is `unsat` when every part is `unsat`; a part's `unsat`
+  counts only together with the parts that its `rests_on` names,
+  transitively.
+- A `sat` part refutes the module: a `sat` of `main` is a run of a
+  program that fails an assertion, a `sat` of `lemma.<L>` a
+  counterexample to the lemma.
+- Any other result (`unknown`, an error) leaves the module open.
+
+Parts that rest on nothing can run first, in parallel. A lemma part does
+not depend on the programs, so a driver can keep its verdict while only
+the programs change; its bytes change when the lemma, the lemmas it
+applies, its macros or the module attributes change, and, with debug
+info, when the lemma moves in the file.
+
+`sea-split-lemmas` refuses a program whose lemmas were lowered before
+(`split-lemmas.lowered`), `which=lemma.<L>` for no lemma L
+(`split-lemmas.unknown-lemma`), and a top-level op other than
+`sea.program`, `sea.func` and `sea.lemma` (`split-lemmas.top-level-op`).
+`sea-opt --sea-split-asserts`, the standalone split by assertion,
+refuses a module with lemmas (`split-asserts.lemma`): split by lemma
+first, or use `sea-vc --split-asserts`, which lowers the lemmas itself.
+
 ## Refusals
 
 | kind | cause | what to do |
 |---|---|---|
 | `lemma.lower` | a module with lemmas without `--lower` | add `--lower` |
 | `lemma.job` | `--recover-asserts` on a module with lemmas; `--check-inb`, `--check-align`, `--check-ptr-index` or `--check-shadow-start` on a program whose lemmas were lowered before (`sea.lemmas`) | run `--recover-asserts` on a copy without the lemmas and their applications (dropping an application only drops an assumption); give the check jobs the module with its lemmas |
-| `lemma.z3-params-unused` (warning) | `z3_params` without `--split-asserts` | add `--split-asserts` for the per-lemma parameters |
+| `lemma.z3-params-unused` (warning) | `z3_params` without `--split-asserts`, in a query with asserts other than the lemma's | add `--split-asserts` for the per-lemma parameters |
+| `lemma.engine-mismatch` | one query with a lemma whose `engine` is not `--solver` | add `--split-asserts` (the lemma's parts run its engine), use `sea-split-lemmas`, or run with `--solver=<engine>` |
+| `lemma.engine-unavailable` | a lemma's `engine` that this sea-vc was built without | use a build with that solver |
+| `lemma.engine-option-ignored` (warning) | a command-line option of another solver (`--z3-*` for a Bitwuzla or Yices part, `--yices-*` for a z3 or Bitwuzla part) under `--split-asserts` | the lemma's parts run without it |
 | `lemma.z3-params-ignored` (warning) | `z3_params` with a solver other than z3 | per-lemma parameters are z3 only |
 | `lemma.cycle` | a lemma applies itself, directly or through others | restructure the proof |
 | `lemma.apply-place` | an application outside a program block or a lemma body (in requires / ensures, a `sea.loop`, a macro) | move it into a program block |
-| `lemma.op` | an operation a region does not allow: memory, pointers, nondet, `sea.assume` or `sea.unreachable` in a body | lemmas are pure integer facts |
+| `lemma.op` | an operation a region does not allow: memory, pointers, nondet, `sea.assume` or `sea.unreachable` in a body | lemmas are pure integer and float facts |
 | `lemma.label` | a guide named like the lowering's own checks (`ensures`, `requires`, `apply.*`, `assert<digits>`) | rename the guide |
-| `lemma.signature` | an argument that is not a signless integer, or regions whose arguments differ | |
+| `lemma.signature` | an argument that is not a signless integer or a float, or regions whose arguments differ | |
+| `lemma.engine` | an `engine` other than `z3`, `yices` or `bitwuzla` | |
+| `lemma.engine-params` | `z3_params` on a lemma whose `engine` is not z3 | drop them: parameters are z3 only |
 
 ## Facts that depend on constants: generated lemmas
 
@@ -363,6 +569,9 @@ pass uses at that width (a development gate; not installed).
 
 - [Lemmas.md](https://github.com/seahorn/sea-mlir/blob/main/docs/design/Lemmas.md) (in the repository):
   syntax, semantics, the lowering, every sea-vc and sea-run rule, limits.
+- [LemmaJobs.md](https://github.com/seahorn/sea-mlir/blob/main/docs/design/LemmaJobs.md)
+  (in the repository): an engine per lemma, `sea-split-lemmas`, the
+  manifest, why the split is exact, and what a driver does.
 - `test/VC/lemma-straddle.mlir` in the repository: the same guided
   proof with mutants, each caught by the obligation it breaks.
 - `sea-vc --agent=lemma`, `sea-vc --agent=checks` (split-asserts),

@@ -119,6 +119,7 @@ nondet sites, cast widths, terminators.
 | `sea-opt p.mlir --sccp` | fold constants |
 | `sea-opt p.mlir --sea-place-static` | place abstract objects at addresses (`--sea-place-static="place-out=<file>"` writes the placement, `place-in=<file>` takes it from a file) |
 | `sea-opt p.mlir --sea-reach-target="id=<id>"` | R_T of a reach target (an id of `sea-vc --reach`; `kind=` the run's kinds, e.g. `blocks` for a block target, `covers` for a `sea.cover`, whose R_T fails where the cover is reached with its condition 1): every assert dropped, an `assert(false)` at the top of the target, every other `sea.halt` a `sea.unreachable` |
+| `sea-opt p.mlir --sea-split-lemmas='which=list manifest=<file>'`, `--mlir-print-debuginfo --sea-split-lemmas=which=main\|lemma.<L>` | a module with lemmas as separate programs: `main` (each application `assert requires; assume ensures`, no obligation) and one `lemma.<L>` per lemma (its obligation); `which=list` writes the JSON manifest of the parts (role, lemma, engine, `z3_params`, `rests_on`). A part printed as text needs `--mlir-print-debuginfo` (or `--emit-bytecode`): its assert names are locations ([LemmaJobs.md](../design/LemmaJobs.md#4-the-pass-sea-split-lemmas); a walk-through in [Lemmas](../guide/lemmas.md#lemmas-as-separate-jobs-sea-split-lemmas)) |
 | `sea-opt p.mlir --mlir-print-debuginfo` | keep locations, and with them print names, between tools |
 | `sea-opt --help` | every pass and option |
 

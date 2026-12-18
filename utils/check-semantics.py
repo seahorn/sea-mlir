@@ -86,6 +86,29 @@ in a double; double to f32 (ctypes) and to f16 (struct `e`) round once to
 nearest even; integers |v| <= 2^53 convert to a double exactly; float to
 integer by Python's exact trunc / floor / ceil / round-half-even, in the
 range only (outside it C leaves the value undefined).
+f64 (FloatingPoint.md, "As implemented (numerics)"): a sample of the cases
+above for f64, last, from a generator of its own (so the cases of the other
+formats do not change): the bitcast pair, the arithmetic under the five
+modes on a sample of the edge pairs, fma, every compare and class, the
+conversions to and from the other formats and the integers; references as
+above, and the host's double (Python floats, the C library's fma) for the
+arithmetic, compares and conversions under to nearest even.
+`sea.fp.div` is one of the arithmetic ops above (FP_ARITH; the host's f32
+quotient is the double quotient rounded once). `sea.fp.maximum` /
+`minimum` / `maximumnum` / `minimumnum` (IEEE 754-2019, -0 below +0;
+FloatingPoint.md, D23), on every format, last, from a generator of their
+own: the reference is their definition over fp.lt / fp.isZero /
+fp.isNegative / fp.isNaN selecting an operand's bits or the canonical NaN
+(not z3's fp.max / fp.min, which leave +0 against -0 open); the VC's
+encoding is bit-vector logic, checked with every solver; --exhaustive-fp
+proves it equal to the definition for all operands, per format.
+`sea.fp.exp` (to nearest even only; FloatingPoint.md, D24), on every
+format, last, from a generator of its own: the reference is Python's
+decimal exp at 60 digits rounded once to the format (independent of LLVM
+libc and of the host's libm, which is not correctly rounded); edge values,
+inputs around the overflow and underflow thresholds and 0, random values.
+No sea-expr-eval line (the VC refuses exp). --exhaustive-fp checks every
+f16 and bf16 input and 2^16 inputs of f32 and of f64, also against mpmath.
 `sea.ptr.index` (docs/design/PtrIndex.md) is checked on address bases of
 widths 1..64: its base is made by `sea.addr.from_int` and its result read
 by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
@@ -130,6 +153,7 @@ ORACLE (see test/README.md): changing what it accepts needs sign-off.
 import argparse
 import ctypes
 import ctypes.util
+import decimal
 import math
 import os
 import random
@@ -264,9 +288,11 @@ def parse_z3(tok):
     raise ValueError(f"unexpected z3 output {tok!r}")
 
 
-def build_cases(rng, nrandom):
+def build_cases(rng, nrandom, seed=0):
     """Returns (op, width, [(value, width)], operand template, smt, expr_line)
-    cases; expr_line is the sea-expr-eval input for the same term."""
+    cases; expr_line is the sea-expr-eval input for the same term. The f64
+    cases come last, drawn from a generator of their own (seeded by `seed`),
+    so the cases before them do not depend on them."""
     cases = []
     for w in WIDTHS:
         vals = edge_values(w) + [rng.getrandbits(w) for _ in range(nrandom)]
@@ -523,6 +549,13 @@ def build_cases(rng, nrandom):
     # the sea.fp ops (docs/design/FloatingPoint.md, 5.2)
     cases += build_fp_cases(rng, nrandom)
     cases += build_fp_conv_cases(rng, nrandom)
+    # f64 (FloatingPoint.md, "As implemented (numerics)"): a sample of the
+    # cases above, from a generator of its own
+    cases += build_f64_cases(random.Random(f"f64-{seed}"), nrandom)
+    # maximum / minimum / maximumnum / minimumnum (FloatingPoint.md, D23)
+    cases += build_fp_minmax_cases(random.Random(f"minmax-{seed}"), nrandom)
+    # exp (FloatingPoint.md, D24)
+    cases += build_fp_exp_cases(random.Random(f"exp-{seed}"), nrandom)
     return cases
 
 
@@ -536,7 +569,21 @@ FP_MODES = {
     "toward_zero": "RTZ",
     "to_nearest_away": "RNA",
 }
-FP_ARITH = {"sea.fp.add": "fp.add", "sea.fp.sub": "fp.sub", "sea.fp.mul": "fp.mul"}
+FP_ARITH = {
+    "sea.fp.add": "fp.add",
+    "sea.fp.sub": "fp.sub",
+    "sea.fp.mul": "fp.mul",
+    "sea.fp.div": "fp.div",
+}
+# IEEE 754-2019 maximum / minimum (a NaN operand gives a NaN) and
+# maximumNumber / minimumNumber (a NaN operand loses), -0 below +0
+# (FloatingPoint.md, D23): (is max, NaN loses), the sea-expr-eval line's words
+FP_MINMAX = {
+    "sea.fp.maximum": (True, False),
+    "sea.fp.minimum": (False, False),
+    "sea.fp.maximumnum": (True, True),
+    "sea.fp.minimumnum": (False, True),
+}
 # compare predicates over the outcomes of IEEE 754 (5.2): the ordered ones
 # are false on NaN, the unordered ones true
 FP_CMPS = {
@@ -780,14 +827,27 @@ def build_fp_cases(rng, nrandom):
 
 # The conversions (FloatingPoint.md, 5.2, 7.3, 9; stage S2).
 # ops with a float result (read as bits by a bitcast on the op's line)
-FP_FLOAT_RESULT = set(FP_ARITH) | {
-    "sea.fp.fma",
-    "sea.fp.convert",
-    "sea.fp.from_si",
-    "sea.fp.from_ui",
-}
+FP_FLOAT_RESULT = (
+    set(FP_ARITH)
+    | set(FP_MINMAX)
+    | {
+        "sea.fp.exp",
+        "sea.fp.fma",
+        "sea.fp.convert",
+        "sea.fp.from_si",
+        "sea.fp.from_ui",
+    }
+)
 # ops whose result can be a NaN: a NaN result must not fold (7.2)
-FP_NAN_RESULT = set(FP_ARITH) | {"sea.fp.fma", "sea.fp.convert"}
+FP_NAN_RESULT = (
+    set(FP_ARITH)
+    | set(FP_MINMAX)
+    | {
+        "sea.fp.fma",
+        "sea.fp.convert",
+        "sea.fp.exp",
+    }
+)
 FP_TO_INT = ("sea.fp.to_si", "sea.fp.to_ui")
 FP_TO_INT_WIDTHS = (1, 2, 8, 16, 17, 32, 33, 64, 65)
 FP_FROM_INT_WIDTHS = (1, 2, 8, 11, 12, 16, 17, 24, 25, 32, 64, 65, 128)
@@ -875,63 +935,65 @@ def fp_saturated_ref(case):
     )
 
 
-def build_fp_conv_cases(rng, nrandom):
+def build_fp_conv_cases(rng, nrandom, conv_pairs=None, int_formats=FP_FORMATS):
     """The conversion cases: (op, result width, [(bits, type or width)],
     template, smt, expr_line). Edge values of each format and integer width,
     the values just below, at and above each integer bound and each
     format's overflow and ties, half-way values, random values; every
-    rounding mode on the bound, tie and half-way values."""
+    rounding mode on the bound, tie and half-way values. `conv_pairs`: the
+    (source, target) formats of convert (default: every ordered pair of
+    distinct formats of FP_FORMATS); `int_formats`: the formats of the
+    integer conversions."""
     cases = []
     modes = list(FP_MODES.items())
+    if conv_pairs is None:
+        conv_pairs = [(s, d) for s in FP_FORMATS for d in FP_FORMATS if s != d]
     # convert: every ordered pair of distinct formats
-    for src, e, p in FP_FORMATS:
-        for dst, e2, p2 in FP_FORMATS:
-            if src == dst:
-                continue
-            w2 = e2 + p2
-            bias2 = (1 << (e2 - 1)) - 1
-            # the target's largest finite value and the tie above it, its
-            # smallest subnormal and normal, ties around 1 and 2^p2
-            big = (2 - Fraction(1, 2 ** (p2 - 1))) * Fraction(2) ** bias2
-            half_ulp = Fraction(2) ** (bias2 - p2)
-            tiny = Fraction(2) ** (2 - bias2 - p2)
-            norm = Fraction(2) ** (1 - bias2)
-            xs = [
-                big,
-                big + half_ulp,
-                big + 2 * half_ulp,
-                tiny,
-                tiny / 2,
-                3 * tiny / 2,
-                norm,
-                norm - tiny / 2,
-                1 + Fraction(1, 2**p2),
-                1 + Fraction(3, 2**p2),
-                Fraction(2) ** p2 + 1,
-                Fraction(2) ** p2 + 3,
-            ]
-            xs += [-x for x in xs]
-            special = fp_around(xs, e, p)
-            for mode, rm in modes:
-                vals = special + fp_edge_values(e, p)
-                vals += [fp_random(rng, e, p) for _ in range(nrandom)]
-                for a in vals:
-                    r = f"((_ to_fp {e2} {p2}) {rm} {fp_term(a, e, p)})"
-                    cases.append(
+    for (src, e, p), (dst, e2, p2) in conv_pairs:
+        w2 = e2 + p2
+        bias2 = (1 << (e2 - 1)) - 1
+        # the target's largest finite value and the tie above it, its
+        # smallest subnormal and normal, ties around 1 and 2^p2
+        big = (2 - Fraction(1, 2 ** (p2 - 1))) * Fraction(2) ** bias2
+        half_ulp = Fraction(2) ** (bias2 - p2)
+        tiny = Fraction(2) ** (2 - bias2 - p2)
+        norm = Fraction(2) ** (1 - bias2)
+        xs = [
+            big,
+            big + half_ulp,
+            big + 2 * half_ulp,
+            tiny,
+            tiny / 2,
+            3 * tiny / 2,
+            norm,
+            norm - tiny / 2,
+            1 + Fraction(1, 2**p2),
+            1 + Fraction(3, 2**p2),
+            Fraction(2) ** p2 + 1,
+            Fraction(2) ** p2 + 3,
+        ]
+        xs += [-x for x in xs]
+        special = fp_around(xs, e, p)
+        for mode, rm in modes:
+            vals = special + fp_edge_values(e, p)
+            vals += [fp_random(rng, e, p) for _ in range(nrandom)]
+            for a in vals:
+                r = f"((_ to_fp {e2} {p2}) {rm} {fp_term(a, e, p)})"
+                cases.append(
+                    (
+                        "sea.fp.convert",
+                        w2,
+                        [(a, src)],
+                        f"{mode} {{0}} : {src} to {dst}",
+                        fp_bits_ref(r, e2, p2),
                         (
-                            "sea.fp.convert",
-                            w2,
-                            [(a, src)],
-                            f"{mode} {{0}} : {src} to {dst}",
-                            fp_bits_ref(r, e2, p2),
-                            (
-                                fp_expr_solvers(src, dst),
-                                f"fpconv {rm} {src} {dst} {a}",
-                            ),
-                        )
+                            fp_expr_solvers(src, dst),
+                            f"fpconv {rm} {src} {dst} {a}",
+                        ),
                     )
+                )
     # from_si / from_ui: every width, each format's ties and overflow
-    for ft, e, p in FP_FORMATS:
+    for ft, e, p in int_formats:
         wf = e + p
         bias = (1 << (e - 1)) - 1
         big = (2 - Fraction(1, 2 ** (p - 1))) * Fraction(2) ** bias
@@ -978,7 +1040,7 @@ def build_fp_conv_cases(rng, nrandom):
                         )
     # to_si / to_ui: every width, the values around each bound, half-way
     # values, with and without saturating
-    for ft, e, p in FP_FORMATS:
+    for ft, e, p in int_formats:
         edges = fp_edge_values(e, p)
         for w in FP_TO_INT_WIDTHS:
             for name in FP_TO_INT:
@@ -1014,9 +1076,347 @@ def build_fp_conv_cases(rng, nrandom):
     return cases
 
 
+# f64 (11, 53), not in FP_FORMATS: its cases are a sample of the cases of
+# the other formats, drawn by build_f64_cases from a generator of their own
+# (FloatingPoint.md, "As implemented (numerics)"); --exhaustive-fp runs
+# larger samples (full=True)
+FP_F64 = ("f64", 11, 53)
+
+
+def build_f64_cases(rng, nrandom, full=False):
+    """The f64 cases, in the tuples of build_fp_cases: the bitcast pair, the
+    arithmetic ops under the five modes (a sample of the edge pairs, all of
+    them with `full`), fma, every compare predicate, the classes, the
+    conversions to and from the other formats, from_si / from_ui and
+    to_si / to_ui at every width."""
+    ft, e, p = FP_F64
+    w = e + p
+    cases = []
+    edges = fp_edge_values(e, p)
+    pairs_all = [(a, b) for a in edges for b in edges]
+    sign = 1 << (w - 1)
+    nans = [
+        0x7FF8000000000000,
+        0x7FF8000000000001,
+        0xFFF8000000000000,
+        0x7FF0000000000001,
+        0xFFF7FFFFFFFFFFFF,
+    ]
+    for a in edges + nans + [rng.getrandbits(w) for _ in range(nrandom)]:
+        cases.append(
+            ("sea.bitcast", w, [(a, w)], f"{{0}} : i{w} to {ft}", bv(a, w), None)
+        )
+
+    def rnd():
+        return fp_random(rng, e, p)
+
+    for mode, rm in FP_MODES.items():
+        pairs = list(pairs_all) if full else rng.sample(pairs_all, 40)
+        pairs += [(rnd(), rnd()) for _ in range(2 * nrandom)]
+        for name, smt in FP_ARITH.items():
+            for a, b in pairs:
+                r = f"({smt} {rm} {fp_term(a, e, p)} {fp_term(b, e, p)})"
+                cases.append(
+                    (
+                        name,
+                        w,
+                        [(a, ft), (b, ft)],
+                        f"{mode} {{0}}, {{1}} : {ft}",
+                        fp_bits_ref(r, e, p),
+                        (fp_expr_solvers(ft), f"fpbin {smt} {ft} {rm} {a} {b}"),
+                    )
+                )
+        one = ((1 << (e - 1)) - 1) << (p - 1)
+        exp_mask = ((1 << e) - 1) << (p - 1)
+        triples = [tuple(rng.choice(edges) for _ in range(3)) for _ in range(10)]
+        triples += [(x, one, x ^ sign) for x in edges if x & exp_mask != exp_mask]
+        triples += [(rnd(), rnd(), rnd()) for _ in range(nrandom)]
+        for a, b, c in triples:
+            r = f"(fp.fma {rm} {fp_term(a, e, p)} {fp_term(b, e, p)} {fp_term(c, e, p)})"
+            cases.append(
+                (
+                    "sea.fp.fma",
+                    w,
+                    [(a, ft), (b, ft), (c, ft)],
+                    f"{mode} {{0}}, {{1}}, {{2}} : {ft}",
+                    fp_bits_ref(r, e, p),
+                    (fp_expr_solvers(ft), f"fpfma {ft} {rm} {a} {b} {c}"),
+                )
+            )
+    for pred, smt in FP_CMPS.items():
+        pairs = rng.sample(pairs_all, 8) + [(a, a) for a in edges]
+        pairs += [(0, sign), (sign, 0)] + [(rnd(), rnd()) for _ in range(nrandom // 2)]
+        for a, b in pairs:
+            cond = smt.replace("A", fp_term(a, e, p)).replace("B", fp_term(b, e, p))
+            cases.append(
+                (
+                    "sea.fp.cmp",
+                    w,
+                    [(a, ft), (b, ft)],
+                    f"{pred}, {{0}}, {{1}} : {ft}",
+                    f"(ite {cond} #b1 #b0)",
+                    f"fpcmp {FP_CMP_OUTCOMES[pred]} {ft} {a} {b}",
+                )
+            )
+    masks = [1 << i for i in range(10)] + list(FP_UNIONS.values())
+    for a in edges + [rnd() for _ in range(nrandom // 2)]:
+        for mask in masks:
+            cases.append(
+                (
+                    "sea.fp.class",
+                    w,
+                    [(a, ft)],
+                    f"{{0}} [{fp_mask_text(mask)}] : {ft}",
+                    fp_class_ref(a, mask, e, p),
+                    f"fpclass {mask} {ft} {a}",
+                )
+            )
+    cases += build_fp_conv_cases(
+        rng,
+        nrandom,
+        conv_pairs=[(FP_F64, f) for f in FP_FORMATS]
+        + [(f, FP_F64) for f in FP_FORMATS],
+        int_formats=(FP_F64,),
+    )
+    return cases
+
+
+def fp_minmax_ref(name, a, b, e, p):
+    """The value of a max / min case (FloatingPoint.md, D23), from IEEE 754-
+    2019's definitions over the FP predicates (not z3's fp.max / fp.min,
+    which leave +0 against -0 open): NaN cases first, then two zeros of
+    different signs ordered -0 < +0, else fp.lt; the result is an
+    operand's bits or the canonical NaN."""
+    return fp_minmax_term(
+        name, fp_term(a, e, p), fp_term(b, e, p), bv(a, e + p), bv(b, e + p), e, p
+    )
+
+
+def fp_minmax_term(name, A, B, ba, bb, e, p):
+    """fp_minmax_ref over the FP terms A, B of the operands and their bits
+    ba, bb (constants, or the free bit-vectors of the proofs)."""
+    is_max, number = FP_MINMAX[name]
+    canon = bv(fp_canonical_nan(e, p), e + p)
+    # the operand that wins when both are numbers
+    if is_max:
+        zeros = f"(ite (fp.isNegative {A}) {bb} {ba})"
+        order = f"(ite (fp.lt {A} {B}) {bb} {ba})"
+    else:
+        zeros = f"(ite (fp.isNegative {A}) {ba} {bb})"
+        order = f"(ite (fp.lt {B} {A}) {bb} {ba})"
+    num = f"(ite (and (fp.isZero {A}) (fp.isZero {B})) {zeros} {order})"
+    if number:
+        return (
+            f"(ite (fp.isNaN {A}) (ite (fp.isNaN {B}) {canon} {bb}) "
+            f"(ite (fp.isNaN {B}) {ba} {num}))"
+        )
+    return f"(ite (or (fp.isNaN {A}) (fp.isNaN {B})) {canon} {num})"
+
+
+def build_fp_minmax_cases(rng, nrandom):
+    """The max / min cases of every format (f64 included), last, from a
+    generator of their own: a sample of the edge pairs, every pair of
+    zeros and NaNs of both kinds and signs against numbers, random pairs."""
+    cases = []
+    for ft, e, p in FP_FORMATS + (FP_F64,):
+        w = e + p
+        edges = fp_edge_values(e, p)
+        sign = 1 << (w - 1)
+        exp = ((1 << e) - 1) << (p - 1)
+        quiet = 1 << (p - 2)
+        specials = [0, sign, exp | quiet, sign | exp | quiet | 1, exp | 1]
+        pairs = [(a, b) for a in specials for b in specials + edges[12:16]]
+        pairs += [(b, a) for a, b in pairs]
+        pairs += rng.sample([(a, b) for a in edges for b in edges], 40)
+        pairs += [(fp_random(rng, e, p), fp_random(rng, e, p)) for _ in range(nrandom)]
+        for name, (is_max, number) in FP_MINMAX.items():
+            for a, b in pairs:
+                cases.append(
+                    (
+                        name,
+                        w,
+                        [(a, ft), (b, ft)],
+                        f"{{0}}, {{1}} : {ft}",
+                        fp_minmax_ref(name, a, b, e, p),
+                        f"fpminmax {'max' if is_max else 'min'} "
+                        f"{'num' if number else 'nan'} {ft} {a} {b}",
+                    )
+                )
+    return cases
+
+
+# sea.fp.exp (FloatingPoint.md, D24): e^x correctly rounded to nearest even.
+# The reference is Python's decimal module (exp correctly rounded to the
+# context's precision, ROUND_HALF_EVEN), independent of LLVM libc, then one
+# rounding to the format; --exhaustive-fp checks it against mpmath too.
+EXP_DECIMAL_PREC = 60
+
+
+def fp_value(a, e, p):
+    """The value of finite float bits a of the format (e, p), as a
+    Fraction."""
+    bias, frac = (1 << (e - 1)) - 1, p - 1
+    neg = a >> (e + p - 1) & 1
+    ex = a >> frac & ((1 << e) - 1)
+    m = a & ((1 << frac) - 1)
+    if ex == 0:
+        v = Fraction(m) * Fraction(2) ** (1 - bias - frac)
+    else:
+        v = Fraction(m + (1 << frac)) * Fraction(2) ** (ex - bias - frac)
+    return -v if neg else v
+
+
+def fp_round_nearest_even(y, e, p, tie_margin):
+    """The bits of the positive rational y rounded to nearest even to the
+    format (e, p), +inf above its range. y is the reference's value, whose
+    error is far below tie_margin ulp: a value whose distance to a midpoint
+    is below tie_margin ulp could round either way, an error (no such input
+    is known for exp, whose values at nonzero rationals are
+    transcendental)."""
+    bias, frac = (1 << (e - 1)) - 1, p - 1
+    emin, emax = 1 - bias, bias
+    k = y.numerator.bit_length() - y.denominator.bit_length()
+    while Fraction(2) ** k > y:
+        k -= 1
+    while Fraction(2) ** (k + 1) <= y:
+        k += 1
+    E = max(k, emin)
+    ulp = Fraction(2) ** (E - frac)
+    q = y / ulp
+    r = q.numerator // q.denominator
+    rest = q - r
+    if abs(rest - Fraction(1, 2)) < tie_margin:
+        raise ValueError(f"exp reference too close to a midpoint: {y}")
+    if rest > Fraction(1, 2):
+        r += 1
+    if r == 1 << p:  # carried into the next binade
+        r >>= 1
+        E += 1
+    if E > emax:
+        return ((1 << e) - 1) << frac
+    if r < 1 << frac:  # subnormal (E == emin)
+        return r
+    return ((E + bias) << frac) | (r - (1 << frac))
+
+
+def fp_exp_bits(a, e, p, exact_exp=None):
+    """The bits of sea.fp.exp of bits a in the format (e, p): NaN in,
+    canonical NaN out; exp(+-inf) = +inf / +0; otherwise e^x rounded to
+    nearest even. `exact_exp(x)` (x a Fraction) is a high-precision value
+    of e^x as a Fraction; the default is the decimal module's."""
+    w = e + p
+    exp_mask = ((1 << e) - 1) << (p - 1)
+    sign = 1 << (w - 1)
+    if a & exp_mask == exp_mask:
+        if a & ((1 << (p - 1)) - 1):
+            return fp_canonical_nan(e, p)
+        return 0 if a & sign else exp_mask
+    x = fp_value(a, e, p)
+    if x == 0:
+        return ((1 << (e - 1)) - 1) << (p - 1)  # 1
+    bias = (1 << (e - 1)) - 1
+    # far outside the range: certainly an overflow or a zero (ln 2 > 0.69)
+    if x > Fraction(7, 10) * (bias + 2):
+        return exp_mask
+    if x < -Fraction(7, 10) * (bias + p + 2) - 1:
+        return 0
+    y = (exact_exp or exp_decimal)(x)
+    return fp_round_nearest_even(y, e, p, Fraction(1, 10**40))
+
+
+def exp_decimal(x):
+    """e^x for a rational x with a binary denominator, from the decimal
+    module at EXP_DECIMAL_PREC digits (x converts to far more digits than the reference needs)."""
+    with decimal.localcontext() as ctx:
+        ctx.Emax = 10**6
+        ctx.Emin = -(10**6)
+        ctx.prec = (
+            EXP_DECIMAL_PREC + 5 + len(str(x.denominator)) + len(str(x.numerator))
+        )
+        dx = decimal.Decimal(x.numerator) / decimal.Decimal(x.denominator)
+        ctx.prec = EXP_DECIMAL_PREC
+        return Fraction(dx.exp())
+
+
+def exp_mpmath(x):
+    """e^x from mpmath at 256 bits (the cross-check of --exhaustive-fp)."""
+    import mpmath
+
+    with mpmath.workprec(256):
+        y = mpmath.exp(mpmath.mpf(x.numerator) / x.denominator)
+        man, ex = y.man_exp
+        return Fraction(man) * Fraction(2) ** ex
+
+
+def fp_exp_specials(e, p):
+    """Inputs where exp is hard to get right: around the overflow and
+    underflow thresholds, around 0 (where e^x rounds to 1 or its
+    neighbours), and +-1, +-ln 2 multiples."""
+    bias = (1 << (e - 1)) - 1
+    ln2 = Fraction(6931471805599453094, 10**19)
+    xs = [
+        (bias + 1) * ln2,  # overflow
+        (1 - bias) * ln2,  # smallest normal
+        (2 - bias - p) * ln2,  # smallest subnormal
+        (1 - bias - p) * ln2,  # half of it
+        Fraction(1, 2**p),
+        Fraction(1, 2 ** (p + 1)),
+        Fraction(1),
+        ln2,
+        10 * ln2,
+        Fraction(1, 3),
+    ]
+    xs += [-x for x in xs]
+    return fp_around(xs, e, p)
+
+
+def build_fp_exp_cases(rng, nrandom):
+    """The sea.fp.exp cases of every format (to nearest even only), last,
+    from a generator of their own: edge values, the hard inputs of
+    fp_exp_specials, random values in the format's range of exp and around
+    0. The reference is a constant (fp_exp_bits), no sea-expr-eval line:
+    the VC does not encode exp."""
+    cases = []
+    for ft, e, p in FP_FORMATS + (FP_F64,):
+        w = e + p
+        vals = fp_edge_values(e, p) + fp_exp_specials(e, p)
+        if ft == "f16":
+            # the f16 inputs whose correctly rounded f32 exp, rounded again
+            # to f16, is not the correctly rounded f16 one (sea-run goes
+            # through f64; FloatingPoint.md, D24)
+            vals += [0x1F79, 0x25CF]
+        bias = (1 << (e - 1)) - 1
+        for _ in range(4 * nrandom):
+            # an exponent field from 2^-(p+2) to the overflow threshold
+            ex = rng.randint(max(1, bias - p - 2), bias + (e - 1).bit_length() + 2)
+            vals.append(
+                (rng.getrandbits(1) << (w - 1))
+                | (ex << (p - 1))
+                | rng.getrandbits(p - 1)
+            )
+        vals += [fp_random(rng, e, p) for _ in range(nrandom)]
+        for a in vals:
+            cases.append(
+                (
+                    "sea.fp.exp",
+                    w,
+                    [(a, ft)],
+                    f"to_nearest_even {{0}} : {ft}",
+                    bv(fp_exp_bits(a, e, p), w),
+                    None,
+                )
+            )
+    return cases
+
+
+def fp_width(ft):
+    """The width of a float type."""
+    return {"f64": 64, "f32": 32, "f16": 16, "bf16": 16}[ft]
+
+
 def fp_const(v, ft):
     """A float sea.const of bits v (MLIR's hex form keeps the bits)."""
-    w = {"f32": 32, "f16": 16, "bf16": 16}[ft]
+    w = fp_width(ft)
     return f"sea.const 0x{v:0{w // 4}X} : {ft}"
 
 
@@ -1034,7 +1434,7 @@ def fp_op_line(i, name, template, names):
     op = f"{name} {template.format(*names)}"
     if name in FP_FLOAT_RESULT:
         ft = template.rsplit(" ", 1)[1]
-        w = {"f32": 32, "f16": 16, "bf16": 16}[ft]
+        w = fp_width(ft)
         return f"%r{i}_f = {op} %r{i} = sea.bitcast %r{i}_f : {ft} to i{w}"
     return f"%r{i} = {op}"
 
@@ -1071,6 +1471,15 @@ def host_f32(case):
         return bits(x[0] - x[1])
     if name == "sea.fp.mul":
         return bits(x[0] * x[1])
+    if name == "sea.fp.div":
+        # one rounding of the double quotient to f32 (exact, 53 >= 2 * 24
+        # + 2); Python raises on a zero divisor: IEEE's value instead
+        if x[1] == 0:
+            if x[0] != x[0] or x[0] == 0:
+                return bits(math.nan)
+            neg = (math.copysign(1, x[0]) < 0) != (math.copysign(1, x[1]) < 0)
+            return bits(-math.inf if neg else math.inf)
+        return bits(x[0] / x[1])
     if name == "sea.fp.fma":
         return bits(LIBM.fmaf(*x))
     a, b = x
@@ -1166,6 +1575,122 @@ def host_conv(case):
     return None
 
 
+def host_f64(case):
+    """The host's value of a case with an f64 operand or result (the
+    host's double, IEEE binary64; FloatingPoint.md, "As implemented
+    (numerics)"), or None outside this oracle. Arithmetic, fma (the C
+    library's fma) and compares under to_nearest_even (compares under
+    every predicate); conversions as host_conv does, f64 being exact in
+    Python: f64 to f32 / f16 and back, integers to f64 (Python's int to
+    float rounds once, to nearest even), f64 to integers in the range. bf16
+    is not a host format. A NaN result is the canonical NaN (compared by
+    NaN-ness only, as host_f32)."""
+    name, w, operands, template = case[:4]
+    if "f64" not in template or "bf16" in template:
+        return None
+    mode = template.split(" ", 1)[0]
+
+    def dbl(v):
+        return struct.unpack("<d", struct.pack("<Q", v))[0]
+
+    def bits64(d):
+        if d != d:
+            return fp_canonical_nan(11, 53)
+        return struct.unpack("<Q", struct.pack("<d", d))[0]
+
+    if name == "sea.fp.cmp" or (
+        mode == "to_nearest_even" and (name in FP_ARITH or name == "sea.fp.fma")
+    ):
+        if template.endswith(": f64"):
+            x = [dbl(v) for v, _ in operands]
+            if name == "sea.fp.add":
+                return bits64(x[0] + x[1])
+            if name == "sea.fp.sub":
+                return bits64(x[0] - x[1])
+            if name == "sea.fp.mul":
+                return bits64(x[0] * x[1])
+            if name == "sea.fp.div":
+                if x[1] == 0:
+                    if x[0] != x[0] or x[0] == 0:
+                        return bits64(math.nan)
+                    neg = (math.copysign(1, x[0]) < 0) != (math.copysign(1, x[1]) < 0)
+                    return bits64(-math.inf if neg else math.inf)
+                return bits64(x[0] / x[1])
+            if name == "sea.fp.fma":
+                return bits64(LIBM.fma(*x))
+            if name == "sea.fp.cmp":
+                a, b = x
+                pred = template.split(",", 1)[0]
+                lt, eq, gt = a < b, a == b, a > b
+                un = a != a or b != b
+                return int(
+                    {
+                        "false": False,
+                        "oeq": eq,
+                        "ogt": gt,
+                        "oge": gt or eq,
+                        "olt": lt,
+                        "ole": lt or eq,
+                        "one": lt or gt,
+                        "ord": not un,
+                        "ueq": un or eq,
+                        "ugt": un or gt,
+                        "uge": un or gt or eq,
+                        "ult": un or lt,
+                        "ule": un or lt or eq,
+                        "une": not eq,
+                        "uno": un,
+                        "true": True,
+                    }[pred]
+                )
+        return None
+    if name == "sea.fp.convert" and mode == "to_nearest_even":
+        a, src = operands[0]
+        dst = template.rsplit(" ", 1)[1]
+        if src == "f64":
+            d = dbl(a)
+            if d != d:
+                return fp_canonical_nan(*FP_E_P[dst])
+            if dst == "f32":
+                return struct.unpack("<I", bytes(ctypes.c_float(d)))[0]
+            try:
+                return struct.unpack("<H", struct.pack("<e", d))[0]
+            except OverflowError:
+                return None
+        if src == "f32":
+            d = struct.unpack("<f", struct.pack("<I", a))[0]
+        else:
+            d = struct.unpack("<e", struct.pack("<H", a))[0]
+        return bits64(d)
+    if name in ("sea.fp.from_si", "sea.fp.from_ui") and mode == "to_nearest_even":
+        a, src = operands[0]
+        v = a
+        if name == "sea.fp.from_si" and v >> (src - 1):
+            v -= 1 << src
+        return bits64(float(v))
+    if name in FP_TO_INT:
+        rnd = {
+            "toward_zero": math.trunc,
+            "downward": math.floor,
+            "upward": math.ceil,
+            "to_nearest_even": round,
+        }.get(mode)
+        a, _ = operands[0]
+        d = dbl(a)
+        if rnd is None or d != d or d in (math.inf, -math.inf):
+            return None
+        t = rnd(d)
+        lo, hi = (
+            (-(2 ** (w - 1)), 2 ** (w - 1) - 1)
+            if name == "sea.fp.to_si"
+            else (0, 2**w - 1)
+        )
+        if not lo <= t <= hi:
+            return None
+        return t & ((1 << w) - 1)
+    return None
+
+
 def load_libm():
     path = ctypes.util.find_library("m")
     if not path:
@@ -1173,11 +1698,13 @@ def load_libm():
     m = ctypes.CDLL(path)
     m.fmaf.restype = ctypes.c_float
     m.fmaf.argtypes = [ctypes.c_float] * 3
+    m.fma.restype = ctypes.c_double
+    m.fma.argtypes = [ctypes.c_double] * 3
     return m
 
 
 LIBM = None
-FP_E_P = {ft: (e, p) for ft, e, p in FP_FORMATS}
+FP_E_P = {ft: (e, p) for ft, e, p in FP_FORMATS + (FP_F64,)}
 
 
 # ops without a folder by design (address arithmetic keeps provenance)
@@ -2148,6 +2675,13 @@ def check_box_set(args, tmp, rng):
 EXH_FORMATS = ("f16", "bf16")
 EXH_TO_INT_WIDTHS = (8, 16, 32)
 EXH_FROM_INT_WIDTH = 16
+# f64 batches: build_f64_cases with every edge pair and 64 random values,
+# one seed each (FloatingPoint.md, "As implemented (numerics)")
+EXH_F64_SAMPLES = 4
+# exp batches: every input of f16 and bf16; for f32 and f64 2^16 inputs, the
+# exponent fields where e^x is finite and not 0 or 1, all significands
+# alike (EXH_EXP_SAMPLE)
+EXH_EXP_FORMATS = ("f16", "bf16", "f32", "f64")
 
 
 def exhaustive_batches():
@@ -2168,6 +2702,10 @@ def exhaustive_batches():
     for name in ("sea.fp.from_si", "sea.fp.from_ui"):
         for ft, _, _ in FP_FORMATS:
             out += [(name, ft, EXH_FROM_INT_WIDTH, m) for m in FP_MODES]
+    # f64: larger samples of the cases of build_f64_cases (every edge pair)
+    out += [("f64", "f64", k, None) for k in range(EXH_F64_SAMPLES)]
+    # exp (D24): every f16 and bf16 input; 2^16 inputs of f32 and of f64
+    out += [("sea.fp.exp", ft, None, "to_nearest_even") for ft in EXH_EXP_FORMATS]
     return out
 
 
@@ -2175,6 +2713,28 @@ def exhaustive_cases(batch, stride):
     """The cases of a batch, in the tuples of build_fp_conv_cases: every
     stride-th 16-bit input."""
     name, ft, arg, mode = batch
+    if name == "sea.fp.exp":
+        e, p = FP_E_P[ft]
+        w = e + p
+        if w == 16:
+            inputs = range(0, 1 << 16, stride)
+        else:
+            rng = random.Random(f"exh-exp-{ft}")
+            inputs = [exh_exp_sample(rng, e, p) for _ in range(0, 1 << 16, stride)]
+        return [
+            (
+                name,
+                w,
+                [(a, ft)],
+                f"to_nearest_even {{0}} : {ft}",
+                bv(fp_exp_bits(a, e, p), w),
+                None,
+            )
+            for a in inputs
+        ]
+    if name == "f64":
+        cases = build_f64_cases(random.Random(f"exh-f64-{arg}"), 64, full=True)
+        return cases[::stride]
     cases = []
     for a in range(0, 1 << 16, stride):
         if name == "sea.fp.convert":
@@ -2240,6 +2800,18 @@ def exhaustive_cases(batch, stride):
                 )
             )
     return cases
+
+
+def exh_exp_sample(rng, e, p):
+    """A random input of exp in the format (e, p) whose result is finite
+    and neither 0 nor 1 (exponent fields from 2^-(p+2) to the overflow
+    threshold), either sign; every tenth one any bit pattern."""
+    w = e + p
+    if rng.random() < 0.1:
+        return rng.getrandbits(w)
+    bias = (1 << (e - 1)) - 1
+    ex = rng.randint(bias - p - 2, bias + (e - 1).bit_length())
+    return (rng.getrandbits(1) << (w - 1)) | (ex << (p - 1)) | rng.getrandbits(p - 1)
 
 
 def exhaustive_solvers(args):
@@ -2322,7 +2894,7 @@ def run_exhaustive_batch(args, batch):
                 idx = [
                     i
                     for i, c in enumerate(cases)
-                    if isinstance(c[5], str) or solver in c[5][0]
+                    if c[5] and (isinstance(c[5], str) or solver in c[5][0])
                 ]
                 if solver == "bitwuzla":
                     idx = [
@@ -2358,12 +2930,44 @@ def run_exhaustive_batch(args, batch):
                     compare(f"expr-{solver}", idx, vals)
                 lap(f"expr-{solver}")
 
-    # the host (f32, f16 conversions; FloatingPoint.md, 9)
-    host = [(i, h) for i, c in enumerate(cases) if (h := host_conv(c)) is not None]
+    # exp: the decimal reference against mpmath's, a second high-precision
+    # reference (D24)
+    if batch[0] == "sea.fp.exp":
+        e, p = FP_E_P[batch[1]]
+        try:
+            import mpmath  # noqa: F401
+        except ImportError:
+            bad.append(("mpmath", "exp batches need mpmath", "", "not installed"))
+            mpmath = None
+        if mpmath is not None:
+            ref = [fp_exp_bits(c[2][0][0], e, p, exp_mpmath) for c in cases]
+            compare("mpmath", range(len(cases)), ref)
+        lap("mpmath")
+    # the host (f32, f16 conversions; FloatingPoint.md, 9; f64)
+    host = [(i, h) for i, c in enumerate(cases) if (h := host_value(c)) is not None]
     if host:
         compare("host", [i for i, _ in host], [h for _, h in host])
     lap("host")
     return batch, len(cases), counts, bad, secs
+
+
+def host_value(case):
+    """The host's value of a case of --exhaustive-fp (host_conv, or
+    host_f64 for a case with an f64 operand or result), or None."""
+    global LIBM
+    h = host_conv(case)
+    if h is None and "f64" in case[3]:
+        if LIBM is None:
+            LIBM = load_libm()
+        h = host_f64(case)
+    return h
+
+
+def fp_minmax_proof_ref(name, e, p):
+    """fp_minmax_ref over the free bit-vectors a and b (the proof's
+    operands)."""
+    A, B = f"((_ to_fp {e} {p}) a)", f"((_ to_fp {e} {p}) b)"
+    return fp_minmax_term(name, A, B, "a", "b", e, p)
 
 
 def prove_fp_encodings(args, tmp):
@@ -2375,7 +2979,7 @@ def prove_fp_encodings(args, tmp):
     (--smt2: what the VC builds); the definitions are this file's
     FP_CMPS / FP_CLASSES. Returns [(format, what, z3's answer)]."""
     out = []
-    for ft, e, p in FP_FORMATS:
+    for ft, e, p in FP_FORMATS + (FP_F64,):
         a, b = f"((_ to_fp {e} {p}) a)", f"((_ to_fp {e} {p}) b)"
         q = f"((_ extract {p - 2} {p - 2}) a)"
         cmp_lines, cmp_refs = [], []
@@ -2391,9 +2995,18 @@ def prove_fp_encodings(args, tmp):
                 if mask >> i & 1
             ]
             cls_refs.append("(or " + " ".join(terms) + ")")
+        # max / min (D23): the result bits equal the definition's
+        mm_lines, mm_refs = [], []
+        for name, (is_max, number) in FP_MINMAX.items():
+            mm_lines.append(
+                f"fpminmax {'max' if is_max else 'min'} "
+                f"{'num' if number else 'nan'} {ft} ?a ?b"
+            )
+            mm_refs.append(fp_minmax_proof_ref(name, e, p))
         for what, lines, refs in (
             ("cmp", cmp_lines, cmp_refs),
             ("class", cls_lines, cls_refs),
+            ("minmax", mm_lines, mm_refs),
         ):
             terms = os.path.join(tmp, f"proof-{ft}-{what}.txt")
             with open(terms, "w") as f:
@@ -2406,7 +3019,12 @@ def prove_fp_encodings(args, tmp):
             if ev.returncode != 0:
                 sys.exit(f"sea-expr-eval --smt2 failed:\n{ev.stderr}")
             enc = [t for t in ev.stdout.splitlines() if t.strip() != "(check-sat)"]
-            eqs = " ".join(f"(= x{i} (ite {r} #b1 #b0))" for i, r in enumerate(refs))
+            if what == "minmax":  # bit-vector valued
+                eqs = " ".join(f"(= x{i} {r})" for i, r in enumerate(refs))
+            else:
+                eqs = " ".join(
+                    f"(= x{i} (ite {r} #b1 #b0))" for i, r in enumerate(refs)
+                )
             query = os.path.join(tmp, f"proof-{ft}-{what}.smt2")
             # then the encoding alone: sat, so the unsat is not vacuous
             with open(query, "w") as f:
@@ -2471,6 +3089,51 @@ def exhaustive_fp(args):
     return 1 if bad else 0
 
 
+def fp_sample(cases, n):
+    """--fp-sample N: of the sea.fp cases, every Nth of each (op, type) group
+    (by index in the group, so every op and every format keeps cases); these
+    are kept besides, under every rounding mode unless said otherwise:
+    sea.fp.exp (its hard inputs, 0x1F79 and 0x25CF among them); a case with
+    a float operand and only special float operands (zeros, infinities,
+    NaNs), under to_nearest_even or no mode; add / sub / mul / div with two
+    zero operands; fma (x, 1, -x), whose result is an exact zero;
+    from_si / from_ui of an i1 or i2 (the sign bit is the whole or half of
+    the value: from_si of i1 1 is -1). Integer operands do not count
+    otherwise. Other cases and the order are kept; n = 1 keeps all."""
+    modes = set(FP_MODES) - {"to_nearest_even"}
+    fmts = {ft: (e, p) for ft, e, p in FP_FORMATS}
+    fmts["f64"] = FP_F64[1:]
+    special = {ft: fp_edge_values(*ep)[:8] for ft, ep in fmts.items()}
+    arith = ("sea.fp.add", "sea.fp.sub", "sea.fp.mul", "sea.fp.div")
+    seen = {}
+    kept = []
+    for c in cases:
+        if c[0].startswith("sea.fp.") and c[0] != "sea.fp.exp":
+            fl = [(v, t) for v, t in c[2] if t in fmts]
+            pinned = False
+            if fl and c[3].split(" ", 1)[0] not in modes:
+                pinned = all(v in special[t] for v, t in fl)
+            if fl and c[0] in arith:
+                e, p = fmts[fl[0][1]]
+                zeros = (0, 1 << (e + p - 1))
+                pinned |= all(v in zeros for v, _ in fl)
+            if fl and c[0] == "sea.fp.fma":
+                e, p = fmts[fl[0][1]]
+                a, b, d = (v for v, _ in fl)
+                pinned |= b == ((1 << (e - 1)) - 1) << (p - 1) and d == a ^ (
+                    1 << (e + p - 1)
+                )
+            if c[0] in ("sea.fp.from_si", "sea.fp.from_ui"):
+                pinned |= c[2][0][1] in (1, 2)
+            if not pinned:
+                k = (c[0], c[3].rsplit(" : ", 1)[-1])
+                i = seen[k] = seen.get(k, -1) + 1
+                if i % n:
+                    continue
+        kept.append(c)
+    return kept
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sea-run", default="sea-run")
@@ -2493,6 +3156,18 @@ def main():
         help="under --bitwuzla, run every Nth Expr line with FP nodes through "
         "Bitwuzla (default 1: all; the reduced run of check-sea). z3 and the "
         "bit-vector lines are not thinned",
+    )
+    ap.add_argument(
+        "--fp-sample",
+        type=int,
+        default=1,
+        metavar="N",
+        help="keep every Nth sea.fp case of each op and type, and always: "
+        "sea.fp.exp; cases with only special float operands (zeros, "
+        "infinities, NaNs) under to_nearest_even; add / sub / mul / div of "
+        "two zeros, fma (x, 1, -x) and from_si / from_ui of i1 and i2 under "
+        "every mode. Default 1: all (the "
+        "gate; check-sea samples)",
     )
     ap.add_argument(
         "--arena",
@@ -2545,7 +3220,11 @@ def main():
         sys.exit(exhaustive_fp(args))
 
     rng = random.Random(args.seed)
-    cases = build_cases(rng, args.random)
+    cases = build_cases(rng, args.random, seed=args.seed)
+    if args.fp_sample < 1:
+        ap.error("--fp-sample must be >= 1")
+    if args.fp_sample > 1:
+        cases = fp_sample(cases, args.fp_sample)
     more = None
     loads = None
     boxset = None
@@ -2769,6 +3448,21 @@ def main():
         f"{conv_bad} mismatches"
     )
     bad += conv_bad
+    # f64 against the host's double (arithmetic, compares, conversions)
+    d_n = d_bad = 0
+    for i, case in enumerate(cases):
+        h = host_f64(case)
+        if h is None:
+            continue
+        d_n += 1
+        if h != expected[i]:
+            d_bad += 1
+            if d_bad <= 20:
+                print(f"MISMATCH host-f64 {case[4]}: z3={expected[i]} host={h}")
+    print(
+        f"checked {d_n} sea.fp f64 cases against the host's double, {d_bad} mismatches"
+    )
+    bad += d_bad
     sys.exit(1 if bad else 0)
 
 

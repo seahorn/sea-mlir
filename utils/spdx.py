@@ -13,7 +13,7 @@ The header is two comment lines in the file's comment syntax:
     // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 Code files carry it at the top (after a `#!` line); test inputs under
-test/ (.mlir, .test, .c, .ll, .cfg) carry it at the end, so that the line
+test/ (.mlir, .test, .c, .ll, .cfg, .expected) carry it at the end, so that the line
 numbers their checks name do not move.
 
 Files: `git ls-files` (tracked) plus untracked, not ignored files that a
@@ -51,6 +51,7 @@ RULES = [
     *[(f"{d}.ll", ";", "end") for d in TEST_END],
     *[(f"{d}.test", "test", "end") for d in TEST_END],
     *[(f"{d}.cfg", "#", "end") for d in TEST_END],
+    ("test/**.expected", "#", "end"),
     # code: at the top
     ("**.cpp", "//", "top"),
     ("**.c", "//", "top"),

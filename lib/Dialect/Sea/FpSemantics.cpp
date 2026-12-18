@@ -28,7 +28,8 @@ namespace sea {
 
 APInt canonicalNaNBits(const llvm::fltSemantics &sem) {
   // APFloat's default quiet NaN is sign 0, quiet bit 1, payload 0 for
-  // f32 / f16 / bf16 (0x7FC00000, 0x7E00, 0x7FC0; FloatingPoint.md, 6)
+  // f64 / f32 / f16 / bf16 (0x7FF8000000000000, 0x7FC00000, 0x7E00,
+  // 0x7FC0; FloatingPoint.md, 6)
   return APFloat::getQNaN(sem).bitcastToAPInt();
 }
 
@@ -131,6 +132,36 @@ static FpResult rounded(const APFloat &r, APFloat::opStatus st) {
   return {r.bitcastToAPInt(), st, false};
 }
 
+/// e^x correctly rounded to nearest even (FloatingPoint.md, D24):
+/// llvm::exp, LLVM libc's correctly rounded expf / exp (APFloat.cpp), for
+/// f32 and f64; f16 and bf16 through f64: the input is exact in f64, and
+/// the correctly rounded f64 result is rounded once more to the format.
+/// That second rounding could differ from a direct one only if the f64
+/// result were a midpoint of the format; utils/check-semantics.py
+/// --exhaustive-fp checks every f16 and bf16 input against a
+/// high-precision reference. std::nullopt if llvm::exp has no value
+/// (another format or mode: the verifier admits neither).
+static std::optional<FpResult> expNearestEven(const APFloat &x) {
+  const llvm::fltSemantics &sem = x.getSemantics();
+  APFloat::Semantics k = APFloat::SemanticsToEnum(sem);
+  APFloat::opStatus st = APFloat::opOK;
+  if (k == APFloat::S_IEEEsingle || k == APFloat::S_IEEEdouble) {
+    std::optional<APFloat> r = llvm::exp(x, APFloat::rmNearestTiesToEven, &st);
+    if (!r)
+      return std::nullopt;
+    return rounded(*r, st);
+  }
+  APFloat d = x;
+  bool losesInfo = false;
+  d.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &losesInfo);
+  std::optional<APFloat> r = llvm::exp(d, APFloat::rmNearestTiesToEven, &st);
+  if (!r)
+    return std::nullopt;
+  st = static_cast<APFloat::opStatus>(
+      st | r->convert(sem, APFloat::rmNearestTiesToEven, &losesInfo));
+  return rounded(*r, st);
+}
+
 std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
   auto arg = [&](unsigned i) {
     return APFloat(semOf(op->getOperand(i)), v[i]);
@@ -179,6 +210,27 @@ std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
           return r.multiply(b, m);
         });
       })
+      .Case([&](FpDivOp o) {
+        return binary(o, [](APFloat &r, const APFloat &b, RM m) {
+          return r.divide(b, m);
+        });
+      })
+      // IEEE 754-2019 maximum / minimum (a NaN operand gives a NaN) and
+      // maximumNumber / minimumNumber (a NaN operand loses); -0 < +0 in
+      // all four (APFloat.h, llvm::maximum & co.); exact
+      .Case([&](FpMaximumOp) {
+        return rounded(llvm::maximum(arg(0), arg(1)), APFloat::opOK);
+      })
+      .Case([&](FpMinimumOp) {
+        return rounded(llvm::minimum(arg(0), arg(1)), APFloat::opOK);
+      })
+      .Case([&](FpMaximumNumOp) {
+        return rounded(llvm::maximumnum(arg(0), arg(1)), APFloat::opOK);
+      })
+      .Case([&](FpMinimumNumOp) {
+        return rounded(llvm::minimumnum(arg(0), arg(1)), APFloat::opOK);
+      })
+      .Case([&](FpExpOp) { return expNearestEven(arg(0)); })
       .Case([&](FpFmaOp o) {
         APFloat r = arg(0);
         APFloat::opStatus st =

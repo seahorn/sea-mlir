@@ -95,10 +95,11 @@ INPUT FORM (checked; anything else is an error, never approximated):
   nsw / nuw are trusted semantics; the VC encodes the wrapped value (an
   over-approximation, as SeaHorn) unless a range fold uses them
   (--range-fold=on, --check-inb's fold; counted wrap-flags=).
-  Floats (f32, f16, bf16; docs/design/FloatingPoint.md): the module's
+  Floats (f64, f32, f16, bf16; docs/design/FloatingPoint.md): the module's
   sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
-  conversions need z3 or --solver=bitwuzla (f32, f16): Yices, --terms
-  (vc.fp-solver), --seam, --simplify (vc.fp-rewrite) refuse them.
+  conversions need z3 or --solver=bitwuzla (not bf16): Yices and --terms
+  refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
+  sea.fp.exp is refused (vc.fp-op-unsupported: sea-run only).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -186,7 +187,8 @@ PRINTS (show values in the counterexample; the VC ignores them):
   (docs/design/PureLoops.md, "Replay prints").
 
 LOCATIONS (<where> in assert-at, assert-op, assert-path, print at=):
-  the op's source position, else its position in the .mlir file, `-` if none;
+  the op's source position, else its position in the .mlir file (one that
+  sea-opt wrote keeps its input's), `-` if none;
   an inlined op: its position, then ` inlined-at=` the call sites, innermost
   first; then ` name=<name>` when the location has one (last field).
 
@@ -427,8 +429,8 @@ LEDGER (lines an answer rests on; read them after every unsat):
   assume.a-sep|a-null|a-nowrap: seam=<n>   rewrites resting on each
   assume.unroll-bound: cuts=<m> bound=<k>  executions within --unroll only
   assume.lemma-obligations: lemmas=<n>   obligations unchecked: --reach /
-    R_T (ensures assumed), --check-inb / --check-align / --check-ptr-index
-    (requires => ensures assumed)
+    R_T / a sea-split-lemmas part (ensures assumed), --check-inb /
+    --check-align / --check-ptr-index (requires => ensures assumed)
   assume.pair-iteration: program=<p> asserts=<n>   a pair program assumes
     n asserts of iteration program <p>: unsat needs <p> unsat too
   assume.memset-bound: count=<n> bound=<K> symbolic lengths <= K (no --seam)
@@ -496,6 +498,7 @@ LEMMA CHAINS (C sasserts as lemmas, SeaHorn's export):
      match or several: error (candidates listed), no part run
 
 READ (jsonl kind: fields):
+  check-inb.solver: [fp_parts]: FP parts on z3, not Yices
   check-inb.part: part, id, at, [at_inlined], [ctx], result, status, time
   check-inb.parts: total, unsat, sat, unknown, other, skipped, premise
   check-inb.discharges: premises, under
@@ -526,7 +529,10 @@ a case split it does not find) but proves in steps; or one fact needed at
 many sites. Pure integer facts only: no memory, pointers or quantifiers.
 
 WRITE (module level; full example: docs/guide/lemmas.md):
-  sea.lemma @L [z3_params ["k=v", ...]] requires {...} body {...} ensures {...}
+  sea.lemma @L [engine "z3"|"yices"|"bitwuzla"] [z3_params ["k=v", ...]]
+    requires {...} body {...} ensures {...}
+  engine: the solver that proves L (default: the run's --solver);
+    z3_params only with no engine or engine "z3"
   requires / ensures: one block of pure integer ops, sea.yield of an i1
   body: loop-free; pure ops, sea.assert guides (loc("name")), sea.cond_br
     case splits, sea.apply of other lemmas, sea.lemma.end on every path
@@ -545,7 +551,7 @@ SESSION:
        one part per assert; a lemma's guides are assumed in its later
        parts, and its z3_params apply to its parts only (e.g. int-blasting:
        "smt.bv.solver=2"); the lemmas' parts run (and print) first;
-       unsat iff every part is
+       a lemma's parts run its engine; unsat iff every part is
 
 READ:
   lemmas: count=<n> applies=<k>           (jsonl kind lemmas)
@@ -556,6 +562,7 @@ READ:
       --unroll each copy adds ctx=[i,..]: select one with
       --split-asserts-only="name=apply.<L>.<k>.requires ctx=[i]"
     other names: the program's own asserts
+    solver=<engine>  the part ran its lemma's engine, not the job's
   sat: `nondet: ... callee=lemma.<L> value=1` took L's obligation;
     `replay: assert-op: ... name=` names the failed assert
   split-asserts.under: none | lemma.<L>,...  obligations this run did not
@@ -566,7 +573,13 @@ FOOT-GUNS:
   - In a split the program's part can be unsat while a lemma part is sat:
     it rests on the false ensures; the verdict is sat.
   - z3_params without --split-asserts: warning lemma.z3-params-unused
-    (one query, the command line's options); other solvers ignore them.
+    (one query, the command line's options) unless every assert of the
+    program is that lemma's (then they apply); other solvers ignore them.
+  - engine other than --solver in one query: lemma.engine-mismatch (use
+    --split-asserts or sea-split-lemmas); an engine not built: lemma.engine-unavailable; a
+    part its engine refuses (bf16 under bitwuzla) is result=error, never
+    rerun with another solver; --z3-* etc. do not reach another solver's
+    parts (warning lemma.engine-option-ignored).
   - Refused: lemmas without --lower (lemma.lower); --recover-asserts
     (lemma.job); --check-inb, --check-align, --check-ptr-index on a
     program lowered before (sea.lemmas, lemma.job); an apply in a
@@ -938,7 +951,8 @@ STATUS (code: condition -> meaning -> next step):
      -> read result:; sat: --agent=replay; unsat: --agent=reach (vacuity)
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
-        floats: vc.fp-solver, vc.fp-rewrite, vc.fp-logic, <pass>.float-value)
+        floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
+        <pass>.float-value)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit

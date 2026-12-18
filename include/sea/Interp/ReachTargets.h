@@ -109,7 +109,7 @@ struct ReachTarget {
   bool trueCheck = false;
   /// a reach-site marker (isReachSiteMarker, sea-vc --reach-keep-sites):
   /// the op name of the check of true it replaced, reported as `of=`
-  std::string of;
+  std::string of = {};
 };
 
 /// The targets of `program` of the selected kinds, in program order (per

@@ -779,7 +779,7 @@ void SeaOpSem::addShadowRoot(Expr start) {
 }
 
 namespace {
-/// The format of a float type (f32, f16, bf16): e exponent bits, p bits of
+/// The format of a float type (f64, f32, f16, bf16): e exponent bits, p bits of
 /// precision with the implicit bit.
 op::fp::Format fpFormatOf(Type t) {
   const llvm::fltSemantics &sem = cast<FloatType>(t).getFloatSemantics();
@@ -814,56 +814,77 @@ Expr SeaOpSem::fpOpTerm(Operation &op,
                         const std::function<Expr(unsigned)> &in) {
   namespace fp = op::fp;
   auto fmt = [&](Value v) { return fpFormatOf(v.getType()); };
-  Expr r = llvm::TypeSwitch<Operation *, Expr>(&op)
-               .Case([&](FpAddOp o) {
-                 return fp::binary<FP_ADD>(fpRmOf(o.getRoundingmode()), in(0),
-                                           in(1), fmt(o.getResult()));
-               })
-               .Case([&](FpSubOp o) {
-                 return fp::binary<FP_SUB>(fpRmOf(o.getRoundingmode()), in(0),
-                                           in(1), fmt(o.getResult()));
-               })
-               .Case([&](FpMulOp o) {
-                 return fp::binary<FP_MUL>(fpRmOf(o.getRoundingmode()), in(0),
-                                           in(1), fmt(o.getResult()));
-               })
-               .Case([&](FpFmaOp o) {
-                 return fp::fma(fpRmOf(o.getRoundingmode()), in(0), in(1),
-                                in(2), fmt(o.getResult()));
-               })
-               .Case([&](FpConvertOp o) {
-                 return fp::convert(fpRmOf(o.getRoundingmode()), in(0),
-                                    fmt(o.getInput()), fmt(o.getResult()));
-               })
-               .Case([&](FpFromSIOp o) {
-                 return fp::fromInt(true, fpRmOf(o.getRoundingmode()), in(0),
-                                    fmt(o.getResult()));
-               })
-               .Case([&](FpFromUIOp o) {
-                 return fp::fromInt(false, fpRmOf(o.getRoundingmode()), in(0),
-                                    fmt(o.getResult()));
-               })
-               .Case([&](FpToSIOp o) {
-                 return fp::toInt(true, fpRmOf(o.getRoundingmode()), in(0),
-                                  fmt(o.getInput()), widthOf(o.getResult()));
-               })
-               .Case([&](FpToUIOp o) {
-                 return fp::toInt(false, fpRmOf(o.getRoundingmode()), in(0),
-                                  fmt(o.getInput()), widthOf(o.getResult()));
-               })
-               .Case([&](FpCmpOp o) {
-                 return fromBool(fp::cmpBits(fcmpOutcomeSet(o), in(0), in(1),
-                                             fmt(o.getLhs())));
-               })
-               .Case([&](FpClassOp o) {
-                 return fromBool(
-                     fp::classBits(o.getMask(), in(0), fmt(o.getInput())));
-               })
-               .Default([](Operation *) { return Expr(); });
+  Expr r =
+      llvm::TypeSwitch<Operation *, Expr>(&op)
+          .Case([&](FpAddOp o) {
+            return fp::binary<FP_ADD>(fpRmOf(o.getRoundingmode()), in(0), in(1),
+                                      fmt(o.getResult()));
+          })
+          .Case([&](FpSubOp o) {
+            return fp::binary<FP_SUB>(fpRmOf(o.getRoundingmode()), in(0), in(1),
+                                      fmt(o.getResult()));
+          })
+          .Case([&](FpMulOp o) {
+            return fp::binary<FP_MUL>(fpRmOf(o.getRoundingmode()), in(0), in(1),
+                                      fmt(o.getResult()));
+          })
+          .Case([&](FpDivOp o) {
+            return fp::binary<FP_DIV>(fpRmOf(o.getRoundingmode()), in(0), in(1),
+                                      fmt(o.getResult()));
+          })
+          .Case([&](FpMaximumOp o) {
+            return fp::minMaxBits(true, false, in(0), in(1),
+                                  fmt(o.getResult()));
+          })
+          .Case([&](FpMinimumOp o) {
+            return fp::minMaxBits(false, false, in(0), in(1),
+                                  fmt(o.getResult()));
+          })
+          .Case([&](FpMaximumNumOp o) {
+            return fp::minMaxBits(true, true, in(0), in(1), fmt(o.getResult()));
+          })
+          .Case([&](FpMinimumNumOp o) {
+            return fp::minMaxBits(false, true, in(0), in(1),
+                                  fmt(o.getResult()));
+          })
+          .Case([&](FpFmaOp o) {
+            return fp::fma(fpRmOf(o.getRoundingmode()), in(0), in(1), in(2),
+                           fmt(o.getResult()));
+          })
+          .Case([&](FpConvertOp o) {
+            return fp::convert(fpRmOf(o.getRoundingmode()), in(0),
+                               fmt(o.getInput()), fmt(o.getResult()));
+          })
+          .Case([&](FpFromSIOp o) {
+            return fp::fromInt(true, fpRmOf(o.getRoundingmode()), in(0),
+                               fmt(o.getResult()));
+          })
+          .Case([&](FpFromUIOp o) {
+            return fp::fromInt(false, fpRmOf(o.getRoundingmode()), in(0),
+                               fmt(o.getResult()));
+          })
+          .Case([&](FpToSIOp o) {
+            return fp::toInt(true, fpRmOf(o.getRoundingmode()), in(0),
+                             fmt(o.getInput()), widthOf(o.getResult()));
+          })
+          .Case([&](FpToUIOp o) {
+            return fp::toInt(false, fpRmOf(o.getRoundingmode()), in(0),
+                             fmt(o.getInput()), widthOf(o.getResult()));
+          })
+          .Case([&](FpCmpOp o) {
+            return fromBool(
+                fp::cmpBits(fcmpOutcomeSet(o), in(0), in(1), fmt(o.getLhs())));
+          })
+          .Case([&](FpClassOp o) {
+            return fromBool(
+                fp::classBits(o.getMask(), in(0), fmt(o.getInput())));
+          })
+          .Default([](Operation *) { return Expr(); });
   if (!r)
     return r;
   ++numFpOps;
-  if (isa<FpAddOp, FpSubOp, FpMulOp, FpFmaOp, FpConvertOp>(op))
+  if (isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpConvertOp, FpMaximumOp,
+          FpMinimumOp, FpMaximumNumOp, FpMinimumNumOp>(op))
     ++numFpNanOps;
   if (isa<FpToSIOp, FpToUIOp>(op) && !isSaturatingFpToInt(&op))
     ++numFpToIntOps;
@@ -1183,6 +1204,15 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
       continue;
     }
 
+    // sea.fp.exp: sea-run only (FloatingPoint.md, D24); sea-vc refuses it
+    // before encoding, this is the backstop of the other callers
+    if (isa<FpExpOp>(op)) {
+      diag::error("vc.fp-op-unsupported",
+                  "sea.fp.exp is computed by sea-run only; the VC does not "
+                  "encode it (docs/design/FloatingPoint.md, D24)",
+                  op.getLoc());
+      return failure();
+    }
     Expr val = intOpTerm(op, in);
     if (!val)
       val = fpOpTerm(op, in);
@@ -1371,10 +1401,12 @@ void SeaOpSem::settleKeyed(OpSemContext &ctx) {
     if (!(write ? blockStoreAddrs : blockLoadAddrs).count(p)) {
       bool violated = false;
       fallback(seamRw->rules().inBounds(p, 1, violated), loc);
-      if (violated)
+      if (violated) {
+        const auto &pe = p;
         noteInbViolation(
             loc, "companion", write, seamRw->rules().outOfObjectSpans(p, 1),
-            [&] { return seamRw->rules().explainViolation(p, 1, false); });
+            [&] { return seamRw->rules().explainViolation(pe, 1, false); });
+      }
     }
   for (const auto &[dv, nv, write, loc] : pendingKeyedRanges)
     if (!(write ? blockWriteRanges : blockReadRanges).count({dv, nv})) {

@@ -1,5 +1,307 @@
 # Changelog
 
+## Unreleased
+
+Floating point, as an experiment: float values and ops in the dialect,
+the interpreter and the VC. New for users of 0.11.1: the types `f64`,
+`f32`, `f16` and `bf16` and the `sea.fp` ops (rounding mode required),
+among them division, the IEEE 754-2019 maximum and minimum and a correctly
+rounded `exp` (sea-run only), the module attribute `sea.fp_env` that fixes
+what the engines leave open (canonical NaN, IEEE subnormals, saturating
+float-to-int), `sea-run` on programs with floats (in `sea.loop` state
+too), and `sea-vc` on them with z3 (all ops but `exp`) and Bitwuzla (all
+but `exp` and bf16 arithmetic and conversions), also under `--seam`,
+`--simplify` and `--check-inb`. The over-definitions are counted in the assumption ledger,
+not discharged yet. Unsupported combinations are refused by name, never
+answered. No change to programs without floats beyond the output lines
+listed below. Floating point is not part of the stable surface: expect the
+options and the output to change as uses show what is needed
+(docs/design/FloatingPoint.md).
+
+Lemmas as separate jobs: a `sea.lemma` can name the solver that proves
+it (`engine`), and `sea-opt --sea-split-lemmas` writes a module's
+programs and each lemma's obligation as separate parts with a manifest,
+for a driver that runs, caches and combines them (docs/guide/lemmas.md,
+docs/design/LemmaJobs.md). Modules whose lemmas have no `engine` see two changes: the count of
+`assume.lemma-obligations` on lowered programs, and a query whose asserts
+all belong to one lemma runs with that lemma's `z3_params` (it warned
+`lemma.z3-params-unused`).
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- `fuzz.assumptions:` (`sea-run --fuzz`) and the `# assume:` header line of
+  a failure file or corpus entry have two more fields, after the existing
+  ones: `fp-nan-bits=<n>` and `fp-to-int-in-range=<n>` (`fuzz.assumptions:`
+  also `fp-nan-bits-runs=<n>` and `fp-to-int-in-range-runs=<n>`, after
+  each field's count in the same way as `addr0-is-null-runs=`). They are 0
+  on programs without floats; the lines are printed when any assumption was
+  used, as before. The `--fuzz-serve` response has the numbers `fp_nan_bits`
+  and `fp_to_int_in_range` next to `addr0_is_null` and
+  `memhavoc_null_noop`.
+- New `fp.env: nan=<v> denormal=<v> fp_to_int=<v>` line of `sea-vc` (a
+  `stat` record) on a program with an op of the `sea.fp` family, and a
+  record `fp.env` (field `env`, text `fp.env: ...`) of `sea-run` for a run
+  that executed an op whose value depends on the environment. Neither is
+  printed for a program without such an op.
+- New ledger lines `assume.fp-nan-bits: vc ops=<n>` and
+  `assume.fp-to-int-in-range: vc ops=<n>` in `sea-vc` on a program with
+  `sea.fp` arithmetic or conversions; `assume.fp-nan-bits: uses=<n>` and
+  `assume.fp-to-int-in-range: uses=<n>` after a replay or a `sea-run` that
+  relied on them (BRUNCH_STAT `assume.fp-nan-bits`, `-ops`, `-uses`, and
+  the same for `fp-to-int-in-range`).
+- `--mem=lambda` prints `lambda.simplify.fp-kept: <n>` among the simplify
+  counters (after `lambda.simplify.skipped`), 0 without floats.
+- `--check-inb` on a program whose parts hold FP terms: the line
+  `check-inb.solver:` ends with ` fp-parts=<n> fp-solver=z3
+  fp-ro-arrays=<mode>` (jsonl `fp_parts`, `fp_solver`, `fp_ro_arrays`
+  next to `solver`, `reason`, `ro_arrays`, `ro_arrays_reason`; printed
+  only when `fp-parts` > 0), each `check-inb.part:` line of such a part
+  ends with ` solver=z3` (jsonl `solver`), and the warning
+  `check-inb.yices-option-ignored` is printed when `--yices-param`,
+  `--yices-config` or `--yices-logic` meet such parts.
+- New error kinds: `fp.env-missing`, `fp.env-key`, `fp.env-unsupported`,
+  `fp.exp-rounding-mode`, `lemma.engine`, `lemma.engine-params`
+  (verifier), `link.fp-env-mismatch`, `link.module-attr-mismatch`,
+  `split-asserts.lemma`, `split-lemmas.option`,
+  `split-lemmas.unknown-lemma`, `split-lemmas.lowered`,
+  `split-lemmas.no-debuginfo`, `split-lemmas.manifest-out`,
+  `split-lemmas.top-level-op`, `split-lemmas.name-clash`,
+  `lemma.engine-mismatch`, `lemma.engine-unavailable`,
+  `vc.fp-solver`, `vc.fp-logic`, `vc.fp-op-unsupported`,
+  `<pass>.float-value`;
+  new warnings `interp.fp-to-int-saturated`, `lift.float-value` and
+  `lemma.engine-option-ignored`.
+  `bitwuzla.encode` (existing) also reports a float format Bitwuzla cannot
+  take (bf16).
+- Float values in `print:` lines: `<value> : <type> (0x<bits>)` (e.g.
+  `1.5 : f32 (0x3fc00000)`); jsonl `print` records of floats have `type`
+  `f64`/`f32`/`f16`/`bf16`, `fmt` `auto`, `value` a string (`1.5`, `-0`, `inf`,
+  `nan`) and `bits` (hex). Integer and pointer prints are unchanged.
+- New op names `sea.fp.div`, `sea.fp.maximum`, `sea.fp.minimum`,
+  `sea.fp.maximumnum`, `sea.fp.minimumnum` and `sea.fp.exp`, and the
+  `engine` attribute of `sea.lemma` (`sea.lemma_engine` on the asserts
+  of a lowered obligation), in printed modules.
+- `split-asserts.part:` ends with ` solver=<engine>` (jsonl `solver`) on
+  a part of a lemma whose `engine` is not the job's solver; the
+  `--split-asserts-dir` manifest's `argv` of such a part has
+  `--solver=<engine>`, and with such parts in a job the solver options
+  are on each part's `argv`, not in `parts.cfg`.
+- `assume.lemma-obligations: lemmas=<n>` on a lowered program (attribute
+  `sea.lemmas`) counts the lemmas it names with no assert left; it counted
+  all of them once one was missing. Printed on the same inputs as before.
+- `lemma.z3-params-unused` is no longer printed, and the `solver.z3-param:`
+  lines show the lemma's parameters, for a query whose asserts all belong
+  to one lemma.
+- A new file format, the manifest of `sea-opt
+  --sea-split-lemmas='which=list manifest=<file>'`: JSON, format
+  `sea-split-lemmas`, version 1 (fields are only added); the top-level
+  `lemmas` field is the number of lemmas.
+- `at=` positions and printed locations of `sea-opt` output change for
+  name-only locations (see the entry in Fixes); new warning kind
+  `opt.input-positions`.
+
+### Changes
+
+- Float values. `f64`, `f32`, `f16` and `bf16` are value types of moves
+  (`sea.const 1.5 : f32`, `sea.select`, block arguments, `sea.nondet`,
+  prints, struct leaves, `seaimp` variables, `sea.func` / `sea.call`,
+  lemmas, `sea.box.all` / `sea.box.set` bodies, `sea.loop` state, inputs
+  and results). Memory cells stay
+  integers: a float store or load goes through `sea.bitcast` between `iN`
+  and the float type of the same width. A float prints as its value,
+  then its bits in hex. `sea-run` takes and prints float inputs as bits
+  (`3=0x7FC00000`), and models give the bits.
+- The `sea.fp` ops: `add`, `sub`, `mul`, `div`, `fma`, `cmp` (the 16
+  predicates of `arith.cmpf`), `class` (the class mask of
+  `llvm.is.fpclass`), `maximum` / `minimum` (a NaN operand gives NaN) and
+  `maximumnum` / `minimumnum` (a NaN operand loses), IEEE 754-2019's
+  operations with -0 below +0 (LLVM's intrinsic names), `exp` (e^x,
+  correctly rounded, `to_nearest_even` only, else the verifier's
+  `fp.exp-rounding-mode`; f16 and bf16 through the f64 result), `convert`
+  (between formats), `from_si`, `from_ui`, `to_si`, `to_ui` (with a unit
+  attribute `saturating` for the sources that saturate by definition).
+  Every op that can round has a required rounding mode: `to_nearest_even`,
+  `to_nearest_away`, `upward`, `downward`, `toward_zero`. Negation, absolute
+  value and copysign are integer ops on the bits between two bitcasts.
+  The ops are total: no poison, no fast-math flags. The dialect reference
+  has the syntax and the semantics (docs/reference/dialect.md,
+  docs/design/FloatingPoint.md).
+- `sea.fp_env`, a dictionary attribute of the module, required by a module
+  with an op of the `sea.fp` family: `nan = "canonical"` (every NaN result
+  is the format's quiet NaN with sign 0 and payload 0: f32 `0x7FC00000`,
+  f16 `0x7E00`, bf16 `0x7FC0`, f64 `0x7FF8000000000000`), `denormal = "ieee"`, `fp_to_int =
+  "saturate"` (NaN gives 0, out of range gives the nearest bound). Other
+  values are refused (`fp.env-unsupported`), as are a missing key or an
+  unknown one. `sea-link` keeps the main module's environment and refuses
+  a side file that states another environment (or one where the main
+  module has none), or that has an FP op and no `sea.fp_env` of its own
+  (`link.fp-env-mismatch`).
+- `sea-run` computes with `llvm::APFloat` and applies the environment;
+  `exp` with `llvm::exp`, LLVM libc's correctly rounded `expf` / `exp`. It
+  warns `interp.fp-to-int-saturated` when a `to_si` / `to_ui` without
+  `saturating` meets a NaN, an infinity or a value out of range (poison in
+  LLVM). Folders fold constants only, and neither a NaN result nor such a
+  conversion.
+- `sea-vc` encodes the arithmetic and conversion ops with the FP theory of
+  z3 (`--solver=z3`, the default) and, except for bf16, of Bitwuzla
+  (`--solver=bitwuzla`); the values stay bit-vectors, so memory, joins,
+  prints and the replay are unchanged, and every sat model is replayed
+  with every computed value compared. `sea.fp.cmp`, `sea.fp.class`, the
+  four max / min ops (over the totalOrder key: z3's `fp.max` leaves +0
+  against -0 open), bitcasts, selects and sign-bit operations are
+  bit-vector logic and run on every solver. Refusals before encoding:
+  `vc.fp-op-unsupported` for `sea.fp.exp` (sea-run only, whatever the
+  solver); `vc.fp-solver` for FP
+  arithmetic or conversions under Yices, `--solver=arena` and `--terms`,
+  and for a bf16 one under Bitwuzla (it takes bf16 only when built with
+  `--fpexp`); `vc.fp-logic` for a `--z3-logic` without `FP` (`--z3-logic`
+  accepts logics naming FP, e.g. `QF_FP`, `QF_BVFP`, `QF_ABVFP`). The `--smt2` dump under
+  Bitwuzla declares the fresh bit-vectors its encoding uses, so the file is
+  self-contained. `--check-align` and `--reach` work on programs with FP
+  ops like on any other. `sea-vc` promises nothing about solving time
+  on them: FP terms bit-blast to large circuits.
+- The assumption ledger counts what the environment over-defines where LLVM
+  leaves a value open or gives poison: `assume.fp-nan-bits` (ops whose
+  result can be a NaN: add, sub, mul, div, fma, convert and the four max
+  / min; in runs also `exp`) and
+  `assume.fp-to-int-in-range` (`to_si` / `to_ui` without `saturating`),
+  in the VC (`vc ops=<n>`) and in runs (`uses=<n>`). No discharge job
+  exists for either yet.
+- Passes that are not audited for floats refuse a float value instead of
+  guessing: `<pass>.float-value` for `promote`, `isolate`, `erase-mem-ssa`,
+  `summarize`, `instances` and `loop-writes`; `sea-lift-loops` leaves a
+  CFG loop with a float value as a CFG loop and warns `lift.float-value`.
+  A `sea.loop` with float state runs in `sea-run`, and `sea-vc --lower
+  --unroll` encodes it (`sea-inline-loops` moves floats as any value).
+- `--seam` and `--simplify` take programs with FP arithmetic and
+  conversions. Their rewriter keeps FP terms opaque and rewrites the
+  bit-vector terms around and inside them, so no rule uses an IEEE
+  property. `--mem=lambda`'s z3 simplification keeps a term whose
+  simplified form has an FP subterm as written (counted in
+  `lambda.simplify.fp-kept`).
+- `--check-inb` on such programs. The part that holds an FP term runs with
+  z3 when the parts' solver is Yices by default (Yices takes no FP term),
+  with `--ro-arrays=uf` unless the command line gave a mode; other parts
+  keep their solver. A solver named on the command line is kept: Yices then
+  refuses the part (`vc.fp-solver`, `result=error`; the job prints `result: unknown` and
+  exits with the part's status).
+  Only parts whose slice holds FP terms are affected; programs whose float
+  ops are compares, classes and bitcasts are checked as before.
+  `--split-asserts` parts use the command line's solver, as before,
+  except the parts of a lemma with an `engine` (below).
+- `sea-expr-eval` reads the lines of the FP encodings (`fpbin`, with
+  `fp.div` among its ops, `fpfma`, `fpconv`, `fpfromint`, `fptoint`,
+  `fpcmp`, `fpclass`, `fpminmax`), every format but bf16 under Bitwuzla. An operand written `?<name>` is a free
+  bit-vector constant, and `--smt2` prints the assertions `x<n> = <line n>`
+  as SMT-LIB (z3 only) instead of solving them, to prove properties of an
+  encoding.
+- Validation. `utils/check-semantics.py` runs the FP ops against z3, the
+  host's f32 and f64 arithmetic and APFloat, and `exp` against Python's
+  `decimal` at 60 digits. New options:
+  `--bitwuzla-fp-stride <n>` (under `--bitwuzla`, every n-th line with FP
+  nodes goes to Bitwuzla; default 1; the gate uses 8),
+  `--fp-sample <n>` (every n-th sea.fp case of each op and type, and the
+  exp cases, the all-special cases under to_nearest_even, zero pairs,
+  fma (x, 1, -x) and from_si / from_ui of i1 and i2; default 1: all;
+  `check-sea` uses 16, 32 for Bitwuzla),
+  `--exhaustive-fp` (every 16-bit input of the unary f16 and bf16 ops and
+  the i16 conversions under the five rounding modes, f64 samples of edge
+  values, `exp` on every f16 and bf16 input and 2^16 inputs of f32 and
+  f64 against `decimal` and mpmath (needed), and z3 proofs of the
+  compare, class and max / min encodings per format),
+  `--exhaustive-stride <n>` (every n-th
+  input) and `--jobs <n>` (processes of `--exhaustive-fp`, default 4).
+  `just fp-exhaustive` runs the exhaustive job; it is not part of
+  `check-sea` and not of `just attest` (docs/agents/gates.md, "Floating
+  point").
+- Validation. The loop oracle `sea-inline-loops-test` takes
+  `--float=f32|f64`: every `sea.loop` also carries a float accumulator
+  and a float `ins`, updated by `sea.fp` ops under random rounding modes
+  from float nondets with NaN payloads, infinities and subnormals, and the
+  interpreter's run of the loop is compared with its CFG form as before;
+  `--coverage` checks under `--seeds` that the generated programs reach
+  the intended cases. `check-sea` runs 10 seeds chosen to reach those
+  cases; the full sweep is a gate (test/README.md, docs/agents/gates.md,
+  "Floating point").
+
+- An engine per lemma. `sea.lemma @L engine "bitwuzla" ...` (`z3`,
+  `yices` or `bitwuzla`; another name is the verifier's `lemma.engine`)
+  names the solver that proves L's obligation; `z3_params` are allowed
+  only without an engine or with `engine "z3"` (`lemma.engine-params`).
+  The lowering copies it onto the obligation's asserts
+  (`sea.lemma_engine`). One sea-vc query with an obligation whose engine
+  is not `--solver` is refused (`lemma.engine-mismatch`; also `--smt2`
+  and `--vcgen-only`); the jobs that check no obligation (`--check-inb`,
+  `--check-align`, `--check-ptr-index`, `--check-shadow-start`, `--reach`) ignore engines. Under
+  `--split-asserts` each part of L runs L's engine (` solver=<engine>`
+  on its line); the options of another solver do not reach it (warning
+  `lemma.engine-option-ignored`), and the lowering keeps or expands
+  multiplication overflow per part, following the part's solver. An
+  engine this sea-vc was built without is refused before any part runs
+  (`lemma.engine-unavailable`); an engine that refuses the lemma's
+  content (bf16 arithmetic under Bitwuzla) fails its part, never retried
+  with another solver. A query whose asserts all belong to one lemma (a
+  `lemma.<L>` part, or a program with no asserts of its own) runs with that
+  lemma's `z3_params`, merged with `--z3-param`, with or without an engine;
+  it no longer warns `lemma.z3-params-unused` (0.11.1 warned and used the
+  command line's options). Otherwise modules whose lemmas have no engine
+  run as before.
+- `sea-opt --sea-split-lemmas`: `which=main` writes the programs, each
+  application lowered to `assert requires; assume ensures` and the lemmas
+  erased; `which=lemma.<L>` writes L's obligation as the one program
+  `@lemma.<L>`, with the module attributes and the macros it reaches;
+  `which=list manifest=<file>` writes the manifest (per part `role`,
+  `lemma`, `program`, `engine`, `z3_params`, `rests_on`: the lemmas the
+  part applies directly; `main` also per program). The split is exact:
+  the module is unsat if and only if every part is. A part written as
+  text needs `--mlir-print-debuginfo` (or `--emit-bytecode`), else
+  `split-lemmas.no-debuginfo`. Refusals: `split-lemmas.option`,
+  `-unknown-lemma`, `-lowered` (a program lowered before),
+  `-manifest-out`, `-top-level-op`, `-name-clash`. Running the parts,
+  caching their results and combining the verdicts is the driver's
+  (docs/guide/lemmas.md, "Lemmas as separate jobs").
+- `assume.lemma-obligations` on a lowered program counts the lemmas it
+  names (attribute `sea.lemmas`) with no assert left: a `lemma.<L>` part
+  rests on the lemmas L applies, not on L.
+- Validation. `utils/check-lemma-split.py`, an oracle for the split by
+  lemma: per module and program, each part's verdict equals the verdict
+  of its asserts in `sea-vc --lower --split-asserts` on the module, the
+  one-query verdict equals the verdict combined from the parts, a sat part
+  replays, and each part's `assume.lemma-obligations` matches its
+  `rests_on`; engines are run as the manifest names them
+  (test/VC/lemma-split-oracle.test, `-engines.test`). Over every lemma
+  module of the tests it is a gate, `just lemma-split-gate` (about 2
+  minutes): its expected OPEN and REFUSED outcomes are listed, each
+  exactly, in test/VC/lemma-split-gate.expected (`--expect`); one that
+  no longer occurs as listed fails, as does a REFUSED module not listed.
+  Also without `--expect`, an OPEN line now names the failed part checks
+  of the program (` bad: ...`), which OPEN used to hide.
+
+### Fixes
+
+- `sea-link` (`sea-vc` / `sea-run --link`, `sea-opt sea-link`): a side
+  file's module attribute other than `sea.fp_env` must be the main
+  module's, same name and value (error `link.module-attr-mismatch`, naming
+  both values); it was dropped silently. A side module's name is ignored.
+- `sea-split-asserts` (standalone, `sea-opt`) refuses a module with
+  `sea.lemma` or `sea.apply` (error `split-asserts.lemma`): an application
+  after a program's last assert was cut from every part, so its `requires`
+  was never checked. Lower the lemmas first (`sea-lower-lemmas`). `sea-vc
+  --split-asserts` lowers them itself and was not affected.
+- `sea-opt` reads text input as `sea-vc` does. An op whose location is a
+  bare name (or a fused location without a file position) gets its position
+  in the input file, so a file `sea-opt` writes with `--mlir-print-debuginfo`
+  or `--emit-bytecode` keeps the source positions. `sea-split-lemmas` and
+  `sea-split-asserts` parts then report the same `at=` as the unsplit
+  module, where they used to report positions in the part file or `<stdin>`.
+  With `--mlir-very-unsafe-disable-verifier-on-parsing` and no passes,
+  nothing is filled; with no passes otherwise, `sea-opt` adds the pass
+  `sea-input-positions`, shown as "sea-opt input step" in IR dumps and
+  timings (reproducers name `sea-input-positions` and replay). Warning `opt.input-positions` when the input
+  cannot be matched (a `distinct` attribute in the module).
+
 ## 0.11.1
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")

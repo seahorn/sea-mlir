@@ -89,7 +89,8 @@ std::unique_ptr<mlir::Pass> createSplitAssertsPass(std::string program = "");
 /// sea-split-asserts one part at a time, the way the drivers run it (only
 /// one part in memory at a time; the pass makes every part at once).
 /// splitAssertsCount: the number of parts of \p program, its sea.assert
-/// ops (0: no part); fails after error split-asserts.cover.
+/// ops (0: no part); fails after error split-asserts.cover or
+/// split-asserts.lemma (a sea.apply left).
 mlir::FailureOr<unsigned> splitAssertsCount(ProgramOp program);
 /// Part \p index of the \p count parts of \p program (count from
 /// splitAssertsCount): a new program `<name>.assert<index>` at \p b's

@@ -403,7 +403,7 @@ sea.program @inner_swaps_states {
 
 // -----
 
-// A float carried by the loop: sea.loop does not take floats yet.
+// A float carried by the loop: sea-lift-loops is not audited for floats.
 // CHECK: [lift.float-value]
 sea.program @float_value {
   %c = sea.nondet "c" [1] : i1

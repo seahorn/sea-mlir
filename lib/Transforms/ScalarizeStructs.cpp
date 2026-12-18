@@ -22,7 +22,7 @@
 //     order. sea.struct.nondet keeps its site: one sea.nondet of all its
 //     integer / float / address leaves (low bits first; a float leaf is
 //     the sea.bitcast of its bits), pointer leaves null.
-//   Float leaves (f32, f16, bf16) are moved like integer ones: their
+//   Float leaves (f64, f32, f16, bf16) are moved like integer ones: their
 //     values are bits (docs/design/FloatingPoint.md, 5.1).
 //   Errors: scalarize.struct-use (another op uses a struct),
 //     scalarize.unreachable (struct values in an unreachable block).

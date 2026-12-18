@@ -64,7 +64,8 @@ class Sea_FpBinOp<string mnemonic, string what> :
     rounded once by the required rounding mode (arith's names:
     `to_nearest_even`, `downward`, `upward`, `toward_zero`,
     `to_nearest_away`). A NaN result is the environment's pattern
-    (`nan = canonical`: f32 `0x7FC00000`, f16 `0x7E00`, bf16 `0x7FC0`),
+    (`nan = canonical`: f64 `0x7FF8000000000000`, f32 `0x7FC00000`,
+    f16 `0x7E00`, bf16 `0x7FC0`),
     whatever the inputs' payloads; signalling NaN inputs are not told apart
     (docs/design/FloatingPoint.md, 5.2, D11, D12). Folds constants, never
     to a NaN (7.2).
@@ -84,6 +85,68 @@ class Sea_FpBinOp<string mnemonic, string what> :
 def Sea_FpAddOp : Sea_FpBinOp<"add", "addition">;
 def Sea_FpSubOp : Sea_FpBinOp<"sub", "subtraction">;
 def Sea_FpMulOp : Sea_FpBinOp<"mul", "multiplication">;
+def Sea_FpDivOp : Sea_FpBinOp<"div", "division">;
+
+// maximum / minimum / maximumnum / minimumnum: IEEE 754-2019's operations of
+// those names (docs/design/FloatingPoint.md, D23); exact, no rounding mode.
+class Sea_FpMinMaxOp<string mnemonic, string what, string nan> :
+    Sea_FpOp<mnemonic, [SameOperandsAndResultType]> {
+  let summary = "IEEE 754-2019 " # what # " of two floats";
+  let description = [{
+    IEEE 754-2019 }] # what # [{: the larger (maximum) or smaller (minimum)
+    of the operands, with -0 ordered below +0. }] # nan # [{ A NaN result
+    is the environment's pattern (`nan = canonical`). The value is one of
+    the operands or that NaN: no rounding, so no rounding mode. LLVM's
+    `llvm.}] # mnemonic # [{`; arith's `maxnumf` / `minnumf` (IEEE
+    754-2008 maxNum / minNum, which differ on signalling NaNs) have no sea
+    counterpart (docs/design/FloatingPoint.md, D23). Folds constants, never
+    to a NaN.
+
+    ```mlir
+    %m = sea.fp.}] # mnemonic # [{ %a, %b : f32
+    ```
+  }];
+  let arguments = (ins Sea_Float:$lhs, Sea_Float:$rhs);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+  let hasFolder = 1;
+}
+
+def Sea_FpMaximumOp : Sea_FpMinMaxOp<"maximum", "maximum",
+    "A NaN operand, quiet or signalling, gives a NaN.">;
+def Sea_FpMinimumOp : Sea_FpMinMaxOp<"minimum", "minimum",
+    "A NaN operand, quiet or signalling, gives a NaN.">;
+def Sea_FpMaximumNumOp : Sea_FpMinMaxOp<"maximumnum", "maximumNumber",
+    "A NaN operand, quiet or signalling, loses: the other operand is the "
+    "result; two NaNs give a NaN.">;
+def Sea_FpMinimumNumOp : Sea_FpMinMaxOp<"minimumnum", "minimumNumber",
+    "A NaN operand, quiet or signalling, loses: the other operand is the "
+    "result; two NaNs give a NaN.">;
+
+def Sea_FpExpOp : Sea_FpOp<"exp", [SameOperandsAndResultType]> {
+  let summary = "The exponential function e^x, correctly rounded";
+  let description = [{
+    `R(e^F(input))`: the exact exponential rounded once to the format,
+    correctly rounded (docs/design/FloatingPoint.md, D24). The rounding mode
+    must be `to_nearest_even` (other modes are a verifier error,
+    `fp.exp-rounding-mode`). `exp(+-0) = 1`, `exp(-inf) = +0`,
+    `exp(+inf) = +inf`; a NaN input gives the environment's NaN. sea-run and
+    the folders compute it with LLVM libc's correctly rounded `expf` / `exp`
+    (through `llvm::exp`, APFloat.h); f16 and bf16 through the binary64
+    result, rounded once more (checked exhaustively to be correctly
+    rounded). sea-vc does not encode it (`vc.fp-op-unsupported`).
+
+    ```mlir
+    %y = sea.fp.exp to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$roundingmode $input attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
 
 def Sea_FpFmaOp : Sea_FpOp<"fma", [SameOperandsAndResultType]> {
   let summary = "Fused multiply-add: a * b + c, rounded once";

@@ -158,7 +158,8 @@ LOCATIONS (assert-at, assert-op, assert-path entries; print at=): <where> is
   <file>:<line>:<col> [inlined-at=<file:line:col>[,<file:line:col>...]]
   [name=<name>]
 The position comes first: a source location if the op has one, else its
-position in the input .mlir file; `-` if it has none. An op inlined from
+position in the input .mlir file (a file sea-opt wrote keeps the position
+in sea-opt's input); `-` if it has none. An op inlined from
 a callee (loc(callsite(<callee> at <caller>)), nested for deeper chains)
 shows its innermost position (in the callee), then ` inlined-at=` the
 call sites, innermost first, outermost (the entry function's) last:

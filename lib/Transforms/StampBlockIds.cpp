@@ -102,9 +102,9 @@ public:
         for (Attribute id : a)
           if (auto s = dyn_cast<StringAttr>(id);
               s && n && !ids.insert(s.getValue()).second) {
-            postconditionFailed("sea-stamp-block-ids",
-                                "a block id is given twice",
-                                blk->getParentOp());
+            (void)postconditionFailed("sea-stamp-block-ids",
+                                      "a block id is given twice",
+                                      blk->getParentOp());
             return signalPassFailure();
           }
     if (n)

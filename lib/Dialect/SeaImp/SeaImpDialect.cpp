@@ -37,8 +37,8 @@ LogicalResult VarType::verify(function_ref<InFlightDiagnostic()> emitError,
                           "initial value for !sea.addr; use !sea.ptr or an "
                           "integer), got "
                        << valueType;
-  return emitError() << "a variable holds a signless integer, a float (f32, "
-                        "f16, bf16), a !sea.ptr, a !sea.struct or a "
+  return emitError() << "a variable holds a signless integer, a float (f64, "
+                        "f32, f16, bf16), a !sea.ptr, a !sea.struct or a "
                         "!sea.mem, got "
                      << valueType;
 }

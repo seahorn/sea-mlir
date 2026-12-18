@@ -1,0 +1,27 @@
+REQUIRES: bitwuzla, yices
+ORACLE: the split by lemma is exact with an engine per lemma (see
+lemma-split-oracle.test, test/README.md). A lemma part runs under its
+manifest engine; the module runs --split-asserts, and one query only when
+every engine is the run's solver (one query refuses another,
+lemma.engine-mismatch): on a mixed module the check is a cross-check of
+two split mechanisms, not against one query. The corpus:
+engines mixed along a chain of lemmas, float lemmas under Bitwuzla and
+z3, a false lemma under Yices, and the modules of lemma-engine.test.
+
+RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin -j 4 \
+RUN:   %S/Inputs/lemma-split-oracle-engines.mlir %S/lemma-engine.test:main.mlir \
+RUN:   %S/lemma-engine.test:mulo.mlir %S/../Transforms/lower-lemmas-engine.mlir \
+RUN:   | FileCheck %s
+CHECK-NOT: {{DISAGREE|OPEN|BAD|REFUSED}}
+CHECK: lemma-split-oracle: modules=6 programs=7 parts=17 agree=7 disagree=0 open=0 bad=0 refused=0 skip=0 wall=
+
+An engine that refuses its lemma (bf16 under Bitwuzla): the module has no
+verdict and the part is an error; reported OPEN, never agreement.
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   %S/lemma-engine.test:bf16.mlir | FileCheck %s --check-prefix=BF16
+BF16: module=unknown:exit1 split-asserts parts=open {{.*}}OPEN
+BF16: lemma.dbl: error:vc.fp-solver
+BF16: lemma-split-oracle: modules=1 programs=1 parts=2 agree=0 disagree=0 open=1 bad=0 refused=0 skip=0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

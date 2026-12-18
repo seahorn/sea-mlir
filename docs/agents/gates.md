@@ -16,6 +16,7 @@ checks below test the verifier and its distribution.
 | lit | do the regression tests and the oracles pass? | `ninja -C <build> check-sea` |
 | release check | does an installed build work? | `just release-check` |
 | fuzz | do the query, SeaM and placement agree with the interpreter on random programs? | `utils/fuzz-vc.py`, `utils/fuzz-seam.py`, `utils/fuzz-place.py` |
+| lemma split | is the split by lemma exact on every lemma module of the tests? | `just lemma-split-gate` |
 | floating point | do sea-run and the VC's encoding agree with z3 on every 16-bit input of the unary FP ops, and are the compare and class encodings proved? | `just fp-exhaustive` |
 | benchmarks | do the applications keep their expected verdicts and counter bounds? | `just bench-smoke`, `just bench-canary`, `just bench-gate quick` |
 | query diff | does a change that must not change queries keep them? | `utils/query-diff.py` |
@@ -147,8 +148,9 @@ is a bug; reduce it ([Minimizing a problem](minimizing.md)).
 `just fp-exhaustive [build] [args]` (`utils/check-semantics.py
 --exhaustive-fp`) is the exhaustive gate of the floating-point ops
 ([FloatingPoint.md](../design/FloatingPoint.md), 9). It is not part of
-`check-sea`, whose semantics oracle checks edge and random values only,
-and not of `just attest`: run it on a change of the FP semantics
+`check-sea`, whose semantics oracle checks edge and random values only
+(and a sample of the FP cases, `--fp-sample 16`, 32 for Bitwuzla), and
+not of `just attest`: run it on a change of the FP semantics
 (`lib/Dialect/Sea/Semantics.cpp`), of the encodings (`ExprOpFp.hh`, the
 FP marshalling of z3 or Bitwuzla) and before a release.
 
@@ -156,16 +158,23 @@ FP marshalling of z3 or Bitwuzla) and before a release.
   formats and `to_si` / `to_ui` at 8, 16 and 32 bits under the five
   rounding modes, and through `class` with each single class; every `i16`
   through `from_si` / `from_ui` to f32, f16 and bf16 under the five modes:
-  8,519,680 cases in 130 batches of 2^16.
+  8,519,680 cases in 130 batches of 2^16. f64: four batches of the f64
+  cases of the default run with every pair of edge values (each a sample:
+  f64 has no exhaustive check), against the same references and the
+  host's double. exp: every f16 and bf16 input and 2^16 inputs of f32 and
+  of f64 through `sea.fp.exp`, against Python's `decimal` at 60 digits and
+  mpmath at 256 bits (the exp batches need mpmath; without it they fail).
 - References: z3's simplification of the IEEE term with the canonical NaN,
   and the design's to-int formulas, written in the script (independent of
   the C++). Checked against them: sea-run (APFloat), the VC's encoding
   through `sea-expr-eval` with z3 (Yices and Bitwuzla on the class lines,
   Bitwuzla on a sample of the f32 and f16 lines, below), and the host's
   f32 / f16 conversions where they are exact.
-- Proofs: per format (f32, f16, bf16), one z3 query that the compare
-  encoding of every predicate equals its IEEE definition, and one that the
-  class test of every mask equals the class predicates, for all operands.
+- Proofs: per format (f64, f32, f16, bf16), one z3 query that the compare
+  encoding of every predicate equals its IEEE definition, one that the
+  class test of every mask equals the class predicates, and one that the
+  max / min encodings equal their IEEE 754-2019 definitions, for all
+  operands.
   Each must be `unsat`, and `sat` without the negated claim.
 
 The recipe takes z3, Yices and Bitwuzla from the build (`build-release` by
@@ -176,9 +185,65 @@ times as long as the rest of the job together.
 line (for a release). On a loaded shared machine (load 8 to 13) the
 default took about 9.5 minutes and 5.2 GB in all, every line 25 minutes
 and 5.3 GB. A pass prints
-`proof: <format> cmp|class unsat` six times and `... 0 failures`, and exits
+`proof: <format> cmp|class|minmax unsat` twelve times and `... 0 failures`, and exits
 0; a failure prints up to 20 `MISMATCH` lines and exits 1.
 `--exhaustive-stride N` checks every Nth input, for a quick look.
+
+After the exhaustive batches the recipe runs `utils/check-semantics.py`
+with the arguments of the semantics lit tests (`--fold --seed 1 --random
+8`, then `--arena --seed 2 --random 3`, with Bitwuzla when built) and
+without `--fp-sample`: every FP case of the default run, which `check-sea`
+checks only in a sample. Bitwuzla gets every 8th FP line there (the
+stride of the recipe); `check-sea` gives it every sampled line. It adds
+about two minutes.
+
+The loop oracle with float state, `sea-inline-loops-test --float=f32|f64`
+(test/README.md), runs 10 seeds in `check-sea` (three runs picked to reach
+the coverage checks with `--coverage`, under 2 s of Debug CPU) and one
+for the dump replay. Its sweep, on a change
+of float values in `sea.loop`, sea-inline-loops, sea-lcssa, sea-unroll or
+the interpreter's loop handling, and before a release: every level and
+outer loop with both formats, 200 programs each, 4 processes:
+
+```bash
+for f in f32 f64; do for l in placed abstract; do for o in cfg loop none; do
+  echo "--float=$f --level=$l --outer=$o"; done; done; done |
+  xargs -P 4 -I{} sh -c 'build-release/test-bin/sea-inline-loops-test {} --programs=200 | tail -1 | sed "s|^|{}: |"'
+```
+
+Each of the 12 lines must end in `failures: 0`.
+
+## Lemma split oracle
+
+`just lemma-split-gate [build] [args]` runs the lemma split oracle
+(`utils/check-lemma-split.py`, test/README.md) over every lemma module of
+the tests (`git grep -l 'sea.lemma @' -- test`), with the solvers of
+`build` (default `build`) and 4 sea-vc processes at once. It is not part
+of `check-sea`, whose lit tests run a corpus of a few seconds, nor of
+`just attest`: run it on a change of the lemma lowering or split
+(`lib/Transforms/LowerLemmas.cpp`), of `--split-asserts`, of the lemma
+verifier, and of the oracle. It took about 2 minutes (wall) on a Debug
+build at load 2.
+
+A pass ends `disagree=0 open=0 bad=0 ... stale=0 unlisted=0` and exits
+0. Every OPEN and every REFUSED outcome must be listed in
+`test/VC/lemma-split-gate.expected` (`--expect`), each with a reason. An
+OPEN entry names a program, the runs that have no answer and their exact
+verdicts; three are listed: the one query of lemma-straddle-64 (no answer
+within `--timeout=60`), the bf16 lemma of lemma-engine.test (its engine,
+Bitwuzla, refuses bf16), and the factoring assert of
+lemma-split-order.mlir's program `hard` under `--split-asserts`. A
+REFUSED entry names a module (file and member), its refused programs
+(`-` for a module without one) and their refusal kinds: the `[kind]` of
+sea-vc's error, else the `(kind)` of a sea verifier message, else
+`no-kind` (any exit-1 refusal that names none: an MLIR verifier or parse
+error, the lowering's BMC-form error); 26 are listed: the lemma verifier's negative
+tests, a module calling an undefined declaration, and a loop program that
+needs `--unroll`. An entry that no longer occurs exactly as listed fails
+as `STALE`, a REFUSED module without one as `UNLISTED`: update the file
+in the change that caused it, with the reason. DISAGREE and BAD cannot
+be listed, and entries hold no patterns. Skipped files (no `sea.lemma`
+op, no program) are counted, not listed.
 
 ## Benchmarks
 
@@ -645,6 +710,8 @@ for pull requests that have no second reviewer. Agents never merge.
   against the base build, and `utils/query-diff.py` for the queries.
 - Performance: the benchmark gate at the tier where the effect shows, with
   counters, and an explanation for any slowdown.
+- Lemmas (`sea.lemma` / `sea.apply`, their lowering, the split by
+  lemma, `--split-asserts`): lit and `just lemma-split-gate`.
 - An arena rule program, lemma or instruction (`include/sea/Expr/Arena/`,
   `lib/Expr/ArenaBvRules.cpp`): lit and the arena obligations, with the
   status table regenerated (`--emit-table lib/Expr/ArenaObligations.def`);
