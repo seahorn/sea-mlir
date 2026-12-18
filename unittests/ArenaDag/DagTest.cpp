@@ -1287,6 +1287,40 @@ void testRuleCost() {
   llvm::outs() << "test: rule cost ok\n";
 }
 
+// bv.cmp.refl: an order of a term with itself folds (strict: false, else
+// true), for each of the 8 orders; an order of two terms is left
+void testCmpRefl() {
+  const Op orders[] = {Op::BUlt, Op::BUle, Op::BUgt, Op::BUge,
+                       Op::BSlt, Op::BSle, Op::BSgt, Op::BSge};
+  for (Op o : orders) {
+    const bool strict =
+        o == Op::BUlt || o == Op::BUgt || o == Op::BSlt || o == Op::BSgt;
+    Arena A;
+    A.setParanoid(true);
+    NodeId x = A.mk(Op::Atom, Sort::bv(8), 0, {});
+    NodeId y = A.mk(Op::Atom, Sort::bv(8), 1, {});
+    NodeId t = A.mkApp(Op::BMul, {x, y});
+    NodeId self = A.mkApp(o, {t, t});
+    NodeId two = A.mkApp(o, {x, y});
+    A.addRoot(self);
+    A.addRoot(two);
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.setCheckGain(true);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    VERIFY(A);
+    NodeId s2 = A.find(self), t2 = A.find(two);
+    CHECK(s2.valid() && A.op(s2) == (strict ? Op::False : Op::True),
+          "an order of a term with itself folds");
+    CHECK(t2.valid() && A.op(t2) == o, "an order of two terms is left");
+    auto it = R.stats().perRule.find("bv.cmp.refl");
+    CHECK(it != R.stats().perRule.end() && it->second == 1,
+          "bv.cmp.refl fires once");
+  }
+  llvm::outs() << "test: cmp refl ok\n";
+}
+
 void testPlanted() {
   CHECK(abortsWith(plantedNonAdditiveCost, "[arena.gain]"),
         "a non-additive cost is not caught by the gain check");
@@ -1321,6 +1355,7 @@ int main() {
   testLookaheadReplay();
   testTermTies();
   testRuleCost();
+  testCmpRefl();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

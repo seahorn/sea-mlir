@@ -1,0 +1,116 @@
+// bv.cmp.refl (sea-terms --rewrite=dag): an order of a term with itself
+// folds, t < t to false and t <= t to true, unsigned and signed (class
+// bool; docs/design/Arena.md, "Orders of a term with itself"). In f.smt2
+// the substitution of x makes the two sides of the order one node; the
+// order then folds to false and so does the query.
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+RUN: sea-terms %t/in/f.smt2 --rewrite=dag --arena-log=%t/f --out-smt2=%t/f.out.smt2 > /dev/null
+RUN: grep -q '"rule":"bv.cmp.refl"' %t/f.log
+RUN: FileCheck %s --check-prefix=OUT --input-file=%t/f.out.smt2
+OUT-NOT: bvult
+OUT: (assert false)
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: rule.bool:
+CHK-NOT: unproved
+CHK: verdict: ok
+// the Lean checker decides the order in its bool class, without its SAT
+// fallback (sea-arena-lean: the bool class decides an order of one value)
+RUN: %if arena-lean %{ %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=NOFB %}
+NOFB: lean.fallback: sat-calls=0
+NOFB: lean.verdict: checked
+
+// all 8 orders: each fires once, none is left
+RUN: sea-terms %t/in/all.smt2 --rewrite=dag --solve-eqs=false --arena-log=%t/a --out-smt2=%t/a.out.smt2 > /dev/null
+RUN: grep -o '"rule":"bv\.cmp\.refl"' %t/a.log | sort | uniq -c | FileCheck %s --check-prefix=RULES
+RULES: 8 "rule":"bv.cmp.refl"
+RUN: not grep -qE 'bv[us](lt|le|gt|ge)' %t/a.out.smt2
+RUN: %arena_certify %t/a.log --input %t/a.in.terms --output %t/a.out.terms --rules %t/a.rules.json | FileCheck %s --check-prefix=CHK
+// the rewrite keeps the verdict
+RUN: sea-terms %t/in/all.smt2 --solve=z3 | grep '^result:' > %t/v0
+RUN: sea-terms %t/a.out.smt2 --solve=z3 | grep '^result:' > %t/v1
+RUN: diff %t/v0 %t/v1
+
+// the Python bool class: an order of one class with itself is decided
+// (strict false, else true; also two equal numerals, and two nodes made
+// one class by a step); an order of two classes or of two different
+// numerals stays an atom (bv.cmp.num decides the latter, class eval)
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py
+RUN: %{chk} %t/in/ok.log --unbound | FileCheck %s --check-prefix=PYOK
+PYOK: rule.bool: 4
+PYOK: unchecked: 0
+PYOK: verdict: partial
+RUN: not %{chk} %t/in/strict-true.log --unbound | FileCheck %s --check-prefix=PYBAD
+RUN: not %{chk} %t/in/le-false.log --unbound | FileCheck %s --check-prefix=PYBAD
+RUN: not %{chk} %t/in/two.log --unbound | FileCheck %s --check-prefix=PYBAD
+RUN: not %{chk} %t/in/two-num.log --unbound | FileCheck %s --check-prefix=PYNUM
+PYNUM: error: [e.bool] line {{[0-9]+}} e {{[0-9]+}}: rule bv.cmp.refl [bool]:
+PYBAD: error: [e.bool] line {{[0-9]+}} e {{[0-9]+}}: rule bv.cmp.refl [bool]: a is {{.*}} and b is {{.*}} under
+
+//--- f.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const z (_ BitVec 8))
+(assert (= x (bvmul y #x03)))
+(assert (= y (bvmul x #x05)))
+(assert (bvult (bvmul x z) (bvmul (bvmul y #x03) z)))
+//--- all.smt2
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-fun p (Bool Bool Bool Bool Bool Bool Bool Bool) Bool)
+(define-fun t () (_ BitVec 8) (bvmul x y))
+(assert (p (bvult t t) (bvule t t) (bvugt t t) (bvuge t t)
+           (bvslt t t) (bvsle t t) (bvsgt t t) (bvsge t t)))
+//--- ok.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"bvult","sort":"bool","args":[0,0]}
+{"t":"d","id":3,"op":"false","sort":"bool","args":[]}
+{"t":"e","id":0,"a":2,"b":3,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"d","id":4,"op":"bvsge","sort":"bool","args":[1,1]}
+{"t":"d","id":5,"op":"true","sort":"bool","args":[]}
+{"t":"e","id":1,"a":4,"b":5,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"d","id":6,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":7,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":8,"op":"bvsle","sort":"bool","args":[6,7]}
+{"t":"e","id":2,"a":8,"b":5,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"d","id":9,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":10,"op":"bvadd","sort":"bv8","args":[1,0]}
+{"t":"e","id":3,"a":9,"b":10,"rule":"ac.comm","class":"ac(bvadd)","hints":[]}
+{"t":"d","id":11,"op":"bvugt","sort":"bool","args":[9,10]}
+{"t":"e","id":4,"a":11,"b":3,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"q","in":[2],"out":[3]}
+//--- strict-true.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"bvslt","sort":"bool","args":[0,0]}
+{"t":"d","id":2,"op":"true","sort":"bool","args":[]}
+{"t":"e","id":0,"a":1,"b":2,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"q","in":[1],"out":[2]}
+//--- le-false.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"bvule","sort":"bool","args":[0,0]}
+{"t":"d","id":2,"op":"false","sort":"bool","args":[]}
+{"t":"e","id":0,"a":1,"b":2,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"q","in":[1],"out":[2]}
+//--- two.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"bvult","sort":"bool","args":[0,1]}
+{"t":"d","id":3,"op":"false","sort":"bool","args":[]}
+{"t":"e","id":0,"a":2,"b":3,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"q","in":[2],"out":[3]}
+//--- two-num.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"num","sort":"bv8","val":"7","args":[]}
+{"t":"d","id":1,"op":"num","sort":"bv8","val":"3","args":[]}
+{"t":"d","id":2,"op":"bvule","sort":"bool","args":[0,1]}
+{"t":"d","id":3,"op":"true","sort":"bool","args":[]}
+{"t":"e","id":0,"a":2,"b":3,"rule":"bv.cmp.refl","class":"bool","hints":[]}
+{"t":"q","in":[2],"out":[3]}
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

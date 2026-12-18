@@ -82,9 +82,10 @@ label is otherwise untrusted; every class is a sound check on its own):
          (cmp.ite-push: an ite tree over their conditions, each leaf the
          compare of its arms or that compare's decision); else agreement
          under every assignment of Boolean atoms (decision tree, ite of any
-         sort, = by class; deeper nodes abstracted, depth 1..6, at most 4096
-         assignments per try; at each depth first with the nodes met from
-         both sides as atoms, then with them opened)
+         sort, = by class, an order of one class or numeral with itself:
+         strict false, else true; deeper nodes abstracted, depth 1..6, at
+         most 4096 assignments per try; at each depth first with the nodes
+         met from both sides as atoms, then with them opened)
   subst  a = and(a_1..a_n), b = and(b_1..b_n); adv [k]: the defining
          conjunct a_k is b_k's class; its pair (p, q) (= p q, iff p q),
          (l, false) (not l) or (a_k, true); every other a_i, b_i is equal
@@ -2693,6 +2694,18 @@ def lin_decide(chk, l, r):
 
 
 BOOL_LEAVES = 4096
+# The orders the bool class decides when both arguments are one value
+# (check_bool): operator -> its truth on equal arguments.
+BOOL_ORDERS = {
+    "bvult": False,
+    "bvugt": False,
+    "bvslt": False,
+    "bvsgt": False,
+    "bvule": True,
+    "bvuge": True,
+    "bvsle": True,
+    "bvsge": True,
+}
 BOOL_DEPTH = 6
 PUSH_CALLS = 100000
 
@@ -2855,12 +2868,13 @@ def check_bool(chk, s, param):
     """a = b by ite_push (a or b an equation, the other its push into the
     ites of its sides), else: a and b agree under every assignment of their
     Boolean atoms, a decision tree over the atoms met while evaluating
-    both. Interpreted:
-    not and or xor => iff, ite (of any sort: its value is a leaf's class or
-    constant), = (bool: iff; otherwise true on one class, false on two
-    distinct constants of one sort, else the atom {value, value}), the literals, the
-    constants of classes. Any other Boolean node is an atom (its class),
-    and so is every node below depth D (iterative deepening, D = 1..
+    both. Interpreted: not and or xor => iff, ite (of any sort: its value
+    is a leaf's class or constant), = (bool: iff; otherwise true on one
+    class, false on two distinct constants of one sort, else the atom
+    {value, value}), the literals, the constants of classes, an order
+    (bvult .. bvsge) whose two arguments are one class or one numeral
+    (strict: false, else true). Any other Boolean node is an atom (its
+    class), and so is every node below depth D (iterative deepening, D = 1..
     BOOL_DEPTH: a common subterm need not be opened). At each depth the
     first try also keeps as atoms the nodes within depth D + 1 of both a
     and b (a subterm both sides share, such as a wide condition, is then
@@ -2983,6 +2997,11 @@ def check_bool(chk, s, param):
                 v = asg[key]
             if op == "distinct":
                 v = not v
+        elif op in BOOL_ORDERS and len(args) == 2 and val(args[0]) == val(args[1]):
+            # an order of one value with itself (one class, or one numeral):
+            # x < x is false, x <= x true, unsigned and signed; an order of
+            # two other values stays an atom
+            v = BOOL_ORDERS[op]
         elif is_bool(n):
             key = ("n", r)
             if key not in asg:
@@ -3041,9 +3060,9 @@ def check_bool(chk, s, param):
                 if isinstance(va, bool) != isinstance(vb, bool):
                     va, vb = truth(va), truth(vb)
             except NeedAtom as e:
-                for val in (False, True):
+                for bit in (False, True):
                     d = dict(asg)
-                    d[e.key] = val
+                    d[e.key] = bit
                     stack.append(d)
                 continue
             leaves += 1
