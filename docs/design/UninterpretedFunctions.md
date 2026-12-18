@@ -1,7 +1,7 @@
 # Uninterpreted functions (proposal)
 
 Status: proposal, not implemented. Open decisions are marked **D1** to
-**D7** in section 9.
+**D7** in section 10, each with a recommendation.
 
 ## 1. Goal
 
@@ -9,207 +9,204 @@ Model, in the VC, operators and external functions that sea-vc cannot
 encode, such as `exp`. The VC abstracts each one as an uninterpreted
 function (UF) of its arguments. An unsat answer then holds for every
 function with that signature, and so for the real one. A sat answer is a
-counterexample only once the real function confirms it.
+counterexample of the abstraction; it is one of the program only once a
+run with the real function confirms it.
 
-Uses:
+Uses, in the order proposed:
 
-- `sea.fp.exp`: sea-run computes it, sea-vc refuses it today
-  (`vc.fp-op-unsupported`).
-- External pure functions of a front end (libm, a custom kernel
-  operator) that have no definition in the module.
-- Defined functions that are expensive to encode, abstracted on purpose.
+1. `sea.fp.exp`: sea-run computes it, sea-vc refuses it today
+   (`vc.fp-op-unsupported`).
+2. External pure functions of a front end (libm, a custom kernel
+   operator) that have no definition in the module.
+3. Defined functions that are expensive to encode, abstracted on purpose.
 
 ## 2. What exists
 
 - **Declarations.** A body-less private `sea.func` is a declaration
   (PureFunctions.md, section 4). It is resolved by `--link`; left
   undefined, its call is refused: `call.undefined` in sea-inline-calls,
-  `interp.call-undefined` in sea-run. `sea.call` is `Pure`, so `cse`
-  already merges two calls of one function on the same SSA operands.
-- **Function terms.** Expr has `FDECL` / `FAPP` with any arity. z3
-  (ExprToZ) and Yices marshal applications of any arity; Bitwuzla only
-  0-ary constants (`MarshalBitwuzla.cpp:142,295`).
+  `interp.call-undefined` in sea-run. `sea.call` is `Pure` because every
+  callee is a total macro (PureFunctions.md, section 5), so `cse` merges
+  two calls of one function on the same SSA operands.
+- **Function terms.** Expr has `FDECL` / `FAPP` of any arity. z3
+  (`ExprToZ.def`) and Yices (`MarshalYices.cpp`) marshal applications of
+  any arity; Bitwuzla only 0-ary constants (`MarshalBitwuzla.cpp`).
 - **Ackermann lowering.** `Ackermannizer` (Ackermann.md) lowers
-  read-only arrays, which are 1-ary UFs. Each distinct read becomes a
-  fresh constant, the pair constraints `i_k = i_l -> r_k = r_l` are added,
-  and pairs are dropped when decided apart (linear forms, residues,
-  leaves, the difference decider). Reads with equal linear forms share
-  one constant. `AckermannModel` rebuilds the function as a finite table
-  for replay and validation.
-- **Lazy pairs.** `--ack-relax=all` (Ackermann.md, "Lazy constraints")
-  solves with every pair constraint omitted. After a sat it adds the
-  constraints the model breaks and solves again, with `fresh` or
-  `incremental` solvers and a bounded number of rounds.
+  read-only arrays, which are 1-ary UFs: each distinct read becomes a
+  fresh constant, pairs `i_k = i_l -> r_k = r_l` are added unless decided
+  apart, reads with equal linear forms share one constant, and
+  `AckermannModel` rebuilds each array as a finite table for replay.
+  Under `--ackermannize=auto` (the default) it runs only on store-free
+  queries with z3 or Yices.
+- **Lazy pairs.** `--ack-relax=all`, a diagnosis mode: every pair
+  omitted in the first solve, then the pairs a sat model breaks are
+  added, with bounded rounds and a fallback to the whole query.
 - **Native UFs.** `--ro-arrays=uf` passes read-only arrays to the solver
-  as UFs and leaves consistency to the solver. It is a measurement mode.
-- **Unconfirmed sat.** `summary-cex: unconfirmed`, exit 10, is the class
-  of a sat that is real for an abstraction but not confirmed for the
-  original.
+  as UFs (a measurement mode).
+- **Replay of an abstraction.** `replayOriginal` (Replay.h) runs the
+  original program on the inputs of a model of an abstraction; the
+  summary counterexamples use it (`summary-cex: unconfirmed`, exit 10).
 
 ## 3. Proposal in one paragraph
 
-Mark a `sea.func` with the attribute `sea.uf`. The VC encodes each call
-of it as an application `fn.<f>(a_1, ..., a_k)` of a UF over the
-argument and result bit-vectors; floats are their bits. The applications
-go through the existing Ackermann lowering, generalized from one index
-to a tuple of arguments. The same three modes as for arrays apply:
-eager (default), lazy (`--ack-relax`), and native (the solver's UF).
-sea-run runs the body when the function has one; without a body it
-takes the value from the model (replay) or from inputs. Replay compares
-the model's table with the real values. A difference is not a bug: the
-counterexample is unconfirmed (exit 10), and the difference is the
-refinement material.
+A UF is a read-only array of its argument tuple. The first version
+handles one function, `sea.fp.exp`, which is 1-ary: `exp(x)` is the read
+`select(fn.sea.fp.exp.<type>, bits(x))` of an array constant that nothing
+writes, and every existing mechanism for such reads applies unchanged:
+the eager lowering with its premise-free pair deciders, the model table,
+`--ack-dump-pairs`, the counters. A sat is replayed twice: once with the
+model's table (validated as every replay, so exit 2 keeps its meaning),
+and once with the real function (confirmation). User declarations
+(`sea.uf` on a `sea.func`) and n-ary functions come after, on the same
+path, once there is a use.
 
-## 4. The IR
+## 4. Soundness and the ledger
 
-`sea.uf` (unit attribute) on a private `sea.func`:
+- **Unsat** is sound in every encoding: the eager lowering is
+  equisatisfiable with "some function of these sorts"; leaving pairs out
+  (lazy) or to the solver (native) only adds models.
+- **Floats as bits.** `sea.fp.exp` is a function of its argument bits:
+  its rounding mode is fixed (`to_nearest_even`), NaN results are
+  canonical, the module's `sea.fp_env` fixes the rest. `exp(-0)` and
+  `exp(+0)` may get different UF values: more abstraction, still sound.
+- **A body-less `sea.uf` declaration** (later): the front end claims a
+  deterministic, total, stateless function of the argument bits (no
+  rounding-mode or errno state). Trusted, as the LLVM flags are, and
+  counted: `assume.uf-function: funcs=<n> calls=<n>`.
+- **A macro with `sea.uf`** (later): bodies are total and pure
+  (PureFunctions.md, the body rules), so the abstraction rests on no
+  assumption.
 
-- **Signature.** Integer and float arguments, one integer or float
-  result. Pointers, memories and structs are refused (`uf.signature`);
-  structs can be scalarized by the front end. More results is later
-  work (one UF per result).
-- **Without a body** (an external function): the claim that it is a
-  mathematical function is the front end's (trusted, as the LLVM flags
-  are). The ledger counts it: `assume.uf-function: funcs=<n> calls=<n>`.
-- **With a body** (a macro): the VC abstracts it anyway; sea-run and the
-  inlining oracle run the body. A macro body is total and pure, so the
-  abstraction needs no assumption.
-- **sea-inline-calls** keeps the calls of a `sea.uf` function (it inlines
-  everything else). The passes after it must accept `sea.call` of a
-  `sea.uf` callee: the lowering's `sea-refuse-calls` and VCGen's
-  `vc.call-uninlined` let these through, and every pass that matches
-  calls must be audited, as for floats (FloatingPoint.md, 7.1 item 8).
-- **`sea.fp.exp` and future unsupported ops** take the same path without
-  a declaration: `--vc-unsupported=uf` encodes each one as the UF
-  `fn.sea.fp.exp.<type>`, and sea-run computes it exactly. This is the
-  smallest first deliverable for the stated use (**D1**).
+## 5. The VC (first version: `sea.fp.exp`)
 
-## 5. The VC
+- **The switch.** `--fp-exp=refuse|uf`, default `refuse` (today's
+  `vc.fp-op-unsupported`). An op-specific switch, not a catch-all: each
+  further op is added by name when there is a use (**D1**).
+- **OpSem.** `uf` encodes `sea.fp.exp` on `fT` as `select(fn.sea.fp.exp.fT,
+  x)` over `(Array (_ BitVec w) (_ BitVec w))`. The array constant is
+  reserved in the unique-name check (prefix `fn.`, **D6**).
+- **Always lowered.** UF arrays are lowered eagerly regardless of
+  `--ackermannize=auto`: with a store in the query, the memory arrays are
+  kept and the UF arrays lowered; with Bitwuzla too, since its marshal
+  would otherwise get the array. `--ackermannize=off` does not apply to
+  them (**D2**). Hypothesis to check in a spike before any code: SeaM,
+  ARM and the solver boundary accept an array constant that is not a
+  memory (the lowering only asks "read-only array constant").
+- **Only premise-free pair deciders.** The memory drops rest on GEP
+  promises or A-INB: the stride rule, `--ack-own`, `--ack-arm`,
+  `--narrow-offsets`, the cells plan, and the difference decider's
+  layout values. None applies to a UF array (invariant, with a test):
+  only numerals, linear forms, residues and the layout-free difference
+  decider. For float arguments that is in practice only numerals.
+- **Binders.** A UF read under a quantifier or lambda (a box body kept
+  under `--mem=lambda`) is refused in the first version (`vc.uf-binder`):
+  the lowering lowers nothing in a query with a binder.
+- **Cost.** Pairs count distinct argument terms after `cse` and
+  hash-consing, not call sites: a loop-invariant call costs nothing. A
+  pair is one w-bit equality and one implication, a few hundred clauses,
+  small next to one bit-blasted `fp.mul`. Hundreds of distinct calls are
+  fine; one `exp` per element of a 1024-element tensor (about 500k pairs)
+  is not, and nothing decides two FP-result arguments apart. Tripwire: a
+  warning `vc.uf-pairs-large` above a pair count (value to set from a
+  measurement), with the counters `vc.ackermann-*` per UF array.
+- **Why not the solver.** z3 bit-blasts UFs only through
+  `ackermannize_bv` under a 1000-lemma limit (about 45 calls) and falls
+  back to its SMT core above it; its QF_FP tactic does the same. Our
+  lowering is the same for every solver.
+- **The arena paths** (`--rewrite-log`, `--terms`, sea-terms) refuse UF
+  arrays, as they refuse FP terms (`vc.fp-solver` / a new `vc.uf-arena`).
 
-**OpSem.** A call becomes `FAPP(fdecl fn.<f>, args)`. Expr is hash-consed,
-so equal argument terms give one node: the "weak Ackermann" of the
-original idea is what Expr does already, before any lowering.
+## 6. Counterexamples: two runs
 
-**The rewriter** (`--simplify`, `--seam`, solve-eqs). An application is
-an atom, as FP nodes are now (no rule). The places that test for `FAPP`
-of arity 1 as a constant (`BvRules.hh:90,827`, `AddrRangeMap.hh:590`,
-`Ackermann.hh:115`) must not take an n-ary application for a constant.
-The arena paths (`--rewrite-log`, `--terms`, sea-terms) refuse
-applications in the first version (`vc.uf-arena`), as they refuse FP.
+- **Run A, the abstraction.** Replay as today. At `sea.fp.exp` the
+  interpreter takes the value from the model's table at the argument
+  bits, as a nondet keyed by argument values (a new `ModelSource` entry
+  next to `get` / `getCell`), and every computed value is validated
+  against the model. A disagreement is exit 2, a bug, as always. A
+  failing assert confirms the sat for the abstraction.
+- **Run B, the real function.** Same nondet inputs, the real `exp`, no
+  validation (`replayOriginal`'s shape). Its assert fails: exit 1, a
+  counterexample of the program, with a line saying whether it took the
+  model's path (`uf-cex: confirmed path=same|diverged`). It does not:
+  `uf-cex: unconfirmed diffs=<n>`, exit 10, with the table values that
+  differ from the real ones (`uf.value: exp(<x>) = <model> real=<v>`).
+- **Premise outcomes** (exit 4, e.g. a broken stride promise) are judged
+  on run B, the program's own run.
 
-**The lowering.** It generalizes `Ackermannizer` from `select(A, i)` to
-`f(a_1..a_k)`. The tuple is the index. Two applications share one
-constant iff every component pair has equal linear forms. A pair
-constraint is
+## 7. Later: user declarations and n-ary functions
 
-    (a_1 = b_1 /\ ... /\ a_k = b_k)  ->  r = r'
+- **IR.** `sea.uf` (unit attribute) on a private `sea.func`: integer and
+  float arguments, one result; pointers, memories and structs refused
+  (`uf.signature`), i1 arguments as bv1. sea-inline-calls keeps the calls
+  of a `sea.uf` function; `sea-refuse-calls` and `vc.call-uninlined` let
+  them through. No new op.
+- **sea-link.** A definition replacing a `sea.uf` declaration keeps the
+  attribute (the VC still abstracts; run B gets the body). Linking a
+  reference body is how a counterexample of an external function is
+  confirmed. Without a body, every sat is unconfirmed (exit 10), with
+  the table printed; sea-run alone refuses the call as today (**D4**).
+- **n-ary.** The tuple as the index (a concatenation, or a tuple-shaped
+  `Read` / `Constraint` in a small lowering class that reuses
+  `LinearForms` and the deciders, rather than threading tuples through
+  `Ackermannizer`); `query-diff` on the array corpus as its gate.
+- **Audit list** (every place that sees calls after inlining, or treats
+  an `FAPP` generically): `--split-asserts` / `--check-inb` parts and the
+  forwarding of the new flags to their sub-processes; sea-summarize-loops,
+  the loop rules, sea-lift-loops; sea-reduce patterns that drop the
+  attribute or the body; Origins (the call's location, for
+  `--ack-dump-pairs`); `EqAudit.h` (any FAPP a leaf); `LogicGuard.cpp`
+  (an FDECL of arity above 0 needs a UF logic, so `--z3-logic=QF_BV`
+  refuses native UFs); the arity-1 `FAPP` tests in `BvRules.hh`,
+  `AddrRangeMap.hh`, `Ackermann.hh`, `ExprRewriteRules.hh`,
+  `RewriteTrail.hh`, `MemOps.hh`, `LowBits.hh`, `BitwuzlaSolverImpl.cpp`,
+  `ArenaBridge.cpp`, `sea-terms.cpp` (each already tests arity 1; the
+  risk is a generic traversal of an n-ary application).
 
-and it is dropped iff some component pair is decided apart by the
-existing deciders (numerals, linear forms, residues, leaves). Floats are
-bits: numeral pairs decide, linear forms do not apply (an FP result is an
-atom). The model is the table `F_f = {(v_1..v_k) -> r}`, rebuilt by
-`AckermannModel`. A broken pair in the eager mode is a lowering bug
-(`vc.ackermann-inconsistent`, exit 2), as for arrays.
+## 8. Not in the first version
 
-**The modes** (`--uf=eager|lazy|native`, default eager, **D2**):
+- Lazy and native modes as user switches: `--ack-relax` may take UF pairs
+  as candidates if that comes free; `--ro-arrays=uf` already measures the
+  native case.
+- Point refinement (`f(v) = real(v)` after run B, solve again): sound only
+  with a real function, and it may not converge on floats (**D5**).
+- Axioms as lemmas over a UF. Not free: sea-lower-lemmas runs before
+  sea-inline-calls and puts every obligation into every program, so a
+  lemma's obligation would need f's body while its application needs f
+  abstract. It needs a per-job abstraction choice (the split-lemmas
+  parts). Later, with a use.
+- Special values of `exp` (NaN, infinities, zeros) as constraints at each
+  read.
+- Further pair reductions: drop components with equal linear forms from
+  an n-ary premise; calls in mutually exclusive blocks (hypothesis, needs
+  a proof, by analogy with the stride-idle argument); calls of a macro on
+  constant arguments folded by running the body.
 
-- **eager**: every pair that is not decided apart. This is the existing
-  default for arrays.
-- **lazy**: `--ack-relax` restricted to UF pairs, all omitted at first.
-  This is the original idea of the proposal: hash-cons and linear-form
-  sharing only. It is refined by the pairs the model breaks, with the
-  same round bound and fallback to eager. Without refinement a sat model
-  may give two equal argument tuples different results, which is not a
-  function and so no counterexample of any program. It must never be
-  reported as one: the loop or the fallback must reach a consistent
-  model first.
-- **native**: `FAPP` to the solver. Consistency is the solver's
-  (congruence closure in z3's SMT core, lazy Ackermann in Bitwuzla once
-  the marshal takes n-ary applications). Note: z3's QF_BV SAT pipeline
-  takes UFs only through `ackermannize_bv` under its 1000-lemma limit,
-  and falls back to the SMT core above it (Ackermann.md, "Why"). That is
-  the reason eager is the default for arrays, and it applies here.
+## 9. Risks
 
-**Cost.** Pairs are quadratic in the distinct calls of one function. A
-handful of `exp` calls is a few dozen constraints of k bit-vector
-equalities each, small next to memory reads (vcc has hundreds). The cost
-grows with `--unroll`: a call in a loop body of bound n gives n calls and
-n^2/2 pairs. Where calls in one unrolled body differ by a loop-carried
-float, no decider separates them. The lazy mode is meant for that case.
-This is a hypothesis to measure (section 8), not a reason to change the
-default before a measurement.
+- The quadratic case (section 5): many distinct FP-result arguments.
+  Measure on kernels with `exp` in loops before any other default.
+- The spike of section 5 fails (SeaM or the boundary assume an array
+  constant is a memory): then a UF array needs its own tag, still
+  through `Ackermannizer`.
+- Model reads: a z3 model value with an FP subterm is not read back
+  (`z3HasFpTerm`); with completion a ground FP term evaluates to a
+  numeral, so this should not arise for table entries. Check it in a test.
 
-## 6. Counterexamples
+## 10. Decisions
 
-- **Replay.** At a call of a `sea.uf` function, the interpreter asks the
-  model for the table value at the call's argument values (a new
-  `ModelSource` entry next to `get` / `getCell`). With a body (or for
-  `sea.fp.exp`), it also computes the real value.
-- **Validation.** A difference between the table value and the real
-  value is not a disagreement of the VC and the interpreter (exit 2). It
-  is the abstraction's gap: the run continues with the real value,
-  `uf-cex: unconfirmed funcs=<n> diffs=<n>`, exit 10 (the summary-cex
-  class). If the real run still fails the assert, the counterexample is
-  confirmed for the original (exit 1). The run with the real value can
-  then take another path than the model; that is expected, and a
-  confirmed failure is still a real failure (**D3**).
-- **Without a body**, nothing can confirm a value. A sat is always
-  `uf-cex: unconfirmed`, with the table printed (`uf.value: f(<args>) =
-  <r>`) so that the user can check it.
-- **sea-run alone** on a body-less `sea.uf` call takes values from inputs
-  (`--uf-value 'f(1,2)=3'`, **D4**). Without one it is the existing error
-  `interp.call-undefined`.
-
-## 7. Improvements over the bare idea
-
-1. **Refinement by points.** A diff in replay gives the fact
-   `f(v) = real(v)`. Adding it and solving again is a CEGAR loop that
-   needs no interpolation. It often settles a counterexample that hinged
-   on one bad value. Bounded rounds; it can diverge on floats (**D5**).
-2. **Axioms by lemmas.** Facts about f (`exp(x) > 0` for non-NaN x,
-   monotone, `exp(+inf) = +inf`, `exp(NaN) = NaN`) are `sea.lemma`s over
-   the UF. With a body they are obligations. Without one they are trusted
-   and counted (`assume.uf-axiom`). This uses the existing lemma path and
-   needs no new mechanism. Later work, once a use shows which facts
-   matter.
-3. **Special values for FP built-ins.** For `fn.sea.fp.exp`, the cheap
-   cases (NaN, the infinities, the zeros) can be constraints at each
-   application, each proved against APFloat once. Later work.
-4. **Sharing beyond hash-consing.** Linear-form sharing comes free from
-   the lowering (`x + 1` and `1 + x` are one read).
-
-## 8. Bottlenecks and risks
-
-- **Quadratic pairs under unrolling** (section 5). Measure before
-  choosing a default other than eager: `--ack-dump-pairs` and
-  `vc.ackermann-*` counters per function on NKI-shaped kernels with
-  `exp` in loops.
-- **z3's UF handling** in the QF_BV pipeline (native mode, section 5).
-- **Bitwuzla** marshals only 0-ary applications today: n-ary
-  applications are needed for native mode with Bitwuzla.
-- **The arena paths** refuse UFs in v1. Certificates over UF terms need
-  an extension of the term format and both checkers.
-- **The passes that see calls** after sea-inline-calls must be audited
-  (`--split-asserts`, `--check-inb` parts, sea-summarize-loops, the
-  loop rules, sea-lift-loops).
-- **Validation's model reads.** A z3 model value with an FP subterm is
-  not read back (`z3HasFpTerm`). UF results of float sort are bits, so
-  this does not apply unless an argument is an FP term. Check it.
-
-## 9. Decisions
-
-- **D1.** The first deliverable: `sea.fp.exp` as a UF only
-  (`--vc-unsupported=uf`), or user declarations as well.
-  Recommendation: exp first, since it is the use and touches no pass;
-  declarations next.
-- **D2.** The default mode: eager (recommended, as for arrays), with
-  lazy and native as options until measured.
-- **D3.** The exit code of a counterexample confirmed after replay with
-  real values on a different path than the model's.
-- **D4.** Whether sea-run takes `--uf-value` inputs, or a body-less
-  `sea.uf` is replay-only.
-- **D5.** Whether point refinement (7.1) is in scope for v1.
-- **D6.** The VC name prefix `fn.` (`uf.` is taken by `--ro-arrays=uf`).
-- **D7.** Whether `sea.uf` on a defined function needs a separate check
-  that the body matches what the replay assumes (it is the same body, so
-  likely not).
+- **D1.** First version: `sea.fp.exp` only, behind `--fp-exp=uf`, as a
+  read-only array; user declarations next, n-ary after a use.
+  Recommended.
+- **D2.** UF arrays always lowered eagerly, whatever `--ackermannize`
+  says; no lazy / native switch in the first version; counters and a
+  pair-count warning. Recommended.
+- **D3.** Exit 1 only from run B, with `path=same|diverged`; unconfirmed
+  is exit 10. Recommended.
+- **D4.** No `--uf-value` inputs: a body-less `sea.uf` is replay-only and
+  always unconfirmed; a reference body comes through `--link`.
+  Recommended.
+- **D5.** Point refinement out of the first version. Recommended.
+- **D6.** The prefix `fn.` (free today; `uf.` is taken by
+  `--ro-arrays=uf`), reserved in the unique-name check. Recommended.
+- **D7.** No separate check of a `sea.uf` macro's body: run B runs the
+  same body. Define the sea-link rule of section 7 instead. Recommended.
