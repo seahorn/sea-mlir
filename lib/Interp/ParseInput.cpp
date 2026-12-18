@@ -16,9 +16,11 @@
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/AsmParser/AsmParserState.h"
 #include "mlir/Bytecode/BytecodeReader.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/FileUtilities.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
@@ -91,20 +93,103 @@ void fillPositions(const AsmParserState &state, const llvm::SourceMgr &sm) {
       arg.setLoc(withPosition(arg.getLoc(), sm, adef.loc.Start));
 }
 
+namespace {
+/// Equality of the attributes and types of two parses of one text, up to
+/// the identity of distinct attributes: a DistinctAttr is a new attribute
+/// on every parse, so the two parses' are compared by their referenced
+/// attributes, and each distinct attribute of the one parse must stand
+/// for the same one of the other everywhere (a one-to-one map). Anything
+/// else compares as itself: kind, parameters and sub-elements; a mutable
+/// attribute or type (an identified struct) only by identity.
+class UpToDistinct {
+public:
+  bool equal(Attribute a, Attribute b) {
+    if (a == b)
+      return true;
+    if (!a || !b)
+      return false;
+    auto da = dyn_cast<DistinctAttr>(a);
+    auto db = dyn_cast<DistinctAttr>(b);
+    if (da || db) {
+      if (!da || !db)
+        return false;
+      auto [fa, newA] = toB.try_emplace(da, db);
+      auto [fb, newB] = toA.try_emplace(db, da);
+      if (!newA || !newB)
+        return fa->second == db && fb->second == da;
+      return equal(da.getReferencedAttr(), db.getReferencedAttr());
+    }
+    if (a.hasTrait<AttributeTrait::IsMutable>())
+      return false;
+    return structurally(a, b);
+  }
+
+  bool equal(Location a, Location b) {
+    return equal(Attribute(LocationAttr(a)), Attribute(LocationAttr(b)));
+  }
+
+  bool equal(Type a, Type b) {
+    if (a == b)
+      return true;
+    if (!a || !b || a.hasTrait<TypeTrait::IsMutable>())
+      return false;
+    return structurally(a, b);
+  }
+
+  template <typename Range>
+  bool equalAll(Range ra, Range rb) {
+    if (llvm::size(ra) != llvm::size(rb))
+      return false;
+    for (auto [x, y] : llvm::zip(ra, rb))
+      if (!equal(x, y))
+        return false;
+    return true;
+  }
+
+private:
+  /// The same kind, sub-elements equal pairwise, and `a` with `b`'s
+  /// sub-elements is `b` (the other parameters equal).
+  template <typename T>
+  bool structurally(T a, T b) {
+    if (a.getTypeID() != b.getTypeID())
+      return false;
+    if (proven.contains({a.getAsOpaquePointer(), b.getAsOpaquePointer()}))
+      return true;
+    SmallVector<Attribute> attrsA, attrsB;
+    SmallVector<Type> typesA, typesB;
+    a.walkImmediateSubElements([&](Attribute x) { attrsA.push_back(x); },
+                               [&](Type x) { typesA.push_back(x); });
+    b.walkImmediateSubElements([&](Attribute x) { attrsB.push_back(x); },
+                               [&](Type x) { typesB.push_back(x); });
+    if (!equalAll(ArrayRef(attrsA), ArrayRef(attrsB)) ||
+        !equalAll(ArrayRef(typesA), ArrayRef(typesB)) ||
+        a.replaceImmediateSubElements(attrsB, typesB) != b)
+      return false;
+    proven.insert({a.getAsOpaquePointer(), b.getAsOpaquePointer()});
+    return true;
+  }
+
+  DenseMap<Attribute, Attribute> toB, toA;
+  DenseSet<std::pair<const void *, const void *>> proven;
+};
+} // namespace
+
 /// Appends `a` and `b` and the ops nested in them pairwise to `ops`, in
 /// pre-order, their blocks' arguments to `args`; false when the two differ
 /// in shape (regions, blocks, operand and result counts), op name,
 /// location, attributes (the discardable dictionary and the properties),
-/// result types or block argument types and locations.
+/// result types or block argument types and locations, all compared up to
+/// the identity of distinct attributes (`eq`).
 static bool pairUp(Operation *a, Operation *b,
                    SmallVectorImpl<std::pair<Operation *, Operation *>> &ops,
-                   SmallVectorImpl<std::pair<Value, Value>> &args) {
-  if (a->getName() != b->getName() || a->getLoc() != b->getLoc() ||
+                   SmallVectorImpl<std::pair<Value, Value>> &args,
+                   UpToDistinct &eq) {
+  if (a->getName() != b->getName() || !eq.equal(a->getLoc(), b->getLoc()) ||
       a->getNumRegions() != b->getNumRegions() ||
       a->getNumOperands() != b->getNumOperands() ||
-      a->getResultTypes() != b->getResultTypes() ||
-      a->getRawDictionaryAttrs() != b->getRawDictionaryAttrs() ||
-      a->getPropertiesAsAttribute() != b->getPropertiesAsAttribute())
+      !eq.equalAll(a->getResultTypes(), b->getResultTypes()) ||
+      !eq.equal(a->getRawDictionaryAttrs(), b->getRawDictionaryAttrs()) ||
+      !eq.equal(a->getPropertiesAsAttribute(), b->getPropertiesAsAttribute()))
     return false;
   ops.push_back({a, b});
   for (auto [ra, rb] : llvm::zip(a->getRegions(), b->getRegions())) {
@@ -115,12 +200,13 @@ static bool pairUp(Operation *a, Operation *b,
           ba.getOperations().size() != bb.getOperations().size())
         return false;
       for (auto [x, y] : llvm::zip(ba.getArguments(), bb.getArguments())) {
-        if (x.getType() != y.getType() || x.getLoc() != y.getLoc())
+        if (!eq.equal(x.getType(), y.getType()) ||
+            !eq.equal(x.getLoc(), y.getLoc()))
           return false;
         args.push_back({x, y});
       }
       for (auto [x, y] : llvm::zip(ba, bb))
-        if (!pairUp(&x, &y, ops, args))
+        if (!pairUp(&x, &y, ops, args, eq))
           return false;
     }
   }
@@ -166,25 +252,38 @@ LogicalResult copyInputPositions(Operation *top, llvm::MemoryBufferRef input,
   SmallVector<std::pair<Value, Value>> args;
   // the parsed op is the chunk's one op (an explicit module), else the
   // container the driver made around its ops
-  bool same = block.getOperations().size() == 1 &&
-              pairUp(&block.front(), top, ops, args);
+  bool same = false;
+  if (block.getOperations().size() == 1) {
+    UpToDistinct eq;
+    same = pairUp(&block.front(), top, ops, args, eq);
+  }
   if (!same) {
     ops.clear();
     args.clear();
+    UpToDistinct eq;
     if (top->getNumRegions() != 1 || !top->getRegion(0).hasOneBlock())
       return failure();
     Block &body = top->getRegion(0).front();
     if (body.getOperations().size() != block.getOperations().size())
       return failure();
     for (auto [x, y] : llvm::zip(block, body))
-      if (!pairUp(&x, &y, ops, args))
+      if (!pairUp(&x, &y, ops, args, eq))
         return failure();
   }
-  fillPositions(state, sm);
+  // fillPositions' rule on `top`'s own locations, which equal the second
+  // parse's up to distinct identity (so they keep `top`'s distinct
+  // attributes), at the second parse's positions
+  DenseMap<Operation *, llvm::SMLoc> opAt;
+  DenseMap<Value, llvm::SMLoc> argAt;
+  for (const AsmParserState::OperationDefinition &def : state.getOpDefs())
+    opAt[def.op] = def.loc.Start;
+  for (const AsmParserState::BlockDefinition &def : state.getBlockDefs())
+    for (auto [arg, adef] : llvm::zip(def.block->getArguments(), def.arguments))
+      argAt[arg] = adef.loc.Start;
   for (auto [from, to] : ops)
-    to->setLoc(from->getLoc());
+    to->setLoc(withPosition(to->getLoc(), sm, opAt.lookup(from)));
   for (auto [from, to] : args)
-    to.setLoc(from.getLoc());
+    to.setLoc(withPosition(to.getLoc(), sm, argAt.lookup(from)));
   return success();
 }
 

@@ -189,7 +189,7 @@ it. Parse and verifier diagnostics come before it. An empty pipeline gets
 the pass sea-input-positions ("sea-opt input step" in IR dumps and
 timings), which changes nothing itself. Not filled: bytecode input, an
 empty pipeline with --mlir-very-unsafe-disable-verifier-on-parsing, and a
-module with a distinct attribute (warning opt.input-positions).
+module with a dense_resource attribute (warning opt.input-positions).
 
 STATUS CODES: 0 ok; 1 parse, verify or pass failure.
 )";

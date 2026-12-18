@@ -299,8 +299,10 @@ Each item is described in full in its entry below.
   With `--mlir-very-unsafe-disable-verifier-on-parsing` and no passes,
   nothing is filled; with no passes otherwise, `sea-opt` adds the pass
   `sea-input-positions`, shown as "sea-opt input step" in IR dumps and
-  timings (reproducers name `sea-input-positions` and replay). Warning `opt.input-positions` when the input
-  cannot be matched (a `distinct` attribute in the module).
+  timings (reproducers name `sea-input-positions` and replay). A module
+  with `distinct` attributes (LLVM-style debug information) gets its
+  positions too. Warning `opt.input-positions` when the input cannot be
+  matched (a `dense_resource` attribute in the module).
 
 ## 0.11.1
 
