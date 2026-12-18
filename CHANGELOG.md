@@ -281,6 +281,12 @@ Each item is described in full in its entry below.
 
 ### Fixes
 
+- `bench.py`: the wall-clock kill of a run killed only the parent sea-vc
+  and left the running child of `--check-inb`, `--split-asserts` or
+  `--unroll-check-cuts` behind. Each run is now a process group of its
+  own, killed as a whole; SIGINT, SIGTERM and SIGHUP to `bench.py` are
+  passed on to the running groups (Ctrl-C stops them as before, and a
+  signal to `bench.py` alone now stops them too).
 - `sea-link` (`sea-vc` / `sea-run --link`, `sea-opt sea-link`): a side
   file's module attribute other than `sea.fp_env` must be the main
   module's, same name and value (error `link.module-attr-mismatch`, naming

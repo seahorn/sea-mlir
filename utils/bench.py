@@ -434,6 +434,57 @@ def parse_stats(text, stats):
                 stats[f[1]] = f[2].strip()
 
 
+# The process groups of the running sea-vc runs. Each run is a session of
+# its own, so that the wall-clock watchdog kills the check jobs' child
+# sea-vc processes (--check-inb, --split-asserts, --unroll-check-cuts) with
+# their parent; bench.py forwards SIGINT / SIGTERM / SIGHUP to them, as the
+# terminal did when they were in bench.py's process group. A pid is in the
+# set from its start until it is reaped (waitid WNOWAIT first), so no signal
+# reaches a reused pid (macOS, without waitid: a small window). Reentrant:
+# the signal handlers take it in the main thread, a second signal inside
+# the first one's handler too.
+LIVE_GROUPS = set()
+LIVE_LOCK = threading.RLock()
+
+
+def kill_group(pid, sig):
+    """Sends `sig` to the process group of the run `pid` while it is live."""
+    with LIVE_LOCK:
+        if pid not in LIVE_GROUPS:
+            return False
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            pass
+        return True
+
+
+def forward_signals():
+    """SIGINT / SIGTERM / SIGHUP go to every running sea-vc group, then to the
+    handler before (KeyboardInterrupt, or the default action); a signal the
+    caller ignores (nohup) stays ignored."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        prev = signal.getsignal(sig)
+        if prev is signal.SIG_IGN or prev is None:
+            continue
+
+        def handler(signum, frame, prev=prev):
+            with LIVE_LOCK:
+                pids = list(LIVE_GROUPS)
+            for pid in pids:
+                try:
+                    os.killpg(pid, signum)
+                except ProcessLookupError:
+                    pass
+            if callable(prev):
+                prev(signum, frame)
+            else:
+                signal.signal(signum, signal.SIG_DFL)
+                os.kill(os.getpid(), signum)
+
+        signal.signal(sig, handler)
+
+
 def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
     args = [vc, mlir] + cfg.get("args", [])
     if cfg.get("solver"):
@@ -456,18 +507,33 @@ def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
     base = f"{ld}/{job}.{rep}"
     t = time.monotonic()
     with open(base + ".out", "w") as fo, open(base + ".err", "w") as fe:
-        p = subprocess.Popen(args, stdout=fo, stderr=fe, preexec_fn=limits)
+        with LIVE_LOCK:
+            p = subprocess.Popen(
+                args,
+                stdout=fo,
+                stderr=fe,
+                preexec_fn=limits,
+                start_new_session=True,
+            )
+            LIVE_GROUPS.add(p.pid)
         killed = []
-        timer = (
-            threading.Timer(2 * timeout + 30, lambda: (killed.append(1), p.kill()))
-            if timeout
-            else None
-        )
+
+        def watchdog():
+            if kill_group(p.pid, signal.SIGKILL):
+                killed.append(1)
+
+        timer = threading.Timer(2 * timeout + 30, watchdog) if timeout else None
         if timer:
             timer.start()
+        if hasattr(os, "waitid"):  # not on macOS: reaped, then dropped
+            os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)
+            with LIVE_LOCK:
+                LIVE_GROUPS.discard(p.pid)
         _, status, ru = os.wait4(p.pid, 0)
         if timer:
             timer.cancel()
+        with LIVE_LOCK:
+            LIVE_GROUPS.discard(p.pid)
     wall = time.monotonic() - t
     rc = os.waitstatus_to_exitcode(status)
     stats = {}
@@ -1896,6 +1962,7 @@ def main():
     )
     e.set_defaults(f=cmd_establish)
     a = p.parse_args()
+    forward_signals()
     return a.f(a) or 0
 
 

@@ -248,8 +248,13 @@ option (the gate prints `replay-original: on`; `--no-replay-original` turns
 it off): each `sat` is also replayed on the program before the lowering
 ([Replay on the original program](reference/output-formats.md#replay-on-the-original-program)).
 Per-job timeout: the configuration's, capped by
-the job's tier (smoke 60 s, quick 300 s). At most `--par` (default 4) jobs
-in parallel.
+the job's tier (smoke 60 s, quick 300 s): a CPU limit of that many
+seconds, and a wall-clock kill (SIGKILL) at twice that plus 30 s. Each
+sea-vc runs in a process group of its own, and the kill reaches the whole
+group: the child sea-vc processes of `--check-inb`, `--split-asserts` and
+`--unroll-check-cuts` too. SIGINT, SIGTERM and SIGHUP to `bench.py` are
+passed on to the running groups. At most `--par` (default 4) jobs in
+parallel.
 
 Gate and establish start jobs only when available memory and load average
 meet `--min-free-gb` and `--max-load`; otherwise they wait (`wait:` line).
