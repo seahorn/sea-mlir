@@ -105,7 +105,7 @@
 // r = 0. The pair program finds it because A's and B's copies of r are
 // independent nondets (renumbered sites); with one shared r the two tiles
 // would be disjoint.
-// RUN: sed -e '/^sea.program @swap/,/^}/{' -e '/%%h2 = \|%%off2 = \|%%q = \|%%f2 = sea.memset %%f1/d' -e 's/%%h = sea.mul %%r, %%k8 : i64/%%h = sea.mul %%r, %%k16 : i64/' -e 's/%%f1 = sea.memset %%f\[%%p\], %%one, %%k8/%%f2 = sea.memset %%f[%%p], %%one, %%k16/' -e '}' %t/fill.mlir > %t/rpair.mlir
+// RUN: sed -e '/^sea.program @swap/,/^}/{' -e '/%%h2 = /d' -e '/%%off2 = /d' -e '/%%q = /d' -e '/%%f2 = sea.memset %%f1/d' -e 's/%%h = sea.mul %%r, %%k8 : i64/%%h = sea.mul %%r, %%k16 : i64/' -e 's/%%f1 = sea.memset %%f\[%%p\], %%one, %%k8/%%f2 = sea.memset %%f[%%p], %%one, %%k16/' -e '}' %t/fill.mlir > %t/rpair.mlir
 // RUN: %{rules}='generate=inv pair=1 strip-markers=true manifest=%t/rpair.json' %t/rpair.mlir -o %t/rpair.s.mlir
 // RUN: %{inst}='manifest=%t/rpair.i.json' %t/rpair.s.mlir -o %t/rpair.obl.mlir
 // RUN: %{vc} --program=swap.pair.1 %t/rpair.obl.mlir | FileCheck %s --check-prefix=RPAIR

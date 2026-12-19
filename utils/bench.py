@@ -458,6 +458,11 @@ def kill_group(pid, sig):
             os.killpg(pid, sig)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # macOS: EPERM once only zombies are left in the group (an exited,
+            # unreaped leader); Linux signals them. The group is gone either way.
+            if sys.platform != "darwin":
+                raise
         return True
 
 
@@ -478,6 +483,11 @@ def forward_signals():
                     os.killpg(pid, signum)
                 except ProcessLookupError:
                     pass
+                except PermissionError:
+                    # macOS: EPERM once only zombies are left in the group (an exited,
+                    # unreaped leader); Linux signals them. The group is gone either way.
+                    if sys.platform != "darwin":
+                        raise
             if callable(prev):
                 prev(signum, frame)
             else:

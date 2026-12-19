@@ -237,6 +237,11 @@ class Run:
                 os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except PermissionError:
+                # macOS: EPERM once only zombies are left in the group (an exited,
+                # unreaped leader); Linux signals them. The group is gone either way.
+                if sys.platform != "darwin":
+                    raise
             p.communicate()
             self.out, self.err, self.code = "", "", None
         self.wall = time.monotonic() - t0
