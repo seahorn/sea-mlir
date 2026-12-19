@@ -6,34 +6,44 @@
 // docs/design/UninterpretedFunctions.md, section 5).
 //
 // A UF is an Expr function: a declaration FDECL named `fn.<name>` with a
-// domain (arity above 0), applied as FAPP(decl, args...). The first version
-// has one source, sea.fp.exp under sea-vc --fp-exp=uf: FAPP(fn.sea.fp.exp.fT,
-// x), (bv w) -> (bv w). An encoding step of the solver-facing query, after
-// the boundary (SeaOpSem::solverTerm) and before the Ackermann lowering of
-// arrays (Ackermann.hh), which then sees no UF: every distinct application
-// f(a_k) becomes a fresh constant u_{f,k} of the range sort (`ack.<f>.<k>`),
-// with the functional-consistency constraints
+// domain (arity above 0), applied as FAPP(decl, args...). Two sources:
+// sea.fp.exp under sea-vc --fp-exp=uf, FAPP(fn.sea.fp.exp.fT, x),
+// (bv w) -> (bv w); and a sea.call of a `sea.uf` declaration @f,
+// FAPP(fn.f, a_1, ..., a_n), each argument and the result a bit-vector of
+// its type's width (section 7). An encoding step of the solver-facing query,
+// after the boundary (SeaOpSem::solverTerm) and before the Ackermann
+// lowering of arrays (Ackermann.hh), which then sees no UF: every distinct
+// application f(a_k) (a_k the argument tuple) becomes a fresh constant
+// u_{f,k} of the range sort (`ack.<f>.<k>`), with the
+// functional-consistency constraints
 //
-//     a_k = a_l  ->  u_{f,k} = u_{f,l}        for k < l
+//     /\_i a_k[i] = a_l[i]  ->  u_{f,k} = u_{f,l}        for k < l
 //
-// and each argument named by a fresh constant, `ack.<f>.<k>.arg = a_k`: the
+// and each argument named by a fresh constant, `ack.<f>.<k>.arg = a_k` for
+// a 1-ary function, `ack.<f>.<k>.arg.<i> = a_k[i]` for an n-ary one: the
 // argument stays in the query when no pair mentions it, so every model
 // fixes its value (a model's table is keyed by it; Bitwuzla reads an FP
-// term's bits only if their constraint was in the check).
+// term's bits only if their constraint was in the check). The table entry
+// is the tuple, never a concatenation of the arguments (section 7, 9.7).
 //
 // The lowered query is equisatisfiable with "some function of these sorts".
 // Always eager, whatever --ackermannize says and for every solver: after it
 // no application of a UF is left (UninterpretedFunctions.md, D2).
+// Congruence is per function (the pairs of one declaration): a declaration
+// kind without it (a nondeterministic model, an open question) would skip
+// pairs() for its declarations and keep everything else.
 //
-// Only the premise-free pair deciders apply (an invariant, tested): two
-// applications with the same linear form of the argument (LinearForms)
-// share one constant; same symbolic part and different numerals, a residue
-// difference, leaf by leaf (LeafDecider without values) and the difference
-// decider without the layout values (DiffDecider) drop a pair, each an exact
-// identity of w-bit arithmetic. None of the memory drops of the array
-// lowering (the stride rule, --ack-own, --ack-arm, --narrow-offsets, the
-// cells plan, the layout values) is reachable from here: this class has no
-// access origins, no tables and no values.
+// Only the premise-free pair deciders apply (an invariant, tested), per
+// argument component: two applications whose components have the same
+// linear forms (LinearForms) share one constant; a component with the same
+// symbolic part and different numerals, a residue difference, leaf by leaf
+// (LeafDecider without values) or the difference decider without the layout
+// values (DiffDecider) apart drops the pair, each an exact identity of
+// w-bit arithmetic; a component with equal linear forms is left out of the
+// premise (true). None of the memory drops of the array lowering (the
+// stride rule, --ack-own, --ack-arm, --narrow-offsets, the cells plan, the
+// layout values) is reachable from here: this class has no access origins,
+// no tables and no values.
 //
 // Binders: a query with a quantifier or a lambda is not lowered (an
 // application may depend on a bound variable); the caller refuses it
@@ -43,11 +53,15 @@
 // from any source before lower(); lower() adds those of the query. Each
 // table entry keeps the application terms merged into it.
 //
+// Fresh names: `ack.<f>.<k>[.arg[.<i>]]` with a user's symbol in <f> could
+// meet another function's (a function `f.1.arg` against `f`'s arguments):
+// nameClash() reports the first such name, which the caller refuses.
+//
 // The model (UfModel): the model of the lowered query has values for the
 // arguments and the constants; each UF becomes the finite function
 // {value(a_k) -> value(u_k)} with default 0 elsewhere. UfModel is a
 // solver::Model whose eval replaces every application by that function's
-// value at its argument's value, then evaluates the rest by the next model.
+// value at its arguments' values, then evaluates the rest by the next model.
 
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/DiffDecider.hh"
@@ -56,6 +70,7 @@
 #include "sea/Expr/Smt/Model.hh"
 #include "sea/Support/Stats.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -93,12 +108,22 @@ inline bool isApp(ENode *n) {
   return isOpX<FAPP>(n) && n->arity() >= 2 && isDecl(n->first());
 }
 
-/// The declaration fn.<name> of a function (bv w) -> (bv w).
-inline Expr bvDecl(const std::string &name, unsigned w, ExprFactory &ef) {
-  Expr s = op::bv::bvsort(w, ef);
-  ExprVector sig{s, s};
+/// The declaration fn.<name> of a function (bv w_1) ... (bv w_n) -> (bv r)
+/// (n = \p argWidths.size() > 0).
+inline Expr bvDecl(const std::string &name, llvm::ArrayRef<unsigned> argWidths,
+                   unsigned resultWidth, ExprFactory &ef) {
+  assert(!argWidths.empty() && "a UF has arguments");
+  ExprVector sig;
+  for (unsigned w : argWidths)
+    sig.push_back(op::bv::bvsort(w, ef));
+  sig.push_back(op::bv::bvsort(resultWidth, ef));
   return op::bind::fdecl(mkTerm<std::string>(std::string(kPrefix) + name, ef),
                          sig);
+}
+
+/// The declaration fn.<name> of a function (bv w) -> (bv w).
+inline Expr bvDecl(const std::string &name, unsigned w, ExprFactory &ef) {
+  return bvDecl(name, llvm::ArrayRef<unsigned>{w}, w, ef);
 }
 } // namespace uf
 
@@ -109,21 +134,23 @@ public:
   struct Stats {
     uint64_t apps = 0;  ///< distinct applications (after sharing)
     uint64_t pairs = 0; ///< application pairs, n(n-1)/2
+    /// dropped pairs, by the reason of the first component decided apart
     uint64_t numeralPairs = 0, offsetPairs = 0, residuePairs = 0, leafPairs = 0,
              deciderPairs = 0;
     uint64_t constraints = 0; ///< constraints added (the other pairs)
   };
-  /// One distinct application: its argument (lowered: in terms of the
+  /// One distinct application: its arguments (lowered: in terms of the
   /// fresh constants of inner applications), the fresh constant standing
-  /// for its value, the argument's linear form (group, offset) and the
-  /// application terms merged into it.
+  /// for its value, the fresh constants naming the arguments, each
+  /// argument's linear form (group, offset) and the application terms
+  /// merged into it.
   struct App {
-    Expr arg;
+    std::vector<Expr> args;
     Expr value;
-    /// the fresh constant naming the argument (argName = arg is conjoined)
-    Expr argName;
-    size_t group = 0;
-    mpz_class offset;
+    /// the fresh constants naming the arguments (argNames[i] = args[i] is
+    /// conjoined)
+    std::vector<Expr> argNames;
+    std::vector<std::pair<size_t, mpz_class>> forms;
     std::vector<Expr> terms;
   };
   struct Function {
@@ -199,11 +226,16 @@ public:
     std::vector<Expr> conj{body};
     for (Function &f : m_funcs) {
       for (const App &ap : f.apps)
-        conj.push_back(mk<EQ>(ap.argName, ap.arg));
+        for (size_t i = 0; i < ap.args.size(); ++i)
+          conj.push_back(mk<EQ>(ap.argNames[i], ap.args[i]));
       pairs(f, conj);
     }
     return conj.size() == 1 ? body : mknary<AND>(conj.begin(), conj.end());
   }
+
+  /// A fresh name that two functions' constants share (empty: none). The
+  /// lowered query is then wrong: the caller refuses it.
+  const std::string &nameClash() const { return m_nameClash; }
 
   /// Does \p e contain a UF application? Memoized (across calls).
   bool mentions(const Expr &e) {
@@ -295,84 +327,121 @@ private:
     llvm::raw_string_ostream os(name);
     os << "ack." << uf::declName(f.decl.get()) << "." << f.apps.size()
        << suffix;
+    if (!m_names.insert(os.str()).second && m_nameClash.empty())
+      m_nameClash = os.str();
     if (!sort)
       sort = op::bind::rangeTy(f.decl);
     return op::bind::mkConst(mkTerm<std::string>(os.str(), f.decl->efac()),
                              sort);
   }
 
+  /// The linear forms of width \p w.
+  ackermann_detail::LinearForms &forms(unsigned w) {
+    return m_forms.try_emplace(w, w).first->second;
+  }
+
   /// The constant of application \p n (kids: the lowered declaration and
-  /// argument): an existing one when the argument's linear form is one
-  /// already read, else a new one.
+  /// arguments): an existing one when every argument's linear form is the
+  /// one of an application already read, else a new one.
   Expr read(ENode *n, llvm::SmallVectorImpl<Expr> &kids) {
-    assert(n->arity() == 2 && "the first version lowers 1-ary UFs only");
     ENode *decl = n->first();
+    const size_t arity = op::bind::domainSz(Expr(decl));
+    assert(kids.size() == arity + 1 && "an application of its declaration");
     auto [fi, freshF] = m_index.emplace(decl, m_funcs.size());
     if (freshF)
       m_funcs.push_back(Function{Expr(decl), {}, {}});
     Function &f = m_funcs[fi->second];
-    Expr arg = kids[1];
-    unsigned w = op::bv::width(op::bind::domainTy(f.decl, 0));
-    ackermann_detail::LinearForms &lf = m_forms.try_emplace(w, w).first->second;
-    const ackermann_detail::Linear &lin = lf.of(arg.get());
-    auto g = m_groups.emplace(lf.key(lin), m_groups.size()).first;
-    if (g->second == m_groupKey.size())
-      m_groupKey.push_back(&g->first);
+    std::vector<std::pair<size_t, mpz_class>> key;
+    for (size_t i = 0; i < arity; ++i) {
+      unsigned w = op::bv::width(op::bind::domainTy(f.decl, i));
+      ackermann_detail::LinearForms &lf = forms(w);
+      const ackermann_detail::Linear &lin = lf.of(kids[i + 1].get());
+      auto g = m_groups.emplace(lf.key(lin), m_groups.size()).first;
+      if (g->second == m_groupKey.size())
+        m_groupKey.push_back(&g->first);
+      key.emplace_back(g->second, lin.c);
+    }
     auto &byKey = m_byKey[fi->second];
-    auto [p, fresh] =
-        byKey.emplace(std::make_pair(g->second, lin.c), f.apps.size());
+    auto [p, fresh] = byKey.emplace(key, f.apps.size());
     if (!fresh) {
       f.apps[p->second].terms.push_back(Expr(n));
       return f.apps[p->second].value;
     }
-    Expr r = freshConstant(f);
-    Expr an = freshConstant(f, ".arg", op::bind::domainTy(f.decl, 0));
-    f.apps.push_back(App{arg, r, an, g->second, lin.c, {Expr(n)}});
+    App ap;
+    ap.value = freshConstant(f);
+    for (size_t i = 0; i < arity; ++i) {
+      ap.args.push_back(kids[i + 1]);
+      std::string suffix =
+          arity == 1 ? std::string(".arg") : ".arg." + std::to_string(i);
+      ap.argNames.push_back(
+          freshConstant(f, suffix, op::bind::domainTy(f.decl, i)));
+    }
+    ap.forms = std::move(key);
+    ap.terms.push_back(Expr(n));
+    Expr r = ap.value;
+    f.apps.push_back(std::move(ap));
     ++f.stats.apps;
     return r;
+  }
+
+  /// Why components \p i of applications \p a and \p b are never equal
+  /// (a counter of Stats), or null: they may be.
+  uint64_t Stats::*apart(const Function &f, const App &a, const App &b,
+                         size_t i) {
+    unsigned w = op::bv::width(op::bind::domainTy(f.decl, i));
+    const auto &[ga, ca] = a.forms[i];
+    const auto &[gb, cb] = b.forms[i];
+    if (ga == gb)
+      // S + c_a = S + c_b is false iff c_a != c_b
+      return ca == cb  ? nullptr
+             : ga == 0 ? &Stats::numeralPairs
+                       : &Stats::offsetPairs;
+    unsigned t =
+        Ackermannizer::diffTrailingZeros(*m_groupKey[ga], *m_groupKey[gb], w);
+    mpz_class dc = cb - ca;
+    if (t > 0 && Ackermannizer::mpzTrailingZeros(dc, w) < t)
+      return &Stats::residuePairs;
+    auto &leaf = m_leaves[w];
+    if (!leaf)
+      leaf = std::make_unique<LeafDecider>(w, nullptr);
+    if (leaf->neverEqual(a.args[i].get(), b.args[i].get()))
+      return &Stats::leafPairs;
+    if (m_deciderOn) {
+      auto &d = m_deciders[w];
+      if (!d)
+        d = std::make_unique<DiffDecider>(w, nullptr, m_deciderOpt);
+      if (d->decide(a.args[i].get(), b.args[i].get()).verdict ==
+          DiffDecider::Verdict::Never)
+        return &Stats::deciderPairs;
+    }
+    return nullptr;
   }
 
   /// The constraints of the application pairs of \p f, conjoined to
   /// \p conj, with the premise-free drops (see the header).
   void pairs(Function &f, std::vector<Expr> &conj) {
-    unsigned w = op::bv::width(op::bind::domainTy(f.decl, 0));
-    LeafDecider leaf(w, nullptr);
     Stats &s = f.stats;
     const auto &as = f.apps;
     for (size_t k = 0; k < as.size(); ++k)
       for (size_t l = k + 1; l < as.size(); ++l) {
         ++s.pairs;
-        if (as[k].group == as[l].group) {
-          // S + c_k = S + c_l is false: c_k != c_l (else one application)
-          ++(as[k].group == 0 ? s.numeralPairs : s.offsetPairs);
+        uint64_t Stats::*why = nullptr;
+        std::vector<Expr> premise;
+        for (size_t i = 0; i < as[k].args.size() && !why; ++i) {
+          why = apart(f, as[k], as[l], i);
+          if (!why && as[k].forms[i] != as[l].forms[i])
+            premise.push_back(mk<EQ>(as[k].args[i], as[l].args[i]));
+        }
+        if (why) {
+          ++(s.*why);
           continue;
         }
-        {
-          unsigned t = Ackermannizer::diffTrailingZeros(
-              *m_groupKey[as[k].group], *m_groupKey[as[l].group], w);
-          mpz_class dc = as[l].offset - as[k].offset;
-          if (t > 0 && Ackermannizer::mpzTrailingZeros(dc, w) < t) {
-            ++s.residuePairs;
-            continue;
-          }
-        }
-        if (leaf.neverEqual(as[k].arg.get(), as[l].arg.get())) {
-          ++s.leafPairs;
-          continue;
-        }
-        if (m_deciderOn) {
-          auto &d = m_deciders[w];
-          if (!d)
-            d = std::make_unique<DiffDecider>(w, nullptr, m_deciderOpt);
-          if (d->decide(as[k].arg.get(), as[l].arg.get()).verdict ==
-              DiffDecider::Verdict::Never) {
-            ++s.deciderPairs;
-            continue;
-          }
-        }
+        assert(!premise.empty() && "equal forms make one application");
         ++s.constraints;
-        conj.push_back(mk<OR>(mk<NEG>(mk<EQ>(as[k].arg, as[l].arg)),
-                              mk<EQ>(as[k].value, as[l].value)));
+        Expr eq = premise.size() == 1
+                      ? premise.front()
+                      : mknary<AND>(premise.begin(), premise.end());
+        conj.push_back(mk<OR>(mk<NEG>(eq), mk<EQ>(as[k].value, as[l].value)));
       }
   }
 
@@ -383,43 +452,50 @@ private:
   std::vector<Expr> m_extra;
   std::vector<Function> m_funcs;
   std::unordered_map<ENode *, size_t> m_index;
-  // per function: (group, offset) -> application number
-  std::unordered_map<size_t, std::map<std::pair<size_t, mpz_class>, size_t>>
+  // per function: the (group, offset) of each argument -> application number
+  std::unordered_map<
+      size_t, std::map<std::vector<std::pair<size_t, mpz_class>>, size_t>>
       m_byKey;
   std::map<ackermann_detail::LinearForms::Key, size_t> m_groups{
       {ackermann_detail::LinearForms::Key(), 0}};
   std::vector<const ackermann_detail::LinearForms::Key *> m_groupKey{
       &m_groups.begin()->first};
   std::map<unsigned, ackermann_detail::LinearForms> m_forms;
+  std::map<unsigned, std::unique_ptr<LeafDecider>> m_leaves;
   std::map<unsigned, std::unique_ptr<DiffDecider>> m_deciders;
+  std::unordered_set<std::string> m_names;
+  std::string m_nameClash;
   std::unordered_map<ENode *, Expr> m_memo;
   std::unordered_map<ENode *, bool> m_mentions;
   std::vector<Expr> m_keep;
 };
 
 /// The model of a query whose UFs were lowered (see the header): every
-/// application f(a) is f's finite function at a's value (0 where no
-/// application of the query has it, counted in defaulted()); the rest is
+/// application f(a) is f's finite function at a's values (0 where no
+/// application of the query has them, counted in defaulted()); the rest is
 /// evaluated by \p next. The arguments are evaluated by \p next, which
 /// must evaluate the lowered argument terms and the terms of the query
 /// before the lowering (an AckermannModel for lowered arrays). Null if an
 /// argument has no value.
 class UfModel : public sea::solver::Model {
 public:
+  /// A table key: the arguments' values (reduced numerals), in order.
+  using Key = std::vector<mpz_class>;
+
   UfModel(sea::solver::Model &next, const UfAckermann &uf)
       : m_next(next), m_uf(uf), m_funcs(uf.functions().size()),
         m_built(uf.functions().size(), false) {}
 
-  /// The finite function of function number \p f: argument value -> value
-  /// (numerals), built from the next model on first use.
-  const std::map<mpz_class, Expr> &function(size_t f) {
+  /// The finite function of function number \p f: argument values ->
+  /// value (numerals), built from the next model on first use.
+  const std::map<Key, Expr> &function(size_t f) {
     build(f);
     return m_funcs[f];
   }
-  /// The value of \p decl at \p arg (a numeral): the table's, or 0 when no
-  /// application has that argument value (\p isDefault set). Null if
-  /// \p decl has no application.
-  Expr apply(ENode *decl, const Expr &arg, bool &isDefault) {
+  /// The value of \p decl at \p args (numerals, one per argument): the
+  /// table's, or 0 when no application has those argument values
+  /// (\p isDefault set).
+  Expr apply(ENode *decl, llvm::ArrayRef<Expr> args, bool &isDefault) {
     long f = m_uf.functionIndex(decl);
     isDefault = true;
     unsigned w = op::bv::width(op::bind::rangeTy(Expr(decl)));
@@ -429,7 +505,7 @@ public:
       return op::bv::bvnum(mpz_class(0UL), w, decl->efac());
     }
     build(size_t(f));
-    auto it = m_funcs[f].find(ackermann_detail::reducedValue(arg));
+    auto it = m_funcs[f].find(keyOf(args));
     if (it == m_funcs[f].end()) {
       ++m_defaulted;
       return op::bv::bvnum(mpz_class(0UL), w, decl->efac());
@@ -437,11 +513,14 @@ public:
     isDefault = false;
     return it->second;
   }
-  /// Application pairs at one argument value with different values in the
+  Expr apply(ENode *decl, const Expr &arg, bool &isDefault) {
+    return apply(decl, llvm::ArrayRef<Expr>{arg}, isDefault);
+  }
+  /// Application pairs at one argument tuple with different values in the
   /// next model: 0 unless the constraints were not given to the solver (a
   /// bug).
   uint64_t inconsistent() const { return m_inconsistent; }
-  /// Applications evaluated at an argument value no application of the
+  /// Applications evaluated at argument values no application of the
   /// query has: default 0.
   uint64_t defaulted() const { return m_defaulted; }
 
@@ -455,13 +534,17 @@ public:
         [&](ENode *n, llvm::SmallVectorImpl<Expr> &kids) -> Expr {
           if (broken || !uf::isApp(n))
             return withKids(n, kids);
-          Expr a = m_next.eval(kids[1], /*complete=*/true);
-          if (!a || !op::bv::is_bvnum(a)) {
-            broken = true;
-            return withKids(n, kids);
+          std::vector<Expr> as;
+          for (size_t i = 1; i < kids.size() && !broken; ++i) {
+            Expr a = m_next.eval(kids[i], /*complete=*/true);
+            if (!a || !op::bv::is_bvnum(a))
+              broken = true;
+            as.push_back(a);
           }
+          if (broken)
+            return withKids(n, kids);
           bool dflt;
-          return apply(n->first(), a, dflt);
+          return apply(n->first(), as, dflt);
         });
     if (broken) {
       // a later evaluation must not reuse an image built on a failure
@@ -471,17 +554,27 @@ public:
     return m_next.eval(t, complete);
   }
 
-  /// A UF declaration's cell (\p arr a declaration, \p idx its argument):
-  /// a default iff no application of the query has that argument value;
-  /// anything else: the next model's answer.
+  /// A UF declaration's cell (\p arr a declaration, \p idx its argument, or
+  /// for any arity an application of \p arr to numerals): a default iff no
+  /// application of the query has those argument values; anything else:
+  /// the next model's answer.
   bool defaultCell(Expr arr, Expr idx) override {
     if (!arr || !uf::isDecl(arr.get()))
       return m_next.defaultCell(arr, idx);
     long f = m_uf.functionIndex(arr.get());
-    if (f < 0 || !idx || !op::bv::is_bvnum(idx))
+    if (f < 0 || !idx)
       return true;
+    std::vector<Expr> args;
+    if (uf::isApp(idx.get()) && idx->first() == arr.get())
+      for (size_t i = 1; i < idx->arity(); ++i)
+        args.push_back(Expr(idx->arg(i)));
+    else
+      args.push_back(idx);
+    for (const Expr &a : args)
+      if (!a || !op::bv::is_bvnum(a))
+        return true;
     build(size_t(f));
-    return !m_funcs[f].count(ackermann_detail::reducedValue(idx));
+    return !m_funcs[f].count(keyOf(args));
   }
 
   void print(llvm::raw_ostream &o) const override {
@@ -490,8 +583,16 @@ public:
     for (size_t f = 0; f < fs.size(); ++f) {
       o << "; uf " << uf::declName(fs[f].decl.get()) << ":";
       if (m_built[f])
-        for (const auto &[a, v] : m_funcs[f])
-          o << " " << a.to_string() << "->" << v;
+        for (const auto &[k, v] : m_funcs[f]) {
+          o << " ";
+          if (k.size() != 1)
+            o << "(";
+          for (size_t i = 0; i < k.size(); ++i)
+            o << (i ? "," : "") << k[i].to_string();
+          if (k.size() != 1)
+            o << ")";
+          o << "->" << v;
+        }
       else
         o << " (not evaluated)";
       o << " else 0\n";
@@ -499,21 +600,33 @@ public:
   }
 
 private:
+  static Key keyOf(llvm::ArrayRef<Expr> args) {
+    Key k;
+    for (const Expr &a : args)
+      k.push_back(ackermann_detail::reducedValue(a));
+    return k;
+  }
+
   void build(size_t f) {
     if (m_built[f])
       return;
     m_built[f] = true;
     for (const UfAckermann::App &ap : m_uf.functions()[f].apps) {
-      Expr a = m_next.eval(ap.argName, /*complete=*/true);
       Expr v = m_next.eval(ap.value, /*complete=*/true);
-      if (!a || !v || !op::bv::is_bvnum(a) || !op::bv::is_bvnum(v)) {
+      bool ok = v && op::bv::is_bvnum(v);
+      std::vector<Expr> as;
+      for (const Expr &n : ap.argNames) {
+        Expr a = m_next.eval(n, /*complete=*/true);
+        ok = ok && a && op::bv::is_bvnum(a);
+        as.push_back(a);
+      }
+      if (!ok) {
         ++m_inconsistent;
         continue;
       }
       unsigned w = op::bv::widthBvNum(v);
       Expr vn = op::bv::bvnum(ackermann_detail::reducedValue(v), w, v->efac());
-      auto [it, fresh] =
-          m_funcs[f].emplace(ackermann_detail::reducedValue(a), vn);
+      auto [it, fresh] = m_funcs[f].emplace(keyOf(as), vn);
       if (!fresh && it->second != vn)
         ++m_inconsistent;
     }
@@ -554,7 +667,7 @@ private:
 
   sea::solver::Model &m_next;
   const UfAckermann &m_uf;
-  std::vector<std::map<mpz_class, Expr>> m_funcs;
+  std::vector<std::map<Key, Expr>> m_funcs;
   std::vector<bool> m_built;
   uint64_t m_inconsistent = 0, m_defaulted = 0;
   std::unordered_map<ENode *, Expr> m_memo;

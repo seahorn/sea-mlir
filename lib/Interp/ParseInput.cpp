@@ -398,10 +398,22 @@ OwningOpRef<ModuleOp> parseInputFile(StringRef filename, MLIRContext *context,
   return module;
 }
 
-LogicalResult checkUndefinedCalls(Operation *module, StringRef kind) {
-  CallOp c = findUndefinedCall(module);
+LogicalResult checkUndefinedCalls(Operation *module, StringRef kind,
+                                  bool ufDefined) {
+  CallOp c = findUndefinedCall(module, ufDefined);
   if (!c)
     return success();
+  if (ufCallee(c)) {
+    diag::error(kind,
+                "sea.call of @" + c.getCallee().str() +
+                    ", a sea.uf declaration: an uninterpreted function with "
+                    "a model only, no definition; sea-vc abstracts it and "
+                    "replays a counterexample with the model's table, a run "
+                    "on its own cannot compute it "
+                    "(docs/design/UninterpretedFunctions.md, section 7)",
+                c.getLoc());
+    return failure();
+  }
   diag::error(kind,
               "sea.call of @" + c.getCallee().str() +
                   ", a declaration without a definition (link one: "

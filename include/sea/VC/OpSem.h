@@ -34,6 +34,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 
 namespace expr {
 class SeaMRewriter;
@@ -158,6 +160,25 @@ public:
   /// The declaration of sea.fp.exp on float type \p t, named once per type
   /// (`fn.sea.fp.exp.<t>`), so a lemma's sea.fp.exp is the program's.
   expr::Expr fpExpDecl(mlir::Type t);
+  /// The program has calls of `sea.uf` declarations
+  /// (docs/design/UninterpretedFunctions.md, section 7): each one is the
+  /// application FAPP(fn.<symbol>, args) of an uninterpreted function of
+  /// its argument bits, always (no switch); set by the caller so the
+  /// lowering, the model's table and the replays treat the query as one
+  /// with uninterpreted functions.
+  void setUfCalls(bool on) { ufCallsMode = on; }
+  bool ufCalls() const { return ufCallsMode; }
+  /// Whether the VC may have uninterpreted functions: --fp-exp=uf or
+  /// sea.uf calls.
+  bool ufAny() const { return fpExpUfMode || ufCallsMode; }
+  /// The declaration of the uninterpreted function \p op applies (a
+  /// sea.fp.exp under --fp-exp=uf, a sea.call of a sea.uf declaration;
+  /// fn.<sea::ufNameOf(op)>), null for any other op.
+  expr::Expr ufDecl(mlir::Operation *op);
+  /// The sea.call ops of sea.uf declarations encoded so far, and their
+  /// callees' symbols (assume.uf-function).
+  unsigned ufCallOps() const { return numUfCalls; }
+  const std::set<std::string> &ufCallFunctions() const { return ufCallNames; }
   /// PtrSort S6 (rev 5 2.4): the pointer companion, opaque mode with SeaM
   /// (sea-vc --ptr-companion). Beside each pointer-indexed memory value M
   /// an Expr-only memory M.ptr : array(ptr(w), ptr(w)) holds the pointer of
@@ -538,7 +559,9 @@ private:
   bool addressMode = false;
   unsigned numPtrFromInt = 0;
   unsigned numFpNanOps = 0, numFpToIntOps = 0, numFpOps = 0;
-  bool fpExpUfMode = false;
+  bool fpExpUfMode = false, ufCallsMode = false;
+  unsigned numUfCalls = 0;
+  std::set<std::string> ufCallNames;
   /// the term of a sea.fp op over its operands' bits (null for another op)
   expr::Expr fpOpTerm(mlir::Operation &op,
                       const std::function<expr::Expr(unsigned)> &in);

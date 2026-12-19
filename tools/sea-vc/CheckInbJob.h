@@ -326,16 +326,23 @@ struct PartRun {
   std::string premiseText;
   std::vector<std::pair<std::string, std::string>> premiseFields;
   /// its model, as it printed it after a sat answer: its `nondet`,
-  /// `memread` and `print*` records, in order (isModelRecord)
+  /// `memread`, `print*` and `uf-*` records, in order (isModelRecord)
   std::vector<out::Record> model;
+  /// its sat holds for the model's table of an uninterpreted function only
+  /// (`uf-cex` unconfirmed, or model-only= of sea.uf functions): ` uf=model`
+  /// on its part line
+  bool ufModel = false;
 };
 
 /// A record of a part's model: what sea-vc prints of a sat answer's
 /// counterexample (the nondet values, the memory reads, the program's
-/// prints), not the replay's verdict (`replay`, `validate`).
+/// prints, the tables of uninterpreted functions and what the answer rests
+/// on: `uf-value`, `uf-cex*`, e.g. `model-only=` of sea.uf functions), not
+/// the replay's verdict (`replay`, `validate`).
 inline bool isModelRecord(llvm::StringRef kind) {
   return kind == "nondet" || kind == "memread" || kind == "print" ||
-         kind.starts_with("print.");
+         kind.starts_with("print.") || kind == "uf-value" ||
+         kind.starts_with("uf-cex");
 }
 
 inline std::string locText(mlir::Location loc) {
@@ -507,6 +514,10 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
           m.set(k, std::move(raw));
       if (auto t = o->getString("text"))
         m.text = t->str();
+      if (*kind == "uf-cex")
+        if (auto v = o->getString("value");
+            (v && *v == "unconfirmed") || o->getString("model_only"))
+          r.ufModel = true;
       r.model.push_back(std::move(m));
     } else if (std::optional<diag::ReadRecord> d = diag::readRecord(*o)) {
       // the kind is the record's tag, also for a multi-line error (whose
@@ -1407,6 +1418,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     mlir::OwningOpRef<mlir::ModuleOp> partModule =
         mlir::ModuleOp::create(mlir::UnknownLoc::get(ctx));
     sea::copyFpEnv(program, *partModule);
+    sea::copyUfDecls(program, *partModule);
     mlir::OpBuilder pb = mlir::OpBuilder::atBlockEnd(partModule->getBody());
     ProgramOp part = makeSplitAssertsPart(program, i, nParts, pb);
     if (!part)
@@ -1537,6 +1549,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       mlir::OwningOpRef<mlir::ModuleOp> copy =
           mlir::ModuleOp::create(part.getLoc());
       sea::copyFpEnv(*partModule, *copy);
+      sea::copyUfDecls(*partModule, *copy);
       copy->push_back(part->clone());
       if (o.printRefs != PrintRefs::AsIs || o.sinkAssumes) {
         mlir::PassManager pm(ctx);
@@ -2487,6 +2500,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (r.solveSeconds >= 0) {
       rec.str("solve_time", llvm::formatv("{0:f3}", r.solveSeconds).str());
       text += llvm::formatv(" solve-time={0:f3}", r.solveSeconds).str();
+    }
+    if (r.ufModel) {
+      rec.str("uf", "model");
+      text += " uf=model";
     }
     if (!r.failAt.empty()) {
       rec.str("fail_at", r.failAt);

@@ -2,8 +2,10 @@
 
 Status: accepted. The first version (sections 5 and 6, the refusals of
 9.8) is implemented as `sea-vc --fp-exp=uf`; "As implemented" at the end
-of section 6 lists where it differs from the text. Decisions **D1** to
-**D8**: section 11.
+of section 6 lists where it differs from the text. User declarations
+(`sea.uf`) and n-ary functions (section 7) are implemented; "As
+implemented" at the end of section 7. Decisions **D1** to **D8**:
+section 11 (D4 revised there).
 
 ## 1. Goal
 
@@ -252,6 +254,92 @@ As implemented (first version):
   `ArenaBridge.cpp`, `sea-terms.cpp` (each already tests arity 1; the
   risk is a generic traversal of an n-ary application).
 
+As implemented (user declarations):
+
+- **IR.** `sea.uf` is a discardable unit attribute (`sea::kUfAttrName`,
+  `include/sea/Dialect/Sea/SeaOps.h`), verified by the dialect: on a
+  body-less `sea.func` only (`uf.body`: a macro with `sea.uf` is later
+  work), at least one argument and exactly one result (`uf.signature`;
+  a 0-ary function would be a constant), integers or floats (the
+  `sea.func` verifier), the symbol not starting with `sea.`
+  (`uf.reserved-name`: `fn.sea.fp.exp.<type>` is a built-in name) and
+  without `|` or `\` (`uf.name`: an SMT-LIB quoted symbol holds any other
+  character; the VC names quote the rest). The kinds are in the
+  verifier's message.
+- **One name per function.** `sea::ufNameOf(op)`: `sea.fp.exp.<type>` or
+  the callee's symbol; the VC declaration is `fn.<name>`, the replays'
+  tables and the output use the same name.
+- **Passes.** sea-inline-calls keeps the calls of a sea.uf declaration (in
+  the program and in the copies of macro bodies); `call.undefined`, the
+  postcondition, sea-refuse-calls (`lower.call-op`) and VCGen
+  (`vc.call-uninlined`) let exactly these through. The other passes
+  between parsing and the VC treat the call as a pure op of integers:
+  sea-unroll copies it per context, sea-split-asserts and sea-check-inb
+  keep it in their parts, whose modules (`--split-asserts`, `--check-inb`,
+  the cut query of `--unroll-check-cuts`) get the declarations
+  (`sea::copyUfDecls`). sea-lower-lemmas never sees one: sea-vc refuses a
+  lemma that mentions one first (`lemma.uf`, with or without
+  `--fp-exp=uf`). The declarations sea-summarize-loops `generate=` makes
+  have no `sea.uf`: left undefined they stay `call.undefined`.
+- **The VC.** OpSem encodes the call as `FAPP(fn.<symbol>, args)`, each
+  argument and the result a bit-vector of its type's width (i1 a bv1;
+  f16 / bf16 / f32 / f64 their bits: no FP term, so Yices and the
+  `--z3-logic` without FP take a function over floats; the way a client
+  abstracts FP ops before the VC),
+  always: `SeaOpSem::setUfCalls` is set when the program has such a call,
+  and the lowering, the model's table and the replays run as under
+  `--fp-exp=uf` (`SeaOpSem::ufAny`). No option is needed; `--fp-exp=uf`
+  stays about exp.
+- **n-ary.** `UfAckermann` keeps the argument tuple per application (no
+  concatenation): sharing when every component has the same linear form;
+  a pair dropped when a component is decided apart (numeral, offset,
+  residue, leaf, difference decider; the counter of the first such
+  component); the premise is the conjunction of the equalities of the
+  components whose linear forms differ. Each argument gets its constant,
+  `ack.<f>.<k>.arg` for a 1-ary function (unchanged), `ack.<f>.<k>.arg.<i>`
+  for an n-ary one. A symbol such as `f.0.arg` can make two functions'
+  fresh names meet: `vc.uf-name-clash`. `UfModel` keys a table by the
+  argument tuple; `defaultCell(decl, idx)` takes an application of the
+  declaration to numerals as `idx` for any arity.
+- **Congruence per declaration.** The pairs are made per function
+  (`UfAckermann::pairs`), so a declaration kind without congruence (a
+  nondeterministic model: equal arguments, different results, an open
+  question) would skip them for its declarations and keep the rest
+  (each application its own constant, the table per call site). Not
+  implemented: every sea.uf declaration is a function.
+- **Ledger.** `assume.uf-function: funcs=<n> calls=<n> names=<list>`: the
+  declarations the VC applies and the encoded calls (trusted, section 4).
+  sea.fp.exp under `--fp-exp=uf` adds nothing to it (exp is a function by
+  its semantics).
+- **Model only** (D4 revised). A sea.uf declaration has no
+  implementation, so the model's table is the final answer: run A takes
+  its values from the table (`ModelSource::ufValue`, validated as every
+  replay), prints them (`uf.value: <f>(<args>) = <v> model-only`, one line
+  per function and argument tuple run A applied it to; float components
+  also as values, `floats=<f>(1.5)=-0`), and the sat is
+  `uf-cex: model model-only=<f,...>`, `result: sat`, status 0: no run B,
+  no status 10. With sea.fp.exp under `--fp-exp=uf` too, run B runs for
+  exp and takes the sea.uf values from the table; its `uf-cex:` line ends
+  with `model-only=`. The replay of the original program (summaries) takes
+  them from the table too.
+- **Reach and cut check.** A target a run reaches after taking a sea.uf
+  value is `uf=model`; one reached before any is `uf=real` (without
+  `--fp-exp=uf` run A is that run). A cut job whose sat is model-only
+  marks the cut `uf=model` (status 9 as before).
+- **Parts.** A `--split-asserts` / `--check-inb` part line ends with
+  `uf=model` when the part's sat holds for the model's table only
+  (model-only, or unconfirmed under `--fp-exp=uf`); `--split-asserts`
+  relays the part's `uf-value` and `uf-cex` records with `part=`.
+- **sea-run.** A call of a sea.uf declaration is refused before the run
+  (`interp.call-undefined`, its own message). The interpreter itself asks
+  its value source (`NondetSource::ufValue`) at the call and fails the
+  run without a value; a concrete run of `--reach-corpus` / fuzzing stops
+  there (`fuzz.limit`). There are no inputs for the values yet (D4).
+- **sea-link** refuses a definition of a sea.uf name (`link.uf-defined`)
+  and a sea.uf and a plain declaration of one name (`link.uf-mismatch`),
+  instead of the text's "keeps the attribute" (restrict first: a linked
+  reference body as run B is open).
+
 ## 8. Not in the first version
 
 - Lazy and native modes as user switches: `--ack-relax` may take UF pairs
@@ -484,9 +572,11 @@ An unsat has no run, so it rests on the axioms of its instances:
   pair-count warning. Accepted.
 - **D3.** Exit 1 only from run B, with `path=same|diverged`; unconfirmed
   is exit 10. Accepted.
-- **D4.** No `--uf-value` inputs: a body-less `sea.uf` is replay-only and
-  always unconfirmed; a reference body comes through `--link`.
-  Accepted.
+- **D4.** No `--uf-value` inputs: a body-less `sea.uf` is replay-only;
+  a reference body comes through `--link`. Accepted. Revised for the
+  implementation: a body-less `sea.uf` function has a model only and its
+  sat is final (`uf-cex: model`, status 0), not unconfirmed; sea-link
+  refuses a definition for now (section 7, "As implemented").
 - **D5.** Point refinement out of the first version. Accepted.
 - **D6.** The prefix `fn.` (free today; `uf.` is taken by
   `--ro-arrays=uf`), reserved in the unique-name check. Accepted.

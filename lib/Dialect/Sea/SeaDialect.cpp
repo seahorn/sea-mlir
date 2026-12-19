@@ -131,11 +131,43 @@ unsigned MemType::getCellUnits() const {
   return isWordLayout() ? getCell().getWidth() / 8 : 1;
 }
 
+/// `sea.uf` (SeaOps.h, kUfAttrName; docs/design/UninterpretedFunctions.md,
+/// section 7).
+static LogicalResult verifyUfAttr(Operation *op, Attribute value) {
+  if (!isa<UnitAttr>(value))
+    return op->emitError("sea.uf is a unit attribute (uf.attr)");
+  auto fn = dyn_cast<FuncOp>(op);
+  if (!fn)
+    return op->emitError("sea.uf marks a sea.func declaration only (uf.attr)");
+  if (!fn.isExternal())
+    return op->emitError(
+        "sea.uf on a sea.func with a body: an uninterpreted function is a "
+        "declaration (no body); a macro abstracted as a function is later "
+        "work (uf.body; docs/design/UninterpretedFunctions.md, section 7)");
+  if (fn.getArgumentTypes().empty() || fn.getResultTypes().size() != 1)
+    return op->emitError("sea.uf needs at least one argument and exactly one "
+                         "result (uf.signature)");
+  // an SMT-LIB quoted symbol `|...|` takes any character but `|` and `\`
+  if (fn.getSymName().find_first_of("|\\") != StringRef::npos)
+    return op->emitError("sea.uf on @")
+           << fn.getSymName()
+           << ": the symbol has '|' or '\\', which no SMT-LIB name can "
+              "hold (the VC names the function fn.<symbol>; uf.name)";
+  if (fn.getSymName().starts_with("sea."))
+    return op->emitError("sea.uf on @")
+           << fn.getSymName()
+           << ": the prefix sea. is reserved for the built-in functions "
+              "(fn.sea.fp.exp.<type>; uf.reserved-name)";
+  return success();
+}
+
 LogicalResult SeaDialect::verifyOperationAttribute(Operation *op,
                                                    NamedAttribute a) {
   // other sea.* attributes are markers that their passes check
   if (a.getName() == kFpEnvAttrName)
     return verifyFpEnvAttr(op, a.getValue());
+  if (a.getName() == kUfAttrName)
+    return verifyUfAttr(op, a.getValue());
   return success();
 }
 

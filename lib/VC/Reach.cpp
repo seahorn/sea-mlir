@@ -61,6 +61,9 @@ struct ReachReplay {
   uint64_t mismatches = 0;
   /// the targets the run reached (indices)
   std::vector<size_t> hit;
+  /// of those, the ones reached after a value of a sea.uf call (a
+  /// function with a model only): reached for the model's table only
+  llvm::DenseSet<size_t> modelOnlyHit;
 };
 
 ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
@@ -79,8 +82,8 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
   options.warnEarlierVersion = false;
   options.addr0IsNull = ro.addr0IsNull;
   options.memhavocNullNoop = ro.memhavocNullNoop;
-  // run A's exp values: its A-INB check follows the same table
-  options.recordUfReads = sem.fpExpUf() && !realUf;
+  // run A's exp and sea.uf values: its A-INB check follows the same table
+  options.recordUfReads = sem.ufAny() && !realUf;
   options.onValue = [&](Value v, const llvm::APInt &interp) {
     if (r.reached || realUf)
       return;
@@ -99,6 +102,8 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
     if (it == index.end() || !isReachedTarget(op, value))
       return;
     r.hit.insert(r.hit.end(), it->second.begin(), it->second.end());
+    if (source.modelOnly())
+      r.modelOnlyHit.insert(it->second.begin(), it->second.end());
     if (&op == target)
       r.reached = true;
   };
@@ -561,8 +566,12 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   // --fp-exp=uf: a reachable answer holds for the model's table of exp
   // (uf=model) unless a run with the real exp reaches the target too
   // (uf=real); an unreachable one holds for every function that agrees
-  // with exp at the constant arguments the lowering folds (FpExpOp::fold)
-  const bool ufMode = sem.fpExpUf();
+  // with exp at the constant arguments the lowering folds (FpExpOp::fold).
+  // sea.uf calls (a model only): a target a run reaches after taking a
+  // value of one is reached for the model's table only (uf=model); without
+  // --fp-exp=uf run A is that run (no run B), its targets reached before
+  // any such value uf=real
+  const bool ufMode = sem.ufAny();
   std::vector<bool> realReach(targets.size(), false);
   // run B reached it, its A-INB check undetermined (inb=undetermined)
   std::vector<bool> realInbUndetermined(targets.size(), false);
@@ -732,20 +741,16 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
           // run A (memory-error, run=real; below)
           InbCheck realOwn = InbCheck::None;
           std::string realMessage;
-          if (ufMode && rp.reached && !rp.mismatches) {
-            ReachReplay rb = replayToTarget(program, m, sem, ctx, index, t.op,
-                                            options, /*realUf=*/true);
-            used.useRun(rb.run);
-            std::optional<AbstractRun> absB;
-            if (options.abstractProgram) {
-              absB = runAbstract(options.abstractProgram, rb.run, options);
-              used.useRun(absB->r);
-              realOwn = absB->check(t, *sites, realMessage);
-            }
-            for (size_t h : rb.hit) {
+          // the targets a run with the real functions reaches (\p ab: its
+          // A-INB check), but those it reaches after a sea.uf value
+          auto markReal = [&](const ReachReplay &rr,
+                              std::optional<AbstractRun> &ab) {
+            for (size_t h : rr.hit) {
+              if (rr.modelOnlyHit.contains(h))
+                continue;
               std::string mb;
               InbCheck hb =
-                  absB ? absB->check(targets[h], *sites, mb) : InbCheck::None;
+                  ab ? ab->check(targets[h], *sites, mb) : InbCheck::None;
               // a determined check wins over an undetermined one of an
               // earlier run B
               if (hb == InbCheck::None || hb == InbCheck::Ok ||
@@ -757,6 +762,18 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
                 realInbUndetermined[h] = true;
               }
             }
+          };
+          if (sem.fpExpUf() && rp.reached && !rp.mismatches) {
+            ReachReplay rb = replayToTarget(program, m, sem, ctx, index, t.op,
+                                            options, /*realUf=*/true);
+            used.useRun(rb.run);
+            std::optional<AbstractRun> absB;
+            if (options.abstractProgram) {
+              absB = runAbstract(options.abstractProgram, rb.run, options);
+              used.useRun(absB->r);
+              realOwn = absB->check(t, *sites, realMessage);
+            }
+            markReal(rb, absB);
           }
           used.useRun(rp.run);
           std::string inbMessage;
@@ -767,6 +784,10 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
               abs ? abs->check(t, *sites, inbMessage) : InbCheck::None;
           if (abs)
             used.useRun(abs->r);
+          // sea.uf calls only: run A computes every real function there
+          // is
+          if (ufMode && !sem.fpExpUf() && rp.reached && !rp.mismatches)
+            markReal(rp, abs);
           // every target the run reaches before its turn is reachable
           // (the run is an execution; under --seam, the ones its input
           // program's run reaches inside every object)

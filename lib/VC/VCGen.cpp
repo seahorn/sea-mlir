@@ -54,8 +54,11 @@ LogicalResult verifyBmcForm(ProgramOp program) {
   if (box.wasInterrupted())
     return failure();
 
-  // a macro call is encoded only through its inlined body
+  // a macro call is encoded only through its inlined body; a call of a
+  // sea.uf declaration is an application (OpSem)
   WalkResult call = program.walk([&](CallOp op) {
+    if (ufCallee(op))
+      return WalkResult::advance();
     diag::error("vc.call-uninlined",
                 "sea.call needs inlining (sea-vc does it first; sea-opt "
                 "--sea-inline-calls; docs/design/PureFunctions.md)",

@@ -23,6 +23,9 @@
 //  - model: UfModel's table at the arguments' values, the default 0 at
 //    another argument (defaulted, defaultCell), the evaluation of a term
 //    with applications;
+//  - nary: an n-ary function (section 7): the drops per component, the
+//    congruence premise, each argument named, the model's table keyed by
+//    the argument tuple;
 //  - names: verifyUniqueNames refuses a constant with the reserved prefix
 //    `fn.`;
 //  - rewriter: the rules of --simplify and of SeaM take an application for
@@ -44,6 +47,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <map>
+#include <sstream>
 #include <string>
 
 using namespace expr;
@@ -302,6 +306,87 @@ void testModel() {
     llvm::outs() << "test: model ok\n";
 }
 
+/// n-ary functions (section 7): a tuple per application, a pair kept only
+/// when no component is decided apart, its premise the components whose
+/// linear forms differ; the model's table keyed by the argument tuple
+void testNary() {
+  Env e;
+  Expr x = e.var("x"), y = e.var("y"), z = e.var("z");
+  // h: (bv 8) (bv 16) -> (bv 8)
+  Expr h = uf::bvDecl("h", llvm::ArrayRef<unsigned>{8, 16}, 8, e.efac);
+  auto n16 = [&](long v) { return op::bv::bvnum(mpz_class(v), 16, e.efac); };
+  auto app2 = [&](const Expr &a, const Expr &b) {
+    return op::bind::fapp(h, a, b);
+  };
+  Expr w = op::bv::bvConst(mkTerm<std::string>("w", e.efac), 16);
+  // h(x, 1) != h(y, 2): the second component's numerals differ, no
+  // constraint, whatever x and y are
+  {
+    UfAckermann ua;
+    UfAckermann::Stats st;
+    lowered(e, mk<NEQ>(app2(x, n16(1)), app2(y, n16(2))), ua, st);
+    CHECK(st.apps == 2 && st.pairs == 1 && st.numeralPairs == 1 &&
+              st.constraints == 0,
+          "nary: a numeral component drops the pair");
+  }
+  // x = y and h(x, w) != h(y, w): unsat by the pair (premise x = y only)
+  {
+    UfAckermann ua;
+    UfAckermann::Stats st;
+    Expr q = mk<AND>(mk<EQ>(x, y), mk<NEQ>(app2(x, w), app2(y, w)));
+    Expr l = lowered(e, q, ua, st);
+    CHECK(st.constraints == 1 && solve(e, l) == SolverResult::UNSAT,
+          "nary: congruence");
+    std::ostringstream os;
+    os << *l;
+    CHECK(os.str().find("ack.fn.h.0.arg.1") != std::string::npos,
+          "nary: each argument named");
+  }
+  // h(x, w) and h(x + 0, w): one linear form per component, one
+  // application; h(x, w) != h(z, w + 1) with z free: sat, the pair kept
+  // unless decided (w vs w + 1: an offset component)
+  {
+    UfAckermann ua;
+    UfAckermann::Stats st;
+    lowered(e, mk<NEQ>(app2(x, w), app2(z, mk<BADD>(w, n16(1)))), ua, st);
+    CHECK(st.offsetPairs == 1 && st.constraints == 0,
+          "nary: an offset component drops the pair");
+  }
+  // the model: keyed by the tuple (k: (bv 8) (bv 8) -> (bv 8), the
+  // widths MapModel evaluates)
+  {
+    Expr k = uf::bvDecl("k", llvm::ArrayRef<unsigned>{8, 8}, 8, e.efac);
+    auto appk = [&](const Expr &a, const Expr &b) {
+      return op::bind::fapp(k, a, b);
+    };
+    UfAckermann ua;
+    (void)ua.lower(mk<NEQ>(appk(x, z), appk(y, z)));
+    MapModel inner(e);
+    inner.vals = {{"x", 1},
+                  {"y", 2},
+                  {"z", 7},
+                  {"ack.fn.k.0", 10},
+                  {"ack.fn.k.1", 20},
+                  {"ack.fn.k.0.arg.0", 1},
+                  {"ack.fn.k.0.arg.1", 7},
+                  {"ack.fn.k.1.arg.0", 2},
+                  {"ack.fn.k.1.arg.1", 7}};
+    UfModel m(inner, ua);
+    bool dflt = false;
+    Expr v = m.apply(k.get(), {e.num(2), e.num(7)}, dflt);
+    CHECK(!dflt && v == e.num(20), "nary model: k(2, 7) = 20");
+    v = m.apply(k.get(), {e.num(2), e.num(8)}, dflt);
+    CHECK(dflt && v == e.num(0), "nary model: k(2, 8) default");
+    CHECK(!m.defaultCell(k, appk(e.num(1), e.num(7))) &&
+              m.defaultCell(k, appk(e.num(1), e.num(8))),
+          "nary model: defaultCell of an application");
+    CHECK(m.eval(appk(x, z), true) == e.num(10), "nary model: eval");
+    CHECK(m.inconsistent() == 0, "nary model: consistent");
+  }
+  if (!failures)
+    llvm::outs() << "test: nary ok\n";
+}
+
 void testNames() {
   Env e;
   std::string clash;
@@ -362,6 +447,7 @@ int main() {
   testExtra();
   testBinder();
   testModel();
+  testNary();
   testNames();
   testRewriter();
   llvm::outs() << "failures: " << failures << "\n";

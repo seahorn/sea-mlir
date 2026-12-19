@@ -20,6 +20,23 @@ Each item is described in full in its entry below.
   of `unroll-cuts:` (jsonl `uf_model`), and the job's relayed two-run
   records as kinds `unroll-cuts.uf-cex`, `unroll-cuts.uf-cex-at`,
   `unroll-cuts.uf-value`. Without the option nothing changes.
+- New with `sea.uf` declarations only (no option): `vc.ackermann-uf:` lines
+  for `fn.<symbol>`, the ledger line `assume.uf-function: funcs=<n>
+  calls=<n> names=<list>`, `vc.uf-model:`, the line `uf.value: <f>(<args>)
+  = <v> model-only [floats=...]` (record `uf-value`, fields `fn`, `args`,
+  `model`, `source`, `floats`: the float components as values), the line `uf-cex: model model-only=<list>` (record `uf-cex`,
+  `value` `model`, field `model_only`), ` model-only=<list>` at the end of
+  `uf-cex: confirmed` and `uf-cex: unconfirmed` (also under
+  `--fp-exp=uf`), the `reach:` field `uf=real|model` and `uf-model=` on
+  `reach.summary:`, ` uf=model` on `unroll-bound-reached:`, and the
+  diagnostic kinds `vc.uf-name-clash`, `link.uf-defined`,
+  `link.uf-mismatch`; the kinds `lemma.uf`, `vc.uf-arena`, `vc.uf-binder`
+  also for sea.uf calls. `--split-asserts` and `--check-inb` part lines
+  end with ` uf=model` (jsonl `uf`) when the part's sat holds for the
+  model's table only, also under `--fp-exp=uf`, and `--split-asserts`
+  relays a part's `uf-value` and `uf-cex*` records with ` part=<i>`. The
+  message of `lower.call-op` says "of a macro"; `interp.call-undefined`
+  on a call of a sea.uf declaration has its own message.
 
 ### Changes
 
@@ -52,6 +69,35 @@ Each item is described in full in its entry below.
   leaving an object before a reach target is `replay=memory-error
   run=real`, status 4. `--split-asserts` and `--check-inb` pass the option
   to their parts (docs/design/UninterpretedFunctions.md).
+- User-declared uninterpreted functions: the unit attribute `sea.uf` on a
+  body-less private `sea.func` (integer or float arguments, at least one,
+  and one result; a float is the bit-vector of its width, so a function
+  over floats needs no FP term and every solver takes it, Yices too; verifier kinds in the message: `uf.body`,
+  `uf.signature`, `uf.reserved-name` for a symbol starting with `sea.`,
+  `uf.name` for one with `|` or `\`, `uf.attr`) declares a function the
+  VC abstracts: each `sea.call` of it stays a call (`sea-inline-calls`
+  keeps it, in the program and in inlined macro bodies) and is the
+  application `fn.<symbol>(args)`, Ackermann-lowered as `sea.fp.exp`
+  under `--fp-exp=uf` (no option needed), n-ary with one table entry per
+  argument tuple (`ack.fn.<f>.<k>.arg.<i>` per argument; a pair is
+  dropped when one component is decided apart). The declaration is
+  trusted to be a deterministic, total, stateless function of its
+  argument bits: `assume.uf-function`. It has a model only: a sat is
+  replayed with the model's table (validated, status 2 on a
+  disagreement), its values printed (`uf.value: ... model-only`) and the
+  answer is final, `uf-cex: model model-only=<f>`, `result: sat`, status
+  0; with `sea.fp.exp` under `--fp-exp=uf` run B computes exp and takes
+  the sea.uf values from the table. `--reach` marks a target reached
+  after a sea.uf value `uf=model`; the cut check marks such a cut
+  `uf=model`. `sea-run` refuses a call of it (`interp.call-undefined`,
+  no inputs for its values yet); `sea-link` refuses a definition of a
+  sea.uf name (`link.uf-defined`) and a sea.uf and a plain declaration of
+  one name (`link.uf-mismatch`). Refused as for exp: a lemma that
+  mentions one (`lemma.uf`), the arena paths (`vc.uf-arena`), an
+  application under a binder (`vc.uf-binder`); two functions whose fresh
+  constants share a name, `vc.uf-name-clash`. The parts of
+  `--split-asserts` and `--check-inb` and the cut query carry the
+  declarations (docs/design/UninterpretedFunctions.md, section 7).
 
 ## 0.12.0
 

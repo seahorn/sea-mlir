@@ -103,7 +103,12 @@ INPUT FORM (checked; anything else is an error, never approximated):
   --fp-exp=uf: an uninterpreted function, Ackermann-lowered; a sat is
   replayed with the model's exp and with the real one (uf-cex: confirmed
   path=same|diverged, a run of the program, status 0; unconfirmed: the
-  uf.value: lines, status 10).
+  uf.value: lines, status 10). A call of a `sea.uf` declaration (an
+  external function known by its signature only) is an uninterpreted
+  function, always: a sat holds for the model's table, final (uf.value:
+  ... model-only, uf-cex: model model-only=<f>, status 0);
+  assume.uf-function counts the trust (docs/design/
+  UninterpretedFunctions.md, section 7).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -814,6 +819,7 @@ FOOT-GUNS:
     exp at the constant arguments the lowering folds (FpExpOp::fold), so
     for exp (vacuity stands); reachable uf=model holds only for the
     model's table of exp; run=real on a memory-error: run B broke A-INB.
+    sea.uf calls: a target reached after a sea.uf value is uf=model.
   - Lemmas: unreachable answers rest on the obligations
     (assume.lemma-obligations); a vacuous lemma is every
     name=lemma.<L>.ensures unreachable (docs/design/Lemmas.md).
@@ -961,8 +967,8 @@ STATUS (code: condition -> meaning -> next step):
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
         floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
-        <pass>.float-value; --fp-exp=uf: vc.uf-binder, vc.uf-arena,
-        lemma.uf)
+        <pass>.float-value; --fp-exp=uf, sea.uf: vc.uf-binder,
+        vc.uf-arena, lemma.uf, vc.uf-name-clash, link.uf-defined)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit

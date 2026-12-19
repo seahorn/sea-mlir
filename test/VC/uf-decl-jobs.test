@@ -1,0 +1,192 @@
+// User-declared uninterpreted functions (docs/design/
+// UninterpretedFunctions.md, section 7): the passes and jobs that see a
+// kept sea.call (unroll copies, the cut check, --split-asserts and
+// --check-inb parts, which carry the declarations), and the refusals.
+RUN: rm -rf %t && split-file %s %t
+
+// unroll: the call in the loop is copied per iteration; the cut is
+// reached only with f's table: the cut job's sat is model-only, the cut
+// uf=model, status 9 (also under --reach, the cut a target)
+RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.txt 2>&1; test $? -eq 9'
+RUN: FileCheck %s --check-prefix=CUT < %t/cut.txt
+CUT: vc.ackermann-uf: fn.f apps={{[0-9]+}} pairs={{[0-9]+}} numeral-pairs={{[0-9]+}}
+CUT: unroll-cuts.uf.value: f({{[0-9]+}}) = {{[0-9]+}} model-only
+CUT: unroll-cuts.uf-cex: model model-only=f
+CUT: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUT: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts --reach %t/cut.mlir > %t/cutr.txt 2>&1; test $? -eq 9'
+RUN: FileCheck %s --check-prefix=CUTR < %t/cutr.txt
+CUTR: reach: {{.*}} reachable op=sea.unreachable {{.*}}uf=model
+CUTR: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUTR: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+
+// --split-asserts: each part carries the declaration; the first part is
+// unsat by congruence, the second a model-only sat (its part line
+// uf=model, its table relayed with part=)
+RUN: sea-vc --lower --split-asserts %t/split.mlir | FileCheck %s --check-prefix=SPLIT
+RUN: %if yices %{ sea-vc --lower --split-asserts --solver=yices %t/split.mlir | FileCheck %s --check-prefix=SPLIT %}
+SPLIT: split-asserts.part: 0 {{.*}}result=unsat status=0
+SPLIT: split-asserts.part: 1 {{.*}}result=sat status=0 {{.*}}uf=model
+SPLIT: uf.value: f({{[0-9]+}}) = 5 model-only part=1
+SPLIT: uf-cex: model model-only=f part=1
+SPLIT: split-asserts.under: {{.*}}uf-function
+SPLIT: result: sat
+
+// --check-inb: the part carries the declaration; the offset is f's value,
+// so the bounds check fails for the model's table
+RUN: sea-vc --lower --seam --ackermannize=off --check-inb %t/inb.mlir | FileCheck %s --check-prefix=INB
+INB: check-inb.part: 0 {{.*}}result=sat status=0 {{.*}}uf=model
+INB: check-inb.discharges: none under={{.*}}uf-function
+
+// a lemma that mentions a sea.uf function: its obligation would be proved
+// with the function abstract (9.8)
+RUN: not sea-vc --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=LEMMA
+LEMMA: Error: lemma @pos mentions @f (a sea.uf declaration) {{.*}}[lemma.uf]
+
+// an application under a binder; the arena paths
+RUN: not sea-vc --lower --mem=lambda --lambda-simplify=none %t/lam.mlir 2>&1 | FileCheck %s --check-prefix=BINDER
+BINDER: [vc.uf-binder]
+RUN: not sea-vc --terms %t/clash.mlir 2>&1 | FileCheck %s --check-prefix=TERMS
+TERMS: which --terms does not take {{.*}}[vc.uf-arena]
+
+// two functions whose fresh constants meet: f's second argument name of
+// its first application is f.0.arg's first value
+RUN: not sea-vc %t/clash.mlir 2>&1 | FileCheck %s --check-prefix=CLASH
+CLASH: named 'ack.fn.f.0.arg.0' {{.*}}[vc.uf-name-clash]
+
+// sea-link: a definition does not replace a sea.uf declaration (a model
+// only), nor does a sea.uf declaration meet a plain one
+RUN: not sea-vc --link=%t/def.mlir %t/split.mlir 2>&1 | FileCheck %s --check-prefix=LINKDEF
+LINKDEF: a sea.uf declaration has a model only, a definition does not replace it {{.*}}[link.uf-defined]
+RUN: not sea-vc --link=%t/plain.mlir %t/split.mlir 2>&1 | FileCheck %s --check-prefix=LINKDECL
+LINKDECL: is declared with and without sea.uf {{.*}}[link.uf-mismatch]
+
+//--- cut.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.program @cut {
+  %z = sea.const 0 : i32
+  %one = sea.const 1 : i32
+  %x = sea.nondet "x" [0] : i32
+  %k = sea.const 1000 : i32
+  sea.br ^h(%z : i32)
+^h(%i: i32):
+  %fx = sea.call @f(%i) : (i32) -> i32
+  %big = sea.icmp ugt, %fx, %k : i32
+  %n = sea.const 3 : i32
+  %lt = sea.icmp ult, %i, %n : i32
+  %c = sea.or %lt, %big : i1
+  sea.cond_br %c, ^b, ^end
+^b:
+  %i1 = sea.add %i, %one : i32
+  sea.br ^h(%i1 : i32)
+^end:
+  %g = sea.call @f(%x) : (i32) -> i32
+  %ok = sea.icmp eq, %g, %g : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- split.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %fx = sea.call @f(%x) : (i32) -> i32
+  %fy = sea.call @f(%y) : (i32) -> i32
+  %eqa = sea.icmp eq, %x, %y : i32
+  %eqr = sea.icmp eq, %fx, %fy : i32
+  %true = sea.const true
+  %na = sea.xor %eqa, %true : i1
+  %ok = sea.or %na, %eqr : i1
+  sea.assert %ok
+  %k = sea.const 5 : i32
+  %ne = sea.icmp ne, %fx, %k : i32
+  sea.assert %ne
+  sea.halt
+}
+
+//--- inb.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.func private @f(i64) -> i64 attributes {sea.uf}
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : i64
+  %o = sea.call @f(%x) : (i64) -> i64
+  %p = sea.ptr.add %a, %o : !sea.ptr<64>, i64
+  %v = sea.const 1 : i8
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  %w = sea.load %m1[%a] : !m -> i8
+  %ok = sea.icmp ule, %w, %v : i8
+  sea.assert %ok
+  sea.halt
+}
+
+//--- lemma.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.lemma @pos requires {
+^bb0(%x: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%x: i32):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i32):
+  %e = sea.call @f(%x) : (i32) -> i32
+  %z = sea.const 0 : i32
+  %ok = sea.icmp ne, %e, %z : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  sea.apply @pos(%x : i32)
+  %c = sea.const 1 : i1
+  sea.assert %c
+  sea.halt
+}
+
+//--- lam.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.program @lam {
+  %m0 = sea.mem.nondet "m" [0] : !sea.mem<!sea.ptr<64>, i8>
+  %n = sea.const 64 : i64
+  %q = sea.alloca %n align 4 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : i32
+  %o = sea.nondet "o" [3] : i64
+  %o2 = sea.nondet "o2" [4] : i64
+  %b = sea.call @f(%x) : (i32) -> i32
+  %p = sea.ptr.add %q, %o : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %b inplace : !sea.mem<!sea.ptr<64>, i8>, i32
+  %p2 = sea.ptr.add %q, %o2 : !sea.ptr<64>, i64
+  %w = sea.load %m1[%p2] : !sea.mem<!sea.ptr<64>, i8> -> i32
+  %z = sea.const 0 : i32
+  %ok = sea.icmp ne, %w, %z : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- clash.mlir
+sea.func private @f(i32, i32) -> i32 attributes {sea.uf}
+sea.func private @f.0.arg(i32) -> i32 attributes {sea.uf}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %a = sea.call @f(%x, %x) : (i32, i32) -> i32
+  %b = sea.call @"f.0.arg"(%x) : (i32) -> i32
+  %ok = sea.icmp eq, %a, %b : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- def.mlir
+sea.func @f(%x: i32) -> i32 {
+  sea.return %x : i32
+}
+
+//--- plain.mlir
+sea.func private @f(i32) -> i32
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -40,12 +40,12 @@ FailureOr<std::optional<APInt>> NondetSource::ufValue(Operation *,
 }
 
 namespace {
-std::pair<const void *, std::string> ufKey(Operation *op,
-                                           ArrayRef<APInt> args) {
+/// The function (sea::ufNameOf, one per function) and the argument bits.
+std::pair<std::string, std::string> ufKey(Operation *op, ArrayRef<APInt> args) {
   std::string k;
   for (const APInt &a : args)
     k += llvm::toString(a, 16, /*Signed=*/false) + ",";
-  return {op->getResult(0).getType().getAsOpaquePointer(), k};
+  return {ufNameOf(op), k};
 }
 } // namespace
 
@@ -59,12 +59,13 @@ FailureOr<std::optional<APInt>> InputSource::ufValue(Operation *op,
                                                      ArrayRef<APInt> args,
                                                      std::string &origin,
                                                      std::string &error) {
-  if (!ufTable || !isa<FpExpOp>(op) || args.empty())
+  if (!ufTable || ufNameOf(op).empty() || args.empty())
     return std::optional<APInt>();
   auto it = ufValues.find(ufKey(op, args));
   if (it == ufValues.end()) {
     origin = "default";
-    return std::optional<APInt>(APInt::getZero(args[0].getBitWidth()));
+    return std::optional<APInt>(
+        APInt::getZero(op->getResult(0).getType().getIntOrFloatBitWidth()));
   }
   origin = "model";
   return std::optional<APInt>(it->second);
@@ -976,6 +977,13 @@ private:
                          RunStatus &status);
   /// The body of each called sea.func, by call op (a symbol lookup once).
   llvm::DenseMap<Operation *, Block *> calleeBodies;
+  /// the calls of sea.uf declarations met so far (no body to cache)
+  llvm::DenseSet<Operation *> ufCalls;
+  /// A call of a sea.uf declaration: its value from the source
+  /// (NondetSource::ufValue; none: an error, the function has a model
+  /// only), recorded as a UfRead.
+  LogicalResult execUfCall(CallOp call, std::string &error, Operation *&at,
+                           RunStatus &status);
   /// Evaluates a sea.apply (docs/design/Lemmas.md, "sea-run"): the
   /// lemma's requires on the operands (0: status AssertFailed at the
   /// apply), then its ensures (0: status LemmaViolated). The body is not
@@ -2595,8 +2603,37 @@ LogicalResult Interpreter::execNestedOp(Operation &op, std::string &error,
   return failure();
 }
 
+LogicalResult Interpreter::execUfCall(CallOp call, std::string &error,
+                                      Operation *&at, RunStatus &status) {
+  SmallVector<APInt> operands = valuesOf(call.getOperands());
+  std::string origin;
+  FailureOr<std::optional<APInt>> u =
+      nondets.ufValue(call, operands, origin, error);
+  if (succeeded(u) && !*u)
+    error = "sea.call of @" + call.getCallee().str() +
+            ", a sea.uf declaration: an uninterpreted function with a model "
+            "only, which this run has no value of (sea-vc replays it with "
+            "the model's table; interp.call-undefined)";
+  if (failed(u) || !*u) {
+    at = call;
+    status = RunStatus::Error;
+    return failure();
+  }
+  if (options.recordUfReads)
+    result.ufReads.push_back(
+        {call, SmallVector<APInt, 1>(operands.begin(), operands.end()), **u,
+         origin});
+  Value r = call.getResult(0);
+  define(r, **u);
+  propagatePoison(*call);
+  afterValue(r);
+  return success();
+}
+
 LogicalResult Interpreter::execCall(CallOp call, std::string &error,
                                     Operation *&at, RunStatus &status) {
+  if (ufCalls.contains(call))
+    return execUfCall(call, error, at, status);
   Block *&body = calleeBodies[call];
   if (!body) {
     auto fn = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
@@ -2606,6 +2643,11 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
       status = RunStatus::Error;
       error = "sea.call: no sea.func named " + call.getCallee().str();
       return failure();
+    }
+    if (isUfDecl(fn)) {
+      calleeBodies.erase(call);
+      ufCalls.insert(call);
+      return execUfCall(call, error, at, status);
     }
     if (fn.isExternal()) { // run() refuses it first
       at = call;
@@ -2886,7 +2928,7 @@ RunResult Interpreter::run() {
   // rule for both (sea-run checks once, before its runs)
   Operation *top = program->getParentOfType<ModuleOp>();
   if (failed(checkUndefinedCalls(top ? top : program.getOperation(),
-                                 "interp.call-undefined")))
+                                 "interp.call-undefined", /*ufDefined=*/true)))
     return finish(RunStatus::Error, &block->front(),
                   "a sea.call of an undefined declaration "
                   "(interp.call-undefined)");

@@ -118,20 +118,29 @@ ModelSource::peekCell(Operation *siteOp, SiteCtx siteCtx,
 FailureOr<std::optional<llvm::APInt>>
 ModelSource::ufValue(Operation *op, ArrayRef<llvm::APInt> args,
                      std::string &origin, std::string &error) {
-  if (!ufFromModel || !sem.fpExpUf() || !isa<FpExpOp>(op))
+  // a sea.uf call has a model only: the table in every run; sea.fp.exp
+  // the table in run A only
+  const bool modelOnly = isa<CallOp>(op) && ufCallee(op);
+  if (!modelOnly && (!ufFromModel || !sem.fpExpUf() || !isa<FpExpOp>(op)))
     return std::optional<llvm::APInt>();
-  Type t = op->getResult(0).getType();
-  unsigned width = t.getIntOrFloatBitWidth();
-  Expr decl = sem.fpExpDecl(t);
-  Expr app = bind::fapp(decl, sem.numeral(args[0]));
+  unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
+  Expr decl = sem.ufDecl(op);
+  SmallVector<Expr> nums;
+  for (const llvm::APInt &a : args)
+    nums.push_back(sem.numeral(a));
+  Expr app = bind::fapp(decl, nums);
   Expr v = model.eval(app, /*complete=*/true);
   std::optional<llvm::APInt> val = numeralToAPInt(v, width);
   if (!val) {
-    error = "model has no value for " + op->getName().getStringRef().str() +
-            " at its argument";
+    error =
+        "model has no value for " +
+        (modelOnly ? "@" + ufNameOf(op) : op->getName().getStringRef().str()) +
+        " at its arguments";
     return failure();
   }
-  origin = model.defaultCell(decl, sem.numeral(args[0])) ? "default" : "model";
+  origin = model.defaultCell(decl, app) ? "default" : "model";
+  if (modelOnly)
+    ++modelOnlyReads;
   return std::optional<llvm::APInt>(*val);
 }
 
@@ -321,8 +330,9 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
       ptrInt->onOp(op, valueOf);
     };
   }
-  // under UFs: the path (run A against run B), and run A's exp values
-  if (sem.fpExpUf()) {
+  // under UFs: the path (run A against run B), and run A's exp and sea.uf
+  // values
+  if (sem.ufAny()) {
     options.recordUfReads = true;
     auto inner = std::move(options.onOp);
     options.onOp = [&, inner](Operation &op, auto valueOf) {
@@ -381,6 +391,17 @@ public:
           it->second = nullptr;
       }
     });
+  }
+
+  /// A sea.uf call: the model's table, as in the lowered program's replay
+  /// (the function has a model only); sea.fp.exp: computed (the real exp).
+  FailureOr<std::optional<llvm::APInt>> ufValue(Operation *op,
+                                                ArrayRef<llvm::APInt> args,
+                                                std::string &origin,
+                                                std::string &error) override {
+    if (!ufCallee(op))
+      return std::optional<llvm::APInt>();
+    return inner.ufValue(op, args, origin, error);
   }
 
   FailureOr<llvm::APInt> get(NondetOp op, SiteCtx siteCtx, std::string &origin,

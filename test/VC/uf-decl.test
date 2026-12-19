@@ -1,0 +1,148 @@
+// User-declared uninterpreted functions (docs/design/
+// UninterpretedFunctions.md, section 7): each sea.call of a body-less
+// sea.func marked `sea.uf` is an application fn.<symbol>(args) in the VC,
+// lowered eagerly (vc.ackermann-uf) for every solver, with no switch. The
+// declaration is trusted to be a function of its argument bits
+// (assume.uf-function). It has a model only: a sat is replayed with the
+// model's table and is the final answer for it (uf-cex: model, status 0).
+RUN: rm -rf %t && split-file %s %t
+
+// congr: f(x, b) and f(y, b) with x = y assumed, the second through a
+// macro: equal by congruence only. Unsat with every solver and encoding;
+// the pair's premise is x = y alone (b has one linear form in both).
+RUN: sea-vc --program=congr %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR,LEDGER
+RUN: sea-vc --program=congr --lower %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR
+RUN: sea-vc --program=congr --lower --seam %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR
+RUN: sea-vc --program=congr --simplify %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR
+RUN: sea-vc --program=congr --ackermannize=off %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR
+RUN: sea-vc --program=congr --z3-logic=QF_BV %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR
+RUN: %if yices %{ sea-vc --program=congr --solver=yices %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR %}
+RUN: %if bitwuzla %{ sea-vc --program=congr --solver=bitwuzla %t/uf.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR %}
+PAIR: vc.ackermann-uf: fn.f apps=2 pairs=1 {{.*}}constraints=1
+LEDGER: assume.uf-function: funcs=1 calls=2 names=f
+UNSAT: result: unsat
+
+// no application reaches a solver; an n-ary function's arguments are
+// named one by one (the tuple, not a concatenation)
+RUN: sea-vc --program=congr --smt2 %t/uf.mlir 2>/dev/null | FileCheck %s --check-prefix=SMT2
+SMT2-NOT: declare-fun fn.
+SMT2: (declare-fun ack.fn.f.0 () (_ BitVec 32))
+SMT2: (declare-fun ack.fn.f.0.arg.0 () (_ BitVec 32))
+SMT2: (declare-fun ack.fn.f.0.arg.1 () (_ BitVec 8))
+SMT2-NOT: (fn.f
+
+// apart: f(x, 1) and f(y, 2) differ in a numeral component, so the pair
+// is dropped whatever x and y are: the assert (f's values equal) is not
+// proved
+RUN: sea-vc --program=apart %t/uf.mlir | FileCheck %s --check-prefix=APART
+APART: vc.ackermann-uf: fn.f apps=2 pairs=1 numeral-pairs=1 {{.*}}constraints=0
+APART: result: sat
+
+// model: f has no implementation; the model's table is the answer. The
+// replay takes f's value from the table (validated), prints it, and the
+// sat is final: no run B, status 0, marked model-only.
+RUN: sea-vc --program=model %t/uf.mlir > %t/model.txt
+RUN: FileCheck %s --check-prefix=MODEL < %t/model.txt
+RUN: %if yices %{ sea-vc --program=model --solver=yices %t/uf.mlir | FileCheck %s --check-prefix=MODEL %}
+RUN: %if bitwuzla %{ sea-vc --program=model --solver=bitwuzla %t/uf.mlir | FileCheck %s --check-prefix=MODEL %}
+RUN: sea-vc --program=model --lower --seam %t/uf.mlir | FileCheck %s --check-prefix=MODEL
+MODEL: vc.uf-model: defaulted=0 inconsistent=0
+MODEL: replay: assert-failed
+MODEL: validate: {{.*}}mismatches=0
+MODEL: uf.value: f({{[0-9]+}}, 3) = 7 model-only
+MODEL: uf-cex: model model-only=f
+MODEL-NOT: uf-cex: unconfirmed
+MODEL: result: sat
+RUN: sea-vc --program=model --format=jsonl %t/uf.mlir > %t/model.jsonl
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/model.txt --jsonl %t/model.jsonl
+RUN: FileCheck %s --check-prefix=MODELJ < %t/model.jsonl
+MODELJ: "kind":"uf-value"{{.*}}"fn":"f"{{.*}}"source":"model-only"
+MODELJ: "kind":"uf-cex"{{.*}}"value":"model"{{.*}}"model_only":"f"
+
+// sea-run on its own has no value of f: refused before the run
+RUN: not sea-run --program=model %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=ALONE
+ALONE: a sea.uf declaration: an uninterpreted function with a model only{{.*}}[interp.call-undefined]
+
+// --reach: the assert is reached only with f's table (uf=model); the
+// entry block, reached before any value of f, uf=real. A concrete run
+// stops at the call (no value: a limit, not a finding).
+RUN: sea-vc --program=model --reach=all %t/uf.mlir | FileCheck %s --check-prefix=REACH
+REACH: reach: {{.*}}uf.mlir:{{[0-9]+}}:{{[0-9]+}} reachable op=block {{.*}}uf=real
+REACH: reach: {{.*}} reachable op=sea.assert replay=reached uf=model
+REACH: reach.summary: {{.*}} uf-model=
+RUN: printf '0=5\n' > %t/seed.txt
+RUN: sea-vc --program=model --reach --reach-corpus=%t/seed.txt %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=CORPUS
+CORPUS: interp.call-undefined) {{.*}}[fuzz.limit]
+CORPUS: reach: {{.*}} reachable op=sea.assert replay=reached uf=model
+
+// with sea.fp.exp under --fp-exp=uf: run B computes the real exp and takes
+// g's values from the table; g is named on the uf-cex line
+RUN: bash -c 'sea-vc --fp-exp=uf %t/mix.mlir > %t/mix.txt; test $? -eq 10'
+RUN: FileCheck %s --check-prefix=MIX < %t/mix.txt
+MIX: uf.value: g({{[0-9]+}}) = {{[0-9]+}} model-only
+MIX: uf.value: exp(1084227584) = {{[0-9]+}} real=1125411269 type=f32
+MIX: uf-cex: unconfirmed diffs=1 status=halted model-only=g
+
+//--- uf.mlir
+sea.func private @f(i32, i8) -> i32 attributes {sea.uf}
+sea.func @wrap(%a: i32, %b: i8) -> i32 {
+  %r = sea.call @f(%a, %b) : (i32, i8) -> i32
+  sea.return %r : i32
+}
+sea.program @congr {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %b = sea.nondet "b" [2] : i8
+  %eq = sea.icmp eq, %x, %y : i32
+  sea.assume %eq
+  %r1 = sea.call @f(%x, %b) : (i32, i8) -> i32
+  %r2 = sea.call @wrap(%y, %b) : (i32, i8) -> i32
+  %ok = sea.icmp eq, %r1, %r2 : i32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @apart {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %eq = sea.icmp eq, %x, %y : i32
+  sea.assume %eq
+  %one = sea.const 1 : i8
+  %two = sea.const 2 : i8
+  %r1 = sea.call @f(%x, %one) : (i32, i8) -> i32
+  %r2 = sea.call @f(%y, %two) : (i32, i8) -> i32
+  %ok = sea.icmp eq, %r1, %r2 : i32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @model {
+  %x = sea.nondet "x" [0] : i32
+  %b = sea.const 3 : i8
+  %r1 = sea.call @f(%x, %b) : (i32, i8) -> i32
+  %c = sea.const 7 : i32
+  %ok = sea.icmp ne, %r1, %c : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- mix.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @g(f32) -> f32 attributes {sea.uf}
+sea.program @mix {
+  %x = sea.nondet "x" [0] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %ge = sea.call @g(%e) : (f32) -> f32
+  %two = sea.const 2.0 : f32
+  %lt = sea.fp.cmp olt, %ge, %two : f32
+  sea.assert %lt
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

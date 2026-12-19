@@ -3645,7 +3645,44 @@ LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return success();
 }
 
-CallOp sea::findUndefinedCall(Operation *root) {
+bool sea::isUfDecl(FuncOp fn) {
+  return fn && fn.isExternal() && fn->hasAttr(kUfAttrName);
+}
+
+FuncOp sea::ufCallee(Operation *op) {
+  auto call = dyn_cast_or_null<CallOp>(op);
+  if (!call)
+    return FuncOp();
+  auto fn =
+      SymbolTable::lookupNearestSymbolFrom<FuncOp>(call, call.getCalleeAttr());
+  return isUfDecl(fn) ? fn : FuncOp();
+}
+
+std::string sea::ufNameOf(Operation *op) {
+  if (isa<FpExpOp>(op)) {
+    std::string name;
+    llvm::raw_string_ostream os(name);
+    os << "sea.fp.exp." << op->getResult(0).getType();
+    return name;
+  }
+  if (FuncOp fn = ufCallee(op))
+    return fn.getSymName().str();
+  return "";
+}
+
+void sea::copyUfDecls(Operation *from, ModuleOp to) {
+  auto module = dyn_cast<ModuleOp>(from);
+  if (!module)
+    module = from->getParentOfType<ModuleOp>();
+  if (!module || module == to)
+    return;
+  OpBuilder b = OpBuilder::atBlockBegin(to.getBody());
+  for (FuncOp fn : module.getOps<FuncOp>())
+    if (isUfDecl(fn) && !SymbolTable::lookupSymbolIn(to, fn.getSymNameAttr()))
+      b.clone(*fn);
+}
+
+CallOp sea::findUndefinedCall(Operation *root, bool ufDefined) {
   CallOp found;
   llvm::SmallPtrSet<Operation *, 8> seen;
   std::function<bool(Operation *)> visit = [&](Operation *r) {
@@ -3653,6 +3690,8 @@ CallOp sea::findUndefinedCall(Operation *root) {
       auto fn =
           SymbolTable::lookupNearestSymbolFrom<FuncOp>(c, c.getCalleeAttr());
       if (!fn) // the verifier's
+        return WalkResult::advance();
+      if (ufDefined && isUfDecl(fn))
         return WalkResult::advance();
       if (fn.isExternal()) {
         found = c;

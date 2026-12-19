@@ -168,8 +168,9 @@ struct Round {
   std::string error;
   /// its `result:` value, and the failing assert of its replay (sat)
   std::string result, cutName;
-  /// --fp-exp=uf: its sat is the model's table's only (uf-cex:
-  /// unconfirmed, status 10): the cut is reached for that table
+  /// --fp-exp=uf, sea.uf calls: its sat is the model's table's only
+  /// (uf-cex: unconfirmed, status 10; or model-only=, a sea.uf function's
+  /// values, status 0): the cut is reached for that table
   bool ufModel = false;
   /// its `assume.*` lines in effect (assumeInEffect), by name
   std::vector<std::string> assumes;
@@ -250,8 +251,11 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
           diag::relay(line, *text);
         continue;
       }
+      // reached for the model's table only: unconfirmed by the real exp,
+      // or resting on a sea.uf function (a model only)
       if (*kind == "uf-cex")
-        if (auto s = o->getString("value"); s && *s == "unconfirmed")
+        if (auto s = o->getString("value");
+            (s && *s == "unconfirmed") || o->getString("model_only"))
           round.ufModel = true;
       std::optional<llvm::StringRef> key = o->getString("key");
       llvm::StringRef k =
@@ -433,7 +437,8 @@ inline int run(const Job &job, out::Emitter &out) {
     // --fp-exp=uf: a sat the real exp does not confirm (status 10) reaches
     // the cut with the model's table: reported, uf=model
     const bool ufOnly = round.rc == 10 && round.ufModel;
-    if ((round.rc == 0 && round.result == "sat") || ufOnly) {
+    const bool sat = round.rc == 0 && round.result == "sat";
+    if (sat || ufOnly) {
       std::optional<unsigned> i = cutIndexOf(round.cutName);
       if (!i || *i >= job.cuts.size())
         return failedRound("the cut query's counterexample names no cut (its "
@@ -447,7 +452,7 @@ inline int run(const Job &job, out::Emitter &out) {
                                "query assumes unreachable",
                            1);
       reached.push_back(*i);
-      if (ufOnly)
+      if (round.ufModel)
         ufModel.push_back(*i);
       if (reached.size() == job.cuts.size())
         return status("reached", 9);

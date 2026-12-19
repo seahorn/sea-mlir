@@ -818,6 +818,19 @@ Expr SeaOpSem::fpExpDecl(Type t) {
   return uf::bvDecl(name, t.getIntOrFloatBitWidth(), ef);
 }
 
+Expr SeaOpSem::ufDecl(Operation *op) {
+  if (isa<FpExpOp>(op))
+    return fpExpDecl(op->getResult(0).getType());
+  FuncOp fn = ufCallee(op);
+  if (!fn)
+    return Expr();
+  SmallVector<unsigned> widths;
+  for (Type t : fn.getArgumentTypes())
+    widths.push_back(t.getIntOrFloatBitWidth());
+  return uf::bvDecl(ufNameOf(op), widths,
+                    fn.getResultTypes()[0].getIntOrFloatBitWidth(), ef);
+}
+
 Expr SeaOpSem::fpOpTerm(Operation &op,
                         const std::function<Expr(unsigned)> &in) {
   namespace fp = op::fp;
@@ -1216,6 +1229,19 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     // --fp-exp=uf (UninterpretedFunctions.md, section 5); else sea-run only
     // (FloatingPoint.md, D24): sea-vc refuses it before encoding, this is
     // the backstop of the other callers
+    // a sea.call of a sea.uf declaration: an uninterpreted function of its
+    // argument bits, always (UninterpretedFunctions.md, section 7); any
+    // other call is inlined before (VCGen refuses one, vc.call-uninlined)
+    if (isa<CallOp>(op))
+      if (Expr decl = ufDecl(&op)) {
+        SmallVector<Expr> args;
+        for (unsigned i = 0; i < op.getNumOperands(); ++i)
+          args.push_back(in(i));
+        ++numUfCalls;
+        ufCallNames.insert(ufNameOf(&op));
+        ctx.write(mkSymbReg(op.getResult(0)), bind::fapp(decl, args));
+        continue;
+      }
     if (fpExpUfMode && isa<FpExpOp>(op)) {
       Expr decl = fpExpDecl(op.getResult(0).getType());
       Expr app = bind::fapp(decl, in(0));

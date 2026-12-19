@@ -33,6 +33,7 @@ constexpr Info kInfo[kNames] = {
     {"pair-iteration", false},
     {"fp-nan-bits", true},
     {"fp-to-int-in-range", true},
+    {"uf-function", false},
 };
 } // namespace
 

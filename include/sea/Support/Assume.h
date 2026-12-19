@@ -67,6 +67,15 @@
 //                                value the environment over-defines by
 //                                saturation (runs: the saturated
 //                                conversions; FloatingPoint.md, D10, O6)
+//            uf-function         every sea.uf declaration the VC applies is
+//                                a deterministic, total, stateless function
+//                                of its argument bits: the functional-
+//                                consistency pairs of its applications (VC;
+//                                funcs= the declarations, calls= the
+//                                encoded sea.call ops, names= the symbols;
+//                                trusted, as the front end's flags;
+//                                docs/design/UninterpretedFunctions.md,
+//                                section 4)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -133,8 +142,9 @@ enum class Name : unsigned {
   PairIteration,
   FpNanBits,
   FpToIntInRange,
+  UfFunction,
 };
-constexpr unsigned kNames = 16;
+constexpr unsigned kNames = 17;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);

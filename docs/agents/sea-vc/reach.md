@@ -37,7 +37,11 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
   check, the abstract program with the real exp, not violated; an
   undetermined check adds inb=undetermined), or a concrete run (via=run)
   reached it; else uf=model: reachable for the model's table of exp only
-  (the real exp may or may not reach it); uf-model= counts those. Run
+  (the real exp may or may not reach it); uf-model= counts those.
+  sea.uf calls (functions with a model only): a target a run reaches
+  after taking a sea.uf value from the model's table is uf=model, one
+  reached before any uf=real (without --fp-exp=uf the model's run is
+  that run); a concrete run stops at a sea.uf call (fuzz.limit). Run
   B's check finding it leaving an object before the target is A-INB
   broken by a run of the program: replay=memory-error run=real (no inb=
   on that line: inb= is about the model's run), warning

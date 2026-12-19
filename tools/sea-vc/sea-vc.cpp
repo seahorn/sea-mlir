@@ -2783,16 +2783,18 @@ static void printSolverVersions(raw_ostream &os) {
 #endif
 }
 
-/// The first sea.fp.exp in \p root's regions or in a sea.func they call
-/// (transitively); null if none.
-static Operation *firstFpExp(Operation *root) {
+/// The first op in \p root's regions or in a sea.func they call
+/// (transitively) that the VC may abstract as an uninterpreted function: a
+/// sea.fp.exp when \p exp, a sea.call of a sea.uf declaration; null if
+/// none.
+static Operation *firstUfOp(Operation *root, bool exp) {
   SmallVector<Operation *> work{root};
   llvm::DenseSet<Operation *> seen{root};
   while (!work.empty()) {
     Operation *op = work.pop_back_val();
     Operation *found = nullptr;
     op->walk([&](Operation *o) {
-      if (isa<sea::FpExpOp>(o)) {
+      if ((exp && isa<sea::FpExpOp>(o)) || sea::ufCallee(o)) {
         found = o;
         return WalkResult::interrupt();
       }
@@ -3758,23 +3760,26 @@ int main(int argc, char **argv) {
         });
     const bool dropsAsserts =
         checkInb || checkAlign || checkPtrIndex || checkShadowStart;
-    // --fp-exp=uf: a lemma over sea.fp.exp would have its obligation in
-    // the program's query with exp abstract (UninterpretedFunctions.md,
-    // 9.1, 9.8): refused until the axiom kind and the call-site tag exist
-    if (fpExp == FpExp::Uf)
-      for (sea::LemmaOp lemma : module->getOps<sea::LemmaOp>())
-        if (Operation *e = firstFpExp(lemma)) {
-          sea::diag::error(
-              "lemma.uf",
-              "lemma @" + lemma.getSymName().str() +
-                  " mentions sea.fp.exp (in its regions or a macro they "
-                  "call): under --fp-exp=uf its obligation would be proved "
-                  "with exp uninterpreted; lemmas over uninterpreted "
-                  "functions are not supported yet "
-                  "(docs/design/UninterpretedFunctions.md, 9.8)",
-              e->getLoc());
-          return 1;
-        }
+    // --fp-exp=uf, sea.uf calls: a lemma over an uninterpreted function
+    // would have its obligation in the program's query with the function
+    // abstract (UninterpretedFunctions.md, 9.1, 9.8): refused until the
+    // axiom kind and the call-site tag exist
+    for (sea::LemmaOp lemma : module->getOps<sea::LemmaOp>())
+      if (Operation *e = firstUfOp(lemma, fpExp == FpExp::Uf)) {
+        const std::string what =
+            isa<sea::FpExpOp>(e)
+                ? std::string("sea.fp.exp")
+                : "@" + sea::ufNameOf(e) + " (a sea.uf declaration)";
+        sea::diag::error(
+            "lemma.uf",
+            "lemma @" + lemma.getSymName().str() + " mentions " + what +
+                " (in its regions or a macro they call): its obligation "
+                "would be proved with the function uninterpreted; lemmas "
+                "over uninterpreted functions are not supported yet "
+                "(docs/design/UninterpretedFunctions.md, 9.8)",
+            e->getLoc());
+        return 1;
+      }
     FailureOr<sea::LemmaCounts> lc =
         sea::lowerLemmas(*module, dropsAsserts && !recoverAsserts
                                       ? sea::LemmaLowering::AssumeImplication
@@ -4172,6 +4177,7 @@ int main(int argc, char **argv) {
     } else if (unrollCheckCuts) {
       cutModule = ModuleOp::create(module->getLoc());
       sea::copyFpEnv(*module, *cutModule);
+      sea::copyUfDecls(*module, *cutModule);
       for (auto p : module->getOps<sea::ProgramOp>())
         if (programName.empty() || p.getSymName() == programName) {
           cutModule->push_back(p->clone());
@@ -4947,6 +4953,7 @@ int main(int argc, char **argv) {
       jo.cutQuery = [&](sea::ProgramOp p) -> LogicalResult {
         OwningOpRef<ModuleOp> q = ModuleOp::create(p.getLoc());
         sea::copyFpEnv(p, *q);
+        sea::copyUfDecls(p, *q);
         q->push_back(p->clone());
         for (auto c : q->getOps<sea::ProgramOp>()) {
           FailureOr<SmallVector<sea::UnrollCut>> cs = sea::makeCutQuery(c);
@@ -5195,6 +5202,32 @@ int main(int argc, char **argv) {
       expOp = op;
       return WalkResult::interrupt();
     });
+    // a sea.uf call is an application, always (section 7)
+    Operation *ufCall = nullptr;
+    program.walk([&](sea::CallOp op) {
+      if (!sea::ufCallee(op))
+        return WalkResult::advance();
+      ufCall = op;
+      return WalkResult::interrupt();
+    });
+    if (ufCall) {
+      const char *arena = terms                       ? "--terms"
+                          : !rewriteLog.empty()       ? "--rewrite-log"
+                          : backend == Backend::Arena ? "--solver=arena"
+                                                      : nullptr;
+      if (arena) {
+        sea::diag::error(
+            "vc.uf-arena",
+            "a sea.call of @" + sea::ufNameOf(ufCall) +
+                " (sea.uf) is an uninterpreted function application, "
+                "which " +
+                arena +
+                " does not take (the arena term format has no functions; "
+                "docs/design/UninterpretedFunctions.md, section 5)",
+            ufCall->getLoc());
+        return 1;
+      }
+    }
     if (expOp && fpExp == FpExp::Uf) {
       // the arena paths take no function application
       const char *arena = terms                       ? "--terms"
@@ -6127,6 +6160,12 @@ int main(int argc, char **argv) {
     } watchRun(efac, sem);
     sem.setAddressMode(addressMode);
     sem.setFpExpUf(fpExp == FpExp::Uf);
+    sem.setUfCalls(program
+                       .walk([](sea::CallOp c) {
+                         return sea::ufCallee(c) ? WalkResult::interrupt()
+                                                 : WalkResult::advance();
+                       })
+                       .wasInterrupted());
     sem.setPtrCompanion(companionMode != CompanionMode::Off,
                         companionMode == CompanionMode::Assume,
                         companionMode == CompanionMode::Check);
@@ -7331,14 +7370,14 @@ int main(int argc, char **argv) {
       };
       armTable.premises = inb;
     }
-    // uninterpreted functions (--fp-exp=uf; docs/design/
-    // UninterpretedFunctions.md, section 5): every application lowered
-    // eagerly, whatever --ackermannize says and for every solver (D2), with
-    // the premise-free pair deciders only; before the arrays, whose
-    // lowering then sees no application
+    // uninterpreted functions (--fp-exp=uf, sea.uf calls; docs/design/
+    // UninterpretedFunctions.md, sections 5 and 7): every application
+    // lowered eagerly, whatever --ackermannize says and for every solver
+    // (D2), with the premise-free pair deciders only; before the arrays,
+    // whose lowering then sees no application
     expr::UfAckermann ufAck;
     bool ufLowered = false;
-    if (sem.fpExpUf()) {
+    if (sem.ufAny()) {
       Phase ufPhase("uf-ackermann");
       expr::DiffDecider::Options ufDeciderOpt;
       ufDeciderOpt.maxLeaves = ackDeciderLeaves;
@@ -7348,7 +7387,8 @@ int main(int argc, char **argv) {
       if (ufAck.applicationTerms() && ufAck.binders()) {
         sea::diag::error(
             "vc.uf-binder",
-            "the query has sea.fp.exp applications (--fp-exp=uf) and a "
+            "the query has uninterpreted function applications "
+            "(sea.fp.exp under --fp-exp=uf, sea.uf calls) and a "
             "quantifier or lambda (e.g. --mem=lambda's memories): an "
             "application under a binder is not lowered in the first version "
             "(docs/design/UninterpretedFunctions.md, section 5)");
@@ -7356,6 +7396,16 @@ int main(int argc, char **argv) {
       }
       query = ufAck.lower(query);
       ufLowered = ufAck.applicationTerms() > 0;
+      if (!ufAck.nameClash().empty()) {
+        sea::diag::error(
+            "vc.uf-name-clash",
+            "two uninterpreted functions' fresh constants are both named '" +
+                ufAck.nameClash() +
+                "' (a sea.uf symbol such as f.1.arg against f's names): "
+                "rename the declaration "
+                "(docs/design/UninterpretedFunctions.md, section 7)");
+        return 1;
+      }
       if (ufLowered && originsOn)
         origins = origins.through(
             [&](const expr::Expr &n) { return ufAck.image(n); });
@@ -8388,6 +8438,14 @@ int main(int argc, char **argv) {
         vcAssumes.site(Name::FpNanBits, "ops", sem.fpNanOps());
       if (sem.fpToIntOps())
         vcAssumes.site(Name::FpToIntInRange, "ops", sem.fpToIntOps());
+      // sea.uf declarations: trusted to be functions (congruence)
+      if (sem.ufCallOps()) {
+        vcAssumes.site(Name::UfFunction, "funcs",
+                       uint64_t(sem.ufCallFunctions().size()));
+        vcAssumes.site(Name::UfFunction, "calls", uint64_t(sem.ufCallOps()));
+        vcAssumes.site(Name::UfFunction, "names",
+                       llvm::StringRef(llvm::join(sem.ufCallFunctions(), ",")));
+      }
       // the environment the answer holds under, once the VC encodes an op
       // of the sea.fp family
       if (sem.fpOps())
@@ -9247,9 +9305,10 @@ int main(int argc, char **argv) {
           wm = std::make_unique<expr::WordsModel>(solved, *words);
         sea::solver::Model &wordsOrSolved =
             wm ? static_cast<sea::solver::Model &>(*wm) : solved;
-        // --fp-exp=uf: exp's table outermost, as for a counterexample
+        // --fp-exp=uf, sea.uf calls: the tables outermost, as for a
+        // counterexample
         std::unique_ptr<expr::UfModel> um;
-        if (sem.fpExpUf())
+        if (sem.ufAny())
           um = std::make_unique<expr::UfModel>(wordsOrSolved, ufAck);
         use(um ? static_cast<sea::solver::Model &>(*um) : wordsOrSolved);
         if (um) {
@@ -9260,7 +9319,7 @@ int main(int argc, char **argv) {
                              "the model of the lowered query gives an "
                              "uninterpreted function two values at one "
                              "argument: a bug in the lowering of "
-                             "--fp-exp=uf");
+                             "uninterpreted functions");
             return 2;
           }
         }
@@ -9827,7 +9886,7 @@ int main(int argc, char **argv) {
     // model (UfModel), outermost: every evaluation of a term with an
     // application, and run A's sea.fp.exp values, read through it
     std::unique_ptr<expr::UfModel> ufModel;
-    if (sem.fpExpUf())
+    if (sem.ufAny())
       ufModel = std::make_unique<expr::UfModel>(wordsOrSolved, ufAck);
     sea::solver::Model &replayModel =
         ufModel ? static_cast<sea::solver::Model &>(*ufModel) : wordsOrSolved;
@@ -9876,7 +9935,7 @@ int main(int argc, char **argv) {
         sea::diag::error("vc.uf-inconsistent",
                          "the model of the lowered query gives an "
                          "uninterpreted function two values at one argument: "
-                         "a bug in the lowering of --fp-exp=uf");
+                         "a bug in the lowering of uninterpreted functions");
     }
     if (ackModel) {
       vout() << "vc.ackermann-model: defaulted=" << ackModel->defaulted()
@@ -10298,13 +10357,14 @@ int main(int argc, char **argv) {
             std::string("sat, but the counterexample does not replay: the "
                         "program accesses memory outside an object with these "
                         "inputs") +
-                (ufTableRun ? " and the model's values of sea.fp.exp "
-                              "(--fp-exp=uf; the real exp may differ)"
+                (ufTableRun ? " and the model's values of uninterpreted "
+                              "functions (sea.fp.exp under --fp-exp=uf, "
+                              "whose real values may differ; sea.uf calls)"
                             : "") +
                 ", so A-INB does not hold, and the premises --seam assumes "
                 "(A-SEP, A-NULL) may not; the answer is inconclusive and " +
                 (ufTableRun ? "the program has a memory-safety error if "
-                              "the real exp takes it there"
+                              "the functions take it there"
                             : "the program has a memory-safety error") +
                 " (a separate memory-safety check of the program discharges "
                 "them; --seam-premises=0 drops them from the VC only, not "
@@ -10416,13 +10476,88 @@ int main(int argc, char **argv) {
       return settleSat(2);
     if (ufModel && ufModel->inconsistent())
       return settleSat(2);
+    // sea.uf calls (docs/design/UninterpretedFunctions.md, section 7):
+    // functions with a model only, so the model's table is the final
+    // answer for them: run A's values of each (one line per function and
+    // arguments, `uf.value: <f>(<args>) = <v> model-only`), and the sat is
+    // marked with their names (`model-only=`), whatever else follows. No
+    // run B for them: run B (below) runs only for sea.fp.exp, and takes
+    // their values from the table too
+    std::string modelOnlyNames;
+    bool runAExp = false;
+    if (ufModel) {
+      std::set<std::pair<std::string, std::string>> seenCall;
+      llvm::StringSet<> seenName;
+      for (const sea::UfRead &u : replay.run.ufReads) {
+        if (!isa<sea::CallOp>(u.op)) {
+          runAExp = true;
+          continue;
+        }
+        const std::string fn = sea::ufNameOf(u.op);
+        std::string args;
+        for (const APInt &a : u.args)
+          args += (args.empty() ? "" : ",") +
+                  llvm::toString(a, 10, /*Signed=*/false);
+        if (!seenCall.emplace(fn, args).second)
+          continue;
+        if (seenName.insert(fn).second)
+          modelOnlyNames += (modelOnlyNames.empty() ? "" : ",") + fn;
+        sea::out::Record rec("uf-value");
+        rec.str("fn", fn)
+            .str("args", args)
+            .integer("model", u.value)
+            .str("source", "model-only");
+        raw_string_ostream os(rec.text);
+        os << "uf.value: " << fn << "(";
+        for (size_t i = 0; i < u.args.size(); ++i) {
+          os << (i ? ", " : "");
+          u.args[i].print(os, /*isSigned=*/false);
+        }
+        os << ") = ";
+        u.value.print(os, /*isSigned=*/false);
+        os << " model-only";
+        // float arguments or result (bits above): their values too, as
+        // a print shows them (floatValueText), the integers as above
+        Type resT = u.op->getResult(0).getType();
+        if (sea::isSeaFloat(resT) ||
+            llvm::any_of(u.op->getOperandTypes(),
+                         [](Type t) { return sea::isSeaFloat(t); })) {
+          auto text = [](Type t, const APInt &v) {
+            return sea::isSeaFloat(t) ? sea::floatValueText(t, v)
+                                      : llvm::toString(v, 10, false);
+          };
+          std::string fl = fn + "(";
+          for (size_t i = 0; i < u.args.size(); ++i)
+            fl +=
+                (i ? "," : "") + text(u.op->getOperand(i).getType(), u.args[i]);
+          fl += ")=" + text(resT, u.value);
+          rec.str("floats", fl);
+          os << " floats=" << fl;
+        }
+        gOut->emit(rec);
+      }
+    }
+    auto addModelOnly = [&](sea::out::Record &rec) {
+      if (modelOnlyNames.empty())
+        return;
+      rec.str("model_only", modelOnlyNames);
+      rec.text += " model-only=" + modelOnlyNames;
+    };
+    if (!modelOnlyNames.empty() && !runAExp) {
+      sea::out::Record rec("uf-cex");
+      rec.str("value", "model");
+      rec.text = "uf-cex: model";
+      addModelOnly(rec);
+      gOut->emit(rec);
+      gOut->flush();
+    }
     // --fp-exp=uf (docs/design/UninterpretedFunctions.md, section 6): run A
     // (above, the model's exp values, validated) confirms the sat for the
     // abstraction. Run B: the same inputs, the real exp, no validation. Its
     // assert fails: a counterexample of the program (uf-cex: confirmed); it
     // does not: unconfirmed (status 10), with the table values that differ
     // from the real ones. Premise asserts are judged on run B.
-    if (ufModel && !replay.run.ufReads.empty()) {
+    if (ufModel && runAExp) {
       sea::ReplayResult runB =
           sea::replayReal(program, replayModel, sem, ctx, addr0IsNull,
                           memhavocNull == MemhavocNull::Noop);
@@ -10433,6 +10568,8 @@ int main(int argc, char **argv) {
       {
         std::set<std::pair<std::string, std::string>> seenArg;
         for (const sea::UfRead &u : replay.run.ufReads) {
+          if (!isa<sea::FpExpOp>(u.op))
+            continue;
           std::string ty;
           raw_string_ostream ts(ty);
           ts << u.op->getResult(0).getType();
@@ -10462,6 +10599,7 @@ int main(int argc, char **argv) {
         rec.str("value", "confirmed").str("path", same ? "same" : "diverged");
         rec.text = std::string("uf-cex: confirmed path=") +
                    (same ? "same" : "diverged");
+        addModelOnly(rec);
         gOut->emit(rec);
         if (!same && runB.run.failLoc)
           if (std::string l = sea::formatLoc(*runB.run.failLoc); !l.empty()) {
@@ -10503,6 +10641,7 @@ int main(int argc, char **argv) {
           .str("status", sea::stringifyRunStatus(runB.run.status));
       rec.text = "uf-cex: unconfirmed diffs=" + std::to_string(diffs.size()) +
                  " status=" + sea::stringifyRunStatus(runB.run.status).str();
+      addModelOnly(rec);
       gOut->emit(rec);
       gOut->flush();
       gResultReason = "uf-unconfirmed";

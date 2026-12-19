@@ -11,6 +11,7 @@ CHECK: test: nested ok
 CHECK: test: extra ok
 CHECK: test: binder ok
 CHECK: test: model ok
+CHECK: test: nary ok
 CHECK: test: names ok
 CHECK: test: rewriter ok
 CHECK: failures: 0

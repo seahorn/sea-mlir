@@ -409,6 +409,16 @@ Declarations (implemented with generated loop summaries,
   oracle agree.
 - `sea-summarize-loops{generate=}` makes declarations, tagged
   `sea.summary.generated`; nothing else does yet.
+- `sea.uf` (a unit attribute) marks a declaration as an uninterpreted
+  function: a function with a model only, never defined
+  ([UninterpretedFunctions.md](UninterpretedFunctions.md), section 7).
+  Its calls are not undefined calls: `sea-inline-calls` keeps them (in
+  programs and in inlined macro bodies), the VC applies `fn.<symbol>` to
+  the arguments, a counterexample takes its values from the model's
+  table. `sea-link` refuses a definition of its name (`link.uf-defined`)
+  and a plain declaration of it (`link.uf-mismatch`); sea-run refuses a
+  call of it (`interp.call-undefined`). It needs at least one argument
+  and exactly one result.
 
 Diagnostics: by section 1, a failing obligation whose condition comes from
 a side-file function already reports the side file's position, with the

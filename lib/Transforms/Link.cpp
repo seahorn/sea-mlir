@@ -30,7 +30,11 @@
 //     link.module-attr-mismatch (the module attribute rule above),
 //     link.symbol-clash (a symbol defined twice), link.signature-mismatch
 //     (a declaration and a definition, or two declarations, of one name
-//     with different signatures); parse and verifier
+//     with different signatures), link.uf-defined (a definition of a name
+//     declared `sea.uf`, an uninterpreted function with a model only, or a
+//     sea.uf declaration of a defined name; docs/design/
+//     UninterpretedFunctions.md, section 7), link.uf-mismatch (two
+//     declarations of one name, one with sea.uf); parse and verifier
 //     errors as MLIR reports them (call.recursive across files among
 //     them).
 //
@@ -170,6 +174,30 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
                     op.getLoc());
         ok = false;
         continue;
+      }
+      // an uninterpreted function (sea.uf) has a model only: no definition
+      // replaces it, and a declaration of one name is one or the other
+      // (docs/design/UninterpretedFunctions.md, section 7)
+      if (isUfDecl(prev) || isUfDecl(cur)) {
+        const bool bothDecls = prev.isExternal() && cur.isExternal();
+        if (!bothDecls || isUfDecl(prev) != isUfDecl(cur)) {
+          diag::error(bothDecls ? "link.uf-mismatch" : "link.uf-defined",
+                      "@" + name.getValue() + " of side file '" + file + "' " +
+                          (bothDecls
+                               ? std::string("is declared with and without "
+                                             "sea.uf (here and at ") +
+                                     formatLoc(prev.getLoc()) + ")"
+                               : std::string("and the ") +
+                                     (prev.isExternal() ? "declaration"
+                                                        : "definition") +
+                                     " at " + formatLoc(prev.getLoc()) +
+                                     ": a sea.uf declaration has a model only, "
+                                     "a definition does not replace it") +
+                          " (docs/design/UninterpretedFunctions.md, section 7)",
+                      op.getLoc());
+          ok = false;
+          continue;
+        }
       }
       if (cur.isExternal()) {
         resolved.push_back(cur);

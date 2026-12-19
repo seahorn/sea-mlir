@@ -94,11 +94,13 @@ public:
            llvm::StringRef object, unsigned cellWidth, std::string &origin);
 
   /// The value of an op the VC abstracts as an uninterpreted function
-  /// (sea.fp.exp under sea-vc --fp-exp=uf,
-  /// docs/design/UninterpretedFunctions.md, section 6) at operand values
-  /// \p args, keyed by those values (a model's table): a value (and
-  /// \p origin) to take instead of computing the op, std::nullopt to
-  /// compute it (the default: every source but a replay of an abstraction).
+  /// (sea.fp.exp under sea-vc --fp-exp=uf, a sea.call of a sea.uf
+  /// declaration; docs/design/UninterpretedFunctions.md, sections 6 and 7)
+  /// at operand values \p args, keyed by those values (a model's table): a
+  /// value (and \p origin) to take instead of computing the op,
+  /// std::nullopt to compute it (the default: every source but a replay of
+  /// an abstraction). A sea.uf call has nothing to compute: std::nullopt is
+  /// the run's error (interp.call-undefined).
   virtual mlir::FailureOr<std::optional<llvm::APInt>>
   ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
           std::string &origin, std::string &error);
@@ -153,9 +155,10 @@ public:
                                       unsigned cellWidth,
                                       std::string &origin) override;
 
-  /// sea-vc --fp-exp=uf: take the value of each abstracted op (sea.fp.exp)
-  /// from \p reads (a replay of a model: its table), keyed by the op's
-  /// result type and argument bits, so a run of another copy of the
+  /// sea-vc --fp-exp=uf or sea.uf calls: take the value of each abstracted
+  /// op (sea.fp.exp, a sea.uf call) from \p reads (a replay of a model: its
+  /// table), keyed by the function (sea::ufNameOf) and the argument bits,
+  /// so a run of another copy of the
   /// program (sea-vc's abstract program) follows the same function; an
   /// argument \p reads do not have gets 0 (the model's default where it
   /// has no row; the abstract run sees run A's arguments up to any
@@ -184,7 +187,7 @@ private:
   Missing missing;
   std::mt19937_64 rng;
   bool ufTable = false;
-  std::map<std::pair<const void *, std::string>, llvm::APInt> ufValues;
+  std::map<std::pair<std::string, std::string>, llvm::APInt> ufValues;
 };
 
 /// Parses `text` as a value of `width` bits: unsigned in [0, 2^w) or negative
@@ -247,6 +250,8 @@ struct NondetRead {
 /// An execution of an op the VC may abstract as an uninterpreted function
 /// (sea.fp.exp; NondetSource::ufValue): its operand values, its value and
 /// where that came from (`real`: computed; else the source's origin).
+/// (sea.fp.exp; a sea.call of a sea.uf declaration, whose value always
+/// comes from the source)
 struct UfRead {
   mlir::Operation *op;
   llvm::SmallVector<llvm::APInt, 1> args;
@@ -318,7 +323,7 @@ struct RunResult {
   std::string message;
   llvm::SmallVector<NondetRead> reads;
   llvm::SmallVector<CellRead> cellReads;
-  /// The sea.fp.exp executions, in order (UfRead), with
+  /// The sea.fp.exp and sea.uf call executions, in order (UfRead), with
   /// RunOptions::recordUfReads.
   llvm::SmallVector<UfRead> ufReads;
   /// The FP environment the run computed under (FpEnv::text), set when it
@@ -623,8 +628,9 @@ struct RunOptions {
   /// once. null + k (k != 0) and a non-null range outside its object stay
   /// errors; a placed program havocs address 0 as the VC does.
   bool memhavocNullNoop = true;
-  /// Record each sea.fp.exp execution in RunResult::ufReads (sea-vc
-  /// --fp-exp=uf, the replay with the model's table). Off: nothing kept.
+  /// Record each sea.fp.exp and sea.uf call execution in
+  /// RunResult::ufReads (sea-vc --fp-exp=uf or sea.uf calls, the replay
+  /// with the model's table). Off: nothing kept.
   bool recordUfReads = false;
 };
 

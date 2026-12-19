@@ -405,8 +405,40 @@ mlir::Location withoutNames(mlir::Location loc);
 /// The first sea.call in `root`, or in a macro it calls (transitively),
 /// whose callee is a declaration (a sea.func without a body; null if
 /// none): sea-inline-calls (call.undefined) and the interpreter
-/// (interp.call-undefined) refuse such a program.
-CallOp findUndefinedCall(mlir::Operation *root);
+/// (interp.call-undefined) refuse such a program. \p ufDefined: a
+/// declaration marked `sea.uf` (an uninterpreted function) counts as
+/// defined (sea-inline-calls keeps its calls; the interpreter takes its
+/// values from the run's source, or fails at the call).
+CallOp findUndefinedCall(mlir::Operation *root, bool ufDefined = false);
+
+/// `sea.uf`, a unit attribute on a body-less private sea.func: an
+/// uninterpreted function (docs/design/UninterpretedFunctions.md, section
+/// 7). Trusted: a deterministic, total, stateless function of its
+/// argument bits (assume.uf-function). Each sea.call of it stays a call
+/// (sea-inline-calls keeps it) and is an application `fn.<symbol>(args)` in
+/// the VC; it has a model only, no definition (sea-link refuses one,
+/// link.uf-defined). The verifier (SeaDialect::verifyOperationAttribute):
+/// on a sea.func declaration only (uf.body), at least one argument and one
+/// result (uf.signature; integers or floats, as every sea.func), its
+/// symbol not starting with `sea.` (uf.reserved-name: the names of the
+/// built-in functions, fn.sea.fp.exp.<type>) and without `|` or `\`
+/// (uf.name: an SMT-LIB quoted symbol takes any other character).
+inline constexpr llvm::StringLiteral kUfAttrName = "sea.uf";
+/// Whether \p fn is a sea.uf declaration.
+bool isUfDecl(FuncOp fn);
+/// The callee of \p op if it is a sea.call of a sea.uf declaration, else
+/// null.
+FuncOp ufCallee(mlir::Operation *op);
+/// The name of the uninterpreted function \p op may apply, without the VC
+/// prefix `fn.`: `sea.fp.exp.<type>` for a sea.fp.exp, the callee's symbol
+/// for a sea.call of a sea.uf declaration, empty otherwise. One name per
+/// function: the VC's declaration, the replays' tables and the output.
+std::string ufNameOf(mlir::Operation *op);
+/// Clones the sea.uf declarations of \p from (a module, or the module of
+/// an op in one) into \p to, but those \p to has: a module made for a
+/// program (a part, a cut query) has the functions its calls name, as
+/// copyFpEnv gives it the environment.
+void copyUfDecls(mlir::Operation *from, mlir::ModuleOp to);
 
 } // namespace sea
 

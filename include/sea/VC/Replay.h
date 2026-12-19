@@ -37,7 +37,8 @@ public:
   /// \p ufFromModel: under --fp-exp=uf (SeaOpSem::fpExpUf), sea.fp.exp
   /// takes the model's value of its application at the argument bits
   /// (ufValue; run A of docs/design/UninterpretedFunctions.md, section 6);
-  /// false: computed (run B).
+  /// false: computed (run B). A sea.uf call always takes the model's value
+  /// (a function with a model only, section 7).
   ModelSource(solver::Model &model, SeaOpSem &sem, OpSemContext &ctx,
               bool ufFromModel = true)
       : model(model), sem(sem), ctx(ctx), ufFromModel(ufFromModel) {}
@@ -55,18 +56,22 @@ public:
                                       llvm::StringRef object,
                                       unsigned cellWidth,
                                       std::string &origin) override;
-  /// sea.fp.exp under --fp-exp=uf: the model's value of
-  /// FAPP(fn.sea.fp.exp.<t>, args) (origin `model`, or `default` at an
-  /// argument no application of the query has: 0, as the model's table).
+  /// sea.fp.exp under --fp-exp=uf, a sea.uf call: the model's value of
+  /// FAPP(fn.<name>, args) (origin `model`, or `default` at arguments no
+  /// application of the query has: 0, as the model's table).
   mlir::FailureOr<std::optional<llvm::APInt>>
   ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
           std::string &origin, std::string &error) override;
+  /// The sea.uf calls answered so far (values of a function with a model
+  /// only: a run that took one holds for the model's table only).
+  unsigned modelOnly() const { return modelOnlyReads; }
 
 private:
   solver::Model &model;
   SeaOpSem &sem;
   OpSemContext &ctx;
   bool ufFromModel;
+  unsigned modelOnlyReads = 0;
 };
 
 struct ValueMismatch {
