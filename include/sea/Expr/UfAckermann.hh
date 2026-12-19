@@ -283,11 +283,6 @@ public:
     auto it = m_index.find(decl);
     return it == m_index.end() ? -1 : long(it->second);
   }
-  /// Is \p app (an application term) one of the lowered query's
-  /// applications, so its arguments are named in the query?
-  bool lowered(ENode *app) const {
-    return uf::isApp(app) && !m_identity && m_memo.count(app);
-  }
   /// The sum of the functions' counters.
   Stats total() const {
     Stats t;
@@ -481,14 +476,7 @@ private:
 /// evaluated by \p next. The arguments are evaluated by \p next, which
 /// must evaluate the lowered argument terms and the terms of the query
 /// before the lowering (an AckermannModel for lowered arrays). Null if an
-/// argument has no value. An application the query lacks (its result
-/// unused, so no constraint mentions it) at an argument the next model
-/// does not fix (a term, or NONDET: Bitwuzla's model of an FP term whose
-/// bits no check constrained) leaves the term unfixed: unevaluated, or
-/// NONDET with completion, as the solvers' models answer (unfixed()). The
-/// replay gives such an application a value of its own (ModelSource::
-/// ufValue at the run's argument values: the table's, else the default,
-/// origin=default).
+/// argument has no value.
 class UfModel : public sea::solver::Model {
 public:
   /// A table key: the arguments' values (reduced numerals), in order.
@@ -535,58 +523,33 @@ public:
   /// Applications evaluated at argument values no application of the
   /// query has: default 0.
   uint64_t defaulted() const { return m_defaulted; }
-  /// Evaluations of a term with an application the query lacks at an
-  /// argument the next model does not fix: the term is not fixed either
-  /// (a don't-care of the replay's validation).
-  uint64_t unfixed() const { return m_unfixed; }
 
   Expr eval(Expr e, bool complete) override {
     using namespace ackermann_detail;
     if (!hasApp(e.get()))
       return m_next.eval(e, complete);
-    bool broken = false, unfixed = false;
+    bool broken = false;
     Expr t = rewriteDag(
         e, m_memo, m_keep, [](ENode *n) { return Expr(n); },
         [&](ENode *n, llvm::SmallVectorImpl<Expr> &kids) -> Expr {
-          if (broken || unfixed || !uf::isApp(n))
+          if (broken || !uf::isApp(n))
             return withKids(n, kids);
           std::vector<Expr> as;
-          bool argUnfixed = false;
           for (size_t i = 1; i < kids.size() && !broken; ++i) {
             Expr a = m_next.eval(kids[i], /*complete=*/true);
-            if (!a)
+            if (!a || !op::bv::is_bvnum(a))
               broken = true;
-            else if (!op::bv::is_bvnum(a))
-              argUnfixed = true;
             as.push_back(a);
           }
-          // an argument the next model does not fix (Bitwuzla: an FP
-          // term whose bits no check constrained): free only for an
-          // application the query lacks, whose result no constraint
-          // mentions; one of the query's has its arguments named in the
-          // query, so an unfixed one there stays a failure
-          if (!broken && argUnfixed) {
-            if (m_uf.lowered(n))
-              broken = true;
-            else
-              unfixed = true;
-          }
-          if (broken || unfixed)
+          if (broken)
             return withKids(n, kids);
           bool dflt;
           return apply(n->first(), as, dflt);
         });
-    if (broken || unfixed) {
-      // a later evaluation must not reuse an image built on a failure or
-      // around an application left in place
+    if (broken) {
+      // a later evaluation must not reuse an image built on a failure
       m_memo.clear();
-      if (broken)
-        return Expr();
-      // the term mentions an application the model leaves free: not fixed
-      // by the model, as the solvers' models answer for a term they do not
-      // fix (unevaluated; NONDET with completion)
-      ++m_unfixed;
-      return complete ? mk<NONDET>(e->efac()) : e;
+      return Expr();
     }
     return m_next.eval(t, complete);
   }
@@ -706,7 +669,7 @@ private:
   const UfAckermann &m_uf;
   std::vector<std::map<Key, Expr>> m_funcs;
   std::vector<bool> m_built;
-  uint64_t m_inconsistent = 0, m_defaulted = 0, m_unfixed = 0;
+  uint64_t m_inconsistent = 0, m_defaulted = 0;
   std::unordered_map<ENode *, Expr> m_memo;
   std::unordered_map<ENode *, bool> m_has;
   std::vector<Expr> m_keep;
