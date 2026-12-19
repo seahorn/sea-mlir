@@ -651,9 +651,8 @@ it outside a driver.
 
   What it finds on every lemma module of the tests (the gate `just
   lemma-split-gate`, docs/agents/gates.md, "Lemma split oracle"; about 2
-  minutes at `-j 4`: 114 modules, 120 programs, 152 parts; 95 agree, no
-  disagreement, no BAD): ten OPEN, one VACUOUS-AXIOMS (the probe
-  `test/VC/Inputs/lemma-split-vacuous.mlir`) and 48 REFUSED (46 modules),
+  minutes at `-j 4`: 115 modules, 121 programs, 153 parts; 96 agree, no
+  disagreement, no BAD): eleven OPEN and 48 REFUSED (46 modules),
   all
   expected and listed in `test/VC/lemma-split-gate.expected` (`--expect`):
   an OPEN per program with the runs that have no answer and their exact
@@ -673,13 +672,14 @@ it outside a driver.
   and exits 1, so no side has an answer. `lemma-split-order.mlir`'s
   program `hard`: one query and main are sat (the easy assert `after`),
   but the factoring assert's part under `--split-asserts` has no answer
-  within 60 s, so main's disjunction is open. Seven axiom modules have the
+  within 60 s, so main's disjunction is open. Eight axiom programs have the
   same non-answer in every run, the module's and main's (main keeps the
   axioms and instantiates them as the module's run does, section 4): a
   sat that rests on the model's exp and that run B does not confirm
-  (status 10, three), a false axiom whose instance run B finds violated
-  (status 4, two), and a loop without `--unroll` (two). REFUSED (47
-  outcomes of 45 modules), besides the axiom and UF refusals of the
+  (status 10, four; one of them `exp-uf-axioms.test`'s glob.mlir, an
+  instance on one branch and the assert after the join), a false axiom whose instance run B finds violated
+  (status 4, two), and a loop without `--unroll` (two). REFUSED (48
+  outcomes of 46 modules), besides the axiom and UF refusals of the
   verifier, `lemma.uf`, `lemma.axiom-no-uf`, `lemma.trigger-requires`,
   `lemma.when-theorem` and `uf-instantiate.region`:
   the modules of `test/Dialect/Sea/lemma-invalid.mlir` and

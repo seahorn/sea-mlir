@@ -235,18 +235,18 @@ and exits 0. Every OPEN, VACUOUS-AXIOMS and REFUSED outcome must be
 listed in `test/VC/lemma-split-gate.expected` (`--expect`), each with a
 reason. An
 OPEN entry names a program, the runs that have no answer and their exact
-verdicts; nine are listed: the one query of lemma-straddle-64 (no answer
+verdicts; eleven are listed: the one query of lemma-straddle-64 (no answer
 within `--timeout=60`), the bf16 lemma of lemma-engine.test (its engine,
 Bitwuzla, refuses bf16), the factoring assert of
-lemma-split-order.mlir's program `hard` under `--split-asserts`, and six
-axiom modules whose every run, the module's and the parts', has the
+lemma-split-order.mlir's program `hard` under `--split-asserts`, and eight
+axiom programs whose every run, the module's and the parts', has the
 same non-answer (an unconfirmed UF counterexample, status 10; a false
 axiom, status 4; a loop without `--unroll`). A
 REFUSED entry names a module (file and member), its refused programs
 (`-` for a module without one) and their refusal kinds: the `[kind]` of
 sea-vc's error, else the `(kind)` of a sea verifier message, else
 `no-kind` (any exit-1 refusal that names none: an MLIR verifier or parse
-error, the lowering's BMC-form error); 40 are listed: the lemma and
+error, the lowering's BMC-form error); 46 are listed: the lemma and
 axiom verifiers' negative tests, a module calling an undefined
 declaration, a loop program that needs `--unroll`, theorems over an
 uninterpreted function (`lemma.uf`), an axiom over none
