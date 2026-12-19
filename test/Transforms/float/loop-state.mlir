@@ -7,6 +7,8 @@
 // RUN: sea-run --program=pair '--input=3=0x3F000000' %s | FileCheck %s --check-prefix=PAIR
 // RUN: sea-vc --lower --unroll=4 --program=pair %s | FileCheck %s --check-prefix=SAT
 // RUN: sea-opt %s --pass-pipeline='builtin.module(sea-summarize-loops)' | FileCheck %s --check-prefix=SUMMARIZE
+// RUN: sea-opt --sea-stamp-block-ids --sea-dump-loops='out=%t.loops.json' %s -o /dev/null
+// RUN: FileCheck %s --check-prefix=DUMP < %t.loops.json
 
 // Float state, inputs and results of sea.loop (docs/design/FloatingPoint.md,
 // "As implemented (numerics)"): moves, carried by the interpreter and by
@@ -27,6 +29,8 @@
 // UNSAT: result: unsat
 // SAT: validate: {{.*}} mismatches=0
 // SAT: result: sat
+// DUMP: "sum": {
+// DUMP: "head": "1",
 // SUMMARIZE: sea.loop iter(%{{.*}}, %{{.*}} : i32, f32) ins(%{{.*}} : f32)
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",

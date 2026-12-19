@@ -2,7 +2,6 @@
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-isolate-allocas))' 2>&1 | FileCheck %s --check-prefix=ISOLATE
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-erase-mem-ssa))' 2>&1 | FileCheck %s --check-prefix=ERASE
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-instantiate-assumes{manifest=%t.json})' 2>&1 | FileCheck %s --check-prefix=INSTANCES
-// RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-test-loop-writes)' 2>&1 | FileCheck %s --check-prefix=WRITES
 
 // The passes not audited for float values (docs/design/FloatingPoint.md,
 // 7.1 item 8) refuse a program with one, at the first: <kind>.float-value.
@@ -10,7 +9,6 @@
 // ISOLATE: [isolate.float-value]
 // ERASE: [erase-mem-ssa.float-value]
 // INSTANCES: [instances.float-value]
-// WRITES: [loop-writes.float-value]
 
 !m = !sea.mem<!sea.ptr<64>, i8>
 

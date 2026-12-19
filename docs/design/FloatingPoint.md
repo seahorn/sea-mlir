@@ -564,7 +564,8 @@ Typed SSA work items, each with its tests:
    | sea-inline-calls, sea-lower-lemmas, sea-link, sea-inline-loops, sea-lcssa, sea-unroll, sea-unroll-cut-query, sea-dump-loops, sea-stamp-block-ids, sea-erase-covers, sea-split-covers, sea-recover-asserts, sea-split-asserts, sea-split-assert-failures, sea-split-at-checks, sea-reach-target, sea-sink-assumes, sea-check-inb, sea-ptr-int-idiom, sea-print-strengthen, sea-print-weaken, sea-lower-ptr-index (the passes sea-vc runs around the lowering, and the GEP lowering) | audited |
    | sea-test-insert-prints (test pass) | audited; prints float values too |
    | sea-summarize-loops (with the loop write rules) | audited ("As implemented (passes)"): fresh float state, float arguments of the generated declarations |
-   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `instances.float-value`, `loop-writes.float-value` |
+   | sea-test-loop-writes (sea::loopWrites) | audited ("As implemented (passes)") |
+   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `instances.float-value` |
    | sea-lift-loops | audited ("As implemented (passes)"): lifts loops carrying floats |
 
    The sea-vc jobs that move a program into a module of a part of its own
@@ -1059,6 +1060,13 @@ pass below was audited for its `IntegerType` assumptions; the blanket
   sea.loop and the sea.loop inlined back), the oracle
   `sea-lift-loops-test --float=f32|f64` (a float variable updated by a
   random sea.fp op in every block).
+- sea::loopWrites (the loop write rules' analysis) and its test pass
+  sea-test-loop-writes: the analysis follows memory chains and the
+  sources of offsets and lengths, whatever their types (a float reaches
+  an offset only through a conversion such as `sea.fp.to_si`); the test
+  pass prints a float constant in a term as its attribute
+  (`2.000000e+00 : f32`). The refusal `loop-writes.float-value` is gone.
+  Test: `test/Transforms/float/loop-writes.mlir`.
 
 ## 8. Every hard case
 
@@ -1104,7 +1112,7 @@ this design does with each.
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
-| a pass not audited for float types | `<pass>.float-value` (sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes; sea-summarize-loops and sea-lift-loops audited, "As implemented (passes)") | refuse |
+| a pass not audited for float types | `<pass>.float-value` (sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes; sea-summarize-loops, sea-lift-loops and sea-test-loop-writes audited, "As implemented (passes)") | refuse |
 | an op whose verifier is not audited for float types | `<op>.float-value` (none since the numerics stage: `sea.loop` takes floats) | refuse |
 
 ## 9. Validation

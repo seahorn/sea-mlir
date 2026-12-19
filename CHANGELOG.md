@@ -77,7 +77,9 @@ Each item is described in full in its entry below.
   (`fn=sea.fp.<op>.<type>.<mode>.ulp<n>`) and the new line `fp.table:`
   (record `fp.table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
   `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
-- The warning kind `lift.float-value` is gone.
+- The warning kind `lift.float-value` and the error kind
+  `loop-writes.float-value` are gone; `sea-test-loop-writes` prints a
+  float constant in a term as its attribute (`2.000000e+00 : f32`).
 - The error kind `summarize.float-value` is gone; the summary manifest of
   a program with floats lists float arguments (`"type": "f32"`) in a
   function's `args`.
@@ -261,8 +263,8 @@ Each item is described in full in its entry below.
   float value was refused (`summarize.float-value`).
   docs/design/FloatingPoint.md, "As implemented (passes)".
 - `sea-lift-loops` lifts CFG loops that carry floats (before: warning
-  `lift.float-value`, the loop stayed a CFG loop).
-
+  `lift.float-value`, the loop stayed a CFG loop), and
+  `sea-test-loop-writes` (`sea::loopWrites`) takes programs with floats.
 
 ## 0.12.0
 

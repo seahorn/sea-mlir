@@ -163,7 +163,7 @@
 // dialect's (FloatingPoint.md, 7.2). The passes outside the lowering that
 // are not audited refuse a float value at their start, refuseFloatValues
 // (PassUtils.h): sea-promote-allocas, sea-isolate-allocas,
-// sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes.
+// sea-erase-mem-ssa, sea-instantiate-assumes.
 // sea.loop takes float state, inputs and results: sea-inline-loops and
 // sea-lift-loops move them as any value, sea-summarize-loops gives them
 // fresh float values (FloatingPoint.md, "As implemented (passes)").

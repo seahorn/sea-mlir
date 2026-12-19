@@ -90,6 +90,11 @@ public:
       if (auto i = dyn_cast<IntegerAttr>(c.getValue())) {
         i.getValue().print(os, /*isSigned=*/true);
         return s;
+      } else if (auto f = dyn_cast<FloatAttr>(c.getValue())) {
+        // a float constant (an operand of a sea.fp op in a term): its
+        // attribute, `2.000000e+00 : f32`, never taken for an integer
+        f.print(os);
+        return s;
       }
     StringRef name = d->getName().getStringRef();
     name.consume_front("sea.");
@@ -149,9 +154,6 @@ public:
                      llvm::cl::init(-1)};
 
   void runOnOperation() override {
-    if (failed(refuseFloatValues(getOperation(), "loop-writes",
-                                 "sea-test-loop-writes")))
-      return signalPassFailure();
     if (memory < -1) {
       getOperation().emitError("memory must be >= 0, or -1 for none");
       return signalPassFailure();
