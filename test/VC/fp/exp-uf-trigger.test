@@ -46,6 +46,13 @@ FALSE: Error: {{.*}}axiom violated: @exp_pos {{.*}}[uf.axiom-violated]
 RUN: sea-opt --sea-instantiate-axioms %t/false.mlir 2>/dev/null | sea-run - --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNF
 SEARUNF: status: lemma-violated
 SEARUNF: message: axiom violated: @exp_pos
+// sea-run on the source checks a trigger axiom at each application, as an
+// implicit sea.apply (one round: not inside the axioms' own formulas)
+RUN: sea-run %t/false.mlir --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNT
+SEARUNT: status: lemma-violated
+SEARUNT: message: axiom violated: @exp_pos (trigger)
+RUN: sea-run %t/macro.mlir --input=0=0x3f800000 | FileCheck %s --check-prefix=SEARUNOK
+SEARUNOK: status: halted
 
 //--- trig.mlir
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",

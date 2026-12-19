@@ -125,10 +125,16 @@ sea.lemma @exp_nonneg axiom requires {
   `axiom violated: @A`; a lowered instance that is false stops the run
   the same way (not assume-blocked). sea-vc's run with the real exp
   (run B) reports it as error `uf.axiom-violated`, status 4.
-- After an unsat whose query has an instance, sea-vc checks that the
-  axioms are consistent there (`uf.axioms-consistency:`, error
-  `uf.axioms-inconsistent`, status 4; `--uf-axioms-consistency=false`
-  skips it).
+- After an unsat whose query has an instance, sea-vc checks whether the
+  instances leave any execution (`uf.axioms-consistency:`; none left is
+  `vacuous-with-axioms`, warning `uf.axioms-vacuous`, the unsat stands;
+  `--uf-axioms-consistency=false` skips it).
+- Only the lowering makes instances: an input `sea.assume` with
+  `sea.axiom` is refused (`lemma.axiom-forged`) unless the program lists
+  the axiom in `sea.axioms`, which sea-lower-lemmas sets on a program it
+  instantiates (a program lowered before).
+- sea-run evaluates an axiom marked `trigger` at each application of its
+  function, as if `sea.apply` were there (status `lemma-violated`).
 - No `engine` or `z3_params` (`lemma.axiom-engine`): there is nothing to
   prove.
 - `sea.lemma @A axiom trigger ...`: instantiated automatically. The

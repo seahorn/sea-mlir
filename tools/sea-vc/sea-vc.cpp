@@ -968,7 +968,7 @@ static cl::opt<FpExp>
 static cl::opt<bool> ufAxiomsConsistency(
     "uf-axioms-consistency",
     cl::desc("After an unsat with axiom instances: check the axioms "
-             "consistent there (uf.axioms-inconsistent); default on"),
+             "satisfiable there (uf.axioms-vacuous); default on"),
     cl::init(true), cl::Hidden, cl::cat(catEncode));
 // unary triggers (UninterpretedFunctions.md, 9.4): the instances of the
 // axioms marked `trigger`, inserted before sea-lower-lemmas
@@ -3768,6 +3768,20 @@ int main(int argc, char **argv) {
         });
     const bool dropsAsserts =
         checkInb || checkAlign || checkPtrIndex || checkShadowStart;
+    // an axiom instance is made by sea-lower-lemmas (here, or before: its
+    // program lists the axiom, kAxiomsAttr); a hand-written sea.axiom
+    // would make an assume a global fact (UninterpretedFunctions.md, 9.2)
+    if (Operation *f = sea::forgedAxiomInstance(*module)) {
+      sea::diag::error(
+          "lemma.axiom-forged",
+          "a sea.assume with sea.axiom = " +
+              f->getAttrOfType<StringAttr>(sea::kAxiomInstanceAttr).getValue() +
+              " that no lowering of lemmas made (its program does not list "
+              "the axiom in sea.axioms): instances come from sea.apply of a "
+              "declared axiom (docs/design/Lemmas.md, \"Axioms\")",
+          f->getLoc());
+      return 1;
+    }
     // unary triggers (UninterpretedFunctions.md, 9.4): a sea.apply of each
     // axiom marked `trigger` after each application of its function in a
     // program, one round, before the lowering of lemmas, so that the
@@ -4358,7 +4372,7 @@ int main(int argc, char **argv) {
   uint64_t axiomInstanceCount = 0;
   if (program)
     program.walk([&](sea::AssumeOp a) {
-      auto l = a->getAttrOfType<StringAttr>(sea::kAxiomInstanceAttr);
+      StringAttr l = sea::axiomInstanceOf(a);
       if (!l)
         return;
       ++axiomInstanceCount;
@@ -10665,18 +10679,19 @@ int main(int argc, char **argv) {
           }
         }
       }
-      // an axiom instance false with the real exp: the axiom is wrong, a
-      // premise of the answer, not the program (UninterpretedFunctions.md,
-      // 9.6): status 4, as a broken premise
+      // an axiom instance false with the real exp: the answer rests on the
+      // axiom, which the function this run computes does not satisfy
+      // (UninterpretedFunctions.md, 9.6): status 4, as a broken premise
       if (runB.run.status == sea::RunStatus::LemmaViolated && runB.run.at &&
-          runB.run.at->hasAttr(sea::kAxiomInstanceAttr)) {
+          sea::axiomInstanceOf(runB.run.at)) {
         gOut->flush();
         sea::diag::error("uf.axiom-violated",
                          "the run with the real exp (--fp-exp=uf, run B) on "
                          "the model's inputs: " +
                              runB.run.message +
-                             "; the answer rests on the axiom, which is "
-                             "false: fix or drop it",
+                             "; the answer rests on the axiom, and the "
+                             "axiom is false for the function this run "
+                             "computes",
                          runB.run.at->getLoc());
         gResultReason = "uf-axiom-violated";
         return settleSat(4);
@@ -10768,33 +10783,38 @@ int main(int argc, char **argv) {
       seam && seamPremises && seamOutOfObject == OutOfObject::Fallback;
   // the consistency query of the axiom instances after an unsat
   // (UninterpretedFunctions.md, 9.6): the query's side conditions without
-  // the negated property must be sat. Unsat: once more without the
-  // instances; sat there, the axioms contradict each other or the program's
-  // facts (uf.axioms-inconsistent, status 4: a broken premise); unsat
-  // there too, the program's facts alone are unsat (vacuous; the unsat does
-  // not rest on the axioms). The runs print nothing of their own.
-  auto checkAxiomConsistency = [&]() -> int {
+  // the negated property. Sat: consistent. Unsat: once more without the
+  // instances; sat there, no execution of the program satisfies the
+  // instances (vacuous-with-axioms: the axioms contradict each other or
+  // the program's facts, and nothing here says which: a true axiom and a
+  // program assume against it look the same); unsat there too, the
+  // program's facts alone are unsat (vacuous). Neither changes the unsat:
+  // a vacuity finding, warned about, as a lemma whose ensures is
+  // unreachable. The runs print nothing of their own; they take the
+  // premises of the run whose unsat they check (the out-of-object
+  // fallback runs without).
+  auto checkAxiomConsistency = [&](bool premises) -> int {
     sea::Stopwatch clock;
     sea::out::Emitter quiet(llvm::nulls(), gOut->format());
     sea::out::Emitter *saved = gOut;
     gOut->flush();
     gOut = &quiet;
     ufConsRun = UfCons::With;
-    int with = runVc(seamPremises, false, "");
+    int with = runVc(premises, false, "");
     int without = -1;
     if (with == kUfConsUnsat) {
       ufConsRun = UfCons::Without;
-      without = runVc(seamPremises, false, "");
+      without = runVc(premises, false, "");
     }
     ufConsRun = UfCons::Off;
     quiet.flush();
     gOut = saved;
-    const char *answer = with == 0                              ? "consistent"
-                         : with == kUfConsUnsat && without == 0 ? "inconsistent"
-                         : with == kUfConsUnsat && without == kUfConsUnsat
-                             ? "vacuous"
-                         : with == 1 || without == 1 ? "error"
-                                                     : "unknown";
+    const char *answer =
+        with == 0                              ? "consistent"
+        : with == kUfConsUnsat && without == 0 ? "vacuous-with-axioms"
+        : with == kUfConsUnsat && without == kUfConsUnsat ? "vacuous"
+        : with == 1 || without == 1                       ? "error"
+                                                          : "unknown";
     {
       sea::out::Record rec("uf-axioms-consistency");
       rec.str("value", answer)
@@ -10805,24 +10825,22 @@ int main(int argc, char **argv) {
     }
     if (with == 1 || without == 1)
       return 1;
-    if (StringRef(answer) == "inconsistent") {
+    if (StringRef(answer) == "vacuous-with-axioms") {
       gOut->flush();
-      sea::diag::error(
-          "uf.axioms-inconsistent",
+      sea::diag::warn(
+          "uf.axioms-vacuous",
           "the query's facts with the axiom instances are unsat, and sat "
-          "without them: the axioms contradict each other or the program "
-          "(no function satisfies them there), so every query with them is "
-          "unsat; the unsat answer is void (docs/design/"
-          "UninterpretedFunctions.md, 9.6)");
-      gResultReason = "uf-axioms-inconsistent";
-      emitResultRecord("unknown");
-      return 4;
+          "without them: no execution of the program satisfies the "
+          "instances (the axioms contradict each other or the program's "
+          "facts); the unsat holds for every function that satisfies the "
+          "axioms, and says nothing of the property "
+          "(docs/design/UninterpretedFunctions.md, 9.6)");
     }
     if (StringRef(answer) == "unknown")
       sea::diag::warn("uf.axioms-consistency-unknown",
                       "the consistency query of the axiom instances is "
-                      "unknown: the unsat answer stands, its axioms not "
-                      "checked for a contradiction");
+                      "unknown: the unsat answer stands, not checked for "
+                      "vacuity under the axioms");
     emitResultRecord(checkInvalid || narrowUnproven ? "unknown" : "unsat");
     return 0;
   };
@@ -10857,9 +10875,11 @@ int main(int argc, char **argv) {
                             "(assume.a-sep), and an access of this program "
                             "leaves its object");
       rc = runVc(false, false, " (fallback: an access leaves its object)");
+      if (rc == kCheckAxiomConsistency)
+        return checkAxiomConsistency(false);
     }
     if (rc == kCheckAxiomConsistency)
-      rc = checkAxiomConsistency();
+      rc = checkAxiomConsistency(seamPremises);
     return rc;
   };
   int rc = 0;

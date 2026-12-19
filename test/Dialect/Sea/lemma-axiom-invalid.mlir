@@ -130,7 +130,7 @@ sea.lemma @user requires {
   sea.yield %ok
 } body {
 ^bb0(%x: f32):
-  // expected-error@+1 {{application of axiom @ax in a lemma body: an axiom is applied in a program only (lemma.axiom-apply-place)}}
+  // expected-error@+1 {{application of axiom @ax in a lemma body: an axiom is applied in a program block only (lemma.axiom-apply-place)}}
   sea.apply @ax(%x : f32)
   sea.lemma.end
 } ensures {

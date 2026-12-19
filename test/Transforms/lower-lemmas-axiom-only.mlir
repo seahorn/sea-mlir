@@ -3,7 +3,7 @@
 // A module whose lemmas are all axioms: no obligation branch, no
 // selector, no sea.lemmas (docs/design/UninterpretedFunctions.md, 9.6).
 
-// CHECK-LABEL: sea.program @main {
+// CHECK-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"]} {
 // CHECK-NOT: sea.cond_br
 // CHECK-NOT: sea.assert
 // CHECK: sea.assume %{{.*}} {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(

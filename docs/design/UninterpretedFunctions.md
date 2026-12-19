@@ -546,8 +546,10 @@ An unsat has no run, so it rests on the axioms of its instances:
   function discharges an axiom (16-bit floats; a single f32 argument is
   feasible); sampled and none leave it trusted.
 - A consistency query: the side conditions, pairs and instances without
-  the negated property must be sat, else error `uf.axioms-inconsistent`.
-  It catches contradictory axioms that make every query unsat.
+  the negated property. Unsat means no execution satisfies the instances:
+  contradictory axioms, or axioms the program's facts contradict (the two
+  look the same). As implemented it is a vacuity warning, not a verdict
+  (below).
 - Later: which axioms an unsat needed (assumption literals, or a solve
   without them).
 - Axioms are not obligations: they are left out of
@@ -614,10 +616,18 @@ An unsat has no run, so it rests on the axioms of its instances:
   query has an instance; a sat already shows the facts consistent): the
   query's side conditions without the negated property. Sat: `uf.axioms-
   consistency: consistent`. Unsat: solved again without the instances;
-  sat there is `inconsistent`, error `uf.axioms-inconsistent`, `result:
-  unknown`, status 4; unsat there too is `vacuous` (the program's facts
-  alone are unsat; the unsat does not rest on the axioms), `result:
-  unsat`. Unknown: warning `uf.axioms-consistency-unknown`, the unsat
+  sat there is `vacuous-with-axioms`: no execution satisfies the
+  instances, so the unsat holds for every function satisfying the axioms
+  and says nothing of the property. The check cannot tell contradictory
+  axioms from a true axiom that a program assume contradicts, so it takes
+  no side: warning `uf.axioms-vacuous`, `result: unsat`, as for a vacuous
+  lemma. Unsat there too is `vacuous` (the program's facts alone are
+  unsat; the unsat does not rest on the axioms), `result: unsat`. Not
+  built (open): replaying the model of the query without the instances
+  with the real exp, which would tell a false instance there
+  (`uf.axiom-violated`) from a program vacuous under the axioms. The runs
+  take the premises of the run whose unsat they check (none after the
+  `--seam-out-of-object=fallback` rerun). Unknown: warning `uf.axioms-consistency-unknown`, the unsat
   stands. The runs print nothing else (their output is discarded). Not run
   (`uf.axioms-consistency: skipped reason=split|unroll-check-cuts|
   check-mode`) under `--split`, `--unroll-check-cuts`, `--seam-check` /
@@ -658,9 +668,16 @@ An unsat has no run, so it rests on the axioms of its instances:
   so a module without the attribute is unchanged; whether instantiation
   should be on for every axiom is open. The instances are lowered as
   manual ones; an unrolled loop has one instance per copy
-  (`assume.uf-axiom` counts them after `--unroll`); replay and sea-run
-  see them. Duplicates (two applications at one argument) hash-cons in
-  the query.
+  (`assume.uf-axiom` counts them after `--unroll`); replay runs the
+  lowered program, so it sees them. Duplicates (two applications at one
+  argument) hash-cons in the query.
+- **sea-run.** On a module with trigger axioms, sea-run checks each at
+  every application of its function it executes, as an implicit
+  `sea.apply` (message `axiom violated: @A (trigger) ...`, status
+  `lemma-violated`), with no pass: in program blocks, `sea.loop` bodies
+  and macros, not inside a lemma's own requires / ensures (one round).
+  After `sea-opt --sea-instantiate-axioms` the explicit apply checks it
+  once more, with the same answer.
 - **Counters and tripwires.** `uf.instances: lemma=<A> n=<n>` per trigger
   axiom (before the unrolling). Warnings `uf.instances-large` above
   `--uf-instances-warn` (default 1000) instances in all and

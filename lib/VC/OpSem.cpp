@@ -1073,8 +1073,9 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     if (auto assume = dyn_cast<AssumeOp>(op)) {
       assumeSides.push_back(ctx.side().size());
       // an axiom's instance: a global conjunct, valid for any operands
-      // (docs/design/UninterpretedFunctions.md, 9.2)
-      if (assume->hasAttr(kAxiomInstanceAttr)) {
+      // (docs/design/UninterpretedFunctions.md, 9.2); a sea.axiom
+      // attribute the lowering did not make is an ordinary assume
+      if (axiomInstanceOf(assume)) {
         axiomSides.push_back(ctx.side().size());
         ctx.addSide(toBool(in(0)));
         continue;

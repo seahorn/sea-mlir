@@ -14,7 +14,7 @@
 
 // HALT: status: halted
 // VIOL: status: lemma-violated
-// VIOL: message: axiom violated: @exp_pos {{.*}}the axiom is false for the real function
+// VIOL: message: axiom violated: @exp_pos {{.*}}the axiom is false for the function this run computes
 // LOWVIOL: status: lemma-violated
 // LOWVIOL: at: {{.*}}"apply.exp_pos.0.implication"
 // LOWVIOL: message: axiom violated: @exp_pos (its instance here is false

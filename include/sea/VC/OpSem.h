@@ -406,7 +406,7 @@ public:
   /// Positions in the side conditions of the axiom instances (sea.assume
   /// with kAxiomInstanceAttr, unguarded: docs/design/
   /// UninterpretedFunctions.md, 9.2): the consistency query leaves them out
-  /// to tell an inconsistent set of axioms from a vacuous program.
+  /// to tell a program vacuous under the axioms from a vacuous program.
   const std::vector<size_t> &axiomSidePositions() const { return axiomSides; }
 
 private:

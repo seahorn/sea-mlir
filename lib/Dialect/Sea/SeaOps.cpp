@@ -3662,7 +3662,10 @@ LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   if (l.isAxiom() && !isa<ProgramOp>((*this)->getParentOp()))
     return emitOpError("application of axiom ")
            << getLemmaAttr()
-           << " in a lemma body: an axiom is applied in a program only "
+           << (isa<LemmaOp>((*this)->getParentOp())
+                   ? " in a lemma body"
+                   : " outside a block of a sea.program")
+           << ": an axiom is applied in a program block only "
               "(lemma.axiom-apply-place)";
   // the apply graph is acyclic (assume-guarantee needs it): an
   // application in a lemma's body whose lemma reaches that lemma again

@@ -1027,6 +1027,22 @@ private:
   /// run. On failure as execBoxAll.
   LogicalResult execApply(ApplyOp apply, std::string &error, Operation *&at,
                           RunStatus &status);
+  /// execApply's check of \p lemma on \p args at \p site (an apply, or
+  /// the application that triggers an axiom).
+  LogicalResult checkLemmaAt(LemmaOp lemma, ValueRange args, Operation *site,
+                             std::string &error, Operation *&at,
+                             RunStatus &status);
+  /// After an application of an uninterpreted function outside a lemma's
+  /// formulas: each axiom marked `trigger` on that function checked at it,
+  /// as an implicit sea.apply (docs/design/UninterpretedFunctions.md, 9.4;
+  /// one round: not inside the formulas themselves).
+  LogicalResult checkTriggers(Operation &op, std::string &error, Operation *&at,
+                              RunStatus &status);
+  /// The trigger axioms of the module by function (built at the first
+  /// application).
+  std::optional<llvm::StringMap<SmallVector<LemmaOp, 1>>> triggerAxioms;
+  /// >0 while a lemma's requires / ensures is evaluated.
+  unsigned formulaDepth = 0;
   /// The value of a lemma's requires / ensures region on \p operands.
   FailureOr<APInt> evalLemmaFormula(Region &r, ValueRange operands,
                                     std::string &error, Operation *&at,
@@ -2634,7 +2650,7 @@ LogicalResult Interpreter::execNestedOp(Operation &op, std::string &error,
   if (auto call = dyn_cast<CallOp>(op))
     return execCall(call, error, at, status);
   if (succeeded(execBodyOp(op, error)))
-    return success();
+    return checkTriggers(op, error, at, status);
   at = &op;
   status = RunStatus::Error;
   return failure();
@@ -2761,8 +2777,44 @@ LogicalResult Interpreter::execApply(ApplyOp apply, std::string &error,
     error = "sea.apply: no sea.lemma named " + apply.getLemma().str();
     return failure();
   }
+  return checkLemmaAt(lemma, apply.getArgs(), apply, error, at, status);
+}
+
+LogicalResult Interpreter::checkTriggers(Operation &op, std::string &error,
+                                         Operation *&at, RunStatus &status) {
+  if (formulaDepth)
+    return success();
+  std::optional<UfApplication> app = ufApplication(&op);
+  if (!app)
+    return success();
+  if (!triggerAxioms) {
+    triggerAxioms.emplace();
+    if (auto m = program->getParentOfType<ModuleOp>())
+      for (LemmaOp l : m.getOps<LemmaOp>())
+        if (l.getTrigger())
+          if (std::optional<UfApplication> t = triggerOf(l))
+            (*triggerAxioms)[t->fn].push_back(l);
+  }
+  auto it = triggerAxioms->find(app->fn);
+  if (it == triggerAxioms->end())
+    return success();
+  for (LemmaOp l : it->second)
+    if (failed(checkLemmaAt(l, op.getOperands(), &op, error, at, status)))
+      return failure();
+  return success();
+}
+
+LogicalResult Interpreter::checkLemmaAt(LemmaOp lemma, ValueRange args,
+                                        Operation *site, std::string &error,
+                                        Operation *&at, RunStatus &status) {
+  at = site;
+  struct Depth {
+    unsigned &d;
+    explicit Depth(unsigned &d) : d(d) { ++d; }
+    ~Depth() { --d; }
+  } depth(formulaDepth);
   FailureOr<APInt> pre =
-      evalLemmaFormula(lemma.getPre(), apply.getArgs(), error, at, status);
+      evalLemmaFormula(lemma.getPre(), args, error, at, status);
   if (failed(pre))
     return failure();
   // an axiom's instance is R -> E: R false makes it true
@@ -2770,22 +2822,25 @@ LogicalResult Interpreter::execApply(ApplyOp apply, std::string &error,
   if (pre->isZero() && lemma.isAxiom())
     return success();
   if (pre->isZero()) {
-    at = apply;
+    at = site;
     status = RunStatus::AssertFailed;
     return failure();
   }
   FailureOr<APInt> post =
-      evalLemmaFormula(lemma.getPost(), apply.getArgs(), error, at, status);
+      evalLemmaFormula(lemma.getPost(), args, error, at, status);
   if (failed(post))
     return failure();
   if (post->isZero()) {
-    at = apply;
+    at = site;
     status = RunStatus::LemmaViolated;
+    const std::string name = lemma.getSymName().str();
     error = lemma.isAxiom()
-                ? "axiom violated: @" + apply.getLemma().str() +
+                ? "axiom violated: @" + name +
+                      (isa<ApplyOp>(site) ? "" : " (trigger)") +
                       " (its requires holds on these values, its ensures "
-                      "does not: the axiom is false for the real function)"
-                : "lemma ensures violated: @" + apply.getLemma().str() +
+                      "does not: the axiom is false for the function this "
+                      "run computes)"
+                : "lemma ensures violated: @" + name +
                       " (its requires holds on these values, its ensures "
                       "does not)";
     return failure();
@@ -3069,7 +3124,7 @@ RunResult Interpreter::run() {
         // an axiom's instance (sea-lower-lemmas) false: the axiom is false
         // for the function this run computes, not a blocked path
         // (docs/design/UninterpretedFunctions.md, 9.6)
-        if (auto axiom = assume->getAttrOfType<StringAttr>(kAxiomInstanceAttr);
+        if (StringAttr axiom = axiomInstanceOf(assume);
             axiom && env.lookup(assume.getCond()).isZero())
           return finish(RunStatus::LemmaViolated, &op,
                         "axiom violated: @" + axiom.getValue().str() +
@@ -3241,6 +3296,12 @@ RunResult Interpreter::run() {
       if (trackProv)
         propagateProv(op, operands);
       propagatePoison(op);
+      {
+        Operation *at = &op;
+        RunStatus status = RunStatus::Error;
+        if (failed(checkTriggers(op, error, at, status)))
+          return finish(status, at, error);
+      }
     }
     if (!next)
       return finish(RunStatus::Error, block->empty() ? nullptr : &block->back(),

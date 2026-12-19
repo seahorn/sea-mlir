@@ -24,6 +24,29 @@ std::optional<UfApplication> ufApplication(Operation *op) {
   return a;
 }
 
+StringAttr axiomInstanceOf(Operation *op) {
+  auto name = op->getAttrOfType<StringAttr>(kAxiomInstanceAttr);
+  if (!name || !isa<AssumeOp>(op))
+    return {};
+  auto p = op->getParentOfType<ProgramOp>();
+  auto listed = p ? p->getAttrOfType<ArrayAttr>(kAxiomsAttr) : ArrayAttr();
+  if (!listed || !llvm::is_contained(listed.getValue(), Attribute(name)))
+    return {};
+  return name;
+}
+
+Operation *forgedAxiomInstance(Operation *root) {
+  Operation *forged = nullptr;
+  root->walk([&](Operation *op) {
+    if (op->hasAttr(kAxiomInstanceAttr) && !axiomInstanceOf(op)) {
+      forged = op;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return forged;
+}
+
 Operation *firstUfApplication(Operation *root, bool exp) {
   SmallVector<Operation *> work{root};
   llvm::DenseSet<Operation *> seen{root};

@@ -32,8 +32,23 @@ class LemmaOp;
 /// global conjunct of the query, not guarded by its block (OpSemContext::
 /// addSide; docs/design/UninterpretedFunctions.md, 9.2); the interpreter
 /// stops with status lemma-violated when it is false (the axiom is false
-/// for the real function), not assume-blocked.
+/// for the function the run computes), not assume-blocked.
 inline constexpr llvm::StringLiteral kAxiomInstanceAttr = "sea.axiom";
+
+/// On a program that sea-lower-lemmas instantiated axioms in: their names
+/// (an array of strings). An assume with kAxiomInstanceAttr counts as an
+/// instance only if its program lists the axiom here (isAxiomInstance):
+/// the lowering makes instances, a hand-written attribute does not
+/// (sea-vc refuses one, lemma.axiom-forged).
+inline constexpr llvm::StringLiteral kAxiomsAttr = "sea.axioms";
+
+/// The axiom \p op (a sea.assume) is an instance of: its kAxiomInstanceAttr
+/// when its program lists that axiom in kAxiomsAttr; else null.
+mlir::StringAttr axiomInstanceOf(mlir::Operation *op);
+
+/// An assume of \p root's programs with kAxiomInstanceAttr that is no
+/// instance (axiomInstanceOf null); null if none.
+mlir::Operation *forgedAxiomInstance(mlir::Operation *root);
 
 /// An application of a function the VC may abstract: \p fn names the
 /// function (sea::ufNameOf: `sea.fp.exp.<type>`, or the sea.uf symbol; the

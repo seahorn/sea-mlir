@@ -777,7 +777,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
             // every answer that the function this run computes does not
             // satisfy (UninterpretedFunctions.md, 9.6)
             if (rb.run.status == RunStatus::LemmaViolated && rb.run.at &&
-                rb.run.at->hasAttr(kAxiomInstanceAttr)) {
+                axiomInstanceOf(rb.run.at)) {
               axiomViolated = true;
               diag::error("uf.axiom-violated",
                           "the run with the real exp (--fp-exp=uf, run B) "

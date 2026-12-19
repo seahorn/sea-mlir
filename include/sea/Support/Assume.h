@@ -51,7 +51,7 @@
 //                                program's own run, sea-vc --lower, which
 //                                checks every obligation)
 //            uf-axiom            the axioms of the program's axiom
-//                                instances hold for the real functions
+//                                instances hold for the functions
 //                                (VC; lemmas= the axioms applied,
 //                                instances= their applications, counted
 //                                before any pass; checked by no job yet:

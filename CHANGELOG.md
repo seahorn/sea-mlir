@@ -53,10 +53,10 @@ Each item is described in full in its entry below.
   `--check-inb` / `--split-asserts` job, with `uf-axiom` in `under=`),
   `uf.axioms-consistency: <answer> time=<s>` (record
   `uf-axioms-consistency`; `skipped reason=<r>` as a stat line), the
-  `result` reasons `uf-axiom-violated` and `uf-axioms-inconsistent`
-  (status 4), and the diagnostic kinds `uf.axiom-violated`,
-  `uf.axioms-inconsistent`, `uf.axioms-consistency-unknown`,
-  `lemma.axiom-no-uf`, `lemma.axiom-engine`, `lemma.axiom-apply-place`,
+  `result` reason `uf-axiom-violated` (status 4), and the diagnostic
+  kinds `uf.axiom-violated`, `uf.axioms-vacuous`,
+  `uf.axioms-consistency-unknown`, `lemma.axiom-no-uf`,
+  `lemma.axiom-engine`, `lemma.axiom-apply-place`, `lemma.axiom-forged`,
   `lemma.trigger`, `split-lemmas.axiom`. The `sea-split-lemmas` manifest
   gets the key `axioms` (top level, `main`, each program) for a module
   with axioms (version unchanged: fields only added); its `lemmas` counts
@@ -152,7 +152,12 @@ Each item is described in full in its entry below.
   error `uf.axiom-violated`, status 4. After an unsat with instances,
   `--uf-axioms-consistency` (default on) solves the query's facts without
   the negated property: unsat with the instances and sat without is
-  `uf.axioms-inconsistent`, `result: unknown`, status 4. `--reach`,
+  `vacuous-with-axioms`, warning `uf.axioms-vacuous` (no execution
+  satisfies the instances; the unsat stands, as a vacuity finding). A
+  `sea.axiom` attribute that no lowering of this run or a lowering before
+  (program attribute `sea.axioms`) made is refused,
+  `lemma.axiom-forged`. sea-run checks axioms marked `trigger` at each
+  application of their function, as an implicit `sea.apply`. `--reach`,
   `--check-inb` and `--split-asserts` keep the instances (a part's cone
   may drop one: sound). A lemma with a body over exp stays refused
   (`lemma.uf`). docs/design/Lemmas.md, "Axioms";

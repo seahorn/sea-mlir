@@ -195,6 +195,16 @@ struct Lowering {
     // an axiom's instance: a global fact (UninterpretedFunctions.md, 9.2)
     if (l.isAxiom()) {
       as->setAttr(kAxiomInstanceAttr, l.getSymNameAttr());
+      // the program lists it (kAxiomsAttr): only such an assume counts
+      if (auto p = as->getParentOfType<ProgramOp>()) {
+        SmallVector<Attribute> names;
+        if (auto old = p->getAttrOfType<ArrayAttr>(kAxiomsAttr))
+          names.assign(old.begin(), old.end());
+        if (!llvm::is_contained(names, Attribute(l.getSymNameAttr()))) {
+          names.push_back(l.getSymNameAttr());
+          p->setAttr(kAxiomsAttr, ArrayAttr::get(p.getContext(), names));
+        }
+      }
       ++instances;
     }
     a.erase();

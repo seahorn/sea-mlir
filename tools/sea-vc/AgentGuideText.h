@@ -111,10 +111,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   assume.uf-function counts the trust (docs/design/
   UninterpretedFunctions.md, section 7). Axioms (sea.lemma axiom, no
   body) state facts of exp or a sea.uf: each sea.apply is an instance
-  R -> E in the query (assume.uf-axiom); a false one is
-  uf.axiom-violated, inconsistent ones uf.axioms-inconsistent (status 4).
-  `axiom trigger`: an instance after each application
-  (--uf-instantiate=unary, uf.instances:).
+  R -> E in the query (assume.uf-axiom); run B finding one false is
+  uf.axiom-violated (status 4); no execution left by the instances is
+  warning uf.axioms-vacuous. `axiom trigger`: an instance after each
+  application (--uf-instantiate=unary, uf.instances:).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla

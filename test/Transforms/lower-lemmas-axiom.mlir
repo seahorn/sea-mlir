@@ -12,8 +12,8 @@
 // obligation branch; the program's sea.lemmas names the theorems only.
 
 // CHECK-NOT: sea.lemma @
-// OBL-LABEL: sea.program @main attributes {sea.lemmas = ["small"]}
-// IMP-LABEL: sea.program @main attributes {sea.lemmas = ["small"]}
+// OBL-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
+// IMP-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
 // CHECK: %[[X:.*]] = sea.nondet "x" [0] : f32
 // CHECK: %[[E:.*]] = sea.fp.cmp uge
 // CHECK: %[[T:.*]] = sea.const true
@@ -29,8 +29,8 @@
 
 // a program that applies only axioms gets the theorems' obligations as
 // any program does
-// OBL-LABEL: sea.program @only_axioms attributes {sea.lemmas = ["small"]}
-// IMP-LABEL: sea.program @only_axioms attributes {sea.lemmas = ["small"]}
+// OBL-LABEL: sea.program @only_axioms attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
+// IMP-LABEL: sea.program @only_axioms attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
 // CHECK: {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(
 
 // the manifest: the axiom has no part; its role is axiom, its check none
@@ -49,10 +49,10 @@
 // LIST-NOT: "role": "lemma.exp_nonneg"
 // LIST: "role": "lemma.small"
 
-// MAIN-LABEL: sea.program @main attributes {sea.lemmas = ["small"]}
+// MAIN-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
 // MAIN: {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(
 // MAIN: loc("apply.small.0.requires"(
-// MAIN-LABEL: sea.program @only_axioms {
+// MAIN-LABEL: sea.program @only_axioms attributes {sea.axioms = ["exp_nonneg"]} {
 // MAIN: {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(
 
 // NOPART: which=lemma.exp_nonneg: 'exp_nonneg' is an axiom, which has no obligation and so no part {{.*}}[split-lemmas.axiom]
