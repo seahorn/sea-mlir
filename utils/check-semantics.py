@@ -2856,6 +2856,11 @@ EXH_F64_SAMPLES = 4
 # exponent fields where e^x is finite and not 0 or 1, all significands
 # alike (EXH_EXP_SAMPLE)
 EXH_EXP_FORMATS = ("f16", "bf16", "f32", "f64")
+# the math ops of FpMath.md: sqrt and reciprocal every f16 / bf16 input
+# under the five modes (z3's fp.sqrt / fp.div of 1.0, and the VC's
+# encoding); log and rsqrt every f16 / bf16 input and 2^16 positive f32 /
+# f64 inputs of any exponent (the decimal references)
+EXH_MATH_FORMATS = ("f16", "bf16", "f32", "f64")
 
 
 def exhaustive_batches():
@@ -2880,6 +2885,13 @@ def exhaustive_batches():
     out += [("f64", "f64", k, None) for k in range(EXH_F64_SAMPLES)]
     # exp (D24): every f16 and bf16 input; 2^16 inputs of f32 and of f64
     out += [("sea.fp.exp", ft, None, "to_nearest_even") for ft in EXH_EXP_FORMATS]
+    # sqrt / reciprocal (FpMath.md): every f16 / bf16 input, five modes
+    for name in FP_SQRT_RECIP:
+        for ft in EXH_FORMATS:
+            out += [(name, ft, None, m) for m in FP_MODES]
+    # log / rsqrt: every f16 / bf16 input, 2^16 of f32 / f64
+    for name in FP_LOG_RSQRT:
+        out += [(name, ft, None, "to_nearest_even") for ft in EXH_MATH_FORMATS]
     return out
 
 
@@ -2902,6 +2914,41 @@ def exhaustive_cases(batch, stride):
                 [(a, ft)],
                 f"to_nearest_even {{0}} : {ft}",
                 bv(fp_exp_bits(a, e, p), w),
+                None,
+            )
+            for a in inputs
+        ]
+    if name in FP_SQRT_RECIP:
+        e, p = FP_E_P[ft]
+        word, term = FP_SQRT_RECIP[name]
+        rm = FP_MODES[mode]
+        return [
+            (
+                name,
+                e + p,
+                [(a, ft)],
+                f"{mode} {{0}} : {ft}",
+                fp_bits_ref(term(rm, fp_term(a, e, p), e, p), e, p),
+                (fp_expr_solvers(ft), f"fpun {word} {ft} {rm} {a}"),
+            )
+            for a in range(0, 1 << 16, stride)
+        ]
+    if name in FP_LOG_RSQRT:
+        e, p = FP_E_P[ft]
+        w = e + p
+        if w == 16:
+            inputs = range(0, 1 << 16, stride)
+        else:
+            rng = random.Random(f"exh-{name}-{ft}")
+            inputs = [rng.getrandbits(w - 1) for _ in range(0, 1 << 16, stride)]
+        ref = FP_LOG_RSQRT[name]
+        return [
+            (
+                name,
+                w,
+                [(a, ft)],
+                f"to_nearest_even {{0}} : {ft}",
+                bv(ref(a, e, p), w),
                 None,
             )
             for a in inputs

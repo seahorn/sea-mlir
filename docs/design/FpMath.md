@@ -6,8 +6,9 @@ recommended. Implemented: steps 1 to 3 of section 11 (`sea.fp.sqrt`,
 `sea.fp.rsqrt`), step 4 without the table rows of sea-run (the `ulp`
 attribute, `fp.ulp`, no folding, the bound check) and step 5 without the
 `fnval:` rows of a confirmed sat (`--fp-math=refuse|uf`, run B with the
-bound, the `uf.value` fields). The rows, input and output, come with the
-row syntax of user UFs (6.2). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
+bound, the `uf.value` fields) and step 6 without the f32 rsqrt driver
+(the `--exhaustive-fp` batches of the four ops). The rows, input and
+output, come with the row syntax of user UFs (6.2). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
 and docs/design/UninterpretedFunctions.md (sections 5 and 6, `--fp-exp=uf`),
 and changes two accepted decisions of the latter (UF D1 and D4; M10 and
 M14 say why).

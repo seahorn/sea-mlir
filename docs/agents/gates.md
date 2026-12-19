@@ -164,6 +164,11 @@ FP marshalling of z3 or Bitwuzla) and before a release.
   host's double. exp: every f16 and bf16 input and 2^16 inputs of f32 and
   of f64 through `sea.fp.exp`, against Python's `decimal` at 60 digits and
   mpmath at 256 bits (the exp batches need mpmath; without it they fail).
+  The math ops of [FpMath.md](../design/FpMath.md): every f16 and bf16
+  input through `sqrt` and `reciprocal` under the five modes (z3's
+  `fp.sqrt` / `fp.div` of 1.0, and the VC's encoding), and through `log`
+  and `rsqrt`, with 2^16 positive f32 and f64 inputs of any exponent
+  (Python's `decimal` at 60 digits): 1,835,008 cases in 28 batches.
 - References: z3's simplification of the IEEE term with the canonical NaN,
   and the design's to-int formulas, written in the script (independent of
   the C++). Checked against them: sea-run (APFloat), the VC's encoding
