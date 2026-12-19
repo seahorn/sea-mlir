@@ -30,6 +30,7 @@ constexpr Info kInfo[kNames] = {
     {"ptr-int-copy-inb", false},
     {"unroll-bound", false},
     {"lemma-obligations", false},
+    {"uf-axiom", false},
     {"pair-iteration", false},
     {"fp-nan-bits", true},
     {"fp-to-int-in-range", true},

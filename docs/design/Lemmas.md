@@ -7,7 +7,9 @@ their VC lowering `sea-lower-lemmas` (`lib/Transforms/LowerLemmas.cpp`, run
 by sea-vc right after parsing). Tests: `test/Dialect/Sea/lemma.mlir`,
 `test/Dialect/Sea/lemma-invalid.mlir`, `test/Interp/lemma.mlir`,
 `test/Transforms/lower-lemmas.mlir`,
-`test/Transforms/lower-lemmas-implication.mlir`, `test/VC/lemma-*.mlir`
+`test/Transforms/lower-lemmas-implication.mlir`, `test/VC/lemma-*.mlir`,
+axioms: `test/Dialect/Sea/lemma-axiom*.mlir`, `test/Interp/lemma-axiom.mlir`,
+`test/Transforms/lower-lemmas-axiom*.mlir`, `test/VC/fp/exp-uf-axioms.test`
 (`--reach`: `test/VC/lemma-reach.mlir`; the jobs that drop the program's
 asserts: `test/VC/lemma-check-jobs.mlir`); the guided
 proof at 64 bits, not run by the suite:
@@ -75,6 +77,60 @@ sea.program @main {
 - `sea.apply @name(%a, ... : types)`: an application, in a block of a
   `sea.program` or of a lemma's body. Operand types are the lemma's
   argument types.
+- `axiom` (unit): a lemma with no body and no obligation, a fact about
+  uninterpreted functions (section "Axioms" below). `trigger` (unit, on
+  an axiom only): instantiate it at every application of its trigger
+  function (UninterpretedFunctions.md, 9.4).
+
+## Axioms
+
+An axiom states what is known of a function the VC abstracts
+(`sea.fp.exp` under `sea-vc --fp-exp=uf`; docs/design/
+UninterpretedFunctions.md, section 9): requires and ensures, no body,
+which must mention such a function (in a region or a macro it calls;
+else `lemma.axiom-no-uf`: a fact about the program's own operations is a
+lemma to prove). It is not proved: the VC cannot prove a fact about exp
+with exp abstract, and sea-run checks it with the real function.
+
+```mlir
+sea.lemma @exp_nonneg axiom requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+```
+
+- An application `sea.apply @A(t)` of an axiom, in a program only
+  (`lemma.axiom-apply-place`), is the instance `R(t) -> E(t)`: no assert
+  of R (an instance may be applied where R is false, e.g. at a NaN).
+- The lowering (both modes) makes it one `sea.assume` of `!R(t) | E(t)`
+  named `apply.A.k.implication` with the attribute `sea.axiom = "A"`. The
+  VC encodes it as a global conjunct of the query, not guarded by its
+  block: sound for any operands, since the axiom holds for the real
+  function at every argument (UninterpretedFunctions.md, 9.2). A pass that
+  treats it as a block assume (cone pruning, sink-assumes) only weakens
+  it.
+- Axioms get no obligation branch and are not in `sea.lemmas`, so not in
+  `assume.lemma-obligations`; the answers rest on them instead:
+  `assume.uf-axiom: lemmas=<n> instances=<n>` and one `uf.axiom: <A>
+  instances=<n> check=none` per axiom (no check discharges an axiom yet).
+- sea-run evaluates the instance at the application with the real
+  function: R true and E false is `status: lemma-violated`, message
+  `axiom violated: @A`; a lowered instance that is false stops the run
+  the same way (not assume-blocked). sea-vc's run with the real exp
+  (run B) reports it as error `uf.axiom-violated`, status 4.
+- After an unsat whose query has an instance, sea-vc checks that the
+  axioms are consistent there (`uf.axioms-consistency:`, error
+  `uf.axioms-inconsistent`, status 4; `--uf-axioms-consistency=false`
+  skips it).
+- No `engine` or `z3_params` (`lemma.axiom-engine`): there is nothing to
+  prove.
 
 ## Semantics
 
@@ -429,7 +485,8 @@ branches does not have.
 
 The interpreter runs the program; lemma bodies are not run. At each
 `sea.apply @L(t)` it evaluates R(t): 0 is an assertion failure at the
-application (`status: assert-failed`, the apply's location). Then it
+application (`status: assert-failed`, the apply's location), except for
+an axiom, whose instance R(t) -> E(t) then holds. Then it
 evaluates E(t): 0 stops the run with `status: lemma-violated` and the
 message `lemma ensures violated: @L`: the concrete values are a
 counterexample to the lemma (R holds, E does not). `--fuzz` counts these as
@@ -446,7 +503,14 @@ Verifier errors name their kind:
   whose arguments differ.
 - `lemma.region`: requires / ensures not one block ending in `sea.yield`
   of an i1; a body block not ending in `sea.br`, `sea.cond_br` or
-  `sea.lemma.end`.
+  `sea.lemma.end`; an axiom with a body, a lemma without one.
+- `lemma.axiom-engine`: an axiom with `engine` or `z3_params`.
+- `lemma.trigger`: `trigger` on a lemma that is not an axiom, or on an
+  axiom without a unary trigger (one function applied to its arguments
+  in order).
+- `lemma.axiom-apply-place`: an application of an axiom in a lemma body.
+- `lemma.axiom-no-uf` (sea-lower-lemmas, sea-split-lemmas): an axiom
+  that mentions no uninterpreted function.
 - `lemma.op`: an op that a region does not allow, with the reason. In the
   body: `sea.assume` and `sea.unreachable` (they would weaken the
   obligation), nondet, memory, pointer, print and halt ops.
@@ -496,7 +560,12 @@ Verifier errors name their kind:
   only, not on a program, so it is checked once per table, not in each
   program's run.
 - Explicit instantiation only: a lemma holds where it is applied, with the
-  terms given. There are no quantifiers and no triggers.
+  terms given. There are no quantifiers; an axiom may have a unary
+  trigger (UninterpretedFunctions.md, 9.4).
+- A theorem (a lemma with a body) that mentions an uninterpreted function
+  is refused under `--fp-exp=uf` (`lemma.uf`): its obligation would be
+  proved with the function abstract. The call-site tag that keeps it
+  concrete there (UninterpretedFunctions.md, 9.1) is not built.
 - `z3_params` apply to split parts, and to a query whose asserts are all
   one lemma's. An `engine` other than the run's solver needs
   `--split-asserts` or `sea-split-lemmas` (the obligations as separate

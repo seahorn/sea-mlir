@@ -1,0 +1,374 @@
+// Axioms over sea.fp.exp under sea-vc --fp-exp=uf
+// (docs/design/UninterpretedFunctions.md, section 9): an application of
+// an axiom is the instance R -> E, a global conjunct of the query; it
+// proves what congruence alone does not, rests on the axiom (ledger), and
+// a false or inconsistent axiom is reported, status 4.
+RUN: rm -rf %t && split-file %s %t
+
+// exp(x) >= 0 or unordered: unsat with the axiom, every solver; the
+// ledger names the axiom, the consistency query is sat
+RUN: sea-vc --fp-exp=uf --program=main --lower %t/nonneg.mlir | FileCheck %s --check-prefix=NONNEG
+RUN: %if yices %{ sea-vc --fp-exp=uf --program=main --lower --solver=yices %t/nonneg.mlir | FileCheck %s --check-prefix=NONNEG %}
+RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --program=main --lower --solver=bitwuzla %t/nonneg.mlir | FileCheck %s --check-prefix=NONNEG %}
+RUN: sea-vc --fp-exp=uf --program=main --lower --seam %t/nonneg.mlir | FileCheck %s --check-prefix=NONNEG
+NONNEG: lemmas: count=1 applies=2 axioms=1 instances=2
+NONNEG: uf.axiom: exp_nonneg instances=1 check=none
+NONNEG: assume.uf-axiom: lemmas=1 instances=1
+NONNEG: solver-answer: unsat
+NONNEG: uf.axioms-consistency: consistent
+NONNEG: result: unsat
+// the option off: no consistency query
+RUN: sea-vc --fp-exp=uf --program=main --lower --uf-axioms-consistency=false %t/nonneg.mlir | FileCheck %s --check-prefix=NOCONS
+NOCONS-NOT: uf.axioms-consistency
+NOCONS: result: unsat
+// jsonl
+RUN: sea-vc --fp-exp=uf --program=main --lower %t/nonneg.mlir > %t/nonneg.txt
+RUN: sea-vc --fp-exp=uf --program=main --lower --format=jsonl %t/nonneg.mlir > %t/nonneg.jsonl
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/nonneg.txt --jsonl %t/nonneg.jsonl
+RUN: FileCheck %s --check-prefix=NONNEGJ < %t/nonneg.jsonl
+NONNEGJ: "kind":"uf-axioms-consistency"{{.*}}"value":"consistent"
+
+// without the application, congruence alone: a sat the real exp does not
+// confirm (status 10)
+RUN: bash -c 'sea-vc --fp-exp=uf --lower --program=bare %t/nonneg.mlir > %t/bare.txt; test $? -eq 10'
+RUN: FileCheck %s --check-prefix=BARE < %t/bare.txt
+BARE: uf-cex: unconfirmed
+
+// the instance at y, the assert at exp(x), x = y assumed: the pair of the
+// one table carries the instance over
+RUN: sea-vc --fp-exp=uf --lower --program=carried %t/nonneg.mlir | FileCheck %s --check-prefix=CARRIED
+CARRIED: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=2 pairs=1
+CARRIED: result: unsat
+
+// a false axiom (exp(x) > 0 for non-NaN x; exp(-inf) = 0): the model
+// satisfies it, run B with the real exp finds its instance false: the
+// axiom, not the program, status 4; also under --reach
+RUN: bash -c 'sea-vc --fp-exp=uf --lower %t/false.mlir > %t/false.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=FALSE < %t/false.txt
+RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-exp=uf --lower --solver=bitwuzla %t/false.mlir > %t/falseb.txt 2>&1; test $? -eq 4' %}
+RUN: %if bitwuzla %{ FileCheck %s --check-prefix=FALSE < %t/falseb.txt %}
+FALSE: replay: assert-failed
+FALSE: Error: the run with the real exp (--fp-exp=uf, run B) on the model's inputs: axiom violated: @exp_pos {{.*}}apply.exp_pos.0.implication{{.*}}[uf.axiom-violated]
+FALSE: result: unknown
+RUN: bash -c 'sea-vc --fp-exp=uf --lower --reach %t/false.mlir > %t/falser.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=FALSER < %t/falser.txt
+FALSER: Error: the run with the real exp (--fp-exp=uf, run B) on a reach model's inputs: axiom violated: @exp_pos {{.*}}[uf.axiom-violated]
+// sea-run on the program's input finds it too (lemma-violated)
+RUN: sea-run %t/false.mlir --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNF
+SEARUNF: status: lemma-violated
+
+// inconsistent axioms (exp(x) > 0 and exp(x) < 0 for non-NaN x, the
+// program assumes x not NaN): the unsat is void, status 4; sat without
+// the instances
+RUN: bash -c 'sea-vc --fp-exp=uf --program=main --lower %t/incons.mlir > %t/incons.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=INCONS < %t/incons.txt
+RUN: %if yices %{ bash -c 'sea-vc --fp-exp=uf --program=main --lower --solver=yices %t/incons.mlir > %t/inconsy.txt 2>&1; test $? -eq 4' %}
+RUN: %if yices %{ FileCheck %s --check-prefix=INCONS < %t/inconsy.txt %}
+INCONS: solver-answer: unsat
+INCONS: uf.axioms-consistency: inconsistent
+INCONS: Error: the query's facts with the axiom instances are unsat, and sat without them{{.*}}[uf.axioms-inconsistent]
+INCONS: result: unknown
+// the option off: the unsat stands unchecked
+RUN: sea-vc --fp-exp=uf --program=main --lower --uf-axioms-consistency=false %t/incons.mlir | FileCheck %s --check-prefix=INCONSOFF
+INCONSOFF: result: unsat
+// the program's facts alone unsat: vacuous, the unsat does not rest on
+// the axioms
+RUN: sea-vc --fp-exp=uf --lower --program=vacuous %t/incons.mlir | FileCheck %s --check-prefix=VAC
+VAC: uf.axioms-consistency: vacuous
+VAC: result: unsat
+
+// the jobs keep the instances: --reach (the instance a target), the
+// parts of --split-asserts and of --check-inb (under= uf-axiom)
+RUN: sea-vc --fp-exp=uf --program=main --lower --reach %t/nonneg.mlir | FileCheck %s --check-prefix=REACH
+REACH: assume.uf-axiom: lemmas=1 instances=1
+REACH: reach: {{.*}}reachable op=sea.assume {{.*}}name=apply.exp_nonneg.0.implication
+REACH: reach.summary: targets=2 reachable=2
+RUN: sea-vc --fp-exp=uf --program=main --lower --split-asserts %t/nonneg.mlir | FileCheck %s --check-prefix=SPLIT
+SPLIT: split-asserts.part: 0 {{.*}}result=unsat
+SPLIT: assume.uf-axiom: lemmas=1 instances=1
+SPLIT: split-asserts.under: uf-axiom
+SPLIT: result: unsat
+RUN: sea-vc --fp-exp=uf --program=main --lower --seam --ackermannize=off --check-inb %t/inb.mlir | FileCheck %s --check-prefix=INB
+INB: check-inb.part: {{.*}}result=unsat
+INB: assume.uf-axiom: lemmas=1 instances=1
+INB: check-inb.discharges: {{.*}}under={{.*}}uf-axiom
+INB: result: unsat
+// without the axiom the index may be 9: out of bounds for the model
+RUN: not sea-vc --fp-exp=uf --lower --seam --ackermannize=off --check-inb --program=bare %t/inb.mlir | FileCheck %s --check-prefix=INBBARE
+INBBARE: check-inb.part: {{.*}}result=unknown
+
+// unrolled: every copy of the application is an instance (counted after
+// sea-unroll, before the lowering)
+RUN: sea-vc --fp-exp=uf --lower --unroll=3 %t/loop.mlir | FileCheck %s --check-prefix=LOOP
+LOOP: unroll: bound=3
+LOOP: uf.axiom: exp_nonneg instances=3 check=none
+LOOP: assume.uf-axiom: lemmas=1 instances=3
+LOOP: uf.axioms-consistency: consistent
+LOOP: result: unsat
+
+// a theorem over sea.fp.exp stays refused (lemma.uf): its obligation would
+// be proved with exp uninterpreted
+RUN: not sea-vc --fp-exp=uf --lower %t/theorem.mlir 2>&1 | FileCheck %s --check-prefix=THM
+THM: lemma @pos mentions sea.fp.exp {{.*}}only axioms {{.*}}[lemma.uf]
+
+//--- nonneg.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  sea.apply @exp_nonneg(%x : f32)
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  sea.assert %ge
+  sea.halt
+}
+sea.program @bare {
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  sea.assert %ge
+  sea.halt
+}
+sea.program @carried {
+  %xi = sea.nondet "x" [0] : i32
+  %yi = sea.nondet "y" [1] : i32
+  %eq = sea.icmp eq, %xi, %yi : i32
+  sea.assume %eq
+  %x = sea.bitcast %xi : i32 to f32
+  %y = sea.bitcast %yi : i32 to f32
+  sea.apply @exp_nonneg(%y : f32)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  sea.assert %ge
+  sea.halt
+}
+}
+
+//--- false.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_pos axiom requires {
+^bb0(%x: f32):
+  %nan = sea.fp.cmp uno, %x, %x : f32
+  %t = sea.const 1 : i1
+  %ok = sea.xor %nan, %t : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp ogt, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %ninf = sea.const 0xFF800000 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %nb = sea.bitcast %ninf : f32 to i32
+  %is = sea.icmp eq, %xb, %nb : i32
+  sea.assume %is
+  %e = sea.fp.exp to_nearest_even %x : f32
+  sea.apply @exp_pos(%x : f32)
+  %z = sea.const 0.0 : f32
+  %le = sea.fp.cmp ole, %e, %z : f32
+  sea.assert %le
+  sea.halt
+}
+}
+
+//--- incons.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_pos axiom requires {
+^bb0(%x: f32):
+  %nan = sea.fp.cmp uno, %x, %x : f32
+  %t = sea.const 1 : i1
+  %ok = sea.xor %nan, %t : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp ogt, %e, %z : f32
+  sea.yield %ok
+}
+sea.lemma @exp_neg axiom requires {
+^bb0(%x: f32):
+  %nan = sea.fp.cmp uno, %x, %x : f32
+  %t = sea.const 1 : i1
+  %ok = sea.xor %nan, %t : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp olt, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %nan = sea.fp.cmp uno, %x, %x : f32
+  %t = sea.const 1 : i1
+  %ok = sea.xor %nan, %t : i1
+  sea.assume %ok
+  sea.apply @exp_pos(%x : f32)
+  sea.apply @exp_neg(%x : f32)
+  %y = sea.nondet "y" [1] : i8
+  %z = sea.const 0 : i8
+  %c = sea.icmp eq, %y, %z : i8
+  sea.assert %c
+  sea.halt
+}
+sea.program @vacuous {
+  %x = sea.nondet "x" [0] : f32
+  %a = sea.nondet "a" [1] : i8
+  %b = sea.nondet "b" [2] : i8
+  %eq = sea.icmp eq, %a, %b : i8
+  sea.assume %eq
+  %ne = sea.icmp ne, %a, %b : i8
+  sea.assume %ne
+  sea.apply @exp_pos(%x : f32)
+  %y = sea.nondet "y" [3] : i8
+  %z = sea.const 0 : i8
+  %c = sea.icmp eq, %y, %z : i8
+  sea.assert %c
+  sea.halt
+}
+}
+
+//--- inb.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %z8 = sea.const 0 : i8
+  %m0 = sea.mem.const %z8 : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  sea.apply @exp_nonneg(%x : f32)
+  %z = sea.const 0.0 : f32
+  %neg = sea.fp.cmp olt, %e, %z : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %neg, %c9, %c1 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  %t = sea.const 1 : i1
+  sea.assert %t
+  sea.halt
+}
+sea.program @bare {
+  %z8 = sea.const 0 : i8
+  %m0 = sea.mem.const %z8 : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %neg = sea.fp.cmp olt, %e, %z : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %neg, %c9, %c1 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  %t = sea.const 1 : i1
+  sea.assert %t
+  sea.halt
+}
+}
+
+//--- loop.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %c0 = sea.const 0 : i8
+  %ok0 = sea.const 1 : i1
+  sea.br ^head(%c0, %ok0 : i8, i1)
+^head(%i: i8, %acc: i1):
+  %c3 = sea.const 3 : i8
+  %more = sea.icmp ult, %i, %c3 : i8
+  sea.cond_br %more, ^body, ^exit
+^body:
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  sea.apply @exp_nonneg(%x : f32)
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  %acc2 = sea.and %acc, %ge : i1
+  %c1 = sea.const 1 : i8
+  %i2 = sea.add %i, %c1 : i8
+  sea.br ^head(%i2, %acc2 : i8, i1)
+^exit:
+  sea.assert %acc
+  sea.halt
+}
+}
+
+//--- theorem.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.lemma @pos requires {
+  ^bb0(%x: f32):
+    %ok = sea.const 1 : i1
+    sea.yield %ok
+  } body {
+  ^bb0(%x: f32):
+    sea.lemma.end
+  } ensures {
+  ^bb0(%x: f32):
+    %e = sea.fp.exp to_nearest_even %x : f32
+    %z = sea.const 0.0 : f32
+    %ok = sea.fp.cmp uge, %e, %z : f32
+    sea.yield %ok
+  }
+  sea.program @main {
+    %x = sea.nondet "x" [0] : f32
+    sea.apply @pos(%x : f32)
+    %c = sea.const 1 : i1
+    sea.assert %c
+    sea.halt
+  }
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

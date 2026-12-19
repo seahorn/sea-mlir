@@ -433,7 +433,10 @@ operands (an assertion failure here when it does not hold), then its
 ensures is assumed (docs/design/Lemmas.md). In a block of a
 `sea.program` or of a lemma's body; operand types are the lemma's
 argument types. The interpreter evaluates both: ensures false stops
-the run with status `lemma-violated`.
+the run with status `lemma-violated`. An application of an `axiom`
+(in a program only) is the instance `R(t) -> E(t)`: no assert of R;
+R true and E false stops the run with status `lemma-violated` (the
+axiom is false).
 
 ```mlir
 sea.apply @shift3(%tau, %c4 : i16, i16)
@@ -2164,9 +2167,10 @@ _A lemma: a fact over integer or float arguments and its proof_
 Syntax:
 
 ```
-operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`engine` $engine^)?
+operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`axiom` $axiom^)? (`trigger` $trigger^)?
+              (`engine` $engine^)?
               (`z3_params` $z3_params^)? attr-dict-with-keyword
-              `requires` $pre `body` $body
+              `requires` $pre (`body` $body^)?
               `ensures` $post
 ```
 
@@ -2186,6 +2190,30 @@ graph must be acyclic (`lemma.cycle`). `engine` (`z3`, `yices` or
 the run's solver (docs/design/LemmaJobs.md, section 5). `z3_params`
 (`key=value` strings) are z3 parameters for the parts of the obligation
 under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
+
+`axiom` (docs/design/UninterpretedFunctions.md, section 9): a fact
+about uninterpreted functions (`sea.fp.exp` under `sea-vc
+--fp-exp=uf`) with no body and no obligation in the VC: requires and
+ensures only, which must mention one. An application of an axiom is
+the instance `R(t) -> E(t)` (no assert of R), in a program only.
+`trigger` (axioms only): the axiom is instantiated at every
+application of its trigger, the one uninterpreted function application
+in requires / ensures whose operands are the axiom's arguments in
+order (`sea-instantiate-axioms`).
+
+```mlir
+sea.lemma @exp_nonneg axiom trigger requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+```
 
 ```mlir
 sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
@@ -2214,6 +2242,8 @@ Interfaces: `Symbol`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>sym_name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>sym_visibility</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>axiom</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
+<tr><td><code>trigger</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
 <tr><td><code>engine</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>z3_params</code></td><td>::mlir::ArrayAttr</td><td>string array attribute</td></tr>
 </table>

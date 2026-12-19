@@ -18,6 +18,7 @@
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
 #include "sea/Expr/AckCellsPlan.hh"
 #include "sea/Expr/AckRelax.hh"
@@ -963,6 +964,12 @@ static cl::opt<FpExp>
           cl::values(clEnumValN(FpExp::Refuse, "refuse", "error (default)"),
                      clEnumValN(FpExp::Uf, "uf", "uninterpreted function")),
           cl::init(FpExp::Refuse), cl::cat(catEncode));
+// axioms over uninterpreted functions (UninterpretedFunctions.md, 9.6)
+static cl::opt<bool> ufAxiomsConsistency(
+    "uf-axioms-consistency",
+    cl::desc("After an unsat with axiom instances: check the axioms "
+             "consistent there (uf.axioms-inconsistent); default on"),
+    cl::init(true), cl::Hidden, cl::cat(catEncode));
 
 enum class RoArrays { Array, Uf };
 static cl::opt<RoArrays> roArrays(
@@ -3740,12 +3747,16 @@ int main(int argc, char **argv) {
         });
     const bool dropsAsserts =
         checkInb || checkAlign || checkPtrIndex || checkShadowStart;
-    // --fp-exp=uf, sea.uf calls: a lemma over an uninterpreted function
-    // would have its obligation in the program's query with the function
-    // uninterpreted (UninterpretedFunctions.md, 9.1, 9.8): refused until the
-    // axiom kind and the call-site tag exist
+    // a theorem over an uninterpreted function (sea.fp.exp under
+    // --fp-exp=uf, a sea.uf call) would have its obligation in the
+    // program's query with the function uninterpreted
+    // (UninterpretedFunctions.md, 9.1, 9.8): refused until the call-site
+    // tag exists; an axiom has no obligation (its applications are
+    // instances, 9.2)
     for (sea::LemmaOp lemma : module->getOps<sea::LemmaOp>())
-      if (Operation *e = sea::firstUfOp(lemma, fpExp == FpExp::Uf)) {
+      if (Operation *e = lemma.isAxiom() ? nullptr
+                                         : sea::firstUfApplication(
+                                               lemma, fpExp == FpExp::Uf)) {
         const std::string what =
             isa<sea::FpExpOp>(e)
                 ? std::string("sea.fp.exp")
@@ -3754,9 +3765,10 @@ int main(int argc, char **argv) {
             "lemma.uf",
             "lemma @" + lemma.getSymName().str() + " mentions " + what +
                 " (in its regions or a macro they call): its obligation "
-                "would be proved with the function uninterpreted; lemmas "
-                "over uninterpreted functions are not supported yet "
-                "(docs/design/UninterpretedFunctions.md, 9.8)",
+                "would be proved with the function uninterpreted; only "
+                "axioms (`axiom`, no obligation) may mention an "
+                "uninterpreted function (sea.fp.exp or a sea.uf call; "
+                "docs/design/UninterpretedFunctions.md, 9.1)",
             e->getLoc());
         return 1;
       }
@@ -3816,6 +3828,13 @@ int main(int argc, char **argv) {
       rec.num("count", lc->lemmas).num("applies", lc->applies);
       rec.text = "lemmas: count=" + std::to_string(lc->lemmas) +
                  " applies=" + std::to_string(lc->applies);
+      // axioms (UninterpretedFunctions.md, section 9): no obligation, each
+      // application an instance
+      if (lc->axioms) {
+        rec.num("axioms", lc->axioms).num("instances", lc->instances);
+        rec.text += " axioms=" + std::to_string(lc->axioms) +
+                    " instances=" + std::to_string(lc->instances);
+      }
       gOut->emit(rec);
       // z3_params: warned about once the program is chosen (below), on
       // its obligation asserts
@@ -4283,6 +4302,26 @@ int main(int argc, char **argv) {
       });
       lemmaObligationsAssumed = reach ? ls.size() : missing;
     }
+  // the axiom instances of the program (assume.uf-axiom): sea.assume with
+  // kAxiomInstanceAttr, per axiom in first-seen order, read before the
+  // lowering (after --unroll: each copy counts; as the obligations above,
+  // one a pass folds away is counted too)
+  // (docs/design/UninterpretedFunctions.md, 9.6)
+  std::vector<std::pair<std::string, uint64_t>> axiomInstances;
+  uint64_t axiomInstanceCount = 0;
+  if (program)
+    program.walk([&](sea::AssumeOp a) {
+      auto l = a->getAttrOfType<StringAttr>(sea::kAxiomInstanceAttr);
+      if (!l)
+        return;
+      ++axiomInstanceCount;
+      auto it = llvm::find_if(axiomInstances,
+                              [&](auto &e) { return e.first == l.getValue(); });
+      if (it == axiomInstances.end())
+        axiomInstances.emplace_back(l.getValue().str(), 1);
+      else
+        ++it->second;
+    });
   // a pair program of sea-summarize-loops (pair=): the asserts of the
   // iteration program it assumes (assume.pair-iteration), read before any
   // pass: its unsat holds only when they hold (LoopWriteRules.md, 6)
@@ -4917,6 +4956,8 @@ int main(int argc, char **argv) {
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = vcgenOnly;
     jo.lemmaObligations = lemmaObligationsAssumed;
+    jo.ufAxiomLemmas = axiomInstances.size();
+    jo.ufAxiomInstances = axiomInstanceCount;
     jo.pairIterationProgram = pairIterationProgram;
     jo.pairIterationAsserts = pairIterationAsserts;
     jo.source = inputFilename;
@@ -5813,6 +5854,14 @@ int main(int argc, char **argv) {
   // a sat answer under A-PTRINT: rerun with the exact companion (the
   // counterexample may rest on the premise)
   constexpr int kRetryExactCompanion = -3;
+  // an unsat whose query has axiom instances: the consistency query is due
+  // before the verdict (UninterpretedFunctions.md, 9.6); and the consistency
+  // runs (the query's side conditions, with or without the instances), whose
+  // answer is a status: 0 sat, kUfConsUnsat unsat, 3 unknown
+  constexpr int kCheckAxiomConsistency = -4;
+  constexpr int kUfConsUnsat = 20;
+  enum class UfCons { Off, With, Without };
+  UfCons ufConsRun = UfCons::Off;
   // --replay-original: the confirmed counterexample of the lowered program,
   // run on the input program as it was before any pass (sea::replayOriginal).
   // It must fail the same assertion (its own location, stopLocOf): else the
@@ -6380,6 +6429,19 @@ int main(int argc, char **argv) {
     // the memory values may hold store-maps, which no solver knows: the
     // query goes through the boundary (StoreMap.hh)
     expr::Expr query = reach ? sea::mkReachQuery(ctx) : sea::mkQuery(ctx);
+    // the consistency query of axiom instances: the side conditions without
+    // the negated property, and without the instances (Without)
+    if (ufConsRun != UfCons::Off) {
+      const auto &ax = sem.axiomSidePositions();
+      std::set<size_t> skip;
+      if (ufConsRun == UfCons::Without)
+        skip.insert(ax.begin(), ax.end());
+      expr::ExprVector kept;
+      for (size_t x = 0; x < side.size(); ++x)
+        if (!skip.count(x))
+          kept.push_back(side[x]);
+      query = expr::op::boolop::land(kept, efac);
+    }
     // the part's condition (case splitting): VC[t := value] /\ condition
     if (splitRun)
       if (expr::Expr c = splitRun->partCondition(efac))
@@ -7636,7 +7698,8 @@ int main(int argc, char **argv) {
           os << "pair " << p.array << " " << p.k << " " << p.l << "\n";
         return success();
       };
-      if (failed(sea::writeFileAtomic(ackDumpPairs, body, "vc.ack-dump-pairs",
+      if (ufConsRun == UfCons::Off &&
+          failed(sea::writeFileAtomic(ackDumpPairs, body, "vc.ack-dump-pairs",
                                       "--ack-dump-pairs")))
         return 1;
     }
@@ -7688,7 +7751,8 @@ int main(int argc, char **argv) {
         const std::string trailPath =
             splitOn ? modelTrailOut + ".part" + std::to_string(splitPartId)
                     : modelTrailOut;
-        if (failed(sea::writeFileAtomic(trailPath, body, "vc.model-trail-out",
+        if (ufConsRun == UfCons::Off &&
+            failed(sea::writeFileAtomic(trailPath, body, "vc.model-trail-out",
                                         "--model-trail-out")))
           return 1;
       }
@@ -8405,6 +8469,19 @@ int main(int argc, char **argv) {
       if (lemmaObligationsAssumed)
         vcAssumes.site(Name::LemmaObligations, "lemmas",
                        lemmaObligationsAssumed);
+      // axiom instances: facts about the uninterpreted functions, trusted
+      // (check=none: no exhaustive or sampled check of an axiom yet;
+      // UninterpretedFunctions.md, 9.6)
+      if (axiomInstanceCount) {
+        vcAssumes.site(Name::UfAxiom, "lemmas", axiomInstances.size());
+        vcAssumes.site(Name::UfAxiom, "instances", axiomInstanceCount);
+        for (const auto &[l, n] : axiomInstances)
+          r.line("uf.axiom")
+              .value(l)
+              .kv("instances", n)
+              .kv("check", "none")
+              .brunch(sea::stats::Brunch::Off);
+      }
       // a pair program: the iteration program's asserts it assumes
       if (pairIterationAsserts) {
         vcAssumes.site(Name::PairIteration, "program",
@@ -9612,7 +9689,7 @@ int main(int argc, char **argv) {
               .brunch(sea::stats::Brunch::Value);
         r.print(vout(), brunchStats);
       }
-      if (!ackRelaxSmt2.empty() &&
+      if (!ackRelaxSmt2.empty() && ufConsRun == UfCons::Off &&
           failed(sea::writeFileAtomic(
               ackRelaxSmt2,
               [&](llvm::raw_ostream &os) {
@@ -9683,13 +9760,32 @@ int main(int argc, char **argv) {
       r.print(vout(), brunchStats);
     }
     printArenaStats();
+    // a consistency run's answer, no replay
+    if (ufConsRun != UfCons::Off)
+      return res == sea::solver::SolverResult::SAT     ? 0
+             : res == sea::solver::SolverResult::UNSAT ? kUfConsUnsat
+                                                       : 3;
     if (res == sea::solver::SolverResult::UNSAT) {
-      emitResult("unsat");
+      // axiom instances in the query: the verdict waits for the
+      // consistency query (one query, not a split part, a --reach run or
+      // a cut check, whose unsat answers are settled elsewhere)
+      const bool withInstances = !sem.axiomSidePositions().empty();
+      const char *skipped = !withInstances || !ufAxiomsConsistency ? nullptr
+                            : splitOn                              ? "split"
+                            : unrollCheckCuts ? "unroll-check-cuts"
+                            : checkOn || narrowCheck || auditOn ? "check-mode"
+                                                                : nullptr;
+      const bool consistencyDue =
+          withInstances && ufAxiomsConsistency && !skipped;
+      if (skipped)
+        vout() << "uf.axioms-consistency: skipped reason=" << skipped << "\n";
+      if (!consistencyDue)
+        emitResult("unsat");
       sea::stats::Report r;
       if (sem.ptrIntChecking() && sem.companionChecked())
         r.line("seam.ptrint").value("holds");
       r.print(vout(), brunchStats);
-      return 0;
+      return consistencyDue ? kCheckAxiomConsistency : 0;
     }
     if (res != sea::solver::SolverResult::SAT) {
       emitResult("unknown");
@@ -10522,6 +10618,22 @@ int main(int argc, char **argv) {
           }
         }
       }
+      // an axiom instance false with the real exp: the axiom is wrong, a
+      // premise of the answer, not the program (UninterpretedFunctions.md,
+      // 9.6): status 4, as a broken premise
+      if (runB.run.status == sea::RunStatus::LemmaViolated && runB.run.at &&
+          runB.run.at->hasAttr(sea::kAxiomInstanceAttr)) {
+        gOut->flush();
+        sea::diag::error("uf.axiom-violated",
+                         "the run with the real exp (--fp-exp=uf, run B) on "
+                         "the model's inputs: " +
+                             runB.run.message +
+                             "; the answer rests on the axiom, which is "
+                             "false: fix or drop it",
+                         runB.run.at->getLoc());
+        gResultReason = "uf-axiom-violated";
+        return settleSat(4);
+      }
       const bool confirmed =
           !ptrIntCheck && runB.run.status == sea::RunStatus::AssertFailed;
       if (confirmed)
@@ -10607,6 +10719,66 @@ int main(int argc, char **argv) {
   // premises
   const bool mayDropPremises =
       seam && seamPremises && seamOutOfObject == OutOfObject::Fallback;
+  // the consistency query of the axiom instances after an unsat
+  // (UninterpretedFunctions.md, 9.6): the query's side conditions without
+  // the negated property must be sat. Unsat: once more without the
+  // instances; sat there, the axioms contradict each other or the program's
+  // facts (uf.axioms-inconsistent, status 4: a broken premise); unsat
+  // there too, the program's facts alone are unsat (vacuous; the unsat does
+  // not rest on the axioms). The runs print nothing of their own.
+  auto checkAxiomConsistency = [&]() -> int {
+    sea::Stopwatch clock;
+    sea::out::Emitter quiet(llvm::nulls(), gOut->format());
+    sea::out::Emitter *saved = gOut;
+    gOut->flush();
+    gOut = &quiet;
+    ufConsRun = UfCons::With;
+    int with = runVc(seamPremises, false, "");
+    int without = -1;
+    if (with == kUfConsUnsat) {
+      ufConsRun = UfCons::Without;
+      without = runVc(seamPremises, false, "");
+    }
+    ufConsRun = UfCons::Off;
+    quiet.flush();
+    gOut = saved;
+    const char *answer = with == 0                              ? "consistent"
+                         : with == kUfConsUnsat && without == 0 ? "inconsistent"
+                         : with == kUfConsUnsat && without == kUfConsUnsat
+                             ? "vacuous"
+                         : with == 1 || without == 1 ? "error"
+                                                     : "unknown";
+    {
+      sea::out::Record rec("uf-axioms-consistency");
+      rec.str("value", answer)
+          .set("time", llvm::formatv("{0:f3}", clock.seconds()).str());
+      rec.text = std::string("uf.axioms-consistency: ") + answer +
+                 " time=" + llvm::formatv("{0:f3}", clock.seconds()).str();
+      gOut->emit(rec);
+    }
+    if (with == 1 || without == 1)
+      return 1;
+    if (StringRef(answer) == "inconsistent") {
+      gOut->flush();
+      sea::diag::error(
+          "uf.axioms-inconsistent",
+          "the query's facts with the axiom instances are unsat, and sat "
+          "without them: the axioms contradict each other or the program "
+          "(no function satisfies them there), so every query with them is "
+          "unsat; the unsat answer is void (docs/design/"
+          "UninterpretedFunctions.md, 9.6)");
+      gResultReason = "uf-axioms-inconsistent";
+      emitResultRecord("unknown");
+      return 4;
+    }
+    if (StringRef(answer) == "unknown")
+      sea::diag::warn("uf.axioms-consistency-unknown",
+                      "the consistency query of the axiom instances is "
+                      "unknown: the unsat answer stands, its axioms not "
+                      "checked for a contradiction");
+    emitResultRecord(checkInvalid || narrowUnproven ? "unknown" : "unsat");
+    return 0;
+  };
   auto runOnce = [&]() -> int {
     int rc = runVc(seamPremises, mayDropPremises, "");
     if (rc == kRetryExactCompanion) {
@@ -10639,6 +10811,8 @@ int main(int argc, char **argv) {
                             "leaves its object");
       rc = runVc(false, false, " (fallback: an access leaves its object)");
     }
+    if (rc == kCheckAxiomConsistency)
+      rc = checkAxiomConsistency();
     return rc;
   };
   int rc = 0;

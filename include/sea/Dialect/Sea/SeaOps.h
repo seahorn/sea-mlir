@@ -445,11 +445,6 @@ FuncOp ufCallee(mlir::Operation *op);
 /// for a sea.call of a sea.uf declaration, empty otherwise. One name per
 /// function: the VC's declaration, the replays' tables and the output.
 std::string ufNameOf(mlir::Operation *op);
-/// The first op in \p root's regions or in a sea.func they call
-/// (transitively) that the VC may abstract as an uninterpreted function: a
-/// sea.fp.exp when \p exp, a sea.call of a sea.uf declaration; null if
-/// none (lemma.uf: sea-vc and sea-split-lemmas).
-mlir::Operation *firstUfOp(mlir::Operation *root, bool exp);
 /// Clones the sea.uf declarations of \p from (a module, or the module of
 /// an op in one) into \p to, but those \p to has: a module made for a
 /// program (a part, a cut query) has the functions its calls name, as

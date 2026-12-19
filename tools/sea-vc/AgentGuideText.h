@@ -109,7 +109,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   model's function, marked UF-dependent, no sides (fnval: lines, which
   sea-run --input-file replays; uf-cex: model model-only=<f>, status 0);
   assume.uf-function counts the trust (docs/design/
-  UninterpretedFunctions.md, section 7).
+  UninterpretedFunctions.md, section 7). Axioms (sea.lemma axiom, no
+  body) state facts of exp or a sea.uf: each sea.apply is an instance
+  R -> E in the query (assume.uf-axiom); a false one is
+  uf.axiom-violated, inconsistent ones uf.axioms-inconsistent (status 4).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla

@@ -46,6 +46,22 @@ Each item is described in full in its entry below.
   `fn.<name>@<arg>[,<arg>...]=<value>` and `fnval:` lines; a comma
   between a row's arguments does not split `--input`'s list. The message
   of `lower.call-op` says "of a macro".
+- Axioms (`sea.lemma ... axiom`): the `lemmas:` line (record `lemmas`)
+  gets ` axioms=<a> instances=<i>` (fields `axioms`, `instances`) for a
+  module with axioms; new lines `uf.axiom: <A> instances=<n> check=none`
+  (stat), `assume.uf-axiom: lemmas=<n> instances=<i>` (also on the
+  `--check-inb` / `--split-asserts` job, with `uf-axiom` in `under=`),
+  `uf.axioms-consistency: <answer> time=<s>` (record
+  `uf-axioms-consistency`; `skipped reason=<r>` as a stat line), the
+  `result` reasons `uf-axiom-violated` and `uf-axioms-inconsistent`
+  (status 4), and the diagnostic kinds `uf.axiom-violated`,
+  `uf.axioms-inconsistent`, `uf.axioms-consistency-unknown`,
+  `lemma.axiom-no-uf`, `lemma.axiom-engine`, `lemma.axiom-apply-place`,
+  `lemma.trigger`, `split-lemmas.axiom`. The `sea-split-lemmas` manifest
+  gets the key `axioms` (top level, `main`, each program) for a module
+  with axioms (version unchanged: fields only added); its `lemmas` counts
+  the lemmas with a part. sea-run's `lemma-violated` message for an axiom
+  is `axiom violated: @<A> ...`.
 
 ### Changes
 
@@ -118,6 +134,26 @@ Each item is described in full in its entry below.
   fresh constants share a name, `vc.uf-name-clash`. The parts of
   `--split-asserts` and `--check-inb` and the cut query carry the
   declarations (docs/design/UninterpretedFunctions.md, section 7).
+- Axioms over uninterpreted functions: `sea.lemma @A axiom requires {...}
+  ensures {...}`, no body and no obligation, a fact about `sea.fp.exp`
+  (its regions must mention it, `lemma.axiom-no-uf`; no `engine`, applied
+  in programs only). An application `sea.apply @A(t)` is the instance
+  `R(t) -> E(t)`: sea-lower-lemmas (both modes) makes it an assume named
+  `apply.A.k.implication` marked `sea.axiom`, which sea-vc encodes as a
+  global conjunct of the query (not guarded by its block). Under
+  `--fp-exp=uf` it proves facts congruence alone does not (`exp(x) >= 0`).
+  The answer rests on the axioms: `assume.uf-axiom`, `uf.axiom: <A> ...
+  check=none` (no check job yet). sea-run evaluates an instance with the
+  real exp (`lemma-violated`, R false is no failure); the run with the
+  real exp of a `sat` or a `--reach` model that finds an instance false is
+  error `uf.axiom-violated`, status 4. After an unsat with instances,
+  `--uf-axioms-consistency` (default on) solves the query's facts without
+  the negated property: unsat with the instances and sat without is
+  `uf.axioms-inconsistent`, `result: unknown`, status 4. `--reach`,
+  `--check-inb` and `--split-asserts` keep the instances (a part's cone
+  may drop one: sound). A lemma with a body over exp stays refused
+  (`lemma.uf`). docs/design/Lemmas.md, "Axioms";
+  docs/design/UninterpretedFunctions.md, section 9.
 
 ## 0.12.0
 

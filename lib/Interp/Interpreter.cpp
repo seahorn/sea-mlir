@@ -7,6 +7,7 @@
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
@@ -2764,6 +2765,10 @@ LogicalResult Interpreter::execApply(ApplyOp apply, std::string &error,
       evalLemmaFormula(lemma.getPre(), apply.getArgs(), error, at, status);
   if (failed(pre))
     return failure();
+  // an axiom's instance is R -> E: R false makes it true
+  // (docs/design/UninterpretedFunctions.md, 9.2)
+  if (pre->isZero() && lemma.isAxiom())
+    return success();
   if (pre->isZero()) {
     at = apply;
     status = RunStatus::AssertFailed;
@@ -2776,8 +2781,13 @@ LogicalResult Interpreter::execApply(ApplyOp apply, std::string &error,
   if (post->isZero()) {
     at = apply;
     status = RunStatus::LemmaViolated;
-    error = "lemma ensures violated: @" + apply.getLemma().str() +
-            " (its requires holds on these values, its ensures does not)";
+    error = lemma.isAxiom()
+                ? "axiom violated: @" + apply.getLemma().str() +
+                      " (its requires holds on these values, its ensures "
+                      "does not: the axiom is false for the real function)"
+                : "lemma ensures violated: @" + apply.getLemma().str() +
+                      " (its requires holds on these values, its ensures "
+                      "does not)";
     return failure();
   }
   return success();
@@ -3056,6 +3066,15 @@ RunResult Interpreter::run() {
         break;
       }
       if (auto assume = dyn_cast<AssumeOp>(op)) {
+        // an axiom's instance (sea-lower-lemmas) false: the axiom is false
+        // for the function this run computes, not a blocked path
+        // (docs/design/UninterpretedFunctions.md, 9.6)
+        if (auto axiom = assume->getAttrOfType<StringAttr>(kAxiomInstanceAttr);
+            axiom && env.lookup(assume.getCond()).isZero())
+          return finish(RunStatus::LemmaViolated, &op,
+                        "axiom violated: @" + axiom.getValue().str() +
+                            " (its instance here is false: the axiom is "
+                            "false for the function this run computes)");
         if (env.lookup(assume.getCond()).isZero())
           return finish(RunStatus::AssumeBlocked, &op);
         if (options.onAssume)

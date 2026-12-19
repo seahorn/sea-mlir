@@ -5,6 +5,7 @@
 
 #include "sea/VC/Reach.h"
 
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/Stats.h"
@@ -592,7 +593,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   unsigned nReach = 0, nUnreach = 0, nUnknown = 0, queries = 0;
   // steps of the reach runs that rested on the interpreter's assumptions
   assume::Ledger used;
-  bool bug = false, memError = false, error = false;
+  bool bug = false, memError = false, error = false, axiomViolated = false;
   // what decided the targets: concrete runs, the CFG, the solver
   unsigned byRuns = 0, byCfg = 0, bySolver = 0, byModelRuns = 0;
   if (runs)
@@ -772,6 +773,18 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
             ReachReplay rb = replayToTarget(program, m, sem, ctx, index, t.op,
                                             options, /*realUf=*/true);
             used.useRun(rb.run);
+            // an axiom instance false with the real exp: a premise of
+            // every answer that the function this run computes does not
+            // satisfy (UninterpretedFunctions.md, 9.6)
+            if (rb.run.status == RunStatus::LemmaViolated && rb.run.at &&
+                rb.run.at->hasAttr(kAxiomInstanceAttr)) {
+              axiomViolated = true;
+              diag::error("uf.axiom-violated",
+                          "the run with the real exp (--fp-exp=uf, run B) "
+                          "on a reach model's inputs: " +
+                              rb.run.message,
+                          rb.run.at->getLoc());
+            }
             std::optional<AbstractRun> absB;
             if (options.abstractProgram) {
               absB = runAbstract(options.abstractProgram, rb.run, options);
@@ -988,7 +1001,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
     return 1;
   if (bug)
     return 2;
-  if (memError)
+  if (memError || axiomViolated)
     return 4;
   return nUnknown ? 3 : 0;
 }

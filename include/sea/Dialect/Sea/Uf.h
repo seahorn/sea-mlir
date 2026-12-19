@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- Uf.h - uninterpreted function applications in the IR -----*- C++ -*-===//
+//
+// The ops sea-vc may abstract as uninterpreted functions
+// (docs/design/UninterpretedFunctions.md): the one place that says whether
+// an op is an application of such a function, and of which: `sea.fp.exp`
+// (abstracted under sea-vc --fp-exp=uf) and a `sea.call` of a `sea.uf`
+// declaration (always; section 7). The function's name is sea::ufNameOf's.
+//
+// Also the attribute that marks an axiom instance (section 9.2) on the
+// `sea.assume` sea-lower-lemmas makes of it.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef SEA_DIALECT_SEA_UF_H
+#define SEA_DIALECT_SEA_UF_H
+
+#include "mlir/IR/Operation.h"
+#include "llvm/ADT/StringRef.h"
+
+#include <optional>
+#include <string>
+
+namespace sea {
+
+class LemmaOp;
+
+/// On the `sea.assume` of an axiom instance (`!R(t) | E(t)`, named
+/// `apply.<L>.<k>.implication`): the axiom's name. sea-vc encodes it as a
+/// global conjunct of the query, not guarded by its block (OpSemContext::
+/// addSide; docs/design/UninterpretedFunctions.md, 9.2); the interpreter
+/// stops with status lemma-violated when it is false (the axiom is false
+/// for the real function), not assume-blocked.
+inline constexpr llvm::StringLiteral kAxiomInstanceAttr = "sea.axiom";
+
+/// An application of a function the VC may abstract: \p fn names the
+/// function (sea::ufNameOf: `sea.fp.exp.<type>`, or the sea.uf symbol; the
+/// VC's declaration is `fn.<fn>`), its arguments are the op's operands.
+struct UfApplication {
+  mlir::Operation *op = nullptr;
+  std::string fn;
+  mlir::OperandRange args() const { return op->getOperands(); }
+};
+
+/// \p op as an application of an uninterpreted function, or none.
+std::optional<UfApplication> ufApplication(mlir::Operation *op);
+
+/// The trigger of an axiom (docs/design/UninterpretedFunctions.md, 9.4):
+/// the application in its requires / ensures whose operands are the
+/// axiom's arguments in order (a unary trigger); none when there is no such
+/// application or applications of two functions are.
+std::optional<UfApplication> triggerOf(LemmaOp axiom);
+
+/// The first application in \p root's regions or in a sea.func they call
+/// (transitively): a sea.fp.exp when \p exp, a sea.call of a sea.uf
+/// declaration always; null if none (lemma.uf, lemma.axiom-no-uf).
+mlir::Operation *firstUfApplication(mlir::Operation *root, bool exp = true);
+
+} // namespace sea
+
+#endif // SEA_DIALECT_SEA_UF_H

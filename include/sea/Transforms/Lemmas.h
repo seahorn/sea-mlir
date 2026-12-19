@@ -30,21 +30,23 @@ inline constexpr llvm::StringLiteral kLemmaZ3ParamsAttr = "sea.lemma_z3_params";
 /// the assert with (docs/design/LemmaJobs.md, section 5).
 inline constexpr llvm::StringLiteral kLemmaEngineAttr = "sea.lemma_engine";
 
-/// On every program of a module with lemmas: the names of the module's
-/// lemmas (an array of strings), so that a job that checks only some
-/// asserts can say which obligations it left unchecked. The obligations
-/// are branches of the program (LemmaLowering::Obligations) or nowhere
-/// (AssumeImplication: none checked). On a part of sea-split-lemmas: the
-/// lemmas the program applies directly (and, on `lemma.<L>`, L first);
-/// only L's obligation is in the part.
+/// On every program of a module with lemmas other than axioms: the names of
+/// the module's lemmas, axioms excluded (an array of strings), so that a job
+/// that checks only some asserts can say which obligations it left unchecked.
+/// The obligations are branches of the program (LemmaLowering::Obligations) or
+/// nowhere (AssumeImplication: none checked). On a part of sea-split-lemmas:
+/// the lemmas the program applies directly (and, on `lemma.<L>`, L first); only
+/// L's obligation is in the part.
 inline constexpr llvm::StringLiteral kLemmasAttr = "sea.lemmas";
 
-/// What lowerLemmas did: the lemmas of the module, the applications in its
-/// programs (not counting those in lemma bodies), and whether any lemma has
-/// z3_params.
+/// What lowerLemmas did: the lemmas of the module (axioms included), the
+/// applications in its programs (not counting those in lemma bodies),
+/// whether any lemma has z3_params, and the axioms and their applications
+/// (instances; docs/design/UninterpretedFunctions.md, section 9).
 struct LemmaCounts {
   uint64_t lemmas = 0, applies = 0;
   bool z3Params = false;
+  uint64_t axioms = 0, instances = 0;
 };
 
 /// How sea-lower-lemmas lowers (docs/design/Lemmas.md, "Lowering").

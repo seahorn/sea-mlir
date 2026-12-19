@@ -245,6 +245,12 @@ struct JobOptions {
   /// manifest's discharge.under), since its parts drop the program's
   /// sea.lemmas
   uint64_t lemmaObligations = 0;
+  /// the axiom instances of the program (sea-vc's assume.uf-axiom: axioms
+  /// applied, instances; 0: none): every part keeps them (the parts are the
+  /// lowered program, cone-pruned under --split-asserts), so the job prints
+  /// the line and lists `uf-axiom` in under=
+  /// (docs/design/UninterpretedFunctions.md, 9.6, 9.7)
+  uint64_t ufAxiomLemmas = 0, ufAxiomInstances = 0;
   /// a pair program of sea-summarize-loops (sea-vc's
   /// assume.pair-iteration): the iteration program and the number of its
   /// asserts the pair program assumes (0: none, not a pair program); the
@@ -1860,6 +1866,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // --split-asserts)
   if (o.lemmaObligations)
     jobUnder.insert("lemma-obligations");
+  // the axioms of the program's instances, trusted
+  if (o.ufAxiomInstances)
+    jobUnder.insert("uf-axiom");
   // a pair program: the iteration program's asserts, assumed
   if (o.pairIterationAsserts)
     jobUnder.insert("pair-iteration");
@@ -2767,6 +2776,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (o.lemmaObligations)
       out.lines() << "assume.lemma-obligations: lemmas=" << o.lemmaObligations
                   << "\n";
+    if (o.ufAxiomInstances)
+      out.lines() << "assume.uf-axiom: lemmas=" << o.ufAxiomLemmas
+                  << " instances=" << o.ufAxiomInstances << "\n";
     if (o.pairIterationAsserts)
       out.lines() << "assume.pair-iteration: program=" << o.pairIterationProgram
                   << " asserts=" << o.pairIterationAsserts << "\n";

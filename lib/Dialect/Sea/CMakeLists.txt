@@ -11,6 +11,7 @@ add_mlir_dialect_library(MLIRSea
   SeaIntRanges.cpp
   Semantics.cpp
   ShadowMemory.cpp
+  Uf.cpp
 
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/sea/Dialect/Sea

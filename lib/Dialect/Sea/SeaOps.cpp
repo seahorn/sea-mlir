@@ -7,6 +7,7 @@
 #include "sea/Dialect/Sea/BlockOrder.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 
@@ -3473,6 +3474,14 @@ Value LemmaOp::getPostValue() {
 }
 
 LogicalResult LemmaOp::verify() {
+  // an axiom has no obligation, so nothing for an engine to prove
+  // (docs/design/UninterpretedFunctions.md, 9.1); a trigger is an axiom's
+  if (getAxiom() && (getEngine() || getZ3Params()))
+    return emitOpError("an axiom has no obligation: engine and z3_params "
+                       "are for a lemma's proof (lemma.axiom-engine)");
+  if (getTrigger() && !getAxiom())
+    return emitOpError("trigger on a lemma that is no axiom: only axioms are "
+                       "instantiated (lemma.trigger)");
   // the solvers sea-vc runs (docs/design/LemmaJobs.md, section 5)
   std::optional<StringRef> engine = getEngine();
   if (engine && !llvm::is_contained({"z3", "yices", "bitwuzla"}, *engine))
@@ -3535,13 +3544,29 @@ LogicalResult LemmaOp::verifyRegions() {
         "f32, f16, bf16) (a lemma is a fact over values; memory, "
         "pointers and structs are not supported) "
         "(lemma.signature)");
-  if (getBody().front().getArgumentTypes() != args ||
+  // an axiom has no body (docs/design/UninterpretedFunctions.md, 9.1);
+  // every other lemma has one
+  if (getAxiom() != getBody().empty())
+    return emitOpError(getAxiom()
+                           ? "an axiom has no body: it is not proved "
+                             "(lemma.region)"
+                           : "a lemma has a body (a lemma without one is "
+                             "an axiom: mark it `axiom`) (lemma.region)");
+  if ((!getAxiom() && getBody().front().getArgumentTypes() != args) ||
       getPost().front().getArgumentTypes() != args)
     return emitOpError("requires, body and ensures must have the same "
                        "arguments (lemma.signature)");
   if (failed(verifyLemmaFormula(*this, getPre(), "requires")) ||
       failed(verifyLemmaFormula(*this, getPost(), "ensures")))
     return failure();
+  if (getTrigger() && !triggerOf(*this))
+    return emitOpError(
+        "trigger: requires / ensures must have an application of exactly "
+        "one uninterpreted function whose operands are the axiom's "
+        "arguments in order (the unary trigger; "
+        "docs/design/UninterpretedFunctions.md, 9.4) (lemma.trigger)");
+  if (getAxiom())
+    return success();
   for (Block &b : getBody()) {
     if (!isa<BrOp, CondBrOp, LemmaEndOp>(b.getTerminator()))
       return b.getTerminator()->emitOpError(
@@ -3632,6 +3657,13 @@ LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   if (TypeRange(getArgs().getTypes()) != l.getArgumentTypes())
     return emitOpError("operand types must be the argument types of ")
            << getLemmaAttr() << " (lemma.apply-types)";
+  // an axiom's instance is a fact of the program's query; a lemma's
+  // obligation resting on one is not supported yet
+  if (l.isAxiom() && !isa<ProgramOp>((*this)->getParentOp()))
+    return emitOpError("application of axiom ")
+           << getLemmaAttr()
+           << " in a lemma body: an axiom is applied in a program only "
+              "(lemma.axiom-apply-place)";
   // the apply graph is acyclic (assume-guarantee needs it): an
   // application in a lemma's body whose lemma reaches that lemma again
   if (auto self = (*this)->getParentOfType<LemmaOp>()) {
@@ -3668,30 +3700,6 @@ std::string sea::ufNameOf(Operation *op) {
   if (FuncOp fn = ufCallee(op))
     return fn.getSymName().str();
   return "";
-}
-
-Operation *sea::firstUfOp(Operation *root, bool exp) {
-  SmallVector<Operation *> work{root};
-  llvm::DenseSet<Operation *> seen{root};
-  while (!work.empty()) {
-    Operation *op = work.pop_back_val();
-    Operation *found = nullptr;
-    op->walk([&](Operation *o) {
-      if ((exp && isa<FpExpOp>(o)) || ufCallee(o)) {
-        found = o;
-        return WalkResult::interrupt();
-      }
-      if (auto call = dyn_cast<CallOp>(o))
-        if (Operation *f =
-                SymbolTable::lookupNearestSymbolFrom(o, call.getCalleeAttr()))
-          if (seen.insert(f).second)
-            work.push_back(f);
-      return WalkResult::advance();
-    });
-    if (found)
-      return found;
-  }
-  return nullptr;
 }
 
 void sea::copyUfDecls(Operation *from, ModuleOp to) {

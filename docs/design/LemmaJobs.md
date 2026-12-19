@@ -274,7 +274,15 @@ added, and a reader ignores fields it does not know.
   `sea.lemma`; absent when the lemma has none, and the part then runs
   under the driver's solver (D3). `z3_params`: the
   lemma's, when it has them.
-- `lemmas`: the number of lemmas of the module.
+- `lemmas`: the number of lemmas of the module, axioms not counted.
+- `axioms` (only for a module with axioms; UninterpretedFunctions.md,
+  9.6): an axiom has no obligation and so no part; the top-level list has
+  one entry per axiom, `{"check": "none", "lemma": <A>, "role": "axiom"}`
+  (`check`: no check over the real function discharges it yet), and
+  `main` and each of its `programs` get `axioms`, the axioms they apply.
+  `which=lemma.<A>` of an axiom is refused, `split-lemmas.axiom`. `main`'s
+  applications of an axiom are its instances (assumes marked
+  `sea.axiom`), as in `sea-lower-lemmas`.
 
 The manifest has no hashes, paths or command lines: the driver has the
 input and builds the argv from `role`.

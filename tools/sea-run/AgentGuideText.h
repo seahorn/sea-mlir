@@ -498,6 +498,7 @@ the fuzzer from Python); sea-run --help (category serve).
      -> read `status:`: assert-failed is a bug if the inputs are feasible,
         assume-blocked an infeasible input, step-limit a cut-off,
         lemma-violated a counterexample to the lemma of the sea.apply
+        (an axiom's: the axiom is false; also a false lowered instance)
   0  --fuzz: the trials ran
      -> a failure is a fuzz.failure line; none proves nothing (sea-vc)
   0  --fuzz-serve: stdin ended

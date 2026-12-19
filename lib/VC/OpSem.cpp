@@ -6,6 +6,7 @@
 #include "sea/VC/OpSem.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Expr/ArithShape.hh"
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/ExprOverflow.hh"
@@ -1071,6 +1072,13 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     // Ops whose effect is a fact, not a value.
     if (auto assume = dyn_cast<AssumeOp>(op)) {
       assumeSides.push_back(ctx.side().size());
+      // an axiom's instance: a global conjunct, valid for any operands
+      // (docs/design/UninterpretedFunctions.md, 9.2)
+      if (assume->hasAttr(kAxiomInstanceAttr)) {
+        axiomSides.push_back(ctx.side().size());
+        ctx.addSide(toBool(in(0)));
+        continue;
+      }
       ctx.addScopedSide(toBool(in(0)));
       continue;
     }

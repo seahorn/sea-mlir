@@ -403,6 +403,11 @@ public:
   /// Positions in the side conditions of the sea.assume facts (the
   /// --x-reach-plant=skip-assumes test plant).
   const std::vector<size_t> &assumeSidePositions() const { return assumeSides; }
+  /// Positions in the side conditions of the axiom instances (sea.assume
+  /// with kAxiomInstanceAttr, unguarded: docs/design/
+  /// UninterpretedFunctions.md, 9.2): the consistency query leaves them out
+  /// to tell an inconsistent set of axioms from a vacuous program.
+  const std::vector<size_t> &axiomSidePositions() const { return axiomSides; }
 
 private:
   expr::Expr bvnum(const llvm::APInt &v);
@@ -523,6 +528,7 @@ private:
   void classifyOutOfObject();
   expr::ExprSet inbSeen;
   std::vector<size_t> assumeSides;
+  std::vector<size_t> axiomSides;
   /// sea.ptr.index (docs/design/PtrIndex.md): with
   /// SeaM a PTR_INDEX node, else the arithmetic of the lowering
   expr::Expr ptrIndexTerm(PtrIndexOp p, OpSemContext &ctx);

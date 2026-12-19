@@ -24,6 +24,17 @@
 //      sites follow P's largest one.
 // P gets kLemmasAttr, the lemmas' names. Then the lemmas are erased.
 //
+// Axioms (`axiom`, docs/design/UninterpretedFunctions.md, section 9): no
+// obligation branch, not in kLemmasAttr; in both modes each `sea.apply
+// @A(t)` of an axiom A (in a program only: the verifier) -> `sea.assume` of
+// `!requires(t) | ensures(t)` named `apply.A.k.implication` (k as in 1)
+// with kAxiomInstanceAttr = A: a global conjunct of the query, which
+// OpSem does not guard by its block (9.2), and the interpreter's
+// lemma-violated when false. An axiom whose requires / ensures mention no
+// uninterpreted function (sea.fp.exp, also through a macro) is refused,
+// lemma.axiom-no-uf: a fact about the program's own operations is a lemma
+// to prove.
+//
 // Mode assume-implication (LemmaLowering::AssumeImplication, option
 // `mode=assume-implication`; sea-vc's choice for --check-inb, --check-align
 // and --check-ptr-index): each `sea.apply @L(t)` -> `sea.assume` of
@@ -47,7 +58,7 @@
 //     a program (checked: sea-lower-lemmas.postcondition). A module
 //     without lemmas is unchanged.
 //   Reports: the log event lower.lemmas (lemmas=<n> applies=<k>
-//     mode=<mode>).
+//     mode=<mode> axioms=<a> instances=<i>).
 //
 // sea-split-lemmas (docs/design/LemmaJobs.md, section 4): the same pieces,
 // one part of the module per run. `which=main`: every program's
@@ -67,6 +78,7 @@
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/WriteFile.h"
@@ -116,6 +128,8 @@ Value inlineFormula(OpBuilder &b, Region &r, ValueRange args, Location at) {
 struct Lowering {
   SymbolTable &symbols;
   uint64_t applies = 0;
+  /// the applications of axioms lowered (instances)
+  uint64_t instances = 0;
 
   /// The attributes of an assert of L's branch (none outside one).
   void tag(Operation *a, LemmaOp owner) {
@@ -148,8 +162,14 @@ struct Lowering {
   /// those of its lemma.
   void lowerApplies(ArrayRef<ApplyOp> scope, StringRef prefix, LemmaOp owner) {
     llvm::StringMap<unsigned> next;
-    for (ApplyOp a : scope)
-      lowerApply(a, prefix, owner, next[a.getLemma()]++);
+    for (ApplyOp a : scope) {
+      unsigned k = next[a.getLemma()]++;
+      // an axiom's instance (in a program only, the verifier's rule)
+      if (symbols.lookup<LemmaOp>(a.getLemma()).isAxiom())
+        lowerApplyAsImplication(a, k);
+      else
+        lowerApply(a, prefix, owner, k);
+    }
   }
 
   /// assume-implication: `apply @L(t)` -> assume (!requires(t) |
@@ -166,12 +186,17 @@ struct Lowering {
     Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
     Value nr = XorOp::create(b, at, r, one);
     Value imp = OrOp::create(b, at, nr, e);
-    AssumeOp::create(
+    auto as = AssumeOp::create(
         b,
         named(("apply." + a.getLemma() + "." + Twine(index) + ".implication")
                   .str(),
               at),
         imp);
+    // an axiom's instance: a global fact (UninterpretedFunctions.md, 9.2)
+    if (l.isAxiom()) {
+      as->setAttr(kAxiomInstanceAttr, l.getSymNameAttr());
+      ++instances;
+    }
     a.erase();
   }
 
@@ -184,6 +209,13 @@ struct Lowering {
     llvm::StringMap<unsigned> next;
     for (ApplyOp a : work)
       lowerApplyAsImplication(a, next[a.getLemma()]++);
+    nameLemmas(p, lemmas);
+  }
+
+  /// kLemmasAttr on \p p: \p lemmas (the theorems; none: no attribute)
+  static void nameLemmas(ProgramOp p, ArrayRef<LemmaOp> lemmas) {
+    if (lemmas.empty())
+      return;
     SmallVector<Attribute> names;
     for (LemmaOp l : lemmas)
       names.push_back(l.getSymNameAttr());
@@ -261,10 +293,7 @@ struct Lowering {
       if (std::optional<uint64_t> v = s.getSite())
         nextSite = std::max(nextSite, *v + 1);
     });
-    SmallVector<Attribute> names;
-    for (LemmaOp l : lemmas)
-      names.push_back(l.getSymNameAttr());
-    p->setAttr(kLemmasAttr, ArrayAttr::get(p.getContext(), names));
+    nameLemmas(p, lemmas);
     Region &region = p.getBody();
     Block *oldEntry = &region.front();
     SmallVector<Block *> obligations;
@@ -298,12 +327,37 @@ struct Lowering {
 
 } // namespace
 
+static LogicalResult refuseAxiomsWithoutUf(ArrayRef<LemmaOp> lemmas) {
+  for (LemmaOp l : lemmas)
+    if (l.isAxiom() && !firstUfApplication(l))
+      return diag::error(
+                 "lemma.axiom-no-uf",
+                 "axiom @" + l.getSymName().str() +
+                     " mentions no uninterpreted function (sea.fp.exp or a "
+                     "sea.uf call, in its requires / ensures or a macro "
+                     "they call): a fact "
+                     "about the program's own operations is a lemma to "
+                     "prove, not an axiom (docs/design/"
+                     "UninterpretedFunctions.md, 9.1)",
+                 l.getLoc()),
+             failure();
+  return success();
+}
+
 FailureOr<LemmaCounts> lowerLemmas(ModuleOp module, LemmaLowering mode) {
   LemmaCounts counts;
-  SmallVector<LemmaOp> lemmas(module.getOps<LemmaOp>());
-  if (lemmas.empty())
+  SmallVector<LemmaOp> all(module.getOps<LemmaOp>());
+  if (all.empty())
     return counts;
-  counts.lemmas = lemmas.size();
+  if (failed(refuseAxiomsWithoutUf(all)))
+    return failure();
+  // the theorems: an obligation each; the axioms have none
+  SmallVector<LemmaOp> lemmas;
+  for (LemmaOp l : all)
+    if (!l.isAxiom())
+      lemmas.push_back(l);
+  counts.lemmas = all.size();
+  counts.axioms = all.size() - lemmas.size();
   counts.z3Params = llvm::any_of(
       lemmas, [](LemmaOp l) { return l.getZ3Params().has_value(); });
   SymbolTable symbols(module);
@@ -315,7 +369,8 @@ FailureOr<LemmaCounts> lowerLemmas(ModuleOp module, LemmaLowering mode) {
       low.lowerProgram(p, lemmas);
   }
   counts.applies = low.applies;
-  for (LemmaOp l : lemmas)
+  counts.instances = low.instances;
+  for (LemmaOp l : all)
     l.erase();
   for (ProgramOp p : module.getOps<ProgramOp>()) {
     Operation *left = nullptr;
@@ -369,7 +424,9 @@ public:
       SEA_LOG(logLowerLemmas, log::Flow)
           .kv("lemmas", n->lemmas)
           .kv("applies", n->applies)
-          .kv("mode", StringRef(mode));
+          .kv("mode", StringRef(mode))
+          .kv("axioms", n->axioms)
+          .kv("instances", n->instances);
   }
 
   Option<std::string> mode{
@@ -393,15 +450,24 @@ namespace {
 /// (docs/design/LemmaJobs.md, "The manifest"); fields are only added.
 constexpr int64_t kSplitLemmasManifestVersion = 1;
 
-/// The lemmas `scope` applies directly, in module order.
-SmallVector<LemmaOp> appliedIn(Region &scope, ArrayRef<LemmaOp> lemmas) {
+/// The lemmas `scope` applies directly, in module order: the theorems,
+/// or (\p axioms) the axioms.
+SmallVector<LemmaOp> appliedIn(Region &scope, ArrayRef<LemmaOp> lemmas,
+                               bool axioms = false) {
   llvm::StringSet<> names;
   scope.walk([&](ApplyOp a) { names.insert(a.getLemma()); });
   SmallVector<LemmaOp> out;
   for (LemmaOp l : lemmas)
-    if (names.contains(l.getSymName()))
+    if (names.contains(l.getSymName()) && l.isAxiom() == axioms)
       out.push_back(l);
   return out;
+}
+
+json::Array axiomNamesJson(ArrayRef<LemmaOp> ls) {
+  json::Array a;
+  for (LemmaOp l : ls)
+    a.push_back(l.getSymName());
+  return a;
 }
 
 /// The role of L's part, also its program's name.
@@ -422,26 +488,40 @@ json::Array rolesJson(ArrayRef<LemmaOp> ls) {
 }
 
 /// The manifest of `module` (unchanged): `main` first, then one part per
-/// lemma in module order.
-json::Value splitManifest(ModuleOp module, ArrayRef<LemmaOp> lemmas) {
+/// lemma in module order. Axioms have no part: the list `axioms`, role
+/// `axiom`, and each program's and main's `axioms`, the axioms applied
+/// (docs/design/UninterpretedFunctions.md, 9.6).
+json::Value splitManifest(ModuleOp module, ArrayRef<LemmaOp> all) {
+  SmallVector<LemmaOp> lemmas, axioms;
+  for (LemmaOp l : all)
+    (l.isAxiom() ? axioms : lemmas).push_back(l);
   json::Array parts;
   // main: each program's own list, and their union in module order
   json::Array programs;
   llvm::StringSet<> anyApplied;
   for (ProgramOp p : module.getOps<ProgramOp>()) {
-    SmallVector<LemmaOp> used = appliedIn(p.getBody(), lemmas);
+    SmallVector<LemmaOp> used = appliedIn(p.getBody(), all);
+    SmallVector<LemmaOp> usedAxioms =
+        appliedIn(p.getBody(), all, /*axioms=*/true);
     for (LemmaOp l : used)
       anyApplied.insert(l.getSymName());
-    programs.push_back(
-        json::Object{{"name", p.getSymName()}, {"rests_on", rolesJson(used)}});
+    for (LemmaOp l : usedAxioms)
+      anyApplied.insert(l.getSymName());
+    json::Object po{{"name", p.getSymName()}, {"rests_on", rolesJson(used)}};
+    if (!axioms.empty())
+      po["axioms"] = axiomNamesJson(usedAxioms);
+    programs.push_back(std::move(po));
   }
-  SmallVector<LemmaOp> mainRests;
-  for (LemmaOp l : lemmas)
+  SmallVector<LemmaOp> mainRests, mainAxioms;
+  for (LemmaOp l : all)
     if (anyApplied.contains(l.getSymName()))
-      mainRests.push_back(l);
-  parts.push_back(json::Object{{"programs", std::move(programs)},
-                               {"rests_on", rolesJson(mainRests)},
-                               {"role", "main"}});
+      (l.isAxiom() ? mainAxioms : mainRests).push_back(l);
+  json::Object mo{{"programs", std::move(programs)},
+                  {"rests_on", rolesJson(mainRests)},
+                  {"role", "main"}};
+  if (!axioms.empty())
+    mo["axioms"] = axiomNamesJson(mainAxioms);
+  parts.push_back(std::move(mo));
   for (LemmaOp l : lemmas) {
     json::Object o{{"lemma", l.getSymName()},
                    {"program", lemmaRole(l)},
@@ -459,10 +539,21 @@ json::Value splitManifest(ModuleOp module, ArrayRef<LemmaOp> lemmas) {
     }
     parts.push_back(std::move(o));
   }
-  return json::Object{{"format", "sea-split-lemmas"},
-                      {"lemmas", static_cast<int64_t>(lemmas.size())},
-                      {"parts", std::move(parts)},
-                      {"version", kSplitLemmasManifestVersion}};
+  json::Object file{{"format", "sea-split-lemmas"},
+                    {"lemmas", static_cast<int64_t>(lemmas.size())},
+                    {"parts", std::move(parts)},
+                    {"version", kSplitLemmasManifestVersion}};
+  // the axioms: trusted, no part; check: whether a check over the real
+  // function discharges them (none yet: exhaustive / sampled checks are
+  // later, UninterpretedFunctions.md, 9.6)
+  if (!axioms.empty()) {
+    json::Array as;
+    for (LemmaOp l : axioms)
+      as.push_back(json::Object{
+          {"check", "none"}, {"lemma", l.getSymName()}, {"role", "axiom"}});
+    file["axioms"] = std::move(as);
+  }
+  return file;
 }
 
 /// The first sea.apply or sea.lemma.end left in a program, else null.
@@ -610,19 +701,23 @@ public:
                           "): split the module with its lemmas",
                       p.getLoc());
     SmallVector<LemmaOp> lemmas(module.getOps<LemmaOp>());
-    // a lemma over an uninterpreted function: refused as sea-vc does
-    // (docs/design/UninterpretedFunctions.md, 9.8)
+    // a theorem over an uninterpreted function: refused as sea-vc does
+    // (docs/design/UninterpretedFunctions.md, 9.8); an axiom has no
+    // obligation (its applications are instances, 9.2)
     for (LemmaOp l : lemmas)
-      if (Operation *e = firstUfOp(l, /*exp=*/false))
+      if (Operation *e =
+              l.isAxiom() ? nullptr : firstUfApplication(l, /*exp=*/false))
         return refuse("lemma.uf",
                       Twine("lemma @") + l.getSymName() + " mentions @" +
                           ufNameOf(e) +
                           " (a sea.uf declaration; in its regions or a "
                           "macro they call): its obligation would be "
-                          "proved with the function uninterpreted; lemmas "
-                          "over uninterpreted functions are not supported "
-                          "yet",
+                          "proved with the function uninterpreted; only "
+                          "axioms (`axiom`, no obligation) may mention an "
+                          "uninterpreted function",
                       e->getLoc());
+    if (failed(refuseAxiomsWithoutUf(lemmas)))
+      return signalPassFailure();
     LemmaOp target;
     if (lemmaPart) {
       StringRef name = StringRef(which).drop_front(strlen("lemma."));
@@ -633,6 +728,11 @@ public:
         return refuse("split-lemmas.unknown-lemma",
                       Twine("which=") + which + ": the module has no lemma '" +
                           name + "'");
+      if (target.isAxiom())
+        return refuse("split-lemmas.axiom",
+                      Twine("which=") + which + ": '" + name +
+                          "' is an axiom, which has no obligation and so no "
+                          "part (the manifest's axioms)");
     }
     // assert names are locations: a part printed as text must keep them
     if (!list && !OpPrintingFlags().shouldPrintDebugInfo() &&

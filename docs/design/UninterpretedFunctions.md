@@ -4,8 +4,10 @@ Status: accepted. The first version (sections 5 and 6, the refusals of
 9.8) is implemented as `sea-vc --fp-exp=uf`; "As implemented" at the end
 of section 6 lists where it differs from the text. User declarations
 (`sea.uf`) and n-ary functions (section 7) are implemented; "As
-implemented" at the end of section 7. Decisions **D1** to **D8**:
-section 11 (D4 revised there).
+implemented" at the end of section 7. Axioms and their manual instances
+(9.1, 9.2, 9.6, 9.7) are implemented for `sea.fp.exp` and `sea.uf`
+calls; "As implemented" at the end of section 9. Decisions **D1** to
+**D8**: section 11 (D4 revised there).
 
 ## 1. Goal
 
@@ -288,7 +290,7 @@ As implemented (user declarations):
   the cut query of `--unroll-check-cuts`) get the declarations
   (`sea::copyUfDecls`). sea-lower-lemmas never sees one: sea-vc and
   sea-split-lemmas refuse a lemma that mentions one first (`lemma.uf`,
-  `sea::firstUfOp`, with or without `--fp-exp=uf`). sea-seam-export
+  `sea::firstUfApplication`, include/sea/Dialect/Sea/Uf.h, with or without `--fp-exp=uf`). sea-seam-export
   refuses a call (`export.uf`: its schema has no function application). The declarations sea-summarize-loops `generate=` makes
   have no `sea.uf`: left undefined they stay `call.undefined`.
 - **The VC.** OpSem encodes the call as `FAPP(fn.<symbol>, args)`, each
@@ -569,6 +571,63 @@ An unsat has no run, so it rests on the axioms of its instances:
   concatenated index, which the rewriter may normalize and so lose the
   tuple that triggers match on.
 - The arena paths refuse, as for UF reads.
+
+### As implemented (axioms)
+
+- **Syntax.** `axiom` is a unit attribute of `sea.lemma`; an axiom has no
+  body region (printed without `body`), no `engine` / `z3_params`
+  (`lemma.axiom-engine`), and its requires / ensures must mention an
+  uninterpreted function, in a region or a macro they call
+  (`lemma.axiom-no-uf`, checked by sea-lower-lemmas and
+  sea-split-lemmas). Which ops are applications of which function is one
+  helper, `sea::ufApplication` (`include/sea/Dialect/Sea/Uf.h`): today
+  `sea.fp.exp` (function `sea.fp.exp.<type>`, the VC's `fn.` name less its
+  prefix).
+- **Theorems.** A lemma with a body that mentions `sea.fp.exp` stays
+  refused under `--fp-exp=uf` (`lemma.uf`): the call-site tag of 9.1 is not
+  built. An axiom is applied in a program only
+  (`lemma.axiom-apply-place`): a theorem resting on an axiom has no use yet.
+- **Instances.** sea-lower-lemmas lowers an application of an axiom, in
+  both modes, to `sea.assume` of `!R(t) | E(t)` named
+  `apply.<A>.<k>.implication` with the discardable attribute
+  `sea.axiom = "<A>"` (`kAxiomInstanceAttr`). OpSem encodes such an assume
+  with `addSide` (global), any other with `addScopedSide`. A pass that
+  rebuilds the assume without the attribute (sink-assumes) leaves the
+  guarded form: weaker, still sound. The instance's applications are
+  terms of the query, so they are in the one table the UF lowering builds
+  from the solver-facing query, before the pairs (test: an instance at y
+  and an assert at x, x = y assumed, needs the pair).
+- **Ledger.** `assume.uf-axiom: lemmas=<n> instances=<n>` and per axiom
+  `uf.axiom: <A> instances=<n> check=none`, counted on the program before
+  the lowering (after `--unroll`: each copy counts), when the program has
+  an instance; `--check-inb` / `--split-asserts` jobs print the line and
+  list `uf-axiom` in `under=`. `check=none` always: the exhaustive and
+  sampled check jobs are not built.
+- **Evidence.** sea-run at an application: R true and E false is
+  `lemma-violated` (`axiom violated: @A`); R false is no failure. The
+  interpreter stops on a false lowered instance (an assume with
+  `sea.axiom`) with `lemma-violated`, not `assume-blocked`. Run B of a sat
+  (and of a `--reach` model) that stops there is error
+  `uf.axiom-violated`, status 4: a broken premise of the answer.
+- **Consistency query.** On by default (`--uf-axioms-consistency`, the
+  cost is one more encoding and solve, only after an unsat whose encoded
+  query has an instance; a sat already shows the facts consistent): the
+  query's side conditions without the negated property. Sat: `uf.axioms-
+  consistency: consistent`. Unsat: solved again without the instances;
+  sat there is `inconsistent`, error `uf.axioms-inconsistent`, `result:
+  unknown`, status 4; unsat there too is `vacuous` (the program's facts
+  alone are unsat; the unsat does not rest on the axioms), `result:
+  unsat`. Unknown: warning `uf.axioms-consistency-unknown`, the unsat
+  stands. The runs print nothing else (their output is discarded). Not run
+  (`uf.axioms-consistency: skipped reason=split|unroll-check-cuts|
+  check-mode`) under `--split`, `--unroll-check-cuts`, `--seam-check` /
+  `--narrow-check` / `--eq-audit`, nor under `--reach`; each part of
+  `--split-asserts` / `--check-inb` is a run of its own and checks itself.
+- **Jobs.** `--reach`, `--check-inb` (mode assume-implication) and
+  `--split-asserts` keep the instances. `--split-asserts` prunes a part
+  to its assert's cone, which may drop an instance outside it: sound,
+  less precise. The `sea-split-lemmas` manifest gives axioms the role
+  `axiom` and no part (LemmaJobs.md, "The manifest").
 
 ### 9.8 What the first version must do now
 

@@ -50,6 +50,14 @@
 //                                the module's lemmas; discharged by the
 //                                program's own run, sea-vc --lower, which
 //                                checks every obligation)
+//            uf-axiom            the axioms of the program's axiom
+//                                instances hold for the real functions
+//                                (VC; lemmas= the axioms applied,
+//                                instances= their applications, counted
+//                                before any pass; checked by no job yet:
+//                                runs report a false instance,
+//                                docs/design/UninterpretedFunctions.md,
+//                                9.6)
 //            pair-iteration      the asserts of the iteration program a
 //                                pair program of sea-summarize-loops
 //                                (pair=) assumes hold (VC; program= the
@@ -139,12 +147,13 @@ enum class Name : unsigned {
   PtrIntCopyInb,
   UnrollBound,
   LemmaObligations,
+  UfAxiom,
   PairIteration,
   FpNanBits,
   FpToIntInRange,
   UfFunction,
 };
-constexpr unsigned kNames = 17;
+constexpr unsigned kNames = 18;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);
