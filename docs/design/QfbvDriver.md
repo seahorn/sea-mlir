@@ -4,7 +4,9 @@ Status: experiment, a study driver. `utils/sea-qfbv` decides one QF_BV
 query with the arena rewriter in front, for studies on outside SMT-LIB
 benchmarks. It is not an SMT-LIB solver: it reads the asserts of a file
 and nothing else (no incremental commands, no options, no models), and
-its goal is core solving, not compliance.
+its goal is core solving, not compliance. `utils/sea-qfabv` puts a
+certified stage for bit-vector arrays in front of its cert mode (section
+"QF_ABV").
 
 ## Usage
 
@@ -182,6 +184,110 @@ What the sample shows:
   large queries (9 of the 10 check timeouts).
 - The rewrite with `--solve` (z3 mode) drops definitions, so its output
   is smaller than cert mode's.
+
+## QF_ABV
+
+`utils/sea-qfabv` decides a query with arrays through verified steps
+only, by chaining two certified stages. It answers `sat` or `unsat` only
+when every checker accepted; anything else is `unknown` with a reason.
+
+```console
+$ utils/sea-qfabv q.smt2 --lean-bin /opt/sea-arena-lean/bin
+unsat
+stage1: time=0.059 nodes-before=17 nodes-after=20 arrays=1 selects=2 cells=2 pairs=1 lemmas=1 unclassed=0 log-bytes=773 check=0.229 claim=exists-hidden
+stage2: rewrite=0.041 nodes-before=11 nodes-after=1 link=sha256:23724f86e1d50536 check=0.113 check-path=direct claim=equivalence solve=0.113 cnf-clauses=2
+stats: mode=cert total=0.558 lean-bin=/opt/sea-arena-lean/bin reason=ok
+```
+
+### The fragment
+
+Booleans, bit-vectors, and one-dimensional arrays indexed by bit-vectors
+with bit-vector elements, `(Array (_ BitVec I) (_ BitVec E))`, with
+`select`, `store`, `const-array`, `ite` and `=`. `sea-terms
+--arrays-stage` checks this first, before any work, and refuses the
+rest with a reason of its own:
+
+| reason | what |
+|---|---|
+| `quantifier` | a quantifier or lambda |
+| `uf` | an uninterpreted function application |
+| `array-nested` | an array whose index or element is an array |
+| `array-bool-elem` | an array of Bool elements (a bv1 encoding is not done) |
+| `array-sort` | another index or element sort (Int, Real, ...) |
+| `array-op` | an array operator other than select, store, const-array |
+| `not-bv` | another sort, or an operator the term format has no row for (z3's `bvumul_noovfl`, for one) |
+
+After the rules, an array that is not only read is refused:
+`array-ext` when an equation of two arrays is left (extensionality is not
+supported; `const-array(v) = const-array(w)` is removed by `arr.const-eq`),
+`array-kept` otherwise.
+
+### Stage 1: the arrays
+
+`sea-terms q.smt2 --arrays-stage=s1` runs the Expr rewriter of `sea-vc
+--simplify --simplify-arrays` (the bit-vector rules of BvRules.hh and the
+flat array rules, FlatArrayRules.hh) over the conjunction of the asserts,
+then the Ackermann reduction of the base arrays (ArrayAckermann.md), and
+writes the rewrite log with the layer arrays (RewriteLog.md, "Arrays"):
+`s1.log`, `s1.in.terms`, `s1.out.terms`. The same code as sea-vc's, on a
+term from SMT-LIB instead of a VC. `sea-arena-elab` and `sea-arena-vcheck`
+check the log (the direct path does not read the layer arrays). The
+claim, with the arrays `M` hidden on the input side and the cells `V` on
+the output side:
+
+    exists V . s1.out   <=>   exists M . s1.in
+
+for every value of the other atoms (an equivalence when no array is left
+to reduce). `s1.out.terms` is pure Boolean / bit-vector.
+
+### The link
+
+`s1.out.terms` is written in the plain form (`RewriteLog::setPlainOutput`,
+the writer of `writeExprTerms`: ids 0, 1, ... in post order): a file that
+sea-terms reads and writes again byte for byte. Stage 2 reads it with
+`--arena-log-input-ref`, so its log names its input by the file's SHA-256,
+and `sea-arena-vcheck` gets `s1.out.terms` itself as `--input`: the Lean
+checker hashes the file and refuses a log that names another one
+(`log.input-hash`). Stage 2's claim is then about the very file stage 1's
+claim is about. The driver compares the hashes before the check too, only
+to name a mismatch (`rejected:stage2:link-mismatch`).
+
+### Stage 2: the bit-vectors
+
+The path of `sea-qfbv --mode=cert` on `s1.out.terms`: `sea-terms --bv-only
+--rewrite=dag --arena-log=s2 --arena-log-input-ref` (no drop-def), the
+check (`sea-arena-vcheck --arena`, `sea-arena-elab` on exit 5), and
+`sea-arena-solve s2.out.terms`. The claim of the log is
+`s1.out <=> s2.out`. `--bv-rewrite=off` solves `s1.out.terms` directly.
+
+### The composed claim
+
+- unsat: the LRAT proof refutes `s2.out`; by stage 2, `s1.out` has no
+  model; so `exists V . s1.out` is false under every interpretation, and
+  by stage 1 so is `exists M . s1.in`: `s1.in` has no model.
+- sat: `sea-arena-solve` evaluates `s2.out` true under its model; by
+  stage 2 the model satisfies `s1.out`, so `exists V . s1.out` holds for
+  the values of the other atoms, and by stage 1 some arrays `M` satisfy
+  `s1.in` with them (ArrayAckermann.md: `M(x)` is the cell whose index has
+  the value `x`). No model of the input is printed.
+
+Not verified: the conversion of SMT-LIB to `s1.in.terms` (z3's parser,
+Expr, the arena import; ArenaFormat.md, "Converters"), as for sea-qfbv,
+and the driver's reading of the tools' verdicts. Each stage's claim is a
+Lean theorem (`V.check_sound_vcheckWith`, `V.checkD_sound_vcheckWith`, the
+`sea-arena-solve` theorems); their composition across the two logs is
+the argument above, joined by the hash.
+
+### Output and reasons
+
+The answer line, `stage1:` and `stage2:` with the times and sizes each
+stage got to, and `stats:` with the total and `reason=`. Reasons besides
+the fragment's: `rejected:stage1:<why>`, `rejected:stage2:<why>` (a
+checker did not accept; `<why>` the checker's error kind), `timeout:<stage>`,
+`solver-unknown:<why>`, `unsupported:<op>`, `parse-error`,
+`error:<stage>:<what>`. `utils/sea-qfabv --agent` is the guide;
+`test/Tools/sea-qfabv.test` checks the refusals, a corrupted stage-1 log
+and both ways of breaking the link.
 
 ## The arena backend
 

@@ -5,7 +5,9 @@ Status: design and prototype. `sea-vc --simplify-ackermann` (hidden, needs
 step `ack` (`RewriteLog::ackermann`), its check in `utils/arena_arrays.py`
 (`check_ack`) and `utils/arena-check.py` (`do_ack`, the claim at `q`).
 Tests: `test/VC/simplify-ackermann.test`, `test/Expr/arena-check-ack.test`.
-The Lean side is not done; the lemma it needs is stated below.
+The Lean checker of sea-arena-lean checks the step (`sea-arena-elab`, then
+`sea-arena-vcheck` on the elaborated log; `utils/sea-qfabv` runs them);
+the lemmas it rests on are stated below.
 
 ## Where it fits
 

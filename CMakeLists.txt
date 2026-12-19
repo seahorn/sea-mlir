@@ -209,7 +209,7 @@ install(DIRECTORY profiles/ DESTINATION share/sea-mlir/profiles)
 # parallel fuzzer and the --fuzz-serve driver (docs/reference/fuzzing.md)
 # and the SeaM rule trail reader (sea-vc --seam-trail); the certified
 # workflow of the arena rewriter (docs/Release.md, "Certified workflow"):
-# the QF_BV driver sea-qfbv, the Python certificate checker and its wrapper
+# the QF_BV driver sea-qfbv and the QF_ABV driver sea-qfabv, the Python certificate checker and its wrapper
 # over the Lean checker (each finds its sibling tools next to itself first),
 # and the checker's arrays module, in share/sea-mlir/python where
 # sea-arena-check looks for it (a module, not a program: not in bin/). The
@@ -222,6 +222,8 @@ foreach(_script reduce-test gen-straddle-lemmas fuzz-par fuzz-driver seam-trail
     RENAME sea-${_script} COMPONENT sea-scripts)
 endforeach()
 install(PROGRAMS utils/sea-qfbv DESTINATION bin COMPONENT sea-scripts)
+# the QF_ABV driver over sea-qfbv (loads it from its own directory)
+install(PROGRAMS utils/sea-qfabv DESTINATION bin COMPONENT sea-scripts)
 install(FILES utils/arena_arrays.py DESTINATION share/sea-mlir/python
   COMPONENT sea-scripts)
 # documentation

@@ -15,6 +15,7 @@ BIN-NEXT: {{^}}sea-arena-check{{$}}
 BIN-NEXT: {{^}}sea-fuzz-driver{{$}}
 BIN-NEXT: {{^}}sea-fuzz-par{{$}}
 BIN-NEXT: {{^}}sea-gen-straddle-lemmas{{$}}
+BIN-NEXT: {{^}}sea-qfabv{{$}}
 BIN-NEXT: {{^}}sea-qfbv{{$}}
 BIN-NEXT: {{^}}sea-reduce-test{{$}}
 BIN-NEXT: {{^}}sea-seam-trail{{$}}
@@ -29,6 +30,7 @@ RUN: test -x %t/prefix/bin/sea-gen-straddle-lemmas
 RUN: test -x %t/prefix/bin/sea-reduce-test
 RUN: test -x %t/prefix/bin/sea-seam-trail
 RUN: test -x %t/prefix/bin/sea-qfbv
+RUN: test -x %t/prefix/bin/sea-qfabv
 RUN: test -x %t/prefix/bin/sea-arena-check
 RUN: test -x %t/prefix/bin/sea-arena-certify
 
@@ -42,6 +44,9 @@ RUN: cd %t && %t/prefix/bin/sea-seam-trail --help | FileCheck %s --check-prefix=
 TRAIL: usage: sea-seam-trail
 RUN: cd %t && %t/prefix/bin/sea-qfbv --help | FileCheck %s --check-prefix=QFBV
 QFBV: usage: sea-qfbv
+sea-qfabv loads sea-qfbv from its own directory (bin/)
+RUN: cd %t && %t/prefix/bin/sea-qfabv --help | FileCheck %s --check-prefix=QFABV
+QFABV: usage: sea-qfabv
 RUN: cd %t && %t/prefix/bin/sea-arena-check --help | FileCheck %s --check-prefix=ACHECK
 ACHECK: usage: sea-arena-check
 RUN: cd %t && %t/prefix/bin/sea-arena-certify --help | FileCheck %s --check-prefix=ACERT
@@ -86,6 +91,7 @@ DOC: `bin/sea-fuzz-driver`
 DOC: `bin/sea-seam-trail`
 DOC: `bin/sea-terms`
 DOC: `bin/sea-qfbv`
+DOC: `bin/sea-qfabv`
 DOC: `bin/sea-arena-check`
 DOC: `bin/sea-arena-certify`
 DOC: `share/sea-mlir/python/`

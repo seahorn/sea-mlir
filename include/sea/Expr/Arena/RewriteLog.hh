@@ -71,6 +71,16 @@ public:
   /// has them; off: they stay foreign apps. Call before start().
   void setArrays(bool on);
 
+  /// Writes <prefix>.out.terms from the output terms alone, as
+  /// writeExprTerms does (TermsIO.hh: a fresh arena, ids 0, 1, ... in post
+  /// order, the arrays layer only when the output has an array): the file a
+  /// later stage reads and writes again byte for byte, so that its log can
+  /// name this file by hash (sea-qfabv, docs/design/QfabvDriver.md). The
+  /// checker compares the output file as trees, so the claim is the same.
+  /// Off (default): the file has the log's own node ids and layers. Call
+  /// before finish().
+  void setPlainOutput(bool on);
+
   /// Starts the log of the rewrite of \p in (Boolean roots) under the file
   /// prefix \p prefix: imports them and renders the input file, whose name
   /// and hash the log header names; the files are written by finish().

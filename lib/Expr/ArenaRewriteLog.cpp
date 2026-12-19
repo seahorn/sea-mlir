@@ -10,6 +10,7 @@
 #include "sea/Expr/Arena/ArrayTerms.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
 #include "sea/Expr/Arena/TermFormat.hh"
+#include "sea/Expr/Arena/TermsIO.hh"
 #include "sea/Expr/ExprOpPtr.hh"
 #include "sea/Support/WriteFile.h"
 
@@ -122,8 +123,11 @@ struct RewriteLog::Impl {
   /// arrays`
   bool wantArrays = false;
   std::unique_ptr<ArrayTermLayer> arr;
+  /// setPlainOutput
+  bool plainOutput = false;
+  ExprFactory &efac;
 
-  explicit Impl(ExprFactory &efac) : B(A, efac) {}
+  explicit Impl(ExprFactory &efac) : B(A, efac), efac(efac) {}
 
   /// d steps of the nodes made since the last call, sorts resolved
   void defineNew(RewriteLogStats &st) {
@@ -241,6 +245,8 @@ RewriteLog::RewriteLog(ExprFactory &efac)
 RewriteLog::~RewriteLog() = default;
 
 void RewriteLog::setArrays(bool on) { m_impl->wantArrays = on; }
+
+void RewriteLog::setPlainOutput(bool on) { m_impl->plainOutput = on; }
 
 bool RewriteLog::start(llvm::ArrayRef<Expr> in, const std::string &prefix,
                        std::string &err) {
@@ -485,8 +491,23 @@ bool RewriteLog::finish(llvm::ArrayRef<Expr> out, std::string &err) {
   I.log->query(I.in, outIds);
   I.os.flush();
   std::string outText;
-  if (!I.termFile(outIds, outText, err))
+  if (I.plainOutput) {
+    if (I.ptr) {
+      err = "a plain output file of a query with pointer operators (the "
+            "plain writer has no ptr-erasure layer)";
+      return false;
+    }
+    llvm::raw_string_ostream ts(outText);
+    TermsError te;
+    if (!writeExprTerms(ts, I.efac, out, /*pureBv=*/false, te, nullptr,
+                        /*arrays=*/I.arr != nullptr)) {
+      err = te.msg;
+      return false;
+    }
+    ts.flush();
+  } else if (!I.termFile(outIds, outText, err)) {
     return false;
+  }
   for (auto [suffix, text] :
        {std::pair<const char *, const std::string *>{".in.terms", &I.inText},
         {".out.terms", &outText},
