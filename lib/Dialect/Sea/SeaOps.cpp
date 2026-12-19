@@ -35,28 +35,88 @@ static void printLoopSummary(OpAsmPrinter &p, Operation *op, Region &inv,
                              MutableArrayRef<Region> posts,
                              SuccessorRange exits);
 
-// custom<LemmaGuard> of sea.lemma: an optional `when` region, never empty
-// (an empty region is the absent guard)
-static ParseResult parseLemmaGuard(OpAsmParser &parser, Region &guard) {
-  if (failed(parser.parseOptionalKeyword("when")))
-    return success();
-  SMLoc at = parser.getCurrentLocation();
-  if (parser.parseRegion(guard))
-    return failure();
-  if (guard.empty())
-    return parser.emitError(at, "an empty `when` region: write the guard's "
-                                "block, or leave `when` out (lemma.region)");
-  return success();
-}
-static void printLemmaGuard(OpAsmPrinter &p, Operation *, Region &guard) {
-  if (guard.empty())
-    return;
-  p << " when ";
-  p.printRegion(guard, /*printEntryBlockArgs=*/true);
-}
+// custom<LemmaRegions> of sea.lemma: `[requires {..}] [when {..}] [body
+// {..}] ensures {..}` (docs/design/Lemmas.md). An absent requires is the
+// constant true: the parser builds that region (its block takes ensures'
+// arguments), and the printer leaves out a requires that is exactly it, so
+// the op always has a requires region. An absent `when` is the empty guard
+// region (true), never written empty.
+static ParseResult parseLemmaRegions(OpAsmParser &parser, Region &pre,
+                                     Region &guard, Region &body, Region &post);
+static void printLemmaRegions(OpAsmPrinter &p, Operation *op, Region &pre,
+                              Region &guard, Region &body, Region &post);
 
 #define GET_OP_CLASSES
 #include "sea/Dialect/Sea/SeaOps.cpp.inc"
+
+static ParseResult parseLemmaRegions(OpAsmParser &parser, Region &pre,
+                                     Region &guard, Region &body,
+                                     Region &post) {
+  const bool hasPre = succeeded(parser.parseOptionalKeyword("requires"));
+  if (hasPre && parser.parseRegion(pre))
+    return failure();
+  if (succeeded(parser.parseOptionalKeyword("when"))) {
+    SMLoc at = parser.getCurrentLocation();
+    if (parser.parseRegion(guard))
+      return failure();
+    if (guard.empty())
+      return parser.emitError(at, "an empty `when` region: write the guard's "
+                                  "block, or leave `when` out (lemma.region)");
+  }
+  if (succeeded(parser.parseOptionalKeyword("body")) &&
+      parser.parseRegion(body))
+    return failure();
+  SMLoc at = parser.getCurrentLocation();
+  if (parser.parseKeyword("ensures") || parser.parseRegion(post))
+    return failure();
+  if (hasPre)
+    return success();
+  if (post.empty())
+    return parser.emitError(at, "an empty `ensures` region: a lemma's "
+                                "arguments are its regions' block arguments "
+                                "(lemma.region)");
+  // requires left out: the constant true over the lemma's arguments
+  Block &e = post.front();
+  Location loc = parser.getEncodedSourceLoc(at);
+  OpBuilder b(parser.getContext());
+  SmallVector<Location> locs;
+  for (BlockArgument a : e.getArguments())
+    locs.push_back(a.getLoc());
+  b.createBlock(&pre, {}, e.getArgumentTypes(), locs);
+  Type i1 = b.getI1Type();
+  Value one = ConstOp::create(b, loc, i1, IntegerAttr::get(i1, 1));
+  YieldOp::create(b, loc, one);
+  return success();
+}
+
+/// \p r is one block `%c = sea.const 1 : i1; sea.yield %c` (what the
+/// parser builds for a requires left out).
+static bool isTrueFormula(Region &r) {
+  if (!r.hasOneBlock() || !llvm::hasNItems(r.front(), 2))
+    return false;
+  auto c = dyn_cast<ConstOp>(r.front().front());
+  auto y = dyn_cast<YieldOp>(r.front().getTerminator());
+  return c && y && y.getValue() == c.getResult() &&
+         matchPattern(c.getResult(), m_One());
+}
+
+static void printLemmaRegions(OpAsmPrinter &p, Operation *, Region &pre,
+                              Region &guard, Region &body, Region &post) {
+  // the format prints a space before the directive
+  StringRef sep = "";
+  auto region = [&](StringRef kw, Region &r) {
+    p << sep << kw << ' ';
+    p.printRegion(r, /*printEntryBlockArgs=*/true);
+    sep = " ";
+  };
+  if (!isTrueFormula(pre))
+    region("requires", pre);
+  if (!guard.empty())
+    region("when", guard);
+  if (!body.empty())
+    region("body", body);
+  region("ensures", post);
+}
 
 //===----------------------------------------------------------------------===//
 // Site contexts (docs/design/Unroll.md, "Names")

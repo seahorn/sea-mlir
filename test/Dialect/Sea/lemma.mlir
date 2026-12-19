@@ -6,9 +6,7 @@
 // another lemma; sea.apply in a program. The custom form roundtrips, and
 // the generic form parses back to it.
 
-// CHECK-LABEL: sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires
-// CHECK: sea.yield
-// CHECK: body
+// CHECK-LABEL: sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] body
 // CHECK: sea.lemma.end
 // CHECK: ensures
 sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {

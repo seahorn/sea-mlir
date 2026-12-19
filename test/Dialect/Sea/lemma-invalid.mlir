@@ -438,5 +438,43 @@ sea.lemma @lbl_numbered requires {
   sea.yield %ok
 }
 
+// -----
+
+// requires left out takes ensures' arguments: a body with others is
+// still a signature error
+// expected-error@+1 {{requires, when, body and ensures must have the same arguments (lemma.signature)}}
+sea.lemma @absent_pre_sig body {
+^bb0(%x: i16):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
+// -----
+
+// requires left out and an empty ensures: no arguments to give it
+// expected-error@+4 {{an empty `ensures` region}}
+sea.lemma @absent_pre_empty body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+}
+
+// -----
+
+// requires written must not be empty (leave it out for true)
+// expected-error@+1 {{('pre') failed to verify constraint: region with 1 blocks}}
+sea.lemma @empty_pre requires {
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

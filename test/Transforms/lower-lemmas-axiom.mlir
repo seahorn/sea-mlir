@@ -57,7 +57,7 @@
 // axioms and their applications kept (the part's run instantiates and
 // lowers them as the module's run does: LemmaJobs.md, section 4)
 // MAIN-NOT: sea.lemma @small
-// MAIN: sea.lemma @exp_nonneg axiom requires
+// MAIN: sea.lemma @exp_nonneg axiom when
 // MAIN-NOT: sea.lemma @small
 // MAIN-LABEL: sea.program @main attributes {sea.lemmas = ["small"]} {
 // MAIN: sea.apply @exp_nonneg(

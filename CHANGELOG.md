@@ -6,6 +6,10 @@
 
 Each item is described in full in its entry below.
 
+- `sea.lemma` prints no `requires` region when it is the constant true
+  (`sea.const 1 : i1; sea.yield`): `sea-opt` output and the parts
+  `sea-split-lemmas` writes. Scripts that read lemmas from printed IR
+  take an absent `requires` as true.
 - `sea-vc --help` lists only the main options (and the help pages); the
   others are on `sea-vc --help-page=<page>`. Scripts that look up an
   option read `--help-hidden` (unchanged: every option) or the pages.
@@ -157,6 +161,9 @@ Each item is described in full in its entry below.
   unused=` counts the rows that agree, differ, or were not reached. It
   shows a counterexample that relied on a table value the body does not
   compute. Without `--link-override-uf` nothing changes.
+- `requires` is optional on `sea.lemma`: left out, it is the constant
+  true, as `when` is (docs/design/Lemmas.md, "Syntax"). The parser builds
+  the true region over ensures' arguments; no pass changes.
 - `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
   harnesses cut long output in the middle): the options of the common
   workflows (`--program`, `--link`, `--solver`, `--timeout`,

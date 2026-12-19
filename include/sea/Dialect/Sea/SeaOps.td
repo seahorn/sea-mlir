@@ -1770,7 +1770,10 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     ops ending in `sea.yield` of an i1 (the rule of a `sea.func` body), and
     `body` (B), a loop-free CFG of pure integer or float ops, guiding `sea.assert`s,
     `sea.apply` of other lemmas, `sea.br` / `sea.cond_br` and
-    `sea.lemma.end` at the end of each proof path.
+    `sea.lemma.end` at the end of each proof path. `requires` may be left
+    out: it is then the constant true (`sea.const 1 : i1; sea.yield`, the
+    region the parser builds over ensures' arguments); the printer leaves
+    out a requires of exactly that form.
 
     The lemma's obligation is `assume R(x); B(x); assert E(x)` at each
     `sea.lemma.end`, for arbitrary x; an application `sea.apply @L(t)`
@@ -1796,11 +1799,7 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     requires must be the constant true (`lemma.trigger-requires`).
 
     ```mlir
-    sea.lemma @exp_nonneg axiom trigger requires {
-    ^bb0(%x: f32):
-      %ok = sea.const 1 : i1
-      sea.yield %ok
-    } when {
+    sea.lemma @exp_nonneg axiom trigger when {
     ^bb0(%x: f32):
       %ok = sea.fp.cmp ord, %x, %x : f32
       sea.yield %ok
@@ -1814,11 +1813,7 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     ```
 
     ```mlir
-    sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
-    ^bb0(%t: i16):
-      %ok = sea.const 1 : i1
-      sea.yield %ok
-    } body {
+    sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] body {
     ^bb0(%t: i16):
       sea.lemma.end
     } ensures {
@@ -1843,8 +1838,7 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     ($sym_visibility^)? $sym_name (`axiom` $axiom^)? (`trigger` $trigger^)?
     (`engine` $engine^)?
     (`z3_params` $z3_params^)? attr-dict-with-keyword
-    `requires` $pre `` custom<LemmaGuard>($guard) (`body` $body^)?
-    `ensures` $post
+    custom<LemmaRegions>($pre, $guard, $body, $post)
   }];
   let hasVerifier = 1;
   let hasRegionVerifier = 1;

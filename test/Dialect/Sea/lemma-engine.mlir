@@ -5,10 +5,10 @@
 // three names, alone or (z3) with z3_params, roundtrips in the custom form
 // and through the generic one.
 
-// CHECK-LABEL: sea.lemma @by_z3 engine "z3" z3_params ["smt.bv.solver=2"] requires
-// CHECK-LABEL: sea.lemma @by_yices engine "yices" requires
-// CHECK-LABEL: sea.lemma @by_bitwuzla engine "bitwuzla" requires
-// CHECK-LABEL: sea.lemma @plain requires
+// CHECK-LABEL: sea.lemma @by_z3 engine "z3" z3_params ["smt.bv.solver=2"] body
+// CHECK-LABEL: sea.lemma @by_yices engine "yices" body
+// CHECK-LABEL: sea.lemma @by_bitwuzla engine "bitwuzla" body
+// CHECK-LABEL: sea.lemma @plain body
 sea.lemma @by_z3 engine "z3" z3_params ["smt.bv.solver=2"] requires {
 ^bb0(%x: i8):
   %ok = sea.const 1 : i1
