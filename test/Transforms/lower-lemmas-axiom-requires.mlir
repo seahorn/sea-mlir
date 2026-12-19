@@ -5,8 +5,8 @@
 // (docs/design/Lemmas.md, "Axioms"): an application asserts it, named
 // apply.<A>.<k>.requires, on the path (a program assert), then assumes the
 // instance of the fact R & G -> E, `!R | !G | E` (no G without `when`):
-// R is in the instance, which is global, while the assert guards one
-// path. Mode assume-implication drops the assert, as it drops a
+// R is in the instance, the axiom's fact at the arguments, whatever the
+// call site checks. Mode assume-implication drops the assert, as it drops a
 // theorem's: the program's own run checks it. An axiom whose requires is
 // the constant true asserts nothing and leaves R out (@nonneg).
 

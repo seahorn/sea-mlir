@@ -51,22 +51,6 @@ Operation *forgedAxiomInstance(Operation *root) {
   return forged;
 }
 
-void axiomInstanceCone(Operation *root,
-                       llvm::SmallPtrSetImpl<Operation *> &cone) {
-  SmallVector<Operation *> work;
-  root->walk([&](Operation *op) {
-    if (op->hasAttr(kAxiomInstanceAttr) && cone.insert(op).second)
-      work.push_back(op);
-  });
-  while (!work.empty()) {
-    Operation *op = work.pop_back_val();
-    for (Value v : op->getOperands())
-      if (Operation *d = v.getDefiningOp())
-        if (cone.insert(d).second)
-          work.push_back(d);
-  }
-}
-
 Operation *
 findUfApplication(Operation *root,
                   llvm::function_ref<bool(const UfApplication &)> pred) {

@@ -40,7 +40,8 @@ Checked, per program:
     (`--split-asserts` against `sea-split-lemmas`), not against a
     reference. Exception: a module run whose unsat its axiom consistency
     check calls `vacuous-with-axioms` (the instances leave no execution)
-    may face sat parts: VACUOUS-AXIOMS, below;
+    may face sat parts: VACUOUS-AXIOMS, below (with axiom instances
+    local assumes it no longer arises: LemmaJobs.md, section 3);
   - the manifest and the parts' `sea.lemmas`, before any solver run,
     against the module as sea-opt prints it (no split pass; `Facts`):
     a part per lemma, `lemma` / `program` matching the role, every
@@ -99,7 +100,9 @@ only mismatches are module runs that are unsat with the line
 `uf.axioms-consistency: vacuous-with-axioms` against sat parts (the
 property check is skipped for such a one query); it names those runs
 and the sat parts. The split is the more precise side there: a lemma
-part has no instance, and its sat is a counterexample to the lemma. A
+part has no instance, and its sat is a counterexample to the lemma (the
+class came from instances encoded as global conjuncts; with local
+instances it no longer arises, LemmaJobs.md, section 3). A
 `--split-asserts` module run prints no such line (its parts check
 themselves), so its mismatch stays DISAGREE. REFUSED: every module run
 of the program exits 1

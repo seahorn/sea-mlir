@@ -302,11 +302,6 @@ wrong unsat);
 @later) and `test/VC/range-fold.mlir` (@sibling stays sat and replays) pin
 it.
 
-A candidate in the operand cone of an axiom instance
-(`sea::axiomInstanceCone`) is not decided: the instance is a global
-conjunct of the query (UninterpretedFunctions.md, 9.2), and the facts
-are those of some paths (`test/VC/uf-axiom-instance-cone.test`, range.mlir).
-
 ## Transfer functions: upstream, checked against sea's semantics
 
 The sea value ops implement `InferIntRangeInterface` with the upstream

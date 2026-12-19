@@ -119,20 +119,15 @@ needs no assumption about the lemmas: it is a fact about the branches.
 A counterexample of a part is a counterexample of M (choose the
 selectors) and replays on the part.
 
-One exception, axioms (UninterpretedFunctions.md, 9.2): an instance is a
-global conjunct of the query, not guarded by its branch, so the
-instances P's branch makes also constrain the obligation branches of P'.
-When the instances hold for some function (every axiom true of the real
-one, or at least consistent with each other and with P's facts) they
-cut no execution of a branch and the split is exact. When they leave no
-execution, P' is unsat whatever its asserts: the module run reports it
-(`uf.axioms-consistency: vacuous-with-axioms`, warning
-`uf.axioms-vacuous`; the unsat stands, as Lemmas.md decides, and says
-nothing of the property), while a lemma part, which has no instance, may
-be sat. Such a sat is a real counterexample to the lemma (a theorem
-cannot mention an uninterpreted function, `lemma.uf`): the split is the
-more precise side. `main` keeps the instances and is vacuous like the
-module. The oracle reports this case as VACUOUS-AXIOMS (section 7).
+Axioms change nothing here: an axiom instance is a local assume of the
+program's branch (UninterpretedFunctions.md, 9.2), so it constrains only
+the executions through it; no obligation branch has one. Instances that
+leave no execution of P's branch make that branch, and `main`, vacuous
+(`uf.axioms-consistency` reports it on `main`); a lemma part, and the
+module through the lemma's branch, are sat or unsat alike. The oracle's
+class VACUOUS-AXIOMS (section 7), for a module run vacuous under the
+axioms against sat parts, came from an encoding of instances as global
+conjuncts that reached the obligation branches; it no longer arises.
 
 **Meaning of the answers.** The split changes how the answer is computed,
 not what it means; what it means is Lemmas.md's:
@@ -249,7 +244,7 @@ Options:
     its own (an axiom is applied in a program only,
     `lemma.axiom-apply-place`; the triggers walk the programs before the
     lowering builds the branches; the module's instances reach an
-    obligation only as global conjuncts, section 3, "Exactness"), and a
+    obligation at all: instances are local, section 3, "Exactness"), and a
     theorem that mentions an uninterpreted function is refused
     (`lemma.uf`, under Refusals).
 - `manifest=<file>`: with `which=list` only; `-` is stdout (give sea-opt
@@ -584,6 +579,8 @@ it outside a driver.
   `uf.axioms-consistency: vacuous-with-axioms` against sat parts (section
   3, "Exactness"); any other mismatch is DISAGREE. It is neither
   agreement nor an error of the split, and fails the gate unless listed.
+  With local instances it no longer arises (section 3): the class and
+  its listing stay until it is decided whether to drop them.
   REFUSED: every
   module run exits 1 before any `result:` line and with no bug kind
   (`*.postcondition`, `smt.z3-internal`; docs/agents/sea-vc/status.md,
@@ -617,9 +614,10 @@ it outside a driver.
   so their triggers gone: BAD part) and main with one of two
   applications of an axiom dropped (BAD: the axiom ledger). A probe
   module, a false axiom next to a false theorem
-  (`test/VC/Inputs/lemma-split-vacuous.mlir`), is VACUOUS-AXIOMS, and
-  DISAGREE when the module run's vacuity line is removed
-  (lemma-split-expect.test). Limits, what the oracle cannot see
+  (`test/VC/Inputs/lemma-split-vacuous.mlir`), agrees: the instances do
+  not reach the theorem's obligation branch, so the module is sat as the
+  theorem's part is (a VACUOUS-AXIOMS entry for it is STALE,
+  lemma-split-expect.test). Limits, what the oracle cannot see
   in principle:
 
   - Dropping the assume of the ensures of a valid lemma (or the assert of

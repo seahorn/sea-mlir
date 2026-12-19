@@ -33,11 +33,11 @@
 // drops a theorem's), then `sea.assume` of `!requires(t) | !when(t) |
 // ensures(t)`, the instance of the fact requires & when -> ensures (a
 // constant-true requires and an absent guard left out; requires is in it
-// because the assume is global, the assert path-guarded) named
-// `apply.A.k.implication` (k as in 1)
-// with kAxiomInstanceAttr = A: a global conjunct of the query, which
-// OpSem does not guard by its block (9.2), and the interpreter's
-// lemma-violated when false. An axiom whose regions mention no
+// because the instance is the axiom's fact at t, whatever the call site
+// checks) named `apply.A.k.implication` (k as in 1)
+// with kAxiomInstanceAttr = A: a local assume, encoded as any other (9.2;
+// the mark is bookkeeping: ledger, consistency query), and the
+// interpreter's lemma-violated when false. An axiom whose regions mention no
 // uninterpreted function (sea.fp.exp, also through a macro) is refused,
 // lemma.axiom-no-uf: a fact about the program's own operations is a lemma
 // to prove.
@@ -83,11 +83,8 @@
 // module unchanged, the JSON manifest (format sea-split-lemmas) written.
 // Exact: the branches of the lowering are separate executions, so the
 // lowered program fails an assert iff one of the parts does
-// (LemmaJobs.md, section 3), unless the axiom instances leave no
-// execution: they are global conjuncts that reach the obligation branches
-// too, so the module run's unsat is then vacuous (uf.axioms-vacuous) while
-// a lemma part, which has none, may be sat (a real counterexample to the
-// lemma).
+// (LemmaJobs.md, section 3); an axiom instance is a local assume of the
+// program's branch, so it constrains that branch only.
 //
 //===----------------------------------------------------------------------===//
 
@@ -227,10 +224,11 @@ struct Lowering {
   /// when \p checkRequires and R is not the constant true (the call site's
   /// obligation, as a theorem's), then the instance of the fact R & G -> E:
   /// assume of `!R(t) | !G(t) | E(t)` (an absent R or G left out) named
-  /// `apply.A.<index>.implication` with kAxiomInstanceAttr, a global fact
-  /// (UninterpretedFunctions.md, 9.2): R is in it because the assume is not
-  /// guarded by the path the assert is on. assume-implication drops the
-  /// assert, as it drops a theorem's: the program's own run checks it.
+  /// `apply.A.<index>.implication` with kAxiomInstanceAttr, a local assume
+  /// (UninterpretedFunctions.md, 9.2): R is in it because the instance is
+  /// the axiom's fact at t, not the call site's obligation. assume-
+  /// implication drops the assert, as it drops a theorem's: the program's
+  /// own run checks it.
   void lowerAxiomApply(ApplyOp a, unsigned index, bool checkRequires) {
     auto l = symbols.lookup<LemmaOp>(a.getLemma());
     OpBuilder b(a);
@@ -244,8 +242,8 @@ struct Lowering {
                   ? Value()
                   : inlineFormula(b, l.getGuard(), a.getArgs(), at);
     Value e = inlineFormula(b, l.getPost(), a.getArgs(), at);
-    // the instance of the fact R & G -> E: global, so R is in it (the
-    // assert above guards the path only)
+    // the instance of the fact R & G -> E at t (R in it: the assert above
+    // is the call site's obligation, a separate check)
     if (g)
       e = implication(b, at, g, e);
     if (r)

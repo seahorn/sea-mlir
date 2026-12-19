@@ -21,7 +21,6 @@
 
 #include "mlir/IR/Operation.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <optional>
@@ -33,11 +32,13 @@ class LemmaOp;
 
 /// On the `sea.assume` of an axiom instance (`!R(t) | !G(t) | E(t)`, R its
 /// requires, G its guard `when`, each true when absent; named
-/// `apply.<L>.<k>.implication`): the axiom's name. sea-vc encodes it as a
-/// global conjunct of the query, not guarded by its block (OpSemContext::
-/// addSide; docs/design/UninterpretedFunctions.md, 9.2); the interpreter
-/// stops with status lemma-violated when it is false (the axiom is false
-/// for the function the run computes), not assume-blocked.
+/// `apply.<L>.<k>.implication`): the axiom's name. Bookkeeping only: the
+/// instance is a local assume, which sea-vc encodes as any other, guarded
+/// by its block (docs/design/UninterpretedFunctions.md, 9.2); the mark
+/// feeds the ledger (assume.uf-axiom), the consistency query and run B's
+/// uf.axiom-violated. The interpreter stops with status lemma-violated
+/// when it is false (the axiom is false for the function the run
+/// computes), not assume-blocked.
 inline constexpr llvm::StringLiteral kAxiomInstanceAttr = "sea.axiom";
 
 /// On a program that sea-lower-lemmas instantiated axioms in: their names
@@ -54,22 +55,6 @@ mlir::StringAttr axiomInstanceOf(mlir::Operation *op);
 /// An assume of \p root's programs with kAxiomInstanceAttr that is no
 /// instance (axiomInstanceOf null); null if none.
 mlir::Operation *forgedAxiomInstance(mlir::Operation *root);
-
-/// The operand cone of the axiom instances in \p root (every op with
-/// kAxiomInstanceAttr, listed or not): the instances and every op whose
-/// result reaches one through operands; block arguments end the walk.
-/// An instance is a global conjunct of the query (9.2), sound as an
-/// instance at any terms, but not when partly rewritten (some occurrences
-/// of a term changed, others not), which a fact that holds on some paths
-/// only does (a dominating assume, assert or edge: sea-assume-fold,
-/// sea-range-fold, sea-prune-edges); so no use in the cone is rewritten
-/// with one. A fold of an operand a branch passes to a block argument
-/// changes the argument's term as a whole (the VC's join, or canonicalize
-/// replacing it), for every use at once: an instance at another term, so
-/// the walk stops there. Rewrites valid on every execution (sccp, folds
-/// of constants, cse, canonicalize) keep an instance an instance.
-void axiomInstanceCone(mlir::Operation *root,
-                       llvm::SmallPtrSetImpl<mlir::Operation *> &cone);
 
 /// An application of a function the VC may abstract: \p fn names the
 /// function (sea::ufNameOf: fpMathFnName without `fn.`, such as

@@ -117,9 +117,9 @@ INPUT FORM (checked; anything else is an error, never approximated):
   (docs/design/UninterpretedFunctions.md, section 7). Axioms (sea.lemma
   axiom, no body) state facts of a math op or a sea.uf: each sea.apply
   asserts its requires R (the call site's obligation) and is an instance
-  R & G -> E (G its guard `when`) in the query (assume.uf-axiom); run B
-  finding one false is uf.axiom-violated (status 4); no execution left by
-  the instances is warning uf.axioms-vacuous. `axiom trigger` (requires
+  R & G -> E (G its guard `when`), a local assume at the application
+  (assume.uf-axiom); run B finding one false is uf.axiom-violated (status
+  4); no execution left by the instances is warning uf.axioms-vacuous. `axiom trigger` (requires
   true, the condition in `when`): an instance after each application
   (--uf-instantiate=unary, uf.instances:).
 

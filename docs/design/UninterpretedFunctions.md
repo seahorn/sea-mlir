@@ -451,51 +451,49 @@ when absent) is `R(t) & G(t) -> E(t)`, not `assume E(t)` alone:
 As for a theorem (and in Dafny and Why3), an axiom's requires R is the
 obligation of the call site of an explicit application, `assert R(t)`
 before the instance; as for a Dafny `{:axiom}` lemma, the ensures is
-known only where R holds, so R is in the instance too (the instance is
-global, the assert guards one path). The guard G is the condition of
+known only where R holds, so R is in the instance too: the instance is
+the axiom's fact at t, whatever the call site checks (mode
+`assume-implication` drops the assert). The guard G is the condition of
 the fact without a call-site obligation. A trigger fires where nothing
 establishes R, so a trigger axiom's requires must be the constant true
 (`lemma.trigger-requires`; Lemmas.md, "Axioms").
 
-An instance is **global**: an unguarded conjunct of the query
-(`OpSemContext::addSide`), not an assume in the block of the
-application (`addScopedSide`, guarded by the path). This is sound for
-any operands: every SSA value is a total term of the VC, defined whether
-or not its block runs (block arguments are ites over edges or fresh
-constants with edge implications), and an axiom holds for the real
-function at every argument value, so `R(t) & G(t) -> E(t)` is valid whatever t
-denotes. It is not vacuous: it constrains the table constants that the
-pairs connect to the executed applications.
+An instance is **local**: an assume at its application, encoded as any
+other (`OpSemContext::addScopedSide`, guarded by its block). There are
+two independent levels, and the axioms of a program belong to the first:
 
-The argument needs the conjunct to be an instance: `R(t) & G(t) ->
-E(t)` with each argument one term t_i at all its occurrences. Any
-rewrite that changes a whole term (every occurrence at once) gives an
-instance at other terms, sound by the same argument. A partial rewrite
-does not: a use replaced by the value a dominating assume, assert or
-edge fixes, or a range from them, is exact for an ordinary assume,
-which only the executions through those paths see, but in a global
-conjunct it can change one occurrence of t and leave another (an assert
-of R before the instance folds `!R` to false while E keeps x, leaving
-`E(x)` global; an `assume x == 5` folds x in R while E's f(x), shared
-with the entry block, keeps it). So sea-assume-fold (every kind of
-fact), sea-range-fold and sea-prune-edges (through the assume-fold
-rewrite) rewrite no use whose user is in the operand cone of an
-instance (`sea::axiomInstanceCone`, include/sea/Dialect/Sea/Uf.h). The
-walk stops at block arguments: a fold of the operand a branch passes to
-an argument changes the argument's term as a whole, in the VC's join (an
-ite over the edges, or a fresh constant with edge implications) and when
-canonicalize replaces a single-predecessor argument, for every use at
-once; the instance is then one at another term. Rewrites valid on every
-execution (sccp, the folders, cse, canonicalize) keep an instance an
-instance, at other terms. A pass that rebuilds the instance without
-the mark (sink-assumes) or drops it (cone pruning in --split-asserts
-parts) only weakens it to the guarded form or to nothing, which is still
-sound. Test: test/VC/uf-axiom-instance-cone.test.
+- **Programs.** The language is extensible by functions, UFs and
+  axioms. An axiom is global (`forall x. R(x) & G(x) -> E(x)`); it is
+  used by application, and an instance is a local
+  `assume(!R(t) | !G(t) | E(t))` at the application point. Instantiation
+  is sound, the program transformations preserve meaning (unsat), and the
+  two compose, so no transformation can make an instance wrong: a fold
+  of its operands by a fact of the paths through it (sea-assume-fold,
+  sea-range-fold, sea-prune-edges) is exact for it as for any assume.
+  An instance serves another use only when its application dominates the
+  use. "Global" for an instance means moving it to a dominating position
+  (its own context, under no path condition, where other rewrites become
+  possible); that is a program transformation of its own, with a
+  use-def problem for operands defined on paths. Design only, not built.
+- **The VC.** The Expr language is built in (bit-vectors, arrays,
+  SeaM). Theory axioms there are instantiated at the VC level, may be
+  shared, and are global.
+
+The two are not mixed: a program axiom is never encoded as a VC-level
+global fact. The soundness argument would then rest on every program
+transformation keeping every instance valid on every path, which none
+of them maintains. Expr-level axioms (a theory of floats, or generic
+theories with user-supplied functions and axioms) are possible future
+work with no use yet; the user level is MLIR, not the Expr language.
+Test: test/VC/uf-axiom-instance-local.test (path-fact folds of an
+instance's operands; each gave a wrong unsat when the VC made the
+instance a global conjunct).
 
 A `sea.apply` needs its operands in scope: an instance over two calls in
 sibling branches has no point both dominate. That limits manual
-instances of binary axioms and is one reason binary instantiation runs
-at the Expr level (9.5).
+instances of binary axioms; such an instance has no place in the
+program (an instance at the Expr level would be a global VC fact, which
+the two-level rule above rules out for program axioms; 9.5).
 
 ### 9.3 One table of applications
 
@@ -562,7 +560,10 @@ next to the pairs).
   OpSem to execute a lemma region over placeholder arguments (a
   template), passed through `solverTerm` before substitution, with an
   Origin naming the lemma and the triggering applications. Built when a
-  use needs it.
+  use needs it. Superseded for program axioms by 9.2: an Expr-level
+  instance is a global VC fact. Open: binary instances at a point that
+  dominates both applications (the move of 9.2), or Expr-level theory
+  axioms.
 
 ### 9.6 Evidence and accounting
 
@@ -584,7 +585,8 @@ An unsat has no run, so it rests on the axioms of its instances:
   function discharges an axiom (16-bit floats; a single f32 argument is
   feasible); sampled and none leave it trusted.
 - A consistency query: the side conditions, pairs and instances without
-  the negated property. Unsat means no execution satisfies the instances:
+  the negated property. Unsat means no execution passes the instances on
+  its path:
   contradictory axioms, or axioms the program's facts contradict (the two
   look the same). As implemented it is a vacuity warning, not a verdict
   (below).
@@ -597,10 +599,9 @@ An unsat has no run, so it rests on the axioms of its instances:
 
 ### 9.7 Effects on the rest
 
-- `--split-asserts` parts: global instances do not depend on asserts,
-  so every part should take them. To check: sea-split-asserts prunes a
-  part to its assert's cone, and may drop an instance outside it (sound,
-  less precise).
+- `--split-asserts` parts: an instance is an assume, kept or dropped
+  with its block: sea-split-asserts prunes a part to its assert's cone,
+  and an instance outside it is on no path to the assert (exact).
 - Lemma regions may mention a UF: `sea.fp.exp`, or a call of a `sea.uf`
   function, which sea-inline-calls keeps in the copies of R and E it
   inlines (untagged), so the instance's application is the program's UF.
@@ -639,12 +640,12 @@ An unsat has no run, so it rests on the axioms of its instances:
   `sea.assume` of `!R(t) | !G(t) | E(t)` (a constant-true R and an
   absent G left out) named
   `apply.<A>.<k>.implication` with the discardable attribute
-  `sea.axiom = "<A>"` (`kAxiomInstanceAttr`). OpSem encodes such an assume
-  with `addSide` (global), any other with `addScopedSide`. A pass that
-  rebuilds the assume without the attribute (sink-assumes) leaves the
-  guarded form: weaker, still sound. The path-fact folds (sea-assume-fold,
-  sea-range-fold, sea-prune-edges) skip the instances' operand cone,
-  `sea::axiomInstanceCone` (9.2). The instance's applications are
+  `sea.axiom = "<A>"` (`kAxiomInstanceAttr`). OpSem encodes it as any
+  assume, guarded by its block (9.2); the mark is bookkeeping (the
+  ledger, the consistency query, run B's `uf.axiom-violated`).
+  `--sink-assumes` leaves the instances in place with their mark and
+  sinks the other assumes (exact: an instance is an assume of its
+  block). The instance's applications are
   terms of the query, so they are in the one table the UF lowering builds
   from the solver-facing query, before the pairs (test: an instance at y
   and an assert at x, x = y assumed, needs the pair).
@@ -689,9 +690,12 @@ An unsat has no run, so it rests on the axioms of its instances:
   and says nothing of the property. The check cannot tell contradictory
   axioms from a true axiom that a program assume contradicts, so it takes
   no side: warning `uf.axioms-vacuous`, `result: unsat`, as for a vacuous
-  lemma. The instances are global, so the vacuity covers the lemmas'
-  obligation branches as well; a `sea-split-lemmas` lemma part has no
-  instance and may be sat there (LemmaJobs.md, section 3). Unsat there too is `vacuous` (the program's facts alone are
+  lemma. The instances are local, so the query is sat as soon as one
+  execution passes every instance on its path: an execution an instance
+  blocks is not reported when another one passes (as for an ordinary
+  assume), and in a module with lemmas an obligation branch, which has
+  no instance, makes it sat (the vacuity of the program's branch alone
+  is not checked; open). Unsat there too is `vacuous` (the program's facts alone are
   unsat; the unsat does not rest on the axioms), `result: unsat`. Not
   built (open): replaying the model of the query without the instances
   with the real exp, which would tell a false instance there
@@ -705,8 +709,8 @@ An unsat has no run, so it rests on the axioms of its instances:
   `--split-asserts` / `--check-inb` is a run of its own and checks itself.
 - **Jobs.** `--reach`, `--check-inb` (mode assume-implication) and
   `--split-asserts` keep the instances. `--split-asserts` prunes a part
-  to its assert's cone, which may drop an instance outside it: sound,
-  less precise. The `sea-split-lemmas` manifest gives axioms the role
+  to its assert's cone; an instance outside it is on no path to the
+  assert. The `sea-split-lemmas` manifest gives axioms the role
   `axiom` and no part (LemmaJobs.md, "The manifest"); its `main` keeps
   the axioms and their applications, which the part's run instantiates
   and lowers as the module's run does, and a lemma part keeps none (no
@@ -864,10 +868,13 @@ and out of order. The test is `test/VC/fp/exp-uf-mono.test`.
   with a call-site tag that keeps f concrete in the obligation; instances
   `R -> E` as named global conjuncts (revised: `R & G -> E` with the
   guard `when`, R also asserted at a manual application, Lemmas.md
-  "Axioms"); one table of applications shared
+  "Axioms"; revised again: an instance is a local assume at its
+  application, never a VC-level global fact, 9.2); one table of
+  applications shared
   with the Ackermann pairs; triggers on a minimal sub-application. Order:
   manual `sea.apply` of an axiom, then an IR pass for unary triggers,
-  then binary and nested triggers at the Expr level with a use. An unsat
+  then binary and nested triggers (at the Expr level, which 9.2 now
+  rules out for program axioms: open) with a use. An unsat
   that rests on axioms says so (`assume.uf-axiom`, check state per
   lemma), with a consistency query. Until then the first version refuses
   a lemma that mentions a UF (`lemma.uf`). Accepted.

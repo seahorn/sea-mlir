@@ -141,14 +141,13 @@ AXLEDGER: program=main module=sat parts=sat property=sat BAD main: axiom ledger 
 AXLEDGER: lemma-split-oracle: {{.*}} bad=1
 
 Axiom instances that leave no execution (a false axiom) next to a false
-theorem: the module's one query is a vacuous unsat (uf.axioms-vacuous),
-the theorem's part sat. VACUOUS-AXIOMS, not DISAGREE and not agreement;
-not listed, so the run fails (lemma-split-expect.test lists it, and
-without the vacuity line the same mismatch is DISAGREE):
-RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+theorem: the instances are local assumes of the program's branch, so they
+do not reach the theorem's obligation branch; the module's one query is
+sat, as the theorem's part is: agreement, the split is exact:
+RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   %S/Inputs/lemma-split-vacuous.mlir | FileCheck %s --check-prefix=VACUOUS
-VACUOUS: program=main module=unsat parts=sat property=sat VACUOUS-AXIOMS module=unsat, lemma.wrong=sat
-VACUOUS: lemma-split-oracle: modules=1 programs=1 parts=2 agree=0 disagree=0 open=0 vacuous=1 bad=0 refused=0 skip=0
+VACUOUS: program=main module=sat parts=sat property=sat ok
+VACUOUS: lemma-split-oracle: modules=1 programs=1 parts=2 agree=1 disagree=0 open=0 vacuous=0 bad=0 refused=0 skip=0
 
 The split crashes (which=list, status 245): OPEN, not refused, not skipped.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \

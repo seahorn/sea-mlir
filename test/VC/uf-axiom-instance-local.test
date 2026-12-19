@@ -1,13 +1,13 @@
-// An axiom instance is a global conjunct of the query
-// (docs/design/UninterpretedFunctions.md, 9.2), sound as an instance at
-// any terms but not when partly rewritten; so no pass rewrites a use in
-// its operand cone with a fact that holds on some paths only
-// (sea::axiomInstanceCone). Each module applies @one, x != 0 -> f(x) == 1
-// (x > 3 in range.mlir; f a sea.uf), on branch ^a after a path fact, and
-// asserts x != 0 | f(x) == 1 on branch ^b, where x = 0, f(0) = 0 is a
-// counterexample that satisfies the axiom: the answer is sat. Before the
-// cone was protected each was unsat: the fact folded the instance's
-// condition to true while f(x) kept x, leaving f(x) == 1 global.
+// An axiom instance is a local assume at its application
+// (docs/design/UninterpretedFunctions.md, 9.2): a rewrite of its operands
+// by a fact of the paths through it (sea-assume-fold, sea-range-fold,
+// sea-prune-edges) is exact for it, as for any assume, and cannot make it
+// wrong elsewhere. Each module applies @one, x != 0 -> f(x) == 1 (x > 3 in
+// range.mlir; f a sea.uf), on branch ^a after a path fact, and asserts
+// x != 0 | f(x) == 1 on branch ^b, where x = 0, f(0) = 0 is a
+// counterexample that satisfies the axiom: the answer is sat. When the VC
+// made the instance a global conjunct, each fold below left f(x) == 1
+// global and the answer was a wrong unsat:
 //   assert.mlir: the apply's own assert of requires (by-assert);
 //   assume.mlir: an assume of x != 0 (by-assume);
 //   int.mlir: x != 0 is the axiom's guard (no assert of requires);

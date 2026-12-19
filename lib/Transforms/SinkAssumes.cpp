@@ -17,7 +17,12 @@
 //                  argument, each predecessor passing its acc_out
 //     acc_out(B) = acc_in(B) & c_1 & ... & c_k   (B's assumes, in order)
 //     before the final sea.assert:  sea.assume acc_out(exit)
-// The original assumes are erased.
+// The original assumes are erased. An axiom instance (sea::axiomInstanceOf:
+// an assume with sea.axiom its program lists) stays where it is, marked:
+// it is a local assume like the others, so leaving it in its block keeps
+// the conjunction a complete execution meets, and the mark stays on the
+// instance it names (the interpreter's lemma-violated, sea-vc's
+// consistency query; docs/design/UninterpretedFunctions.md, 9.2).
 //
 // Why it is exact (both directions). In BMC form the program has one
 // assert, right before the one halt, so an execution either fails that
@@ -39,15 +44,17 @@
 //     sea.assert right before it, print ops aside), or a program with
 //     neither (statically safe: left alone); anything else is the error
 //     sea-sink-assumes.form.
-//   Produces: at most one sea.assume, right before the assert (none if the
-//     program had none); the CFG's edges are unchanged (so no critical edge
-//     is added), blocks may gain one i1 argument. Checked.
+//   Produces: at most one sea.assume other than the axiom instances, right
+//     before the assert (none if the program had none); the CFG's edges are
+//     unchanged (so no critical edge is added), blocks may gain one i1
+//     argument. Checked.
 //   Reports: the number of assumes moved (createSinkAssumesPass(&n)).
 //
 //===----------------------------------------------------------------------===//
 
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
@@ -97,7 +104,11 @@ void SinkAssumesPass::runOnOperation() {
   SmallVector<AssumeOp> all;
   SmallVector<AssertOp> asserts;
   SmallVector<HaltOp> halts;
-  program.walk([&](AssumeOp a) { all.push_back(a); });
+  // the axiom instances stay (see the header)
+  program.walk([&](AssumeOp a) {
+    if (!axiomInstanceOf(a))
+      all.push_back(a);
+  });
   program.walk([&](AssertOp a) { asserts.push_back(a); });
   program.walk([&](HaltOp h) { halts.push_back(h); });
   if (moved)
@@ -183,7 +194,7 @@ void SinkAssumesPass::runOnOperation() {
     }
     for (Operation &op : llvm::make_early_inc_range(*blk)) {
       auto a = dyn_cast<AssumeOp>(op);
-      if (!a)
+      if (!a || axiomInstanceOf(a))
         continue;
       Value c = a.getCond();
       if (!acc) {
@@ -201,6 +212,8 @@ void SinkAssumesPass::runOnOperation() {
   // assumes in blocks the traversal never reached (unreachable from the
   // entry): they cannot execute
   program.walk([&](AssumeOp a) {
+    if (axiomInstanceOf(a))
+      return;
     a.erase();
     if (moved)
       ++*moved;
@@ -209,10 +222,13 @@ void SinkAssumesPass::runOnOperation() {
     b.setInsertionPoint(finalAssert);
     AssumeOp::create(b, finalAssert.getLoc(), acc);
   }
-  // postcondition: at most one assume, right before the assert
+  // postcondition: at most one assume besides the instances, right before
+  // the assert
   unsigned n = 0;
   bool placed = true;
   program.walk([&](AssumeOp a) {
+    if (axiomInstanceOf(a))
+      return;
     ++n;
     placed = placed && a->getNextNode() == finalAssert.getOperation();
   });

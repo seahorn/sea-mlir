@@ -1,7 +1,7 @@
 // Axioms over sea.fp.exp under sea-vc --fp-math=uf
 // (docs/design/UninterpretedFunctions.md, section 9): an application of
-// an axiom is the instance R & G -> E (G its guard, `when`), a global
-// conjunct of the query; it proves what congruence alone does not, rests
+// an axiom is the instance R & G -> E (G its guard, `when`), a local
+// assume at the application; it proves what congruence alone does not, rests
 // on the axiom (ledger); a false axiom is reported (status 4), instances
 // that leave no execution are a vacuity warning that blames no one.
 RUN: rm -rf %t && split-file %s %t
@@ -58,7 +58,8 @@ FALSER: Error: run B (--fp-math=uf, the values the ops' declarations allow) on a
 RUN: sea-run %t/false.mlir --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNF
 SEARUNF: status: lemma-violated
 
-// no execution satisfies the instances: unsat with them, sat without
+// every execution falsifies an instance on its path: unsat with them,
+// sat without
 // (vacuous-with-axioms). The check takes no side: contradictory axioms
 // (exp(x) > 0 and exp(x) < 0 for non-NaN x, @main with x assumed not NaN;
 // @contra: exp(x) >= 0 or NaN and exp(x) < 0, for every x) and a true axiom that a
@@ -83,14 +84,25 @@ RUN: sea-vc --fp-math=uf --lower --program=vacuous %t/incons.mlir | FileCheck %s
 VAC: uf.axioms-consistency: vacuous
 VAC: result: unsat
 
-// the instance is global: applied on one branch, it holds at the assert
-// after the join (the axiom holds at every argument); --sink-assumes
-// rebuilds the assume without the mark, the guarded form: weaker, no proof
-RUN: sea-vc --fp-math=uf --lower %t/glob.mlir | FileCheck %s --check-prefix=GLOB
-GLOB: result: unsat
+// the instance is local: applied on one branch, it says nothing on the
+// other, so the assert after the join has a counterexample that the real
+// exp does not confirm (status 10); applied after the join, on the
+// assert's path, it proves it. --sink-assumes leaves the instance in
+// place, so the answers stay
+RUN: bash -c 'sea-vc --fp-math=uf --lower %t/glob.mlir > %t/glob.txt; test $? -eq 10'
+RUN: FileCheck %s --check-prefix=GLOB < %t/glob.txt
 RUN: bash -c 'sea-vc --fp-math=uf --lower --sink-assumes %t/glob.mlir > %t/globs.txt; test $? -eq 10'
-RUN: FileCheck %s --check-prefix=GLOBS < %t/globs.txt
-GLOBS: uf-cex: unconfirmed
+RUN: FileCheck %s --check-prefix=GLOB < %t/globs.txt
+GLOB: uf-cex: unconfirmed
+RUN: sea-vc --fp-math=uf --lower %t/join.mlir | FileCheck %s --check-prefix=JOIN
+RUN: sea-vc --fp-math=uf --lower --sink-assumes %t/join.mlir | FileCheck %s --check-prefix=JOIN
+JOIN: result: unsat
+// --sink-assumes keeps the mark on the instance: run B still finds the
+// false axiom's instance (status 4), not a blocked assume
+RUN: bash -c 'sea-vc --fp-math=uf --lower --sink-assumes %t/false.mlir > %t/falses.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=FALSES < %t/falses.txt
+FALSES: vc.sink-assumes: 1
+FALSES: axiom violated: @exp_pos {{.*}}apply.exp_pos.0.implication{{.*}}[uf.axiom-violated]
 
 // only the lowering makes instances: a hand-written sea.axiom is refused,
 // and is an ordinary (guarded) assume to sea-run
@@ -476,6 +488,38 @@ sea.program @main {
 ^b:
   sea.br ^j
 ^j:
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  sea.assert %ge
+  sea.halt
+}
+}
+
+//--- join.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  sea.br ^j
+^b:
+  sea.br ^j
+^j:
+  sea.apply @exp_nonneg(%x : f32)
   %e = sea.fp.exp to_nearest_even %x : f32
   %z = sea.const 0.0 : f32
   %ge = sea.fp.cmp uge, %e, %z : f32

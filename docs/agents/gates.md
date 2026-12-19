@@ -253,9 +253,9 @@ uninterpreted function (`lemma.uf`), an axiom over none
 (`lemma.axiom-no-uf`), and a trigger function applied in a `sea.loop`
 body (`uf-instantiate.region`). A VACUOUS-AXIOMS entry names a program
 whose one-query module run is unsat with
-`uf.axioms-consistency: vacuous-with-axioms` (the axiom instances leave
-no execution) while a part is sat, with those runs; one is listed, the
-oracle's own probe (a false axiom next to a false theorem). An unlisted
+`uf.axioms-consistency: vacuous-with-axioms` while a part is sat, with
+those runs; none is listed: with axiom instances local assumes the case
+no longer arises (LemmaJobs.md, section 3). An unlisted
 one fails the gate (`vacuous=`). An entry that no longer occurs exactly
 as listed fails as `STALE`, a REFUSED module without one as `UNLISTED`:
 update the file in the change that caused it, with the reason. DISAGREE

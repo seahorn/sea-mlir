@@ -1082,14 +1082,12 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     // Ops whose effect is a fact, not a value.
     if (auto assume = dyn_cast<AssumeOp>(op)) {
       assumeSides.push_back(ctx.side().size());
-      // an axiom's instance: a global conjunct, valid for any operands
-      // (docs/design/UninterpretedFunctions.md, 9.2); a sea.axiom
-      // attribute the lowering did not make is an ordinary assume
-      if (axiomInstanceOf(assume)) {
+      // an axiom's instance is a local assume like any other, guarded by
+      // its block (docs/design/UninterpretedFunctions.md, 9.2); its
+      // position is recorded for the consistency query. A sea.axiom
+      // attribute the lowering did not make is an ordinary assume.
+      if (axiomInstanceOf(assume))
         axiomSides.push_back(ctx.side().size());
-        ctx.addSide(toBool(in(0)));
-        continue;
-      }
       ctx.addScopedSide(toBool(in(0)));
       continue;
     }

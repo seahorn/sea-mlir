@@ -1,11 +1,10 @@
-// A module whose axiom instances leave no execution (the false axiom @bad
-// says exp(x) >= 0 and exp(x) < 0) and a false theorem @wrong
-// (lemma-split-oracle.test). The module's one query is unsat with the
-// warning uf.axioms-vacuous (consistency vacuous-with-axioms: the unsat
-// holds for every function satisfying the axioms, and there is none);
-// the split's lemma.wrong part has no instance and is sat, a real
-// counterexample to @wrong. The oracle classifies this VACUOUS-AXIOMS,
-// not DISAGREE (docs/design/LemmaJobs.md, section 3, "Exactness").
+// A module whose axiom instances leave no execution of the program (the
+// false axiom @bad says exp(x) >= 0 and exp(x) < 0) and a false theorem
+// @wrong (lemma-split-oracle.test). The instances are local assumes of
+// the program's branch (docs/design/UninterpretedFunctions.md, 9.2), so
+// they do not reach @wrong's obligation branch: the module's one query is
+// sat, as the split's lemma.wrong part is, and the oracle sees agreement
+// (docs/design/LemmaJobs.md, section 3, "Exactness").
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
 sea.lemma @bad axiom requires {

@@ -139,32 +139,20 @@ sea.lemma @exp_pos axiom requires {
   `apply.A.k.implication` with the attribute `sea.axiom = "A"`. Mode
   `assume-implication` (the jobs that drop the program's asserts) makes
   the assume only, as for a theorem (`!R | E`): the program's own run
-  checks R. The VC encodes the instance as a global conjunct of the
-  query, not guarded by its block: sound for any operands, since the
-  fact holds for the real function at every argument
-  (UninterpretedFunctions.md, 9.2). R is in the instance for that reason:
-  the assert of R guards only its own path, while the assume holds on
-  every path, so `!G | E` alone at an argument where R is false would be
-  no instance of the fact and could cut executions elsewhere. On the path
-  of the application, after the assert, the two forms agree. The terms
-  of a global instance must stay an instance, `R(t) & G(t) -> E(t)` with
-  each argument one term t_i everywhere in it. The axiom holds at every
-  argument value, so an instance at any terms is sound; what is unsound
-  is a partial rewrite, one that changes some occurrences of a term
-  inside the instance and not others. A fact of some paths (a dominating
-  assume or assert, an edge, a range from them) does that: the assert
-  of R folds `!R` to false in the instance while E keeps x, and `E(x)`
-  alone is then global. So sea-assume-fold, sea-range-fold and
-  sea-prune-edges rewrite no use whose user is in the instance's operand
-  cone (`sea::axiomInstanceCone`; test/VC/uf-axiom-instance-cone.test).
-  The walk stops at block arguments: a rewrite of an operand a branch
-  passes changes the argument's term as a whole (in the VC's join, or
-  when canonicalize replaces the argument), for every use at once, so
-  the instance is one at another term. Rewrites valid on every execution
-  (sccp, the folders, cse, canonicalize) likewise give an instance at
-  other terms. A pass that rebuilds the instance as an ordinary block
-  assume without the mark (sink-assumes) or drops it (cone pruning) only
-  weakens it: a guarded assume may be rewritten with path facts.
+  checks R. The instance is a local assume at the application, encoded
+  as any other, guarded by its block; the mark is bookkeeping (ledger,
+  consistency query, run B). R is in the instance because the instance
+  is the axiom's fact at t, whatever the call site checks. Instances are
+  local and lemmas global: instantiation is sound, the program
+  transformations preserve meaning, and the two compose, so no rewrite
+  can make an instance wrong (a fold of its operands by a fact of its
+  paths is exact for it, test/VC/uf-axiom-instance-local.test). An
+  instance serves another use only where its application dominates the
+  use; making it global means moving it to a dominating position, a
+  program transformation of its own (design only). Program axioms are
+  never VC-level global facts; theory axioms of the built-in Expr
+  language are a separate level (UninterpretedFunctions.md, 9.2).
+  `--sink-assumes` leaves the instances in place with their mark.
 - Axioms get no obligation branch and are not in `sea.lemmas`, so not in
   `assume.lemma-obligations`; the answers rest on them instead:
   `assume.uf-axiom: lemmas=<n> instances=<n>` and one `uf.axiom: <A>
@@ -178,10 +166,10 @@ sea.lemma @exp_pos axiom requires {
 - After an unsat whose query has an instance, sea-vc checks whether the
   instances leave any execution (`uf.axioms-consistency:`; none left is
   `vacuous-with-axioms`, warning `uf.axioms-vacuous`, the unsat stands;
-  `--uf-axioms-consistency=false` skips it). An instance is global, so
-  such an unsat covers the obligation branches too: a lemma's part of
-  `sea-split-lemmas`, which has no instance, may then be sat, a real
-  counterexample to the lemma (LemmaJobs.md, section 3, "Exactness").
+  `--uf-axioms-consistency=false` skips it). An instance is local, so it
+  constrains only the executions through it: an obligation branch has
+  none, and the split of `sea-split-lemmas` is exact (LemmaJobs.md,
+  section 3, "Exactness").
 - Only the lowering makes instances: an input `sea.assume` with
   `sea.axiom` is refused (`lemma.axiom-forged`) unless the program lists
   the axiom in `sea.axioms`, which sea-lower-lemmas sets on a program it

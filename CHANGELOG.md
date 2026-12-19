@@ -167,11 +167,11 @@ Each item is described in full in its entry below.
   (`apply.A.k.requires`; none when R is the constant true, none in
   sea-lower-lemmas' mode `assume-implication`) and then is the instance
   `R(t) & G(t) -> E(t)`: an assume named `apply.A.k.implication` marked
-  `sea.axiom`, which sea-vc encodes as a global conjunct of the query
-  (not guarded by its block); so the lowering's path-fact folds
-  (sea-assume-fold, sea-range-fold, sea-prune-edges) do not rewrite the
-  operand cone of an instance (a fact of some paths in a global conjunct
-  gave a wrong unsat). Under
+  `sea.axiom`, a local assume that sea-vc encodes as any other, guarded
+  by its block; the mark is bookkeeping (ledger, consistency query, run
+  B). Program axioms are never encoded as global VC facts: an instance
+  serves only where its application dominates. `--sink-assumes` leaves the instances in place
+  with their mark. Under
   `--fp-math=uf` it proves facts congruence alone does not (`exp(x) >= 0`).
   The answer rests on the axioms: `assume.uf-axiom`, `uf.axiom: <A> ...
   check=none` (no check job yet). sea-run checks R at an application
@@ -181,21 +181,21 @@ Each item is described in full in its entry below.
   error `uf.axiom-violated`, status 4. After an unsat with instances,
   `--uf-axioms-consistency` (default on) solves the query's facts without
   the negated property: unsat with the instances and sat without is
-  `vacuous-with-axioms`, warning `uf.axioms-vacuous` (no execution
-  satisfies the instances; the unsat stands, as a vacuity finding). A
+  `vacuous-with-axioms`, warning `uf.axioms-vacuous` (every execution
+  falsifies an instance on its path; the unsat stands, as a vacuity
+  finding). A
   `sea.axiom` attribute that no lowering of this run or a lowering before
   (program attribute `sea.axioms`) made is refused,
   `lemma.axiom-forged`. sea-run checks axioms marked `trigger` at each
   application of their function, as an implicit `sea.apply`. `--reach`,
   `--check-inb` and `--split-asserts` keep the instances (a part's cone
-  may drop one: sound). A lemma with a body over exp or a `sea.uf` stays
+  drops only instances on no path to its assert). A lemma with a body over exp or a `sea.uf` stays
   refused (`lemma.uf`, sea-vc and sea-split-lemmas; sea-split-lemmas
   refuses a math op without an exact encoding whatever `--fp-math` the
   run takes); `sea-split-lemmas` takes axioms over either: `main` keeps
   the axioms and their applications, so its run instantiates the
   triggers and lowers the instances as the module's run does. The split
-  is exact unless the instances leave no execution: the module's unsat
-  is then vacuous (`uf.axioms-vacuous`) and a lemma part may be sat. Run
+  is exact: the instances are local to the program's branch. Run
   B is for exp only; for a `sea.uf`, sea-run checks the axioms with the
   values a run takes. docs/design/Lemmas.md, "Axioms";
   docs/design/UninterpretedFunctions.md, section 9.

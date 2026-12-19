@@ -409,9 +409,10 @@ public:
   /// --x-reach-plant=skip-assumes test plant).
   const std::vector<size_t> &assumeSidePositions() const { return assumeSides; }
   /// Positions in the side conditions of the axiom instances (sea.assume
-  /// with kAxiomInstanceAttr, unguarded: docs/design/
-  /// UninterpretedFunctions.md, 9.2): the consistency query leaves them out
-  /// to tell a program vacuous under the axioms from a vacuous program.
+  /// with kAxiomInstanceAttr, guarded by their blocks as any assume:
+  /// docs/design/UninterpretedFunctions.md, 9.2): the consistency query
+  /// leaves them out to tell a program vacuous under the axioms from a
+  /// vacuous program.
   const std::vector<size_t> &axiomSidePositions() const { return axiomSides; }
 
 private:

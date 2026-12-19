@@ -10833,10 +10833,11 @@ int main(int argc, char **argv) {
   // the consistency query of the axiom instances after an unsat
   // (UninterpretedFunctions.md, 9.6): the query's side conditions without
   // the negated property. Sat: consistent. Unsat: once more without the
-  // instances; sat there, no execution of the program satisfies the
-  // instances (vacuous-with-axioms: the axioms contradict each other or
-  // the program's facts, and nothing here says which: a true axiom and a
-  // program assume against it look the same); unsat there too, the
+  // instances; sat there, every execution of the program meets an
+  // instance it falsifies (the instances are local assumes: 9.2;
+  // vacuous-with-axioms: the axioms contradict each other or the
+  // program's facts on every path, and nothing here says which: a true
+  // axiom and a program assume against it look the same); unsat there too, the
   // program's facts alone are unsat (vacuous). Neither changes the unsat:
   // a vacuity finding, warned about, as a lemma whose ensures is
   // unreachable. The runs print nothing of their own; they take the
@@ -10879,10 +10880,10 @@ int main(int argc, char **argv) {
       sea::diag::warn(
           "uf.axioms-vacuous",
           "the query's facts with the axiom instances are unsat, and sat "
-          "without them: no execution of the program satisfies the "
-          "instances (the axioms contradict each other or the program's "
-          "facts); the unsat holds for every function that satisfies the "
-          "axioms, and says nothing of the property "
+          "without them: every execution of the program falsifies an "
+          "instance on its path (the axioms contradict each other or the "
+          "program's facts there); the unsat holds for every function that "
+          "satisfies the axioms, and says nothing of the property "
           "(docs/design/UninterpretedFunctions.md, 9.6)");
     }
     if (StringRef(answer) == "unknown")
