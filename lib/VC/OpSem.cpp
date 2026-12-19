@@ -1268,6 +1268,14 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
       ctx.write(mkSymbReg(op.getResult(0)), app);
       continue;
     }
+    if (isa<FpLogOp, FpRsqrtOp>(op)) {
+      diag::error("vc.fp-op-unsupported",
+                  op.getName().getStringRef().str() +
+                      " is computed by sea-run only; the VC does not encode "
+                      "it (docs/design/FpMath.md)",
+                  op.getLoc());
+      return failure();
+    }
     if (isa<FpExpOp>(op)) {
       diag::error("vc.fp-op-unsupported",
                   "sea.fp.exp is computed by sea-run only; the VC does not "

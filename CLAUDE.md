@@ -383,7 +383,11 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   file's `sea.fp_env` to be the module's (`link.fp-env-mismatch`).
   `sea.fp.add` / `sub` / `mul` / `div` / `fma` / `cmp` / `class`,
   `sqrt` / `reciprocal` (every mode; sqrt exactly with APInt,
-  `lib/Dialect/Sea/FpMath.cpp`; docs/design/FpMath.md), the IEEE
+  `lib/Dialect/Sea/FpMath.cpp`; docs/design/FpMath.md), `log` / `rsqrt`
+  (to nearest even only; log through LLVM libc's correctly rounded
+  `log` / `logf`, vendored in `third_party/llvm-libc` by
+  `utils/vendor-llvm-libc.py`, rsqrt exactly with APInt; sea-run only,
+  sea-vc `vc.fp-op-unsupported`), the IEEE
   754-2019 `maximum` / `minimum` / `maximumnum` / `minimumnum`, the
   correctly rounded `sea.fp.exp` (`to_nearest_even` only, `llvm::exp`,
   i.e. LLVM libc; f16 / bf16 through f64; sea-vc refuses it,

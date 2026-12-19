@@ -386,6 +386,8 @@ every NaN replaced by the environment's pattern.
 | `sea.fp.maximumnum` / `minimumnum` | the same, but a NaN operand loses to a number; NaN if both are NaN | exact (D23) |
 | `sea.fp.sqrt` | `R(sqrt F(a))` | `sqrt(+-0) = +-0`, a negative input or NaN gives NaN (FpMath.md) |
 | `sea.fp.reciprocal` | `R(1 / F(a))` | the value of `div` of 1.0 (FpMath.md) |
+| `sea.fp.log` | `R(ln F(a))`, `to_nearest_even` only | `log(+-0) = -inf`, a negative input gives NaN; sea-run only (FpMath.md) |
+| `sea.fp.rsqrt` | `R(1 / sqrt F(a))`, `to_nearest_even` only | one rounding; `rsqrt(+-0) = +-inf`; sea-run only (FpMath.md) |
 | `sea.fp.exp` | `R(e^F(a))`, `to_nearest_even` only | correctly rounded; `exp(+-0) = 1`, `exp(-inf) = +0`, `exp(+inf) = +inf`; not in the VC (D24) unless `sea-vc --fp-exp=uf` (an uninterpreted function) |
 | `sea.fp.fma` | `R(F(a) * F(b) + F(c))` | one rounding |
 | `sea.fp.cmp p` | 1 if the outcome of comparing `F(a)` with `F(b)` (less, equal, greater, unordered) is in `p`'s set | +0 equals -0; any NaN gives unordered. `o*` predicates are false on unordered, `u*` true; `false` and `true` are constant |

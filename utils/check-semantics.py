@@ -107,6 +107,11 @@ format, last, from a generator of its own: the reference is Python's
 decimal exp at 60 digits rounded once to the format (independent of LLVM
 libc and of the host's libm, which is not correctly rounded); edge values,
 inputs around the overflow and underflow thresholds and 0, random values.
+`sea.fp.log` and `sea.fp.rsqrt` (to nearest even only; FpMath.md), on every
+format, last, from a generator of their own: the reference is Python's
+decimal ln / sqrt at 60 digits rounded once to the format (as exp's); edge
+values, inputs around 1, the subnormals and the largest values, random
+positive values. No sea-expr-eval line (the VC refuses both).
 No sea-expr-eval line (the VC refuses exp). --exhaustive-fp checks every
 f16 and bf16 input and 2^16 inputs of f32 and of f64, also against mpmath.
 `sea.fp.sqrt` and `sea.fp.reciprocal` (docs/design/FpMath.md), on every
@@ -563,6 +568,8 @@ def build_cases(rng, nrandom, seed=0):
     cases += build_fp_exp_cases(random.Random(f"exp-{seed}"), nrandom)
     # sqrt / reciprocal (FpMath.md)
     cases += build_fp_sqrt_recip_cases(random.Random(f"sqrt-{seed}"), nrandom)
+    # log / rsqrt (FpMath.md)
+    cases += build_fp_log_rsqrt_cases(random.Random(f"log-{seed}"), nrandom)
     return cases
 
 
@@ -841,6 +848,8 @@ FP_FLOAT_RESULT = (
         "sea.fp.exp",
         "sea.fp.sqrt",
         "sea.fp.reciprocal",
+        "sea.fp.log",
+        "sea.fp.rsqrt",
         "sea.fp.fma",
         "sea.fp.convert",
         "sea.fp.from_si",
@@ -857,6 +866,8 @@ FP_NAN_RESULT = (
         "sea.fp.exp",
         "sea.fp.sqrt",
         "sea.fp.reciprocal",
+        "sea.fp.log",
+        "sea.fp.rsqrt",
     }
 )
 FP_TO_INT = ("sea.fp.to_si", "sea.fp.to_ui")
@@ -1467,6 +1478,108 @@ def build_fp_sqrt_recip_cases(rng, nrandom):
                             (fp_expr_solvers(ft), f"fpun {word} {ft} {rm} {a}"),
                         )
                     )
+    return cases
+
+
+def fp_signed_bits(y, e, p):
+    """The bits of the nonzero rational y rounded to nearest even to the
+    format (e, p) (fp_round_nearest_even of |y| with y's sign)."""
+    bits = fp_round_nearest_even(abs(y), e, p, Fraction(1, 10**40))
+    return bits | (1 << (e + p - 1)) if y < 0 else bits
+
+
+def decimal_of(x, prec):
+    """x (a Fraction with a binary denominator) as a Decimal, exactly at
+    the context precision `prec` + its digits."""
+    dn = decimal.Decimal(x.numerator)
+    dd = decimal.Decimal(x.denominator)
+    with decimal.localcontext() as ctx:
+        ctx.prec = prec + 5 + len(str(x.denominator)) + len(str(x.numerator))
+        return dn / dd
+
+
+def fp_log_bits(a, e, p):
+    """The bits of sea.fp.log of bits a in the format (e, p): NaN or a
+    negative input gives the canonical NaN, +-0 gives -inf, +inf gives +inf,
+    1 gives +0; else ln x from the decimal module at EXP_DECIMAL_PREC
+    digits, rounded once to nearest even."""
+    w = e + p
+    exp_mask = ((1 << e) - 1) << (p - 1)
+    sign = 1 << (w - 1)
+    if a & exp_mask == exp_mask and a & ((1 << (p - 1)) - 1):
+        return fp_canonical_nan(e, p)
+    if a & ~sign == 0:
+        return sign | exp_mask  # -inf
+    if a & sign:
+        return fp_canonical_nan(e, p)
+    if a == exp_mask:
+        return exp_mask
+    x = fp_value(a, e, p)
+    if x == 1:
+        return 0
+    dx = decimal_of(x, EXP_DECIMAL_PREC)
+    with decimal.localcontext() as ctx:
+        ctx.Emax, ctx.Emin = 10**6, -(10**6)
+        ctx.prec = EXP_DECIMAL_PREC
+        y = Fraction(dx.ln())
+    return fp_signed_bits(y, e, p)
+
+
+def fp_rsqrt_bits(a, e, p):
+    """The bits of sea.fp.rsqrt of bits a in the format (e, p): NaN or a
+    negative input gives the canonical NaN, +-0 gives +-inf, +inf gives +0;
+    else 1 / sqrt x from the decimal module at EXP_DECIMAL_PREC digits,
+    rounded once to nearest even (no input is a tie: FpMath.md, 2.2)."""
+    w = e + p
+    exp_mask = ((1 << e) - 1) << (p - 1)
+    sign = 1 << (w - 1)
+    if a & exp_mask == exp_mask and a & ((1 << (p - 1)) - 1):
+        return fp_canonical_nan(e, p)
+    if a & ~sign == 0:
+        return (a & sign) | exp_mask  # +-inf
+    if a & sign:
+        return fp_canonical_nan(e, p)
+    if a == exp_mask:
+        return 0
+    dx = decimal_of(fp_value(a, e, p), EXP_DECIMAL_PREC)
+    with decimal.localcontext() as ctx:
+        ctx.Emax, ctx.Emin = 10**6, -(10**6)
+        ctx.prec = EXP_DECIMAL_PREC
+        y = Fraction(1 / dx.sqrt())
+    return fp_signed_bits(y, e, p)
+
+
+FP_LOG_RSQRT = {"sea.fp.log": fp_log_bits, "sea.fp.rsqrt": fp_rsqrt_bits}
+
+
+def build_fp_log_rsqrt_cases(rng, nrandom):
+    """The sea.fp.log / rsqrt cases of every format (to nearest even only),
+    last, from a generator of their own: edge values, values around 1 and
+    powers of two, random positive values; the reference is a constant
+    (fp_log_bits / fp_rsqrt_bits), no sea-expr-eval line: the VC does not
+    encode them."""
+    cases = []
+    for ft, e, p in FP_FORMATS + (FP_F64,):
+        w = e + p
+        bias = (1 << (e - 1)) - 1
+        one = bias << (p - 1)
+        vals = fp_edge_values(e, p)
+        vals += [one - 2, one - 1, one + 1, one + 2, 2 * one, (bias + 1) << (p - 1)]
+        for _ in range(4 * nrandom):
+            vals.append(rng.getrandbits(w - 1))  # positive, any exponent
+        vals += [fp_random(rng, e, p) for _ in range(nrandom)]
+        for name, ref in FP_LOG_RSQRT.items():
+            for a in vals:
+                cases.append(
+                    (
+                        name,
+                        w,
+                        [(a, ft)],
+                        f"to_nearest_even {{0}} : {ft}",
+                        bv(ref(a, e, p), w),
+                        None,
+                    )
+                )
     return cases
 
 

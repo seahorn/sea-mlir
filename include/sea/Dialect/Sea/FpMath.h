@@ -44,6 +44,14 @@ llvm::APInt fpSqrtBits(const llvm::fltSemantics &sem, const llvm::APInt &x,
 llvm::APInt fpRsqrtBits(const llvm::fltSemantics &sem, const llvm::APInt &x,
                         llvm::RoundingMode rm, bool *inexact = nullptr);
 
+/// ln(x) correctly rounded to nearest even (LLVM libc's logf / log,
+/// vendored in third_party/llvm-libc; f16 and bf16 through the binary64
+/// result, rounded once more): log(+-0) = -inf, log(+inf) = +inf, log(1) =
+/// +0, a NaN or a negative x gives the canonical NaN. std::nullopt for a
+/// format other than f64 / f32 / f16 / bf16.
+std::optional<llvm::APInt> fpLogBits(const llvm::fltSemantics &sem,
+                                     const llvm::APInt &x);
+
 } // namespace sea
 
 #endif // SEA_DIALECT_SEA_FPMATH_H

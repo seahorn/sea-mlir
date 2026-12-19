@@ -114,6 +114,27 @@ LogicalResult FpExpOp::verify() {
   return success();
 }
 
+/// log / rsqrt: correctly rounded to nearest even only (FpMath.md, M6)
+static LogicalResult verifyNearestOnly(Operation *op, FpRoundingMode mode,
+                                       StringRef name) {
+  if (mode == FpRoundingMode::to_nearest_even)
+    return success();
+  return op->emitOpError("rounding mode ")
+         << stringifyFpRoundingMode(mode) << " is not supported: sea.fp."
+         << name
+         << " is correctly rounded to nearest even only "
+            "(docs/design/FpMath.md, M6) (fp."
+         << name << "-rounding-mode)";
+}
+
+LogicalResult FpLogOp::verify() {
+  return verifyNearestOnly(*this, getRoundingmode(), "log");
+}
+
+LogicalResult FpRsqrtOp::verify() {
+  return verifyNearestOnly(*this, getRoundingmode(), "rsqrt");
+}
+
 LogicalResult FpConvertOp::verify() {
   if (getInput().getType() == getType())
     return emitOpError("converts ")

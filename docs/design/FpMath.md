@@ -1,8 +1,9 @@
 # Floating-point math ops and declared error bounds (proposal)
 
 Status: accepted, decisions **M1** to **M15** (section 10) as
-recommended. Implemented: step 1 of section 11 (`sea.fp.sqrt`,
-`sea.fp.reciprocal`). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
+recommended. Implemented: steps 1 to 3 of section 11 (`sea.fp.sqrt`,
+`sea.fp.reciprocal`, the vendored LLVM libc headers, `sea.fp.log`,
+`sea.fp.rsqrt`). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
 and docs/design/UninterpretedFunctions.md (sections 5 and 6, `--fp-exp=uf`),
 and changes two accepted decisions of the latter (UF D1 and D4; M10 and
 M14 say why).

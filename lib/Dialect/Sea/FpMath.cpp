@@ -14,6 +14,13 @@
 
 #include "sea/Dialect/Sea/FpMath.h"
 
+// LLVM libc's correctly rounded log / logf, header-only (third_party/
+// llvm-libc, utils/vendor-llvm-libc.py; FpMath.md, M8)
+#include "shared/math/log.h"
+#include "shared/math/logf.h"
+
+#include "llvm/ADT/bit.h"
+
 #include <algorithm>
 #include <cassert>
 
@@ -205,6 +212,36 @@ APInt fpRsqrtBits(const llvm::fltSemantics &sem, const APInt &x,
   auto [r, exact] = isqrt(quo);
   return roundExact(sem, false, r, -e / 2 - int64_t(t), !exact || rem != 0, rm,
                     inexact);
+}
+
+std::optional<APInt> fpLogBits(const llvm::fltSemantics &sem, const APInt &x) {
+  APFloat::Semantics k = APFloat::SemanticsToEnum(sem);
+  APInt r;
+  if (k == APFloat::S_IEEEsingle) {
+    float y = LIBC_NAMESPACE::shared::logf(
+        llvm::bit_cast<float>(uint32_t(x.getZExtValue())));
+    r = APInt(32, llvm::bit_cast<uint32_t>(y));
+  } else if (k == APFloat::S_IEEEdouble) {
+    double y = LIBC_NAMESPACE::shared::log(
+        llvm::bit_cast<double>(uint64_t(x.getZExtValue())));
+    r = APInt(64, llvm::bit_cast<uint64_t>(y));
+  } else if (k == APFloat::S_IEEEhalf || k == APFloat::S_BFloat) {
+    // the input is exact in binary64; its correctly rounded log rounded
+    // once more (utils/check-semantics.py --exhaustive-fp checks every
+    // f16 and bf16 input against a high-precision reference)
+    APFloat d(sem, x);
+    bool losesInfo = false;
+    d.convert(APFloat::IEEEdouble(), APFloat::rmNearestTiesToEven, &losesInfo);
+    double y = LIBC_NAMESPACE::shared::log(d.convertToDouble());
+    APFloat out(y);
+    out.convert(sem, APFloat::rmNearestTiesToEven, &losesInfo);
+    r = out.bitcastToAPInt();
+  } else {
+    return std::nullopt;
+  }
+  if (APFloat(sem, r).isNaN())
+    return canonicalNaN(sem);
+  return r;
 }
 
 } // namespace sea

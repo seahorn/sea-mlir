@@ -1479,6 +1479,57 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.fp.log` (::sea::FpLogOp)
+
+_The natural logarithm, correctly rounded_
+
+Syntax:
+
+```
+operation ::= `sea.fp.log` $roundingmode $input attr-dict `:` type($result)
+```
+
+`R(ln F(input))`: the exact natural logarithm rounded once to the
+format, correctly rounded. The rounding mode must be `to_nearest_even`
+(other modes are a verifier error, `fp.log-rounding-mode`).
+`log(+-0) = -inf`, `log(+inf) = +inf`, `log(1) = +0`; a negative input
+(-inf included) or a NaN gives the environment's NaN. sea-run and the
+folders compute it with LLVM libc's correctly rounded `logf` / `log`
+(vendored, third_party/llvm-libc); f16 and bf16 through the binary64
+result, rounded once more. sea-vc does not encode it
+(`vc.fp-op-unsupported`; docs/design/FpMath.md).
+
+```mlir
+%y = sea.fp.log to_nearest_even %x : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
 ### `sea.fp.maximum` (::sea::FpMaximumOp)
 
 _IEEE 754-2019 maximum of two floats_
@@ -1725,6 +1776,56 @@ encodes it as `fp.div rm 1.0 x`.
 
 ```mlir
 %r = sea.fp.reciprocal to_nearest_even %x : f16
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.rsqrt` (::sea::FpRsqrtOp)
+
+_The reciprocal square root 1 / sqrt(x), correctly rounded_
+
+Syntax:
+
+```
+operation ::= `sea.fp.rsqrt` $roundingmode $input attr-dict `:` type($result)
+```
+
+`R(1 / sqrt F(input))` rounded once (not `div(1, sqrt(x))`, which
+rounds twice), correctly rounded (IEEE 754 rSqrt). The rounding mode
+must be `to_nearest_even` (other modes are a verifier error,
+`fp.rsqrt-rounding-mode`). `rsqrt(+-0) = +-inf`, `rsqrt(+inf) = +0`; a
+negative input (-inf included) or a NaN gives the environment's NaN.
+sea-run and the folders compute it exactly with integer arithmetic.
+sea-vc does not encode it (`vc.fp-op-unsupported`;
+docs/design/FpMath.md).
+
+```mlir
+%r = sea.fp.rsqrt to_nearest_even %x : f32
 ```
 
 Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`

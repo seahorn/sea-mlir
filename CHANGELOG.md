@@ -182,6 +182,14 @@ Each item is described in full in its entry below.
   the reciprocal as APFloat's division; sea-vc encodes them exactly
   (`fp.sqrt`, `fp.div` of 1.0; z3 and Bitwuzla), counted in
   `assume.fp-nan-bits` (docs/design/FpMath.md).
+- `sea.fp.log` and `sea.fp.rsqrt` (`1 / sqrt(x)`, one rounding),
+  correctly rounded to nearest even (other modes: verifier errors
+  `fp.log-rounding-mode`, `fp.rsqrt-rounding-mode`), f64 / f32 / f16 /
+  bf16, in sea-run and the folders: log through LLVM libc's correctly
+  rounded `log` / `logf`, vendored as header-only sources in
+  `third_party/llvm-libc` (`utils/vendor-llvm-libc.py`; f16 and bf16
+  through the binary64 result), rsqrt exactly with integer arithmetic.
+  sea-vc refuses both (`vc.fp-op-unsupported`).
 
 ## 0.12.0
 

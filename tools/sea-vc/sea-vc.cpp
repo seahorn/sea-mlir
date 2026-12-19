@@ -5341,6 +5341,22 @@ int main(int argc, char **argv) {
           expOp->getLoc());
       return 1;
     }
+    // sea.fp.log / rsqrt: sea-run only (docs/design/FpMath.md)
+    Operation *mathOp = nullptr;
+    program.walk([&](Operation *op) {
+      if (!isa<sea::FpLogOp, sea::FpRsqrtOp>(op))
+        return WalkResult::advance();
+      mathOp = op;
+      return WalkResult::interrupt();
+    });
+    if (mathOp) {
+      sea::diag::error("vc.fp-op-unsupported",
+                       mathOp->getName().getStringRef().str() +
+                           " is computed by sea-run only; sea-vc does not "
+                           "encode it (docs/design/FpMath.md)",
+                       mathOp->getLoc());
+      return 1;
+    }
   }
   {
     Operation *fpOp = nullptr, *bf16Op = nullptr;

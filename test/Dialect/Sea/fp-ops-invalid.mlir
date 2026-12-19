@@ -159,5 +159,31 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
   }
 }
 
+// -----
+
+// sea.fp.log and sea.fp.rsqrt are correctly rounded to nearest even only
+// (docs/design/FpMath.md, M6).
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @log_mode {
+    %a = sea.nondet "nd" [0] : f32
+    // expected-error@+1 {{rounding mode toward_zero is not supported: sea.fp.log is correctly rounded to nearest even only (docs/design/FpMath.md, M6) (fp.log-rounding-mode)}}
+    %e = sea.fp.log toward_zero %a : f32
+    sea.halt
+  }
+}
+
+// -----
+
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @rsqrt_mode {
+    %a = sea.nondet "nd" [0] : f64
+    // expected-error@+1 {{(fp.rsqrt-rounding-mode)}}
+    %e = sea.fp.rsqrt downward %a : f64
+    sea.halt
+  }
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

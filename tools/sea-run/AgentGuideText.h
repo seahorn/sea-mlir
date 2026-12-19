@@ -124,7 +124,8 @@ FOOT-GUNS:
     it. A to_si / to_ui without `saturating` given a NaN or a value out of
     range saturates: warning interp.fp-to-int-saturated, counted in
     assume.fp-to-int-in-range: uses=<n> (docs/design/FloatingPoint.md).
-    sea.fp.exp is correctly rounded (to_nearest_even only); sea-run only.
+    sea.fp.exp / log / rsqrt are correctly rounded (to_nearest_even only),
+    sqrt / reciprocal in every mode; exp / log / rsqrt are sea-run only.
 
 MORE: docs/agents/sea-run/run.md (inputs, contexts, keys),
 docs/agents/sea-run/memory.md, docs/reference/semantics.md;

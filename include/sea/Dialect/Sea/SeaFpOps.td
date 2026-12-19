@@ -192,6 +192,57 @@ def Sea_FpReciprocalOp : Sea_FpOp<"reciprocal", [SameOperandsAndResultType]> {
   let hasFolder = 1;
 }
 
+// log / rsqrt: correctly rounded to nearest even only, as exp
+// (docs/design/FpMath.md, M6).
+def Sea_FpLogOp : Sea_FpOp<"log", [SameOperandsAndResultType]> {
+  let summary = "The natural logarithm, correctly rounded";
+  let description = [{
+    `R(ln F(input))`: the exact natural logarithm rounded once to the
+    format, correctly rounded. The rounding mode must be `to_nearest_even`
+    (other modes are a verifier error, `fp.log-rounding-mode`).
+    `log(+-0) = -inf`, `log(+inf) = +inf`, `log(1) = +0`; a negative input
+    (-inf included) or a NaN gives the environment's NaN. sea-run and the
+    folders compute it with LLVM libc's correctly rounded `logf` / `log`
+    (vendored, third_party/llvm-libc); f16 and bf16 through the binary64
+    result, rounded once more. sea-vc does not encode it
+    (`vc.fp-op-unsupported`; docs/design/FpMath.md).
+
+    ```mlir
+    %y = sea.fp.log to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$roundingmode $input attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+def Sea_FpRsqrtOp : Sea_FpOp<"rsqrt", [SameOperandsAndResultType]> {
+  let summary = "The reciprocal square root 1 / sqrt(x), correctly rounded";
+  let description = [{
+    `R(1 / sqrt F(input))` rounded once (not `div(1, sqrt(x))`, which
+    rounds twice), correctly rounded (IEEE 754 rSqrt). The rounding mode
+    must be `to_nearest_even` (other modes are a verifier error,
+    `fp.rsqrt-rounding-mode`). `rsqrt(+-0) = +-inf`, `rsqrt(+inf) = +0`; a
+    negative input (-inf included) or a NaN gives the environment's NaN.
+    sea-run and the folders compute it exactly with integer arithmetic.
+    sea-vc does not encode it (`vc.fp-op-unsupported`;
+    docs/design/FpMath.md).
+
+    ```mlir
+    %r = sea.fp.rsqrt to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$roundingmode $input attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
 def Sea_FpFmaOp : Sea_FpOp<"fma", [SameOperandsAndResultType]> {
   let summary = "Fused multiply-add: a * b + c, rounded once";
   let description = [{

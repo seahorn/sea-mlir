@@ -830,7 +830,7 @@ about floats, and what they refuse:
 | error `link.fp-env-mismatch` | sea-vc, sea-run `--link` | a side file whose environment differs from the module's, or one without an environment that has float ops |
 | error `vc.fp-solver` | sea-vc | `sea.fp` arithmetic or conversions (FP terms) under Yices, the arena backend or `--terms`, or a bf16 one under `--solver=bitwuzla` (Bitwuzla takes bf16 only when built with `--fpexp`); compares, classes, max / min and bitcasts need no FP term and run everywhere |
 | error `vc.fp-logic` | sea-vc | FP terms under a `--z3-logic` without `FP` |
-| error `vc.fp-op-unsupported` | sea-vc | a `sea.fp` op the VC does not encode, whatever the solver: `sea.fp.exp` (computed by sea-run only) without `--fp-exp=uf` |
+| error `vc.fp-op-unsupported` | sea-vc | a `sea.fp` op the VC does not encode, whatever the solver: `sea.fp.exp` (computed by sea-run only) without `--fp-exp=uf`; `sea.fp.log`, `sea.fp.rsqrt` |
 | error `vc.uf-binder` | sea-vc | `--fp-exp=uf` or `sea.uf` calls: the query has applications and a binder (`--mem=lambda`'s memories left as lambdas): an application under a binder is not lowered ([UninterpretedFunctions.md](../design/UninterpretedFunctions.md), section 5) |
 | error `vc.reserved-name` | sea-vc | a VC constant with the prefix `fn.`, reserved for uninterpreted functions: the VC makes every constant name (`nd.<site>`, `obj.<name>`, SSA names), so a bug in the naming |
 | error `vc.uf-arena` | sea-vc | `--fp-exp=uf` or a `sea.uf` call with `--terms`, `--rewrite-log` or `--solver=arena`: the arena term format has no function applications |
@@ -857,6 +857,7 @@ about floats, and what they refuse:
 | error `uf-instantiate.call` | sea-opt (`sea-instantiate-axioms`) | a `sea.call` whose macro applies a trigger function: inline first |
 | error `split-lemmas.axiom` | sea-opt | `sea-split-lemmas which=lemma.<A>` of an axiom (no part) |
 | error `fp.exp-rounding-mode` | every tool (verifier) | `sea.fp.exp` with a rounding mode other than `to_nearest_even` (correct rounding is implemented to nearest even only) |
+| error `fp.log-rounding-mode`, `fp.rsqrt-rounding-mode` | every tool (verifier) | `sea.fp.log` / `sea.fp.rsqrt` with a rounding mode other than `to_nearest_even` ([FpMath.md](../design/FpMath.md), M6) |
 | error `<pass>.float-value` | sea-opt, sea-vc (`--summarize-loops`) | a float value in a pass not audited for floats: `promote`, `isolate`, `erase-mem-ssa`, `summarize`, `instances`, `loop-writes` |
 | warning `lift.float-value` | sea-opt | a CFG loop with a float value stays a CFG loop (`sea-lift-loops`) |
 

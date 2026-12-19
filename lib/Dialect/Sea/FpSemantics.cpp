@@ -248,6 +248,20 @@ std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
                                 toAPFloat(o.getRoundingmode()), &inexact);
         return exactBits(semOf(o.getInput()), bits, inexact);
       })
+      // log (LLVM libc) and rsqrt (exactly with integers), to nearest even
+      .Case([&](FpLogOp o) -> std::optional<FpResult> {
+        std::optional<APInt> bits = fpLogBits(semOf(o.getInput()), v[0]);
+        if (!bits)
+          return std::nullopt;
+        return exactBits(semOf(o.getInput()), *bits, false);
+      })
+      .Case([&](FpRsqrtOp o) {
+        bool inexact = false;
+        APInt bits =
+            fpRsqrtBits(semOf(o.getInput()), v[0],
+                        llvm::RoundingMode::NearestTiesToEven, &inexact);
+        return exactBits(semOf(o.getInput()), bits, inexact);
+      })
       .Case([&](FpReciprocalOp o) {
         APFloat r(semOf(o.getInput()), 1);
         APFloat::opStatus st = r.divide(arg(0), toAPFloat(o.getRoundingmode()));
