@@ -59,17 +59,34 @@ CORPUS: reach: {{.*}}reach.mlir:26:3 reachable op=sea.cover via=run by=seed:{{.*
 CORPUS: reach.summary: targets=5 reachable=4 unreachable=1 {{.*}} uf-model=1
 
 // --seam: each run's A-INB check follows its own exp. seam: the model's
-// table takes the in-bounds store (offset 1) to the cover, the real exp
-// the out-of-bounds one (offset 9): reachable, uf=model (run B's check
-// fails), status 0. seam2: the table takes the out-of-bounds store before
-// the cover: memory-error, status 4, as with a nondet in place of exp.
-RUN: sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir 2>&1 | FileCheck %s --check-prefix=SEAM
-SEAM-NOT: vc.reach-replay-memory-error
-SEAM: reach: s.c:3:1 reachable op=sea.cover replay=reached uf=model
+// table takes the in-bounds store (offset 1) to the cover; run B, the real
+// exp on the same inputs, never reaches the cover but does the
+// out-of-bounds store (offset 9) first: a run of the program that breaks
+// A-INB, memory-error run=real, status 4. seamC: a second cover every run
+// past the assume reaches, the same. seamCn (a nondet in place of exp,
+// both values possible): no memory error. seam2: the table takes the
+// out-of-bounds store before the cover: memory-error (run A's), status 4,
+// as with a nondet in place of exp.
+RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir > %t/seam.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=SEAM < %t/seam.txt
+SEAM: the run with the real exp (--fp-exp=uf, run B) {{.*}}offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
+SEAM: reach: s.c:3:1 reachable op=sea.cover replay=memory-error run=real uf=model
+RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seamC.mlir > %t/seamC.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=SEAMC < %t/seamC.txt
+SEAMC: reach: s.c:6:1 reachable op=sea.cover replay=memory-error run=real
+RUN: sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seamCn.mlir 2>&1 | FileCheck %s --check-prefix=SEAMCN
+SEAMCN-NOT: memory-error
+SEAMCN: reach: s.c:6:1 reachable op=sea.cover replay=reached
 RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam2.mlir > %t/seam2.txt 2>&1; test $? -eq 4'
 RUN: FileCheck %s --check-prefix=SEAM2 < %t/seam2.txt
 SEAM2: offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
 SEAM2: reach: s.c:3:1 reachable op=sea.cover replay=memory-error uf=model
+SEAM2-NOT: run=real
+// seamBn: exp does not decide the path; the checks are undetermined at
+// the assert: uf=real with inb=undetermined (run B's undetermined check
+// does not take uf=real away)
+RUN: sea-vc --fp-exp=uf --reach --lower --seam %t/seamBn.mlir 2>&1 | FileCheck %s --check-prefix=SEAMBN
+SEAMBN: reach: {{.*}} reachable op=sea.assert replay=reached inb=undetermined uf=real
 
 // the cut check: a cut the loop reaches only when exp(5) > 1000. Its own
 // job (no --reach) is a safety query whose sat the real exp does not
@@ -312,6 +329,102 @@ sea.program @main {
   %m1 = sea.store %m0[%p], %v inplace : !m, i8
   sea.cover %big loc("s.c":3:1)
   %t = sea.const 1 : i1
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seamC.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.cover %is5 loc("s.c":6:1)
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seamCn.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.nondet "b" [5] : i1
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.cover %is5 loc("s.c":6:1)
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seamBn.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.nondet "b" [5] : i1
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.assume %t loc("s.c":5:1)
   sea.assert %t loc("s.c":4:1)
   sea.halt
 }

@@ -810,8 +810,10 @@ FOOT-GUNS:
     (an assume of true, code after an assume of false) is not listed.
   - Not with --smt2, --vcgen-only, --sink-assumes, --ptr-companion=assume|check.
   - --reach-programs exits without a query; run sea-vc on each R_T.
-  - --fp-exp=uf: unreachable holds for every exp (vacuity stands);
-    reachable uf=model holds only for the model's table of exp.
+  - --fp-exp=uf: unreachable holds for every function that agrees with
+    exp at the constant arguments the lowering folds (FpExpOp::fold), so
+    for exp (vacuity stands); reachable uf=model holds only for the
+    model's table of exp; run=real on a memory-error: run B broke A-INB.
   - Lemmas: unreachable answers rest on the obligations
     (assume.lemma-obligations); a vacuous lemma is every
     name=lemma.<L>.ensures unreachable (docs/design/Lemmas.md).

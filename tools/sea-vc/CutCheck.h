@@ -260,10 +260,11 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
         if (k.starts_with("assume.") && assumeInEffect(*o))
           round.assumes.push_back(k.drop_front(7).str());
         // relayed as `stat` with the prefixed key, but the two-run
-        // records of --fp-exp=uf (their text is not their fields') keep
-        // their kind, their text prefixed
+        // records of --fp-exp=uf (their text is not their fields') get the
+        // prefixed kind `unroll-cuts.<kind>` (not the run's own uf-cex)
         const bool isStat = !kind->starts_with("uf-");
-        out::Record r(isStat ? llvm::StringRef("stat") : *kind);
+        out::Record r(isStat ? std::string("stat")
+                             : (kRelayPrefix + *kind).str());
         if (isStat)
           r.str("key", (kRelayPrefix + k).str());
         // the fields in the job's order (a json::Object has none): by the

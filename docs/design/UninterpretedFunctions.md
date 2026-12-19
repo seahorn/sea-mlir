@@ -190,10 +190,14 @@ As implemented (first version):
   reachable answer holds for the model's table (run A, validated as
   before; under `--seam` its A-INB check runs the abstract program with
   the same table). Run B runs per reachable target too: a target it
-  reaches, under `--seam` inside every object by its own A-INB check
-  (the abstract program with the real exp, its steps in the ledger), or a
-  concrete run of `--reach-corpus` / `--reach-fuzz` reaches, is `uf=real`;
-  the others `uf=model` (`reach.summary` counts them, `uf-model=`). The
+  reaches, under `--seam` with its own A-INB check (the abstract program
+  with the real exp, its steps in the ledger) not violated (undetermined:
+  `inb=undetermined`), or a concrete run of `--reach-corpus` /
+  `--reach-fuzz` reaches, is `uf=real`; the others `uf=model`. Run B is a
+  run of the program: its check finding it leaving an object before the
+  target breaks A-INB, `replay=memory-error run=real`, status 4, as run
+  A's would; with a model-only function there is no run B and no such
+  check (`reach.summary` counts them, `uf-model=`). The
   mark is fixed when the target's record is made: a later run B that
   reaches it does not change it.
 - The cut check of `--unroll-check-cuts`, with or without `--reach`: a

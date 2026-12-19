@@ -16,7 +16,8 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
          no-query|...]
          [replay=reached|mismatch|memory-error|not-reached|error]
          [inb=undetermined]
-         [mismatches=<n>] [witness=<file>] [uf=real|model] time=<s>
+         [run=real] [mismatches=<n>] [witness=<file>] [uf=real|model]
+         time=<s>
          at=<loc> [site=<k> [cond=true [next=<k>]]]
                                   (one per target, in program order;
                                   reason=cfg: no path from the entry;
@@ -30,13 +31,17 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
   reach.summary: targets=<n> reachable=<n> unreachable=<n> unknown=<n>
                  queries=<n> time=<s> [model-runs=<n>] [uf-model=<n>]
   --fp-exp=uf (sea.fp.exp an uninterpreted function): an unreachable
-  answer holds for every function, so for exp (vacuity). A reachable one
-  has uf=real when a run with the model's inputs and the real exp
-  reaches the target too, inside every object under --seam (its own
-  A-INB check, the abstract program with the real exp), or a concrete
-  run (via=run) reached it; else
-  uf=model: reachable for the model's table of exp only (the real exp
-  may or may not reach it); uf-model= counts those.
+  answer holds for every function that agrees with exp at the constant
+  arguments the lowering folds (FpExpOp::fold), so for exp (vacuity). A
+  reachable one has uf=real when a run with the model's inputs and the
+  real exp (run B) reaches the target too (under --seam its own A-INB
+  check, the abstract program with the real exp, not violated; an
+  undetermined check adds inb=undetermined), or a concrete run (via=run)
+  reached it; else uf=model: reachable for the model's table of exp only
+  (the real exp may or may not reach it); uf-model= counts those. Run
+  B's check finding it leaving an object before the target is A-INB
+  broken by a run of the program: replay=memory-error run=real, warning
+  vc.reach-replay-memory-error, status 4, as for the model's own run.
 ```
 
 <a id="model-runs"></a>MODEL RUNS (--reach-model-runs, default on): a sat model's replay is an execution; every target it reaches (about to execute the op) whose query is still to come is reachable via=model-run, under --seam only if the input program's run on the model reaches it inside every object (as for the model's own target). The cross-check stays: a clean run that reaches a target the solver answers unreachable is vc.reach-inconsistent. --reach-order=deepest (default) queries in reverse program order, so a deep target's model passes the targets before it; =program: in order. CONCRETE FIRST (--reach-corpus=\<dir\|file,...\>, --reach-fuzz=\<N\>): before any query the corpus files run, in order, then N fuzz trials (sea-run --fuzz mutations), on the program the targets are on (after the lowering and the splits), with the reach replays' interpreter options (sites by number: a nondet: line whose callee= is not the site's callee is warned interp.input-callee-mismatch, its value still used); the queries of the rest use a fresh solver each (--reach-incremental=false) unless --reach-incremental is given. A run that is about to execute a target's op reached it (its prefix is an execution with every earlier assume holding; what it does later does not matter):

@@ -10290,16 +10290,25 @@ int main(int argc, char **argv) {
         if (abs.at)
           vout() << "seam.inb-violation-at: " << abs.at->getLoc() << "\n";
         gOut->flush();
+        // --fp-exp=uf: the run took exp from the model's table, so the
+        // access is the program's only if the real exp gives those values
+        const bool ufTableRun = !replay.run.ufReads.empty();
         sea::diag::error(
             "vc.seam-inb-spurious",
-            "sat, but the counterexample does not replay: the program "
-            "accesses memory outside an object with these inputs, so A-INB "
-            "does not hold, and the premises --seam assumes (A-SEP, A-NULL) "
-            "may not; the answer is inconclusive and the program has a "
-            "memory-safety error (a separate memory-safety check of the "
-            "program discharges them; --seam-premises=0 drops them from the "
-            "VC only, not from the lowering's dropped memhavocs, "
-            "assume.a-sep)",
+            std::string("sat, but the counterexample does not replay: the "
+                        "program accesses memory outside an object with these "
+                        "inputs") +
+                (ufTableRun ? " and the model's values of sea.fp.exp "
+                              "(--fp-exp=uf; the real exp may differ)"
+                            : "") +
+                ", so A-INB does not hold, and the premises --seam assumes "
+                "(A-SEP, A-NULL) may not; the answer is inconclusive and " +
+                (ufTableRun ? "the program has a memory-safety error if "
+                              "the real exp takes it there"
+                            : "the program has a memory-safety error") +
+                " (a separate memory-safety check of the program discharges "
+                "them; --seam-premises=0 drops them from the VC only, not "
+                "from the lowering's dropped memhavocs, assume.a-sep)",
             abs.at ? std::optional<Location>(abs.at->getLoc()) : std::nullopt);
         return settleSat(4);
       }

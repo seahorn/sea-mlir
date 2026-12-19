@@ -13,11 +13,13 @@ Each item is described in full in its entry below.
   `vc.uf-binder`, `vc.uf-arena`, `vc.uf-inconsistent`, `vc.reserved-name`,
   `vc.uf-pairs-large` and `lemma.uf`; under `--reach`, the field
   `uf=real|model` of a reachable `reach:` line (jsonl `uf`) and
-  `uf-model=` at the end of `reach.summary:`; with
+  `uf-model=` at the end of `reach.summary:`, and `run=real` after
+  `replay=memory-error` (jsonl `run`); with
   `--unroll-check-cuts`, ` uf=model` at the end of an
   `unroll-bound-reached:` line (jsonl `uf`) and ` uf-model=<n>` at the end
-  of `unroll-cuts:` (jsonl `uf_model`). Without the option nothing
-  changes.
+  of `unroll-cuts:` (jsonl `uf_model`), and the job's relayed two-run
+  records as kinds `unroll-cuts.uf-cex`, `unroll-cuts.uf-cex-at`,
+  `unroll-cuts.uf-value`. Without the option nothing changes.
 
 ### Changes
 
@@ -44,8 +46,11 @@ Each item is described in full in its entry below.
   a reachable target is `uf=real` when a run with the real exp reaches it
   too, else `uf=model` (reachable for the model's table of exp only). The
   cut check of `--unroll-check-cuts` reports a cut reached only with the
-  model's table as reached, marked `uf=model`, status 9. `--split-asserts` and `--check-inb` pass the option to their parts
-  (docs/design/UninterpretedFunctions.md).
+  model's table as reached, marked `uf=model`, status 9. Under `--seam`
+  each run's A-INB check follows its own exp; the run with the real exp
+  leaving an object before a reach target is `replay=memory-error
+  run=real`, status 4. `--split-asserts` and `--check-inb` pass the option
+  to their parts (docs/design/UninterpretedFunctions.md).
 
 ## 0.12.0
 

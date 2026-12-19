@@ -157,8 +157,9 @@ public:
   /// from \p reads (a replay of a model: its table), keyed by the op's
   /// result type and argument bits, so a run of another copy of the
   /// program (sea-vc's abstract program) follows the same function; an
-  /// argument \p reads do not have gets 0, the model's default
-  /// (docs/design/UninterpretedFunctions.md, section 6).
+  /// argument \p reads do not have gets 0 (the model's default where it
+  /// has no row; the abstract run sees run A's arguments up to any
+  /// divergence) (docs/design/UninterpretedFunctions.md, section 6).
   void useUfTable(llvm::ArrayRef<UfRead> reads);
   mlir::FailureOr<std::optional<llvm::APInt>>
   ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,

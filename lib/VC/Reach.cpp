@@ -563,6 +563,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   // (uf=real); an unreachable one holds for every function
   const bool ufMode = sem.fpExpUf();
   std::vector<bool> realReach(targets.size(), false);
+  // run B reached it, its A-INB check undetermined (inb=undetermined)
+  std::vector<bool> realInbUndetermined(targets.size(), false);
   unsigned nUfModel = 0;
   auto ufField = [&](out::Record &rec, raw_ostream &os, size_t i, bool real) {
     if (!ufMode)
@@ -601,7 +603,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=model-run by=" << src.id;
       ufField(rec, os, i, realReach[i]);
-      if (modelInbUndetermined[i]) {
+      if (modelInbUndetermined[i] || (realReach[i] && realInbUndetermined[i])) {
         rec.str("inb", "undetermined");
         os << " inb=undetermined";
       }
@@ -659,6 +661,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
     rec.str("id", t.id);
     std::string extra; // text after the verdict, before at=
     std::string reason, replayStatus, witness, inbField;
+    // --fp-exp=uf: the run that broke A-INB (`real`: run B), when not run A
+    std::string memErrorRun;
     uint64_t mismatches = 0;
     Verdict v = Verdict::Unknown;
     if (!options.query) {
@@ -721,6 +725,12 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
           // reaches are reachable for the real function, under --seam
           // only those its own A-INB check (the abstract program with the
           // real exp) reaches inside every object
+          // (an undetermined check: uf=real, inb=undetermined, as for run
+          // A). Run B is a run of the program: if its check finds it
+          // leaving an object before the target, A-INB is broken, as for
+          // run A (memory-error, run=real; below)
+          InbCheck realOwn = InbCheck::None;
+          std::string realMessage;
           if (ufMode && rp.reached && !rp.mismatches) {
             ReachReplay rb = replayToTarget(program, m, sem, ctx, index, t.op,
                                             options, /*realUf=*/true);
@@ -729,14 +739,17 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
             if (options.abstractProgram) {
               absB = runAbstract(options.abstractProgram, rb.run, options);
               used.useRun(absB->r);
+              realOwn = absB->check(t, *sites, realMessage);
             }
             for (size_t h : rb.hit) {
               std::string mb;
               InbCheck hb =
                   absB ? absB->check(targets[h], *sites, mb) : InbCheck::None;
               if (hb == InbCheck::None || hb == InbCheck::Ok ||
-                  hb == InbCheck::After)
+                  hb == InbCheck::After || hb == InbCheck::Undetermined)
                 realReach[h] = true;
+              if (hb == InbCheck::Undetermined)
+                realInbUndetermined[h] = true;
             }
           }
           used.useRun(rp.run);
@@ -764,7 +777,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
               modelBy[h] = int64_t(i);
               modelInbUndetermined[h] = hc == InbCheck::Undetermined;
             }
-          if (inb == InbCheck::Undetermined || inb == InbCheck::Unordered)
+          if (inb == InbCheck::Undetermined || inb == InbCheck::Unordered ||
+              (realReach[i] && realInbUndetermined[i]))
             inbField = "undetermined";
           // the runs that show what the program does: to their target, in
           // agreement with the model, inside every object
@@ -781,6 +795,19 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
                        "a reach model's run leaves an object before its "
                        "target (the input program, every access checked: " +
                            inbMessage +
+                           "): the answer rests on A-INB, which the run "
+                           "breaks; the program has a memory-safety error",
+                       t.op->getLoc());
+          } else if (realOwn == InbCheck::Violated) {
+            // run B (the real exp) leaves an object before the target
+            replayStatus = "memory-error";
+            memErrorRun = "real";
+            memError = true;
+            diag::warn("vc.reach-replay-memory-error",
+                       "the run with the real exp (--fp-exp=uf, run B) on a "
+                       "reach model's inputs leaves an object before its "
+                       "target (the input program, every access checked: " +
+                           realMessage +
                            "): the answer rests on A-INB, which the run "
                            "breaks; the program has a memory-safety error",
                        t.op->getLoc());
@@ -864,6 +891,10 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
     if (!replayStatus.empty()) {
       rec.str("replay", replayStatus);
       os << " replay=" << replayStatus;
+    }
+    if (!memErrorRun.empty()) {
+      rec.str("run", memErrorRun);
+      os << " run=" << memErrorRun;
     }
     if (!inbField.empty()) {
       rec.str("inb", inbField);

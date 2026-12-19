@@ -310,8 +310,9 @@ in the job's query, and the job's unsat covers it. The job's ledger lines
 `seam.inb-violation*`, `premise.failed`), on which its unsat rests, the
 lines that explain a failure status of the job (`seam-check*`,
 `narrow-check*`, `budget*`), and under `sea-vc --fp-exp=uf` the lines of
-its two runs (`uf-cex*`, `uf.value`, `vc.uf-model`) are relayed with the prefix `unroll-cuts.`,
-those of the last round only: its answer (unsat, unknown or an error)
+its two runs (`uf-cex*`, `uf.value`, `vc.uf-model`) are relayed with the
+prefix `unroll-cuts.`, those of the last round only: its answer (unsat,
+unknown or an error)
 is the claim that no other cut is reachable, and rests on its premises;
 the reached cuts are replayed executions, and the premise-dependent
 statuses of their rounds already decide the run's status. When every cut
