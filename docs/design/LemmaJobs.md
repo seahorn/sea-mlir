@@ -124,10 +124,8 @@ program's branch (UninterpretedFunctions.md, 9.2), so it constrains only
 the executions through it; no obligation branch has one. Instances that
 leave no execution of P's branch make that branch, and `main`, vacuous
 (`uf.axioms-consistency` reports it on `main`); a lemma part, and the
-module through the lemma's branch, are sat or unsat alike. The oracle's
-class VACUOUS-AXIOMS (section 7), for a module run vacuous under the
-axioms against sat parts, came from an encoding of instances as global
-conjuncts that reached the obligation branches; it no longer arises.
+module through the lemma's branch, are sat or unsat alike, so a
+mismatch between the module and the parts is a DISAGREE (section 7).
 
 **Meaning of the answers.** The split changes how the answer is computed,
 not what it means; what it means is Lemmas.md's:
@@ -574,14 +572,7 @@ it outside a driver.
   OPEN, even when another part is sat: never agreement. BAD: a failed
   part or manifest check (with axioms also main's axiom ledger,
   `assume.uf-axiom:` / `uf.instances:` / `uf.axiom:`, against the one
-  query's for the same program). VACUOUS-AXIOMS: every run answers and
-  the only mismatches are module runs that are unsat with
-  `uf.axioms-consistency: vacuous-with-axioms` against sat parts (section
-  3, "Exactness"); any other mismatch is DISAGREE. It is neither
-  agreement nor an error of the split, and fails the gate unless listed.
-  With local instances it no longer arises (section 3): the class and
-  its listing stay until it is decided whether to drop them.
-  REFUSED: every
+  query's for the same program). REFUSED: every
   module run exits 1 before any `result:` line and with no bug kind
   (`*.postcondition`, `smt.z3-internal`; docs/agents/sea-vc/status.md,
   "Which are bugs"), and every part answers or is refused alike (a run
@@ -616,8 +607,7 @@ it outside a driver.
   module, a false axiom next to a false theorem
   (`test/VC/Inputs/lemma-split-vacuous.mlir`), agrees: the instances do
   not reach the theorem's obligation branch, so the module is sat as the
-  theorem's part is (a VACUOUS-AXIOMS entry for it is STALE,
-  lemma-split-expect.test). Limits, what the oracle cannot see
+  theorem's part is (lemma-split-oracle.test). Limits, what the oracle cannot see
   in principle:
 
   - Dropping the assume of the ensures of a valid lemma (or the assert of

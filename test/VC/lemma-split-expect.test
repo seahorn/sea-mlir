@@ -14,7 +14,6 @@ see it); fake/sea-vc wraps sea-vc to make one run of the oracle misbehave
 
 RUN: rm -rf %t && split-file %s %t
 RUN: chmod +x %t/fake/sea-vc && ln -s %sea_bin/sea-opt %t/fake/sea-opt
-RUN: cp %S/Inputs/lemma-split-vacuous.mlir %t/vacuous.mlir
 
 A listed OPEN and a listed REFUSED, exactly as they occur: exit 0.
 RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
@@ -23,7 +22,7 @@ RUN:   | FileCheck %s --check-prefix=LISTED
 LISTED-DAG: program=p {{.*}} OPEN expected: every run stops at the node budget
 LISTED-DAG: refused.input program=p REFUSED {{.*}} expected: engine 'lean'
 LISTED-DAG: refused.input program=q REFUSED {{.*}} expected: engine 'lean'
-LISTED: lemma-split-oracle: {{.*}} open=0 vacuous=0 bad=0 refused=2 skip=0 expected=2 stale=0 unlisted=0 wall=
+LISTED: lemma-split-oracle: {{.*}} open=0 bad=0 refused=2 skip=0 expected=2 stale=0 unlisted=0 wall=
 
 A REFUSED module not listed fails.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
@@ -78,15 +77,6 @@ RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --expect %t/glob.expected %t/m.mlir 2>&1 | FileCheck %s --check-prefix=GLOB
 GLOB: glob.expected:1: a pattern (`*`, `?`, `[`): verdicts are exact
 
-A VACUOUS-AXIOMS entry for a module whose instances leave no execution:
-the instances are local assumes, so the module's query is sat as the
-false theorem's part is, the outcome is agreement and the entry is stale.
-RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
-RUN:   --expect %t/vacuous.expected %t/vacuous.mlir \
-RUN:   | FileCheck %s --check-prefix=VACLISTED
-VACLISTED: program=main module=sat parts=sat property=sat ok STALE expected VACUOUS-AXIOMS module=unsat lemma.wrong=sat (line 1), got ok
-VACLISTED: lemma-split-oracle: {{.*}} agree=1 {{.*}} expected=0 stale=1 unlisted=0 wall=
-
 An OPEN entry does not hide a DISAGREE (a wrong split: the requires of
 main's application dropped, as in lemma-split-oracle.test; fails.input
 fails that requires).
@@ -115,8 +105,6 @@ m.mlir program=p OPEN module=unknown:exit8 -- one run named, four open
 m.mlir program=p OPEN module=unknown:exit8 split-asserts=unknown:exit8 -- the module runs only
 //--- asserts.expected
 m.mlir program=p OPEN asserts.lemma.rem=unknown:exit3 asserts.main=unknown:exit3 -- one of main's asserts
-//--- vacuous.expected
-vacuous.mlir program=main VACUOUS-AXIOMS module=unsat lemma.wrong=sat -- a false axiom: the module's unsat is vacuous
 //--- disagree.expected
 m.mlir program=p DISAGREE -- never
 //--- glob.expected
