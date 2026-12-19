@@ -109,6 +109,11 @@ Each item is described in full in its entry below.
   `lemmas: count=` and `assume.lemma-obligations`, not in `axioms=`,
   `uf.axiom:` or `assume.uf-axiom`). New error kinds
   `link.uf-axiom-mixed` and `split-lemmas.axiom-overridden`.
+- `sea-opt --sea-instantiate-axioms` (standalone) treats a call of a
+  definition marked `sea.uf_overridden` that is no trigger function as a
+  macro call: one that reaches a trigger application is now
+  `uf-instantiate.call` (inline calls first), where before the pass made
+  no instance inside it. sea-vc inlines such calls first and is unchanged.
 
 ### Changes
 
@@ -132,7 +137,8 @@ Each item is described in full in its entry below.
   Trigger axioms keep their instances, applications of the theorem: sea-vc
   instantiates them before the body is inlined. Refused: such an axiom
   that also mentions an uninterpreted function (`link.uf-axiom-mixed`), a
-  linked body that applies a trigger function (`uf-instantiate.call`), and
+  linked body of a trigger function that applies another trigger function
+  with a linked body (`uf-instantiate.call`), and
   the axiom in `sea-split-lemmas` (`split-lemmas.axiom-overridden`;
   docs/design/UninterpretedFunctions.md, section 9, "Override").
 

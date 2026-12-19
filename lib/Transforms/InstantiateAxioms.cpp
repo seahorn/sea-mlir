@@ -20,10 +20,12 @@
 //   Accepts: a verified module, calls inlined (sea-vc runs sea-inline-calls
 //     first when there is a trigger): a sea.call in a program whose callee
 //     reaches an application of a trigger function is refused,
-//     uf-instantiate.call, and so is a call of a definition that replaced a
-//     sea.uf declaration (sea.uf_overridden; an application itself, kept by
-//     sea-vc's inlining) whose body reaches one; an application of a trigger
-//     function outside a program block (a sea.loop body, a box body) is
+//     uf-instantiate.call (a call of a definition that replaced a sea.uf
+//     declaration, sea.uf_overridden, counts as a macro call unless it is
+//     a trigger function); a call of a trigger function with such a
+//     definition (an application, kept by sea-vc's inlining) whose body
+//     reaches an application of another one is refused too; an application of a
+//     trigger function outside a program block (a sea.loop body, a box body) is
 //     refused, uf-instantiate.region (sea.apply is allowed in program blocks
 //     only).
 //   Produces: the applies; nothing else changes. Checked:
@@ -84,6 +86,11 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
     std::string badKind, badWhy;
     p.walk([&](Operation *op) {
       std::optional<UfApplication> app = ufApplication(op);
+      // a call of a definition that replaced a sea.uf declaration is an
+      // application only for a trigger function; otherwise it is a macro
+      // call like any other
+      if (app && ufOverriddenCallee(op) && !byFn.count(app->fn))
+        app.reset();
       if (auto call = dyn_cast<CallOp>(op); call && !app) {
         auto f = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
             op, call.getCalleeAttr());
@@ -103,12 +110,15 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
           }
         return WalkResult::advance();
       }
-      // a linked body of a sea.uf (kept by sea-vc's inlining for this
-      // pass): an application of a trigger function in it would get no
-      // instance once the body is inlined
-      if (FuncOp f = ufOverriddenCallee(op))
-        if (Operation *a = findUfApplication(
-                f, [&](const UfApplication &u) { return byFn.count(u.fn); })) {
+      // a kept call of a trigger function with a linked body (sea-vc keeps
+      // it for this pass): an application of another such function in the
+      // body would get no instance once the body is inlined (one of a
+      // sea.uf or math op is link.uf-axiom-mixed in sea-lower-lemmas: the
+      // body is in the regions of the axiom over the kept function)
+      if (FuncOp f = app ? ufOverriddenCallee(op) : FuncOp())
+        if (Operation *a = findUfApplication(f, [&](const UfApplication &u) {
+              return ufOverriddenCallee(u.op) && byFn.count(u.fn);
+            })) {
           bad = op;
           badKind = "uf-instantiate.call";
           badWhy = "a call of @" + f.getSymName().str() +

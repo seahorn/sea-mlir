@@ -711,20 +711,30 @@ An unsat has no run, so it rests on the axioms of its instances:
   - Triggers. A trigger axiom keeps its instances, now applications of
     the theorem, sound because the obligation is checked. sea-vc
     instantiates the triggers before the lowering of lemmas with the
-    calls of the definition kept (`sea::inlineCalls(module,
-    keepOverridden)`), so each call of the function is still an
-    application, and inlines the body after the lowering. A call of such a
-    definition whose body applies a trigger function is refused
-    (`uf-instantiate.call`): inlined later, that application would get no
-    instance, while sea-run checks the trigger there.
+    calls of a linked body kept only when its function is a trigger
+    function (`sea::inlineCalls(module, keep)`), so each call of it is
+    still an application, and inlines the body after the lowering. Every
+    other macro, linked bodies of other functions included, is inlined
+    before the instantiation, as without an override: a trigger function
+    applied in such a body gets its instances (test: a linked body that
+    calls a `sea.uf` with a trigger axiom). In sea-instantiate-axioms a
+    call of a linked body of a function that is no trigger function is a
+    macro call (`uf-instantiate.call` when it reaches a trigger
+    application: inline first). A kept call whose body applies another
+    trigger function with a linked body is refused (`uf-instantiate.call`):
+    inlined after the instantiation, that application would get no
+    instance, while sea-run checks the trigger there. One whose body
+    applies a `sea.uf` or math op is `link.uf-axiom-mixed` below (the body
+    is in the regions of the kept function's axiom).
   - Refused: such an axiom that also mentions a function the VC does not
     interpret (a `sea.uf` declaration or a math op without an exact
     encoding, in its regions or a macro they call, the linked body
     included), `link.uf-axiom-mixed`: no obligation proves a fact about
-    it. Not built: sea-split-lemmas, which would have to give the
-    theorem a part and leave it out of the manifest's `axioms`, changing
-    what the oracle `utils/check-lemma-split.py` accepts; it refuses such
-    an axiom, `split-lemmas.axiom-overridden` (LemmaJobs.md, section 4).
+    it. sea-split-lemmas refuses such an axiom,
+    `split-lemmas.axiom-overridden`, until there is a use for it: it would
+    have to give the theorem a part and leave it out of the manifest's
+    `axioms`, which changes what the oracle `utils/check-lemma-split.py`
+    accepts (LemmaJobs.md, section 4).
 - **Consistency query.** On by default (`--uf-axioms-consistency`, the
   cost is one more encoding and solve, only after an unsat whose encoded
   query has an instance; a sat already shows the facts consistent): the

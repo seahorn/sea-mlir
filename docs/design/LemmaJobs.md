@@ -348,7 +348,7 @@ Errors, before any output:
   section 9, "Override"); the split would have to give it a part
   `lemma.<A>` and leave it out of the manifest's `axioms`, which
   `utils/check-lemma-split.py` (an oracle) reads from the module's
-  `axiom` keyword. Refused until that oracle change is agreed.
+  `axiom` keyword. Refused until there is a use for it.
 
 And one change in `sea-split-asserts`, which a driver composes with this
 split: it refuses a module with `sea.lemma` or `sea.apply`,

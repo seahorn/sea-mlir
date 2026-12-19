@@ -32,11 +32,35 @@ VIOL: result: sat
 RUN: sea-run --link=%t/id.mlir --link-override-uf --input=x=5,y=1 %t/le.mlir 2>&1 | FileCheck %s --check-prefix=RUNV
 RUNV: status: lemma-violated
 RUNV: message: axiom violated: @g_le (trigger)
+// --reach: its answers rest on the obligation too
+RUN: sea-vc --lower --reach --link=%t/id.mlir --link-override-uf %t/le.mlir 2>&1 | FileCheck %s --check-prefix=REACH
+REACH: assume.lemma-obligations: lemmas=1
 // one part per assert: the obligation's part fails, the program's holds
 RUN: sea-vc --lower --split-asserts --link=%t/id.mlir --link-override-uf %t/le.mlir 2>&1 | FileCheck %s --check-prefix=SPLITA
 SPLITA-DAG: name=lemma.g_le.ensures {{.*}}result=sat
 SPLITA-DAG: at={{.*}}le.mlir:17:3 result=unsat
 SPLITA: result: sat
+
+// a guarded trigger axiom: g(a, b) < b when a < b holds on the body (the
+// triggered application assumes it where the program needs it), when
+// a <= b it does not (a = b)
+RUN: sea-vc --lower --link=%t/id.mlir --link-override-uf %t/gtrig.mlir 2>&1 | FileCheck %s --check-prefix=GTRIG
+GTRIG: uf.instances: lemma=g_lt n=1
+GTRIG: result: unsat
+RUN: sea-vc --lower --link=%t/id.mlir --link-override-uf %t/gtrigf.mlir 2>&1 | FileCheck %s --check-prefix=GTRIGF
+GTRIGF: uf.instances: lemma=g_lt n=1
+GTRIGF: replay: assert-op: {{.*}} name=lemma.g_lt.ensures
+GTRIGF: result: sat
+
+// a trigger axiom about another function, u, which the linked body of @g
+// calls: @g is no trigger function, so its body is inlined before the
+// instantiation and the call of u in it gets its instance, as on a module
+// without the override
+RUN: sea-vc --lower --link=%t/gu.mlir --link-override-uf %t/other.mlir 2>&1 | FileCheck %s --check-prefix=OTHER
+OTHER-NOT: link.uf-axiom-proved
+OTHER: uf.instances: lemma=u_small n=1
+OTHER: assume.uf-axiom: lemmas=1 instances=1
+OTHER: result: unsat
 
 // R and G (when) on g(a, b) = (a == 5 ? b + 1 : a): R & G -> g(a, b) < b
 // holds; without R or without G it does not, and the obligation shows it
@@ -100,10 +124,26 @@ INBOWN: result: sat
 // refused: an overridden axiom that also mentions a function still
 // uninterpreted (here through the body), which no obligation proves
 RUN: not sea-vc --lower --link=%t/callk.mlir --link-override-uf %t/mixed.mlir 2>&1 | FileCheck %s --check-prefix=MIXED
-MIXED: axiom @g_ge is about a function whose body --link-override-uf linked{{.*}}also mentions @k (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
-// refused: a trigger function applied inside a linked body, where no
-// instance is made
-RUN: not sea-vc --lower --link=%t/nest.mlir --link-override-uf %t/nested.mlir 2>&1 | FileCheck %s --check-prefix=NEST
+MIXED: axiom @g_ge is about a function marked sea.uf_overridden{{.*}}also mentions @k (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
+// and when @g is a trigger function too (its call kept): the u in its body
+// is in the regions of g's axiom
+RUN: not sea-vc --lower --link=%t/gu.mlir --link-override-uf %t/other2.mlir 2>&1 | FileCheck %s --check-prefix=MIXED3
+MIXED3: axiom @g_small is about a function marked sea.uf_overridden{{.*}}also mentions @u (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
+// and in the axiom's own regions
+RUN: not sea-vc --lower --link=%t/id.mlir --link-override-uf %t/mixed2.mlir 2>&1 | FileCheck %s --check-prefix=MIXED2
+MIXED2: axiom @g_k is about a function marked sea.uf_overridden{{.*}}also mentions @k (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
+// a call of @f1, no trigger function, whose linked body calls the
+// trigger function f2: @f1 is inlined first, f2's call gets its instance
+RUN: sea-vc --lower --link=%t/nest.mlir --link-override-uf %t/nested.mlir 2>&1 | FileCheck %s --check-prefix=NESTOK
+NESTOK: uf.instances: lemma=f2_pos n=1
+NESTOK: result: unsat
+// the pass alone, calls not inlined: @f1's call is a macro call that
+// reaches a trigger application
+RUN: not sea-opt '--sea-link=files=%t/nest.mlir override-uf=true' --sea-instantiate-axioms %t/nested.mlir 2>&1 | FileCheck %s --check-prefix=NESTPASS
+NESTPASS: a call of @f1, which applies f2, a trigger function: inline calls first{{.*}}[uf-instantiate.call]
+// refused: @f1 a trigger function too, its call kept for its own
+// instance; f2's call inside its body would get none
+RUN: not sea-vc --lower --link=%t/nest.mlir --link-override-uf %t/nested2.mlir 2>&1 | FileCheck %s --check-prefix=NEST
 NEST: a call of @f1, whose body (linked by --link-override-uf) applies f2, a trigger function{{.*}}[uf-instantiate.call]
 // refused by sea-split-lemmas, whose parts know such a lemma as an axiom
 RUN: sea-opt '--sea-link=files=%t/id.mlir override-uf=true' %t/ge.mlir -o %t/ge.linked.mlir
@@ -149,6 +189,146 @@ sea.program @trig {
   %y = sea.nondet "y" [1] : i32
   %r = sea.call @g(%x, %y) : (i32, i32) -> i32
   %ok = sea.icmp eq, %r, %x : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- gtrig.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @g_lt axiom trigger requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.icmp ult, %a, %b : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ult, %r, %b : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %lt = sea.icmp ult, %x, %y : i32
+  sea.assume %lt
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  %ok = sea.icmp ult, %r, %y : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- gtrigf.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @g_lt axiom trigger requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.icmp ule, %a, %b : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ult, %r, %b : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %lt = sea.icmp ult, %x, %y : i32
+  sea.assume %lt
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  %ok = sea.icmp ult, %r, %y : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- other.mlir
+sea.func private @g(i32) -> i32 attributes {sea.uf}
+sea.func private @u(i32) -> i32 attributes {sea.uf}
+sea.lemma @u_small axiom trigger requires {
+^bb0(%a: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @u(%a) : (i32) -> i32
+  %c = sea.const 10 : i32
+  %ok = sea.icmp ult, %r, %c : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %r = sea.call @g(%x) : (i32) -> i32
+  %c = sea.const 10 : i32
+  %ok = sea.icmp ult, %r, %c : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- other2.mlir
+sea.func private @g(i32) -> i32 attributes {sea.uf}
+sea.func private @u(i32) -> i32 attributes {sea.uf}
+sea.lemma @u_small axiom trigger requires {
+^bb0(%a: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @u(%a) : (i32) -> i32
+  %c = sea.const 10 : i32
+  %ok = sea.icmp ult, %r, %c : i32
+  sea.yield %ok
+}
+sea.lemma @g_small axiom trigger requires {
+^bb0(%a: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @g(%a) : (i32) -> i32
+  %c = sea.const 10 : i32
+  %ok = sea.icmp ult, %r, %c : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %r = sea.call @g(%x) : (i32) -> i32
+  %c = sea.const 10 : i32
+  %ok = sea.icmp ult, %r, %c : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- gu.mlir
+sea.func @g(%a: i32) -> i32 {
+  %r = sea.call @u(%a) : (i32) -> i32
+  sea.return %r : i32
+}
+
+//--- mixed2.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.func private @k(i32) -> i32 attributes {sea.uf}
+sea.lemma @g_k axiom requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %s = sea.call @k(%a) : (i32) -> i32
+  %ok = sea.icmp uge, %r, %s : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  sea.apply @g_k(%x, %y : i32, i32)
+  %ok = sea.const 1 : i1
   sea.assert %ok
   sea.halt
 }
@@ -340,6 +520,39 @@ sea.func @g(%a: i32, %b: i32) -> i32 {
 //--- nested.mlir
 sea.func private @f1(i32) -> i32 attributes {sea.uf}
 sea.func private @f2(i32) -> i32 attributes {sea.uf}
+sea.lemma @f2_pos axiom trigger requires {
+^bb0(%a: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @f2(%a) : (i32) -> i32
+  %z = sea.const 0 : i32
+  %ok = sea.icmp uge, %r, %z : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %r = sea.call @f1(%x) : (i32) -> i32
+  %ok = sea.const 1 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- nested2.mlir
+sea.func private @f1(i32) -> i32 attributes {sea.uf}
+sea.func private @f2(i32) -> i32 attributes {sea.uf}
+sea.lemma @f1_pos axiom trigger requires {
+^bb0(%a: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @f1(%a) : (i32) -> i32
+  %z = sea.const 0 : i32
+  %ok = sea.icmp uge, %r, %z : i32
+  sea.yield %ok
+}
 sea.lemma @f2_pos axiom trigger requires {
 ^bb0(%a: i32):
   %ok = sea.const 1 : i1

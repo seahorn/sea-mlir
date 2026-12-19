@@ -441,9 +441,9 @@ FailureOr<unsigned> proveOverriddenAxioms(ModuleOp module) {
       return diag::error(
                  "link.uf-axiom-mixed",
                  "axiom @" + l.getSymName().str() +
-                     " is about a function whose body --link-override-uf "
-                     "linked, so it is proved "
-                     "as a lemma on that body; it also mentions " +
+                     " is about a function marked sea.uf_overridden (a "
+                     "body --link-override-uf linked), so it is proved as a "
+                     "lemma on that body; it also mentions " +
                      what +
                      " (in its regions or a macro they call, the body "
                      "included), an uninterpreted function, which the "
@@ -457,9 +457,9 @@ FailureOr<unsigned> proveOverriddenAxioms(ModuleOp module) {
   for (LemmaOp l : axioms) {
     diag::warn("link.uf-axiom-proved",
                "axiom @" + l.getSymName().str() +
-                   " is about a function whose body --link-override-uf "
-                   "linked: proved as a lemma on the body (obligation "
-                   "lemma." +
+                   " is about a function marked sea.uf_overridden (a body "
+                   "--link-override-uf linked): proved as a lemma on the "
+                   "body (obligation lemma." +
                    l.getSymName().str() +
                    "), its applications rest on it; not an axiom of this "
                    "run",

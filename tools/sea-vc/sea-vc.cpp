@@ -3841,11 +3841,22 @@ int main(int argc, char **argv) {
                       "axioms marked `trigger` and --uf-instantiate=none: "
                       "only their sea.apply instances are used");
     if (hasTriggers && ufInstantiate == UfInstantiate::Unary) {
-      // the calls of a linked body of a sea.uf stay until after the
+      // the calls of a trigger function with a linked body (a sea.uf
+      // declaration --link-override-uf replaced) stay until after the
       // lowering of lemmas: they are applications for the triggers, whose
-      // instances are then applications of a theorem
+      // instances are then applications of a theorem; every other macro,
+      // linked bodies included, is inlined here
       // (UninterpretedFunctions.md, section 9, "Override")
-      if (failed(sea::inlineCalls(*module, /*keepOverridden=*/true)))
+      llvm::StringSet<> keep;
+      for (sea::LemmaOp l : module->getOps<sea::LemmaOp>())
+        if (l.getTrigger())
+          if (std::optional<sea::UfApplication> t = sea::triggerOf(l);
+              t && sea::ufOverriddenCallee(t->op))
+            keep.insert(t->fn);
+      if (failed(sea::inlineCalls(*module, [&](sea::FuncOp f) {
+            return f->hasAttr(sea::kUfOverriddenAttrName) &&
+                   keep.contains(f.getSymName());
+          })))
         return 1;
       sea::AxiomInstantiateOptions io;
       io.maxInstances = ufInstancesWarn;
