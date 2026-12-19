@@ -363,8 +363,8 @@ As implemented (rows):
   `vc.uf-model` counters, the reserved prefix `fn.`.
 - An unsat holds for every function, so for every table within the bound
   and for the reference: no new assumption, no ledger line. The bound is
-  not encoded (O-M3); the special values are not either (as for exp
-  today).
+  not encoded (O-M3); the special values are not either (as for exp):
+  a program that needs them states them with a wrapper (O-M4).
 
 ### 7.3 Counterexamples: run B with the bound
 
@@ -655,9 +655,14 @@ is for that repository's owner.
 - O-M3 `fp-bound-vc`: the bound in the VC: for `sqrt` / `reciprocal` with
   `ulp` the exact relational form of M11 (b); for the others, the bound
   against a lemma-supplied enclosure (UninterpretedFunctions.md, section 9).
-- O-M4 `fp-special-in-uf`: the special values of 2.3 as constraints at each
-  UF application (UninterpretedFunctions.md, section 8, the same item for
-  exp).
+- O-M4 `fp-special-in-uf`: closed by a pattern, not by the
+  encoding. A program that needs a special value of 2.3 wraps the op in
+  a `sea.func` whose body selects the exact value at the special inputs
+  and applies the op (the UF under `--fp-math=uf`) otherwise; the VC
+  stays a bare UF per (op, type, mode, n). Worked example and test:
+  docs/agents/sea-vc/uf.md, "Special values and known cases: a wrapper",
+  test/Docs/uf.test. UninterpretedFunctions.md, section 8, had the same
+  item for exp.
 - O-M5 `fp-ulp-env`: a module-wide default bound per op kind (M1 (b)).
 - O-M6 `fp-abstraction`: an FP abstraction ahead of the VC; this note's
   UFs are what the VC does until then. (Float state in

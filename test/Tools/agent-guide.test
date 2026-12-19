@@ -16,6 +16,7 @@ RUN: sea-vc --agent=split > %t/topic-split.txt
 RUN: sea-vc --agent=seam > %t/topic-seam.txt
 RUN: sea-vc --agent=checks > %t/topic-checks.txt
 RUN: sea-vc --agent=lemma > %t/topic-lemma.txt
+RUN: sea-vc --agent=uf > %t/topic-uf.txt
 RUN: sea-vc --agent=unroll > %t/topic-unroll.txt
 RUN: sea-vc --agent=loop-rules > %t/topic-loop-rules.txt
 RUN: sea-vc --agent=reach > %t/topic-reach.txt
@@ -31,7 +32,7 @@ RUN: sea-vc --help > %t/help.txt
 RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
-TOPICS-COUNT-13: agent-budget: topic-
+TOPICS-COUNT-14: agent-budget: topic-
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/help.txt
 
 # Help pages: one per category with options --help leaves out (config has
@@ -96,7 +97,7 @@ RUN: not grep -E -e '^  --(x-|seam-plant-bug|mem-limit-plant)' %t/pages-all.txt 
 RUN: FileCheck %s --check-prefix=FPMAIN < %t/help.txt
 FPMAIN: {{^}}  --fp-math=<value> {{.*}}(exp, log, rsqrt; sqrt / reciprocal with `ulp n`); default refuse
 FPMAIN-NEXT: {{^}}    =refuse {{.*}}error vc.fp-op-unsupported (default)
-FPMAIN-NEXT: {{^}}    =uf {{.*}}an uninterpreted function per (op, type, mode, n)
+FPMAIN-NEXT: {{^}}    =uf {{.*}}an uninterpreted function per (op, type, mode, n): bound and special values not encoded
 RUN: FileCheck %s --check-prefix=UF < %t/pages/page-uf.txt
 UF: {{^}}sea-vc --help-page=uf: uninterpreted functions, axioms, FP math ops (docs/agents/sea-vc/uf.md){{$}}
 UF: {{^}}  --link-override-uf {{.*}}- With --link
@@ -105,6 +106,11 @@ UF: {{^}}  --uf-instance-size-warn=
 UF: {{^}}  --uf-instances-warn=
 UF: {{^}}  --uf-instantiate=
 UF: {{^}}  --uf-pairs-warn=
+UF: {{^}}SYNTAX (one module; sea-vc --lower --fp-math=uf proves it):
+UF: {{^}}sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+UF: {{^}}--fp-math=uf: exp, log, rsqrt and the ops with `ulp n` are bare
+UF-NEXT: {{^}}uninterpreted functions of the argument's bits: no error bound and no
+UF-NEXT: {{^}}special values are encoded
 RUN: not grep -E -e '--(link-override-uf|uf-[a-z-]+)' %t/help.txt
 RUN: FileCheck %s --check-prefix=SEAMPG < %t/pages/page-seam.txt
 SEAMPG: {{^}}sea-vc --help-page=seam: SeaM (docs/agents/sea-vc/seam.md){{$}}
@@ -135,6 +141,7 @@ ROUTER-NEXT: {{^}}  split
 ROUTER-NEXT: {{^}}  seam
 ROUTER-NEXT: {{^}}  checks
 ROUTER-NEXT: {{^}}  lemma
+ROUTER-NEXT: {{^}}  uf
 ROUTER-NEXT: {{^}}  unroll
 ROUTER-NEXT: {{^}}  loop-rules
 ROUTER-NEXT: {{^}}  reach
@@ -142,7 +149,7 @@ ROUTER-NEXT: {{^}}  smt2
 ROUTER-NEXT: {{^}}  output
 ROUTER-NEXT: {{^}}  status
 RUN: tail -n 1 -q %t/topic-*.txt | FileCheck %s --check-prefix=BACK
-BACK-COUNT-13: {{^}}BACK: sea-vc --agent (the router: goals, status codes, topics){{$}}
+BACK-COUNT-14: {{^}}BACK: sea-vc --agent (the router: goals, status codes, topics){{$}}
 RUN: FileCheck %s --check-prefix=TOPIC < %t/topic-slow.txt
 TOPIC: {{^}}sea-vc --agent=slow: {{.+}}
 TOPIC-NEXT: {{^}}DOCS: {{.+}}

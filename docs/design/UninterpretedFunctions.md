@@ -408,7 +408,11 @@ As implemented (user declarations):
 - Lemmas over UFs beyond what the first version must allow for:
   section 9.
 - Special values of `exp` (NaN, infinities, zeros) as constraints at each
-  read.
+  read: closed without an encoding change. The program wraps
+  the op in a `sea.func` that selects the exact value at the special
+  inputs and applies the op otherwise (FpMath.md, O-M4;
+  docs/agents/sea-vc/uf.md, "Special values and known cases: a
+  wrapper").
 - Further pair reductions: drop components with equal linear forms from
   an n-ary premise; calls in mutually exclusive blocks (hypothesis, needs
   a proof, by analogy with the stride-idle argument); calls of a macro on

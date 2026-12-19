@@ -123,6 +123,9 @@ int runHelpPage(raw_ostream &err, const HelpPages &p, StringRef selection) {
     os.flush();
     for (cl::Option *o : opts)
       o->printOptionInfo(w);
+    for (const HelpPageText &t : p.texts)
+      if (t.category == c)
+        os << '\n' << t.text;
     os << "\nBACK: " << p.tool << " --help (the main options; " << p.tool
        << " --help-page lists the pages)\n";
     return 0;

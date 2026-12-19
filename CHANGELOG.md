@@ -164,6 +164,19 @@ Each item is described in full in its entry below.
 - `requires` is optional on `sea.lemma`: left out, it is the constant
   true, as `when` is (docs/design/Lemmas.md, "Syntax"). The parser builds
   the true region over ensures' arguments; no pass changes.
+- `sea-vc --agent=uf`: a workflow topic for uninterpreted functions
+  (`sea.uf`), axioms and `--fp-math=uf` (when to use a UF, an axiom or a
+  wrapper; the syntax; commands; the output lines; the sea-run side); the
+  `verify` topic points to it. `sea-vc --help-page=uf` ends with the same
+  syntax block, one module that `sea-vc --lower --fp-math=uf` proves
+  (test/Tools/uf-syntax.test). The `--fp-math=uf` help says that the
+  bound and the special values are not encoded. docs/agents/sea-vc/uf.md
+  starts with a worked example and the wrapper pattern for special
+  values and known cases (a `sea.func` that selects the exact value at
+  those inputs and applies the op or UF otherwise), which closes
+  FpMath.md O-M4 `fp-special-in-uf` without an encoding change.
+  `sea-run --agent=run` describes sea.uf rows, bounded-op draws and the
+  axiom checks.
 - `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
   harnesses cut long output in the middle): the options of the common
   workflows (`--program`, `--link`, `--solver`, `--timeout`,

@@ -980,7 +980,8 @@ static cl::opt<FpMath>
                                  "error vc.fp-op-unsupported (default)"),
                       clEnumValN(FpMath::Uf, "uf",
                                  "an uninterpreted function per (op, type, "
-                                 "mode, n); a sat is replayed with the "
+                                 "mode, n): bound and special values not "
+                                 "encoded; a sat is replayed with the "
                                  "model's values and with run B (uf-cex:)")),
            cl::init(FpMath::Refuse), sea::helpMain, cl::cat(catUf));
 // axioms over uninterpreted functions (UninterpretedFunctions.md, 9.6)
@@ -2834,8 +2835,11 @@ static cl::opt<std::string>
 
 // --help: the pointer to --agent first (the overview) and last; the
 // overview's second line names the help pages (built in main, once every
-// option is registered)
-static const sea::HelpPages helpPages{"sea-vc", helpPageCategories};
+// option is registered); the uf page ends with the syntax of UFs and axioms
+// (AgentGuideText.h)
+static const sea::HelpPageText helpPageTexts[] = {{&catUf, seavc::kUfHelpText}};
+static const sea::HelpPages helpPages{"sea-vc", helpPageCategories,
+                                      helpPageTexts};
 static const std::string helpEpilogue =
     "\n" + sea::agentPointer("sea-vc") + "\n";
 static cl::extrahelp helpMore(helpEpilogue.c_str());

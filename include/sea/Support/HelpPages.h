@@ -15,7 +15,8 @@
 //     hides it from --help), and the options marked `sea::helpPageOnly`.
 //
 // A page prints its options, one entry each with the description, values
-// and default. Other hidden options (internal, debug, test knobs) are on
+// and default, then the page's text if it has one (HelpPageText: a syntax
+// block). Other hidden options (internal, debug, test knobs) are on
 // no page: --help-hidden only, which lists every option. A category with
 // no page option has no page. `<tool> --help-page` lists the pages; an
 // unknown page, or a category without one, is an error that lists them
@@ -57,11 +58,20 @@ bool isHelpPageOnly(const llvm::cl::Option &o);
 /// without one).
 llvm::StringRef helpPageName(const llvm::cl::OptionCategory &cat);
 
+/// Text that the page of \p category prints after its options (a syntax
+/// block), newline-terminated lines; counted in the page's budget.
+struct HelpPageText {
+  const llvm::cl::OptionCategory *category;
+  llvm::StringRef text;
+};
+
 /// A tool's pages: its own option categories, in the order of the list.
 struct HelpPages {
   /// the tool's name, as the reader types it (`sea-vc`)
   llvm::StringRef tool;
   llvm::ArrayRef<llvm::cl::OptionCategory *> categories;
+  /// text after the options of some pages
+  llvm::ArrayRef<HelpPageText> texts = {};
 };
 
 /// Moves every visible option of \p pages' categories that is not marked
