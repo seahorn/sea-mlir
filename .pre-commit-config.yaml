@@ -26,6 +26,7 @@ repos:
       - id: check-yaml
       - id: check-toml
       - id: check-merge-conflict
+        args: [--assume-in-merge]
       - id: check-added-large-files
         args: [--maxkb=1024]
       - id: mixed-line-ending
