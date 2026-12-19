@@ -378,7 +378,8 @@ As implemented (user declarations):
   missing-input policy (`--missing=error` stops the run,
   `interp.uf-value`; `zero`; `random`, seeded); the fuzzer draws, mutates
   and keeps them as it does nondet values (its dictionary, its corpus
-  files). A row naming no sea.uf declaration, of another arity, or with
+  files). A row naming no sea.uf declaration (nor a definition that
+  replaced one, `--link-override-uf`), of another arity, or with
   an argument wider than its type is `interp.input-fn`. The run prints
   `fnval:` per function and tuple (origin `input`, `zero`, `random`,
   `fuzz`), and `--input-file` reads the lines back, so a run, a fuzz
@@ -389,7 +390,12 @@ As implemented (user declarations):
   a definition of the same signature replaces the declaration and the
   attribute goes with it (warning `link.uf-overridden` per function): the
   function is its body from then on, inlined by sea-vc and run by
-  sea-run, so a user swaps a function for an implementation. The text's
+  sea-run, so a user swaps a function for an implementation. sea-run
+  accepts rows `fn.<f>@<args>=<v>` of the replaced function (the `fnval:`
+  lines of a sea-vc counterexample) and compares each with the body's value
+  when the run reaches that argument: a row that differs warns
+  `interp.fn-row-overridden-differs`, and `fnrows: overridden= agree=
+  differ= unused=` counts them. The text's
   "keeps the attribute" (the body as run B) is not implemented.
 
 ## 8. Not in the first version

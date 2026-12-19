@@ -2856,7 +2856,7 @@ LogicalResult Interpreter::checkFnRow(CallOp call, std::string &error,
   FailureOr<APInt> row = parseBitVector(*text, body.getBitWidth());
   if (failed(row)) {
     error = "input 'fn." + name + "@" + key + "=" + *text + "' is not an i" +
-            std::to_string(body.getBitWidth()) + " value";
+            std::to_string(body.getBitWidth()) + " value (interp.input-fn)";
     at = call;
     status = RunStatus::Error;
     return failure();
@@ -2883,7 +2883,7 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
       error = "sea.call: no sea.func named " + call.getCallee().str();
       return failure();
     }
-    if (fn->hasAttr(kUfOverriddenAttrName))
+    if (ufOverriddenCallee(call))
       overriddenCalls.insert(call);
     if (isUfDecl(fn)) {
       calleeBodies.erase(call);

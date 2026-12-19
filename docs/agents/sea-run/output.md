@@ -32,19 +32,6 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                                            arguments, k values from rows, r
                                            drawn by --missing=random; the
                                            rest the reference)
-  fnrows: overridden=<f,..> agree=<n> differ=<n> unused=<m>
-                                           (--link-override-uf, rows
-                                           fn.<f>@<args>=<v> of a function
-                                           whose definition replaced a
-                                           sea.uf declaration: the body
-                                           computes <f>, each row is
-                                           compared with its value when the
-                                           run reaches that argument;
-                                           agree/differ count the rows
-                                           reached, unused those not; a
-                                           differing row also warns
-                                           interp.fn-row-overridden-
-                                           differs; none without such rows)
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>  (a run that executed an op
                                            whose value depends on the
                                            module's sea.fp_env;
@@ -138,6 +125,19 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                                     value out of range (poison in LLVM),
                                     which saturated; warning
                                     interp.fp-to-int-saturated)
+  fnrows: overridden=<f,..> agree=<n> differ=<n> unused=<m>
+                                           (--link-override-uf, rows
+                                           fn.<f>@<args>=<v> of a function
+                                           whose definition replaced a
+                                           sea.uf declaration: the body
+                                           computes <f>, each row is
+                                           compared with its value when the
+                                           run reaches that argument;
+                                           agree/differ count the rows
+                                           reached, unused those not; a
+                                           differing row also warns
+                                           interp.fn-row-overridden-
+                                           differs; none without such rows)
 Values print as unsigned decimal. assume-blocked means the run is
 infeasible (not a bug); assert-failed means the run reached a failing
 sea.assert (a bug if the inputs are feasible).

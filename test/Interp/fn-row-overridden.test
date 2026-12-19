@@ -39,6 +39,29 @@ RUN: FileCheck %s --check-prefix=JSONL < %t/run.jsonl
 JSONL: "kind":"diag","level":"warning","tag":"interp.fn-row-overridden-differs"
 JSONL: "kind":"fnrows","overridden":"f","agree":0,"differ":1,"unused":0
 
+// two calls at one argument count one row
+RUN: sea-run --program=twice --input=x=3,fn.f@3=7 --link=%t/same.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=TWICE
+TWICE: fnrows: overridden=f agree=1 differ=0 unused=0
+
+// an n-ary row
+RUN: sea-run --program=nary --input=fn.k@5,3=9 --link=%t/kdef.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=NARY
+NARY: drop the input row fn.k@5,3=9 or change the body of @k: the row differs from the body, which computes 5 at argument 5,3
+NARY: fnrows: overridden=k agree=0 differ=1 unused=0
+
+// a nested overridden call: g's body calls f; both rows are compared
+RUN: sea-run --program=nest --input=x=3,fn.g@3=4,fn.f@3=9 --link=%t/nest.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=NEST
+NEST: fn.f@3=9 or change the body of @f: the row differs from the body, which computes 4 at argument 3
+NEST: fnrows: overridden=g,f agree=1 differ=1 unused=0
+
+// two NaNs differ: the warning gives the bits
+RUN: sea-run --program=nan --input=fn.n@0x3F800000=0x7FC00001 --link=%t/ndef.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=NAN
+NAN: (row n(1)=nan, body n(1)=nan) bits 0x7FC00001 vs 0x7FC00000
+
+// the fuzzer accepts the rows of an overridden function
+RUN: sea-run --program=main --fuzz=5 --corpus=%t/cex.txt --link=%t/same.mlir --link-override-uf %t/p.mlir 2>&1 | FileCheck %s --check-prefix=FUZZ
+FUZZ-NOT: interp.input-fn
+FUZZ: fuzz.corpus: 1 seeds=1
+
 // the text and the jsonl output of one run say the same
 RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/inc.mlir --link-override-uf 2>/dev/null %t/p.mlir > %t/run.txt
 RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/inc.mlir --link-override-uf --format=jsonl 2>/dev/null %t/p.mlir > %t/run2.jsonl
@@ -96,6 +119,60 @@ sea.program @fl {
 sea.func private @h(%a: f16) -> f32 {
   %one = sea.const 1.0 : f32
   sea.return %one : f32
+}
+
+//--- q.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.func private @g(i32) -> i32 attributes {sea.uf}
+sea.func private @k(i32, i8) -> i32 attributes {sea.uf}
+sea.func private @n(f32) -> f32 attributes {sea.uf}
+sea.program @twice {
+  %x = sea.nondet "x" [0] : i32
+  %a = sea.call @f(%x) : (i32) -> i32
+  %b = sea.call @f(%x) : (i32) -> i32
+  sea.halt
+}
+sea.program @nary {
+  %x = sea.const 5 : i32
+  %y = sea.const 3 : i8
+  %a = sea.call @k(%x, %y) : (i32, i8) -> i32
+  sea.halt
+}
+sea.program @nest {
+  %x = sea.nondet "x" [0] : i32
+  %a = sea.call @g(%x) : (i32) -> i32
+  sea.halt
+}
+sea.program @nan {
+  %x = sea.const 1.0 : f32
+  %a = sea.call @n(%x) : (f32) -> f32
+  sea.halt
+}
+}
+//--- kdef.mlir
+sea.func private @k(%a: i32, %b: i8) -> i32 {
+  sea.return %a : i32
+}
+//--- nest.mlir
+sea.func private @f(%a: i32) -> i32 {
+  %one = sea.const 1 : i32
+  %r = sea.add %a, %one : i32
+  sea.return %r : i32
+}
+sea.func private @g(%a: i32) -> i32 {
+  %r = sea.call @f(%a) : (i32) -> i32
+  sea.return %r : i32
+}
+//--- ndef.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @n(%a: f32) -> f32 {
+  %z = sea.const 0.0 : f32
+  %r = sea.fp.div to_nearest_even %z, %z : f32
+  sea.return %r : f32
+}
 }
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

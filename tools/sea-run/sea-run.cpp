@@ -443,8 +443,15 @@ static void warnDifferingFnRows(const sea::RunResult &r) {
     sea::UfRead u{c.op, c.args, c.row, ""};
     bool hasFloat = false;
     std::string rowF = sea::ufCallText(u, fn, c.row, &hasFloat);
-    if (hasFloat)
-      msg += " (row " + rowF + ", body " + sea::ufCallText(u, fn, c.body) + ")";
+    if (hasFloat) {
+      std::string bodyF = sea::ufCallText(u, fn, c.body);
+      msg += " (row " + rowF + ", body " + bodyF + ")";
+      // two NaNs print alike: their bits tell them apart
+      if (StringRef(rowF).ends_with("=nan") &&
+          StringRef(bodyF).ends_with("=nan"))
+        msg += " bits 0x" + llvm::toString(c.row, 16, false) + " vs 0x" +
+               llvm::toString(c.body, 16, false);
+    }
     sea::diag::warn("interp.fn-row-overridden-differs", msg, c.op->getLoc());
   }
 }

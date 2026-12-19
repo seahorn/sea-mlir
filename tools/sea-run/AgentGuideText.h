@@ -430,13 +430,13 @@ LINES (text, stable order -> jsonl kind):
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>          fp.env
   fnval: fn= arg= value= origin=                      fnval
   fp.table: fn= rows= input= random=                  fp.table
-  fnrows: overridden= agree= differ= unused=          fnrows
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*
   cover: <where> hits=<n>  (a sea.cover reached with 1)  cover
   status: at: assert-at: assert-op: assert-ctx: assert-path:
   box-all-false: reached: message: deferred:          status (one record)
   steps:, interp.shadow-outside:, assume.*:, fuzz.*:  stat
+  fnrows: overridden= agree= differ= unused=          fnrows
   reach: <id> ...                                     reach
   `jq -r .text` gives back the text output.
 
