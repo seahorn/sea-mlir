@@ -61,7 +61,10 @@ Each item is described in full in its entry below.
   gets the key `axioms` (top level, `main`, each program) for a module
   with axioms (version unchanged: fields only added); its `lemmas` counts
   the lemmas with a part. sea-run's `lemma-violated` message for an axiom
-  is `axiom violated: @<A> ...`.
+  is `axiom violated: @<A> ...`. Trigger axioms: the stat line
+  `uf.instances: lemma=<A> n=<n>` and the diagnostic kinds
+  `uf.trigger-unused`, `uf.instances-large`, `uf.instance-size-large`,
+  `uf-instantiate.region`, `uf-instantiate.call`.
 
 ### Changes
 
@@ -154,6 +157,18 @@ Each item is described in full in its entry below.
   may drop one: sound). A lemma with a body over exp stays refused
   (`lemma.uf`). docs/design/Lemmas.md, "Axioms";
   docs/design/UninterpretedFunctions.md, section 9.
+- Unary triggers: `sea.lemma @A axiom trigger` (the trigger is the
+  application in requires / ensures over the axiom's arguments in order,
+  `lemma.trigger`) is instantiated by the new pass
+  `sea-instantiate-axioms`: a `sea.apply @A(args)` after each application
+  of its function in a program, one round. sea-vc runs it after inlining
+  macros and before the lowering of lemmas (`--uf-instantiate=unary`, the
+  default, acting on `trigger` axioms only; `none`: manual instances,
+  warning `uf.trigger-unused`), printing `uf.instances: lemma=<A> n=<n>`;
+  untuned tripwires `uf.instances-large` (`--uf-instances-warn`, 1000)
+  and `uf.instance-size-large` (`--uf-instance-size-warn`, 64 ops). An
+  application in a `sea.loop` body is refused (`uf-instantiate.region`).
+  docs/design/UninterpretedFunctions.md, "As implemented (triggers)".
 
 ## 0.12.0
 

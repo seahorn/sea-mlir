@@ -5,9 +5,9 @@ Status: accepted. The first version (sections 5 and 6, the refusals of
 of section 6 lists where it differs from the text. User declarations
 (`sea.uf`) and n-ary functions (section 7) are implemented; "As
 implemented" at the end of section 7. Axioms and their manual instances
-(9.1, 9.2, 9.6, 9.7) are implemented for `sea.fp.exp` and `sea.uf`
-calls; "As implemented" at the end of section 9. Decisions **D1** to
-**D8**: section 11 (D4 revised there).
+(9.1, 9.2, 9.6, 9.7) and unary triggers (9.4, 9.5) are implemented for
+`sea.fp.exp` and `sea.uf` calls; "As implemented" at the end of section
+9. Decisions **D1** to **D8**: section 11 (D4 revised there).
 
 ## 1. Goal
 
@@ -628,6 +628,45 @@ An unsat has no run, so it rests on the axioms of its instances:
   to its assert's cone, which may drop an instance outside it: sound,
   less precise. The `sea-split-lemmas` manifest gives axioms the role
   `axiom` and no part (LemmaJobs.md, "The manifest").
+
+### As implemented (triggers)
+
+- **Syntax.** `trigger` is a second unit attribute of an axiom
+  (`sea.lemma @A axiom trigger`; `lemma.trigger` on a lemma that is no
+  axiom): the author's opt-in to automatic instances. The trigger is
+  inferred, not written: the application in requires / ensures whose
+  operands are the axiom's arguments in order (`sea::triggerOf`); none,
+  or applications of two functions that qualify, is `lemma.trigger`.
+  A unary trigger only; nested and binary patterns are not built.
+- **The pass.** `sea-instantiate-axioms` (module pass,
+  `lib/Transforms/InstantiateAxioms.cpp`): for each trigger axiom and each
+  application of its function in a program block, `sea.apply @A(args)`
+  right after the application, at its location. One round: it walks the
+  programs only, so the applications in the axioms' regions (copied into
+  the program later by sea-lower-lemmas) get none. Several axioms on one
+  function each get an instance, in module order. Refused: an application
+  in a `sea.loop` body or any non-program region
+  (`uf-instantiate.region`: sea.apply is allowed in program blocks only)
+  and a `sea.call` whose macro reaches an application of a trigger
+  function (`uf-instantiate.call`: inline first). An application at
+  another type is another function (`sea.fp.exp.f64` is not
+  `sea.fp.exp.f32`).
+- **In sea-vc.** `--uf-instantiate=unary` (default) runs sea-inline-calls,
+  then the pass, before sea-lower-lemmas, when the module has a trigger
+  axiom; `none` leaves only manual instances and warns
+  `uf.trigger-unused`. The default acts only on axioms marked `trigger`,
+  so a module without the attribute is unchanged; whether instantiation
+  should be on for every axiom is open. The instances are lowered as
+  manual ones; an unrolled loop has one instance per copy
+  (`assume.uf-axiom` counts them after `--unroll`); replay and sea-run
+  see them. Duplicates (two applications at one argument) hash-cons in
+  the query.
+- **Counters and tripwires.** `uf.instances: lemma=<A> n=<n>` per trigger
+  axiom (before the unrolling). Warnings `uf.instances-large` above
+  `--uf-instances-warn` (default 1000) instances in all and
+  `uf.instance-size-large` for an instantiated axiom with more than
+  `--uf-instance-size-warn` (default 64) ops in requires / ensures. Both
+  values are untuned.
 
 ### 9.8 What the first version must do now
 

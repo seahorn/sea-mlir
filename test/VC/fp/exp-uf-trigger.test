@@ -1,0 +1,207 @@
+// Unary triggers (docs/design/UninterpretedFunctions.md, 9.4): sea-vc
+// --uf-instantiate=unary (default) applies every axiom marked `trigger`
+// after each application of exp in a program, before the lowering of
+// lemmas: the instances prove what congruence alone does not, in macros
+// (inlined first) and in unrolled loops (one instance per copy), and a
+// false triggered axiom is caught as a manual one is.
+RUN: rm -rf %t && split-file %s %t
+
+// no sea.apply in the program: the trigger makes the instance
+RUN: sea-vc --fp-exp=uf --lower %t/trig.mlir | FileCheck %s --check-prefix=TRIG
+RUN: %if yices %{ sea-vc --fp-exp=uf --lower --solver=yices %t/trig.mlir | FileCheck %s --check-prefix=TRIG %}
+RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --lower --solver=bitwuzla %t/trig.mlir | FileCheck %s --check-prefix=TRIG %}
+TRIG: uf.instances: lemma=exp_nonneg n=1
+TRIG: lemmas: count=1 applies=1 axioms=1 instances=1
+TRIG: assume.uf-axiom: lemmas=1 instances=1
+TRIG: uf.axioms-consistency: consistent
+TRIG: result: unsat
+// --uf-instantiate=none: no instance, the sat is unconfirmed (status 10),
+// and the unused trigger is a warning
+RUN: bash -c 'sea-vc --fp-exp=uf --lower --uf-instantiate=none %t/trig.mlir > %t/none.txt 2>&1; test $? -eq 10'
+RUN: FileCheck %s --check-prefix=NONE < %t/none.txt
+NONE: [uf.trigger-unused]
+NONE-NOT: uf.instances:
+NONE: uf-cex: unconfirmed
+
+// exp in a macro: inlined, then instantiated
+RUN: sea-vc --fp-exp=uf --lower %t/macro.mlir | FileCheck %s --check-prefix=MACRO
+MACRO: uf.instances: lemma=exp_nonneg n=1
+MACRO: result: unsat
+
+// exp in a CFG loop: one instance before the unrolling, one per copy after
+RUN: sea-vc --fp-exp=uf --lower --unroll=3 %t/loop.mlir | FileCheck %s --check-prefix=LOOP
+LOOP: uf.instances: lemma=exp_nonneg n=1
+LOOP: assume.uf-axiom: lemmas=1 instances=3
+LOOP: result: unsat
+// exp in a sea.loop body: no program block to put the instance in, refused
+RUN: not sea-vc --fp-exp=uf --lower --unroll=3 %t/sealoop.mlir 2>&1 | FileCheck %s --check-prefix=SEALOOP
+SEALOOP: [uf-instantiate.region]
+
+// a false triggered axiom (exp(x) > 0 for non-NaN x; exp(-inf) = 0): run B
+// finds its instance false, status 4; sea-run on the instantiated program
+// too
+RUN: bash -c 'sea-vc --fp-exp=uf --lower %t/false.mlir > %t/false.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=FALSE < %t/false.txt
+FALSE: Error: {{.*}}axiom violated: @exp_pos {{.*}}[uf.axiom-violated]
+RUN: sea-opt --sea-instantiate-axioms %t/false.mlir 2>/dev/null | sea-run - --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNF
+SEARUNF: status: lemma-violated
+SEARUNF: message: axiom violated: @exp_pos
+
+//--- trig.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom trigger requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  sea.assert %ge
+  sea.halt
+}
+}
+
+//--- macro.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom trigger requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.func @exp_plus(%x: f32) -> f32 {
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %t = sea.fp.add to_nearest_even %e, %e : f32
+  sea.return %t : f32
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %t = sea.call @exp_plus(%x) : (f32) -> f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %t, %z : f32
+  sea.assert %ge
+  sea.halt
+}
+}
+
+//--- loop.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom trigger requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %c0 = sea.const 0 : i8
+  %ok0 = sea.const 1 : i1
+  sea.br ^head(%c0, %ok0 : i8, i1)
+^head(%i: i8, %acc: i1):
+  %c3 = sea.const 3 : i8
+  %more = sea.icmp ult, %i, %c3 : i8
+  sea.cond_br %more, ^body, ^exit
+^body:
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  %acc2 = sea.and %acc, %ge : i1
+  %c1 = sea.const 1 : i8
+  %i2 = sea.add %i, %c1 : i8
+  sea.br ^head(%i2, %acc2 : i8, i1)
+^exit:
+  sea.assert %acc
+  sea.halt
+}
+}
+
+//--- sealoop.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_nonneg axiom trigger requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %z = sea.const 0 : i32
+  sea.loop iter(%z : i32) exits [^done] {
+  ^h(%i: i32):
+    %two = sea.const 2 : i32
+    %lt = sea.icmp ult, %i, %two : i32
+    sea.cond_br %lt, ^b, ^o
+  ^b:
+    %x = sea.nondet "x" [0] : f32
+    %e = sea.fp.exp to_nearest_even %x : f32
+    %one = sea.const 1 : i32
+    %i1 = sea.add %i, %one : i32
+    sea.loop.next %i1 : i32
+  ^o:
+    sea.loop.exit 0
+  }
+^done:
+  sea.halt
+}
+}
+
+//--- false.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_pos axiom trigger requires {
+^bb0(%x: f32):
+  %nan = sea.fp.cmp uno, %x, %x : f32
+  %t = sea.const 1 : i1
+  %ok = sea.xor %nan, %t : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp ogt, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %ninf = sea.const 0xFF800000 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %nb = sea.bitcast %ninf : f32 to i32
+  %is = sea.icmp eq, %xb, %nb : i32
+  sea.assume %is
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %le = sea.fp.cmp ole, %e, %z : f32
+  sea.assert %le
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

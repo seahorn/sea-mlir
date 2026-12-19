@@ -970,6 +970,27 @@ static cl::opt<bool> ufAxiomsConsistency(
     cl::desc("After an unsat with axiom instances: check the axioms "
              "consistent there (uf.axioms-inconsistent); default on"),
     cl::init(true), cl::Hidden, cl::cat(catEncode));
+// unary triggers (UninterpretedFunctions.md, 9.4): the instances of the
+// axioms marked `trigger`, inserted before sea-lower-lemmas
+enum class UfInstantiate { None, Unary };
+static cl::opt<UfInstantiate> ufInstantiate(
+    "uf-instantiate",
+    cl::desc("Instances of axioms marked `trigger`: unary (default: one "
+             "after each application of the trigger function) or none"),
+    cl::values(clEnumValN(UfInstantiate::Unary, "unary",
+                          "after each application (default)"),
+               clEnumValN(UfInstantiate::None, "none", "manual only")),
+    cl::init(UfInstantiate::Unary), cl::Hidden, cl::cat(catEncode));
+static cl::opt<uint64_t> ufInstancesWarn(
+    "uf-instances-warn",
+    cl::desc("Warn uf.instances-large above this many triggered instances; "
+             "0: never; default 1000 (untuned)"),
+    cl::init(1000), cl::Hidden, cl::cat(catEncode));
+static cl::opt<uint64_t> ufInstanceSizeWarn(
+    "uf-instance-size-warn",
+    cl::desc("Warn uf.instance-size-large for a triggered axiom with more "
+             "ops in requires / ensures; 0: never; default 64 (untuned)"),
+    cl::init(64), cl::Hidden, cl::cat(catEncode));
 
 enum class RoArrays { Array, Uf };
 static cl::opt<RoArrays> roArrays(
@@ -3747,6 +3768,32 @@ int main(int argc, char **argv) {
         });
     const bool dropsAsserts =
         checkInb || checkAlign || checkPtrIndex || checkShadowStart;
+    // unary triggers (UninterpretedFunctions.md, 9.4): a sea.apply of each
+    // axiom marked `trigger` after each application of its function in a
+    // program, one round, before the lowering of lemmas, so that the
+    // instances are lowered (and unrolled, replayed) like manual ones; the
+    // macros first, for the applications in their bodies (exact; the
+    // inlining below finds no call left in a program)
+    const bool hasTriggers =
+        llvm::any_of(module->getOps<sea::LemmaOp>(),
+                     [](sea::LemmaOp l) { return bool(l.getTrigger()); });
+    if (hasTriggers && ufInstantiate == UfInstantiate::None)
+      sea::diag::warn("uf.trigger-unused",
+                      "axioms marked `trigger` and --uf-instantiate=none: "
+                      "only their sea.apply instances are used");
+    if (hasTriggers && ufInstantiate == UfInstantiate::Unary) {
+      if (failed(sea::inlineCalls(*module)))
+        return 1;
+      sea::AxiomInstantiateOptions io;
+      io.maxInstances = ufInstancesWarn;
+      io.maxSize = ufInstanceSizeWarn;
+      FailureOr<sea::AxiomInstanceCounts> n =
+          sea::instantiateAxioms(*module, io);
+      if (failed(n))
+        return 1;
+      for (const auto &[l, k] : n->perAxiom)
+        vout() << "uf.instances: lemma=" << l << " n=" << k << "\n";
+    }
     // a theorem over an uninterpreted function (sea.fp.exp under
     // --fp-exp=uf, a sea.uf call) would have its obligation in the
     // program's query with the function uninterpreted

@@ -131,6 +131,14 @@ sea.lemma @exp_nonneg axiom requires {
   skips it).
 - No `engine` or `z3_params` (`lemma.axiom-engine`): there is nothing to
   prove.
+- `sea.lemma @A axiom trigger ...`: instantiated automatically. The
+  trigger is the application in requires / ensures whose operands are
+  the axiom's arguments in order (`lemma.trigger` if there is none);
+  `sea-instantiate-axioms` puts `sea.apply @A(args)` after each
+  application of its function in a program, one round, and sea-vc runs it
+  before the lowering (`--uf-instantiate=unary`, the default; `none`:
+  manual instances only). Counters `uf.instances: lemma=<A> n=<n>`;
+  UninterpretedFunctions.md, "As implemented (triggers)".
 
 ## Semantics
 

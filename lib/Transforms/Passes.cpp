@@ -581,6 +581,7 @@ void registerPasses() {
   registerPass([] { return createInlineCallsPass(); });
   registerPass([] { return createLowerLemmasPass(); });
   registerPass([] { return createSplitLemmasPass(); });
+  registerPass([] { return createInstantiateAxiomsPass(); });
   registerPass([] { return createLinkPass(); });
   registerPass([] { return createInlineLoopsPass(); });
   registerPass([] { return createStampBlockIdsPass(); });

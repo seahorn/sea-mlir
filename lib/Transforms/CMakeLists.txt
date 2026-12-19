@@ -50,6 +50,7 @@ add_mlir_library(SeaTransforms
   TestInsertPrints.cpp
   DumpLoopsWto.cpp
   InlineCalls.cpp
+  InstantiateAxioms.cpp
   LowerLemmas.cpp
   Link.cpp
   InlineLoops.cpp

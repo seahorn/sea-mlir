@@ -17,6 +17,10 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace sea {
 
 /// On every assert of a lemma's obligation branch: the lemma's name.
@@ -79,6 +83,35 @@ std::unique_ptr<mlir::Pass> createLowerLemmasPass();
 /// (L's obligation as a program of its own); `which=list manifest=<file>`
 /// writes the JSON manifest of the parts and leaves the module unchanged.
 std::unique_ptr<mlir::Pass> createSplitLemmasPass();
+
+/// sea-instantiate-axioms (docs/design/UninterpretedFunctions.md, 9.4):
+/// the tripwires, untuned values (0: never).
+struct AxiomInstantiateOptions {
+  /// warn uf.instances-large above this many instances in all
+  uint64_t maxInstances = 1000;
+  /// warn uf.instance-size-large for an instantiated axiom with more ops
+  /// in requires / ensures
+  uint64_t maxSize = 64;
+};
+
+/// What instantiateAxioms inserted: per axiom with `trigger` (module order)
+/// its instances, and their total.
+struct AxiomInstanceCounts {
+  std::vector<std::pair<std::string, uint64_t>> perAxiom;
+  uint64_t total = 0;
+};
+
+/// A `sea.apply @A(args)` after each application of the trigger function of
+/// every axiom A with `trigger`, in every program (one round). Failure
+/// (with an error) on an application outside a program block or a call
+/// that reaches one (uf-instantiate.region / .call).
+mlir::FailureOr<AxiomInstanceCounts>
+instantiateAxioms(mlir::ModuleOp module,
+                  const AxiomInstantiateOptions &options = {});
+
+/// The pass sea-instantiate-axioms (options max-instances, max-size);
+/// prints `uf.instances: lemma=<A> n=<n>` per trigger axiom on stderr.
+std::unique_ptr<mlir::Pass> createInstantiateAxiomsPass();
 
 } // namespace sea
 
