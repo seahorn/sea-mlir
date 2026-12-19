@@ -144,7 +144,7 @@ struct Job {
 /// (`premise.failed`) and a constant goal (`vc.goal-constant`: the lowering
 /// erased every cut); the lines that explain a failure status of the
 /// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8); and under
-/// --fp-exp=uf the two runs' answer (`uf-cex*`, `uf.value`, `vc.uf-model`:
+/// --fp-math=uf the two runs' answer (`uf-cex*`, `uf.value`, `vc.uf-model`:
 /// a cut reached only with the model's table of exp), and the values of
 /// sea.uf functions the cut's run took (`fnval`). The key is the
 /// record's `key`, else its text's.
@@ -169,7 +169,7 @@ struct Round {
   std::string error;
   /// its `result:` value, and the failing assert of its replay (sat)
   std::string result, cutName;
-  /// --fp-exp=uf, sea.uf calls: its sat is the model's table's only
+  /// --fp-math=uf, sea.uf calls: its sat is the model's table's only
   /// (uf-cex: unconfirmed, status 10; or model-only=, a sea.uf function's
   /// values, status 0): the cut is reached for that table
   bool ufModel = false;
@@ -265,7 +265,7 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
         if (k.starts_with("assume.") && assumeInEffect(*o))
           round.assumes.push_back(k.drop_front(7).str());
         // relayed as `stat` with the prefixed key, but the two-run
-        // records of --fp-exp=uf and the fnval records of sea.uf values
+        // records of --fp-math=uf and the fnval records of sea.uf values
         // (their text is not their fields') get the prefixed kind
         // `unroll-cuts.<kind>` (not the run's own uf-cex)
         const bool isStat = !kind->starts_with("uf-") && *kind != "fnval";
@@ -322,7 +322,7 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
 /// cuts that are no target, printed when nonzero. Shared by the cut query
 /// job (run) and --reach, whose targets include the cuts.
 /// \p ufModel: the reached cuts (indices into \p cuts) reached only with
-/// the model's table of an uninterpreted function (--fp-exp=uf): ` uf=model`
+/// the model's table of an uninterpreted function (--fp-math=uf): ` uf=model`
 /// on their line, ` uf-model=<n>` on `unroll-cuts:`.
 inline void emitAnswer(llvm::ArrayRef<UnrollCut> cuts,
                        std::vector<unsigned> reached,
@@ -436,7 +436,7 @@ inline int run(const Job &job, out::Emitter &out) {
       return failedRound(round.error, 1);
     if (round.rc == 0 && round.result == "unsat")
       return reached.empty() ? status("unreachable", 0) : status("reached", 9);
-    // --fp-exp=uf: a sat the real exp does not confirm (status 10) reaches
+    // --fp-math=uf: a sat the real exp does not confirm (status 10) reaches
     // the cut with the model's table: reported, uf=model
     const bool ufOnly = round.rc == 10 && round.ufModel;
     const bool sat = round.rc == 0 && round.result == "sat";

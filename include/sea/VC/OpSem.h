@@ -150,16 +150,20 @@ public:
   unsigned fpNanOps() const { return numFpNanOps; }
   unsigned fpToIntOps() const { return numFpToIntOps; }
   unsigned fpOps() const { return numFpOps; }
-  /// sea-vc --fp-exp=uf (docs/design/UninterpretedFunctions.md, section 5):
-  /// sea.fp.exp on fT is the application FAPP(fn.sea.fp.exp.<fT>, x) of an
-  /// uninterpreted function (bv w) -> (bv w) of its argument bits (the
-  /// lowering finds the applications in the solver-facing query; OpSem
-  /// keeps no list); off (the default): refused, vc.fp-op-unsupported.
-  void setFpExpUf(bool on) { fpExpUfMode = on; }
-  bool fpExpUf() const { return fpExpUfMode; }
-  /// The declaration of sea.fp.exp on float type \p t, named once per type
-  /// (`fn.sea.fp.exp.<t>`), so a lemma's sea.fp.exp is the program's.
-  expr::Expr fpExpDecl(mlir::Type t);
+  /// sea-vc --fp-math=uf (docs/design/UninterpretedFunctions.md, section 5;
+  /// docs/design/FpMath.md, 7.2): a math op without an exact encoding
+  /// (isFpMathUf: exp, log, rsqrt; sqrt / reciprocal with `ulp`) is the
+  /// application FAPP(<its function>, x) of an uninterpreted function
+  /// (bv w) -> (bv w) of its argument bits (the lowering finds the
+  /// applications in the solver-facing query; OpSem keeps no list); off
+  /// (the default): refused, vc.fp-op-unsupported.
+  void setFpMathUf(bool on) { fpMathUfMode = on; }
+  bool fpMathUf() const { return fpMathUfMode; }
+  /// The declaration of the function math op \p op computes, named once
+  /// per (op, type, mode, n) (fpMathFnName: `fn.sea.fp.exp.f32`,
+  /// `fn.sea.fp.exp.f32.rne.ulp2`), so applications of one function share
+  /// its table across the module.
+  expr::Expr fpMathDecl(mlir::Operation *op);
   /// The program has calls of `sea.uf` declarations
   /// (docs/design/UninterpretedFunctions.md, section 7): each one is the
   /// application FAPP(fn.<symbol>, args) of an uninterpreted function of
@@ -168,11 +172,12 @@ public:
   /// with uninterpreted functions.
   void setUfCalls(bool on) { ufCallsMode = on; }
   bool ufCalls() const { return ufCallsMode; }
-  /// Whether the VC may have uninterpreted functions: --fp-exp=uf or
+  /// Whether the VC may have uninterpreted functions: --fp-math=uf or
   /// sea.uf calls.
-  bool ufAny() const { return fpExpUfMode || ufCallsMode; }
+  bool ufAny() const { return fpMathUfMode || ufCallsMode; }
   /// The declaration of the uninterpreted function \p op applies (a
-  /// sea.fp.exp under --fp-exp=uf, a sea.call of a sea.uf declaration;
+  /// math op under --fp-math=uf (isFpMathUf), a sea.call of a sea.uf
+  /// declaration;
   /// fn.<sea::ufNameOf(op)>), null for any other op.
   expr::Expr ufDecl(mlir::Operation *op);
   /// The sea.call ops of sea.uf declarations encoded so far, and their
@@ -565,7 +570,7 @@ private:
   bool addressMode = false;
   unsigned numPtrFromInt = 0;
   unsigned numFpNanOps = 0, numFpToIntOps = 0, numFpOps = 0;
-  bool fpExpUfMode = false, ufCallsMode = false;
+  bool fpMathUfMode = false, ufCallsMode = false;
   unsigned numUfCalls = 0;
   std::set<std::string> ufCallNames;
   /// the term of a sea.fp op over its operands' bits (null for another op)

@@ -5,6 +5,7 @@
 
 #include "sea/Dialect/Sea/Uf.h"
 
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 
 #include "mlir/IR/SymbolTable.h"
@@ -18,7 +19,7 @@ namespace sea {
 std::optional<UfApplication> ufApplication(Operation *op) {
   UfApplication a;
   a.op = op;
-  if (isa<FpExpOp>(op) || ufCallee(op))
+  if (isFpMathUf(op) || ufCallee(op))
     a.fn = ufNameOf(op);
   else if (FuncOp f = ufOverriddenCallee(op))
     a.fn = f.getSymName().str();
@@ -76,9 +77,9 @@ findUfApplication(Operation *root,
   return nullptr;
 }
 
-Operation *firstUfApplication(Operation *root, bool exp) {
+Operation *firstUfApplication(Operation *root, bool math) {
   return findUfApplication(root, [&](const UfApplication &a) {
-    return isa<FpExpOp>(a.op) ? exp : bool(ufCallee(a.op));
+    return isFpMathUf(a.op) ? math : bool(ufCallee(a.op));
   });
 }
 

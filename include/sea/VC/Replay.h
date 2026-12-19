@@ -34,11 +34,14 @@ std::optional<llvm::APInt> numeralToAPInt(expr::Expr num, unsigned width);
 /// is the op's own: the replayed program is loop-free.
 class ModelSource : public NondetSource {
 public:
-  /// \p ufFromModel: under --fp-exp=uf (SeaOpSem::fpExpUf), sea.fp.exp
-  /// takes the model's value of its application at the argument bits
-  /// (ufValue; run A of docs/design/UninterpretedFunctions.md, section 6);
-  /// false: computed (run B). A sea.uf call always takes the model's value
-  /// (no implementation in the module, section 7).
+  /// \p ufFromModel: under --fp-math=uf (SeaOpSem::fpMathUf), a math op
+  /// the VC abstracts (isFpMathUf) takes the model's value of its
+  /// application at the argument bits (ufValue; run A of
+  /// docs/design/UninterpretedFunctions.md, section 6); false (run B): the
+  /// model's value where the op's declaration allows it (within its `ulp`
+  /// bound of the reference; without one, the reference), else the
+  /// reference (docs/design/FpMath.md, 7.3). A sea.uf call always takes the
+  /// model's value (no implementation in the module, section 7).
   ModelSource(solver::Model &model, SeaOpSem &sem, OpSemContext &ctx,
               bool ufFromModel = true)
       : model(model), sem(sem), ctx(ctx), ufFromModel(ufFromModel) {}
@@ -56,9 +59,10 @@ public:
                                       llvm::StringRef object,
                                       unsigned cellWidth,
                                       std::string &origin) override;
-  /// sea.fp.exp under --fp-exp=uf, a sea.uf call: the model's value of
+  /// A math op under --fp-math=uf, a sea.uf call: the model's value of
   /// FAPP(fn.<name>, args) (origin `model`, or `default` at arguments no
-  /// application of the query has: 0, as the model's table).
+  /// application of the query has: 0, as the model's table); run B as
+  /// above.
   mlir::FailureOr<std::optional<llvm::APInt>>
   ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
           std::string &origin, std::string &error) override;
@@ -118,7 +122,7 @@ struct ReplayResult {
   llvm::SmallVector<ValueMismatch> mismatches;
   /// loads whose value was compared and equal to the model's
   llvm::DenseSet<mlir::Value> matchedLoads;
-  /// under --fp-exp=uf: the program's blocks the run entered, in order
+  /// under --fp-math=uf: the program's blocks the run entered, in order
   /// (the path; uf-cex: path=same|diverged)
   std::vector<mlir::Block *> blocks;
 };

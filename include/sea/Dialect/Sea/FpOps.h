@@ -61,6 +61,11 @@ bool encodesFpTerms(mlir::Operation *op);
 /// sea.fp.exp / log / sqrt / rsqrt / reciprocal (docs/design/FpMath.md).
 bool isFpMathOp(mlir::Operation *op);
 
+/// True for the math ops that have no exact VC encoding, which sea-vc
+/// --fp-math=uf makes uninterpreted functions (FpMath.md, M11): exp, log
+/// and rsqrt always, sqrt and reciprocal with `ulp`.
+bool isFpMathUf(mlir::Operation *op);
+
 /// The declared bound n of a math op, none without `ulp` (or for another op).
 std::optional<uint64_t> fpUlpOf(mlir::Operation *op);
 

@@ -99,22 +99,24 @@ INPUT FORM (checked; anything else is an error, never approximated):
   sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
   conversions need z3 or --solver=bitwuzla (not bf16): Yices and --terms
   refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
-  sea.fp.exp is refused (vc.fp-op-unsupported: sea-run only) unless
-  --fp-exp=uf: an uninterpreted function, Ackermann-lowered; a sat is
-  replayed with the model's exp and with the real one (uf-cex: confirmed
-  path=same|diverged, a run of the program, status 0; unconfirmed: the
-  uf.value: lines, status 10). A call of a `sea.uf` declaration (a
-  function the module does not define, e.g. one the client supplies) is
-  an uninterpreted function, always: a sat is a counterexample for the
-  model's function, marked UF-dependent, no sides (fnval: lines, which
-  sea-run --input-file replays; uf-cex: model model-only=<f>, status 0);
-  assume.uf-function counts the trust (docs/design/
-  UninterpretedFunctions.md, section 7). Axioms (sea.lemma axiom, no
-  body) state facts of exp or a sea.uf: each sea.apply is an instance
-  R -> E in the query (assume.uf-axiom); run B finding one false is
-  uf.axiom-violated (status 4); no execution left by the instances is
-  warning uf.axioms-vacuous. `axiom trigger`: an instance after each
-  application (--uf-instantiate=unary, uf.instances:).
+  sqrt / reciprocal are exact. exp, log, rsqrt and ops with `ulp n` are
+  refused (vc.fp-op-unsupported: sea-run only) unless --fp-math=uf: an
+  uninterpreted function per (op, type, mode, n), Ackermann-lowered; a
+  sat is replayed with the model's values and with run B, the model's
+  value where the op's bound allows it, else the reference (uf-cex:
+  confirmed path=same|diverged, a run of the program, status 0;
+  unconfirmed: the uf.value: lines, status 10). A call of a `sea.uf`
+  declaration (a function the module does not define, e.g. one the
+  client supplies) is an uninterpreted function, always: a sat is a
+  counterexample for the model's function, marked UF-dependent, no sides
+  (fnval: lines, which sea-run --input-file replays; uf-cex: model
+  model-only=<f>, status 0); assume.uf-function counts the trust
+  (docs/design/UninterpretedFunctions.md, section 7). Axioms (sea.lemma
+  axiom, no body) state facts of a math op or a sea.uf: each sea.apply
+  is an instance R -> E in the query (assume.uf-axiom); run B finding one
+  false is uf.axiom-violated (status 4); no execution left by the
+  instances is warning uf.axioms-vacuous. `axiom trigger`: an instance
+  after each application (--uf-instantiate=unary, uf.instances:).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -822,10 +824,11 @@ FOOT-GUNS:
     (an assume of true, code after an assume of false) is not listed.
   - Not with --smt2, --vcgen-only, --sink-assumes, --ptr-companion=assume|check.
   - --reach-programs exits without a query; run sea-vc on each R_T.
-  - --fp-exp=uf: unreachable holds for every function that agrees with
-    exp at the constant arguments the lowering folds (FpExpOp::fold), so
-    for exp (vacuity stands); reachable uf=model holds only for the
-    model's table of exp; run=real on a memory-error: run B broke A-INB.
+  - --fp-math=uf: unreachable holds for every function that agrees with
+    the reference at the constant arguments the lowering folds (ops
+    without ulp), so for the declared semantics (vacuity stands);
+    reachable uf=model holds only for the model's tables; run=real on a
+    memory-error: run B broke A-INB.
     sea.uf calls: a target reached after a sea.uf value is uf=model.
   - Lemmas: unreachable answers rest on the obligations
     (assume.lemma-obligations); a vacuous lemma is every
@@ -974,7 +977,7 @@ STATUS (code: condition -> meaning -> next step):
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
         floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
-        <pass>.float-value; --fp-exp=uf, sea.uf: vc.uf-binder,
+        <pass>.float-value; --fp-math=uf, sea.uf: vc.uf-binder,
         vc.uf-arena, lemma.uf, vc.uf-name-clash, link.uf-defined)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
@@ -1025,10 +1028,10 @@ STATUS (code: condition -> meaning -> next step):
      -> inconclusive; print: loop.<head>.* lines show the values the
         failed obligation read (state, next, exit.<j>)
      -> unroll those loops instead (--unroll) for a concrete run
-     (--fp-exp=uf) sat with the model's exp values, the real exp does
-     not fail the assert (uf-cex: unconfirmed; uf.value: lines)
-     -> a counterexample for the model's exp table, not for the real
-        exp: the property may hold for exp
+     (--fp-math=uf) sat with the model's values, run B (the values the
+     ops' declarations allow) does not fail the assert (uf-cex:
+     unconfirmed; uf.value: lines)
+     -> inconclusive: the ops are abstract; the property may hold
   Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
   4, 5 or 6 stops the split with it.
 

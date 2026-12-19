@@ -86,7 +86,7 @@ sea.program @main {
 ## Axioms
 
 An axiom states what is known of a function the VC abstracts
-(`sea.fp.exp` under `sea-vc --fp-exp=uf`, or a `sea.uf` declaration, a
+(`sea.fp.exp` under `sea-vc --fp-math=uf`, or a `sea.uf` declaration, a
 function the module does not define; docs/design/
 UninterpretedFunctions.md, sections 7 and 9): requires and ensures, no
 body, which must mention such a function (in a region or a macro it
@@ -583,7 +583,7 @@ Verifier errors name their kind:
   terms given. There are no quantifiers; an axiom may have a unary
   trigger (UninterpretedFunctions.md, 9.4).
 - A theorem (a lemma with a body) that mentions an uninterpreted function
-  is refused under `--fp-exp=uf` (`lemma.uf`): its obligation would be
+  is refused under `--fp-math=uf` (`lemma.uf`): its obligation would be
   proved with the function abstract. The call-site tag that keeps it
   concrete there (UninterpretedFunctions.md, 9.1) is not built.
 - `z3_params` apply to split parts, and to a query whose asserts are all

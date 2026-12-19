@@ -29,7 +29,7 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
                                   model's run)
   reach.summary: targets=<n> reachable=<n> unreachable=<n> unknown=<n>
                  queries=<n> time=<s> [model-runs=<n>] [uf-model=<n>]
-  --fp-exp=uf (sea.fp.exp an uninterpreted function): an unreachable
+  --fp-math=uf (sea.fp.exp an uninterpreted function): an unreachable
   answer holds for every function that agrees with exp at the constant
   arguments the lowering folds (FpExpOp::fold), so for exp (vacuity). A
   reachable one has uf=real when a run with the model's inputs and the
@@ -41,7 +41,7 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
   sea.uf calls (functions the module does not define): uf=model marks a
   UF-dependent answer, a real one for that function. A target a run
   reaches after taking a sea.uf value from the model's table is
-  uf=model, one reached before any uf=real (without --fp-exp=uf the
+  uf=model, one reached before any uf=real (without --fp-math=uf the
   model's run is that run); a concrete run (via=run) alike: a target it
   reaches after taking a sea.uf value from its table (rows, fresh
   values) is uf=model, one before any uf=real.
@@ -60,8 +60,9 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
 ```text
   reach: <id> reachable op=<op> via=run by=seed:<file>|trial:<n>
          [uf=real|model] [inb=undetermined] [witness=<file>] time=0.000
-         at=<loc> [site=<k>]      (uf=real under --fp-exp=uf: a concrete
-                                  run computes the real exp; uf=model: it
+         at=<loc> [site=<k>]      (uf=real under --fp-math=uf: a concrete
+                                  run computes the reference values;
+                                  uf=model: it
                                   took values of sea.uf functions)
                                   (no query; by: the first run that reached
                                   it; witness: that corpus file, or with

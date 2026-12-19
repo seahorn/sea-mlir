@@ -454,7 +454,9 @@ FuncOp ufOverriddenCallee(mlir::Operation *op);
 /// null.
 FuncOp ufCallee(mlir::Operation *op);
 /// The name of the uninterpreted function \p op may apply, without the VC
-/// prefix `fn.`: `sea.fp.exp.<type>` for a sea.fp.exp, the callee's symbol
+/// prefix `fn.`: fpMathFnName's for a math op the VC may abstract
+/// (isFpMathUf: `sea.fp.exp.<type>`, `sea.fp.sqrt.<type>.<mode>.ulp<n>`),
+/// the callee's symbol
 /// for a sea.call of a sea.uf declaration, empty otherwise. One name per
 /// function: the VC's declaration, the replays' tables and the output.
 std::string ufNameOf(mlir::Operation *op);

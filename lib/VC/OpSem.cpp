@@ -812,16 +812,16 @@ op::fp::Rm fpRmOf(FpRoundingMode m) {
 /// float result is `ite(FP_IS_NAN r, <canonical NaN>, FP_TO_BITS r)`;
 /// compares and classes are bit-vector logic on the fields. Counts the
 /// ops for the ledger and the `fp.env:` line.
-Expr SeaOpSem::fpExpDecl(Type t) {
-  std::string name;
-  llvm::raw_string_ostream os(name);
-  os << "sea.fp.exp." << t;
-  return uf::bvDecl(name, t.getIntOrFloatBitWidth(), ef);
+Expr SeaOpSem::fpMathDecl(Operation *op) {
+  // uf::bvDecl adds the reserved prefix `fn.`
+  std::string name = StringRef(fpMathFnName(op)).drop_front(3).str();
+  return uf::bvDecl(name, op->getResult(0).getType().getIntOrFloatBitWidth(),
+                    ef);
 }
 
 Expr SeaOpSem::ufDecl(Operation *op) {
-  if (isa<FpExpOp>(op))
-    return fpExpDecl(op->getResult(0).getType());
+  if (isFpMathUf(op))
+    return fpMathDecl(op);
   FuncOp fn = ufCallee(op);
   if (!fn)
     return Expr();
@@ -1257,30 +1257,24 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
         ctx.write(mkSymbReg(op.getResult(0)), bind::fapp(decl, args));
         continue;
       }
-    // sea.fp.exp: an uninterpreted function of its argument bits under
-    // --fp-exp=uf (UninterpretedFunctions.md, section 5); else sea-run only
-    // (FloatingPoint.md, D24): sea-vc refuses it before encoding, this is
+    // a math op without an exact encoding (exp, log, rsqrt; sqrt /
+    // reciprocal with ulp): an uninterpreted function of its argument bits
+    // under --fp-math=uf (UninterpretedFunctions.md, section 5; FpMath.md,
+    // 7.2); else sea-run only: sea-vc refuses it before encoding, this is
     // the backstop of the other callers
-    if (fpExpUfMode && isa<FpExpOp>(op) && !fpUlpOf(&op)) {
-      Expr decl = fpExpDecl(op.getResult(0).getType());
-      Expr app = bind::fapp(decl, in(0));
+    if (fpMathUfMode && isFpMathUf(&op)) {
+      Expr app = bind::fapp(fpMathDecl(&op), in(0));
       ++numFpOps;
       ctx.write(mkSymbReg(op.getResult(0)), app);
       continue;
     }
-    if (isa<FpLogOp, FpRsqrtOp>(op) || fpUlpOf(&op)) {
+    if (isFpMathUf(&op)) {
       diag::error("vc.fp-op-unsupported",
                   op.getName().getStringRef().str() +
                       (fpUlpOf(&op) ? " with a declared bound (ulp)" : "") +
-                      " is computed by sea-run only; the VC does not encode "
-                      "it (docs/design/FpMath.md)",
-                  op.getLoc());
-      return failure();
-    }
-    if (isa<FpExpOp>(op)) {
-      diag::error("vc.fp-op-unsupported",
-                  "sea.fp.exp is computed by sea-run only; the VC does not "
-                  "encode it (docs/design/FloatingPoint.md, D24)",
+                      " is computed by sea-run only; the VC encodes it only "
+                      "as an uninterpreted function, --fp-math=uf "
+                      "(docs/design/FpMath.md)",
                   op.getLoc());
       return failure();
     }

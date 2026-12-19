@@ -1,46 +1,46 @@
-// sea-vc --fp-exp=uf (docs/design/UninterpretedFunctions.md): sea.fp.exp
+// sea-vc --fp-math=uf (docs/design/UninterpretedFunctions.md): sea.fp.exp
 // is an uninterpreted function of its argument bits, lowered eagerly
 // whatever --ackermannize says and for every solver (vc.ackermann-uf).
 //
 // congr: x reached two ways (x = y assumed); exp(x) = exp(y) needs the
 // functional-consistency pair, unsat with every solver, every encoding,
 // --ackermannize=off and a --z3-logic without UF or FP.
-// RUN: sea-vc --fp-exp=uf --program=congr %s | FileCheck %s --check-prefixes=UNSAT,PAIR
-// RUN: sea-vc --fp-exp=uf --program=congr --seam %s | FileCheck %s --check-prefixes=UNSAT,PAIR
-// RUN: sea-vc --fp-exp=uf --program=congr --simplify %s | FileCheck %s --check-prefixes=UNSAT,PAIR
-// RUN: sea-vc --fp-exp=uf --program=congr --lower %s | FileCheck %s --check-prefixes=UNSAT,PAIR
-// RUN: sea-vc --fp-exp=uf --program=congr --ackermannize=off %s | FileCheck %s --check-prefixes=UNSAT,PAIR
-// RUN: sea-vc --fp-exp=uf --program=congr --z3-logic=QF_BV %s | FileCheck %s --check-prefixes=UNSAT,PAIR
-// RUN: %if yices %{ sea-vc --fp-exp=uf --program=congr --solver=yices %s | FileCheck %s --check-prefixes=UNSAT,PAIR %}
-// RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --program=congr --solver=bitwuzla %s | FileCheck %s --check-prefixes=UNSAT,PAIR %}
+// RUN: sea-vc --fp-math=uf --program=congr %s | FileCheck %s --check-prefixes=UNSAT,PAIR
+// RUN: sea-vc --fp-math=uf --program=congr --seam %s | FileCheck %s --check-prefixes=UNSAT,PAIR
+// RUN: sea-vc --fp-math=uf --program=congr --simplify %s | FileCheck %s --check-prefixes=UNSAT,PAIR
+// RUN: sea-vc --fp-math=uf --program=congr --lower %s | FileCheck %s --check-prefixes=UNSAT,PAIR
+// RUN: sea-vc --fp-math=uf --program=congr --ackermannize=off %s | FileCheck %s --check-prefixes=UNSAT,PAIR
+// RUN: sea-vc --fp-math=uf --program=congr --z3-logic=QF_BV %s | FileCheck %s --check-prefixes=UNSAT,PAIR
+// RUN: %if yices %{ sea-vc --fp-math=uf --program=congr --solver=yices %s | FileCheck %s --check-prefixes=UNSAT,PAIR %}
+// RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=congr --solver=bitwuzla %s | FileCheck %s --check-prefixes=UNSAT,PAIR %}
 // PAIR: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=2 pairs=1 {{.*}}constraints=1
 //
 // No application reaches a solver: the query has the fresh constants and
 // the named arguments, no function.
-// RUN: sea-vc --fp-exp=uf --program=congr --smt2 %s 2>/dev/null | FileCheck %s --check-prefix=SMT2
+// RUN: sea-vc --fp-math=uf --program=congr --smt2 %s 2>/dev/null | FileCheck %s --check-prefix=SMT2
 // SMT2-NOT: declare-fun fn.
 // SMT2: (declare-fun ack.fn.sea.fp.exp.f32.0 () (_ BitVec 32))
 // SMT2: (declare-fun ack.fn.sea.fp.exp.f32.0.arg () (_ BitVec 32))
 // SMT2-NOT: fn.sea.fp.exp.f32 (
 //
 // shared: x and (x + 1) - 1 have one linear form: one application, no pair
-// RUN: sea-vc --fp-exp=uf --program=shared %s | FileCheck %s --check-prefixes=UNSAT,SHARED
+// RUN: sea-vc --fp-math=uf --program=shared %s | FileCheck %s --check-prefixes=UNSAT,SHARED
 // SHARED: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=1 pairs=0 {{.*}}constraints=0
 //
 // differ: an application is never taken for a constant: exp(x) = exp(y)
 // on two free arguments is not proved, under every rule set
-// RUN: sea-vc --fp-exp=uf --program=differ %s | FileCheck %s --check-prefix=DIFFER
-// RUN: sea-vc --fp-exp=uf --program=differ --simplify %s | FileCheck %s --check-prefix=DIFFER
-// RUN: sea-vc --fp-exp=uf --program=differ --seam %s | FileCheck %s --check-prefix=DIFFER
-// RUN: sea-vc --fp-exp=uf --program=differ --lower %s | FileCheck %s --check-prefix=DIFFER
+// RUN: sea-vc --fp-math=uf --program=differ %s | FileCheck %s --check-prefix=DIFFER
+// RUN: sea-vc --fp-math=uf --program=differ --simplify %s | FileCheck %s --check-prefix=DIFFER
+// RUN: sea-vc --fp-math=uf --program=differ --seam %s | FileCheck %s --check-prefix=DIFFER
+// RUN: sea-vc --fp-math=uf --program=differ --lower %s | FileCheck %s --check-prefix=DIFFER
 // DIFFER: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=2 pairs=1 {{.*}}constraints=1
 // DIFFER: solver-answer: sat
 //
 // confirmed: x = 5, exp(x) < 2 fails for the real exp too (run B): a
 // counterexample of the program, status 0
-// RUN: sea-vc --fp-exp=uf --program=confirmed %s | FileCheck %s --check-prefix=CONF
-// RUN: %if yices %{ sea-vc --fp-exp=uf --program=confirmed --solver=yices %s | FileCheck %s --check-prefix=CONF %}
-// RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --program=confirmed --solver=bitwuzla %s | FileCheck %s --check-prefix=CONF %}
+// RUN: sea-vc --fp-math=uf --program=confirmed %s | FileCheck %s --check-prefix=CONF
+// RUN: %if yices %{ sea-vc --fp-math=uf --program=confirmed --solver=yices %s | FileCheck %s --check-prefix=CONF %}
+// RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=confirmed --solver=bitwuzla %s | FileCheck %s --check-prefix=CONF %}
 // CONF: vc.uf-model: defaulted=0 inconsistent=0
 // CONF: replay: assert-failed
 // CONF: validate: {{.*}}mismatches=0
@@ -50,16 +50,16 @@
 // unconfirmed: exp(x) >= 0 (or NaN) holds for the real exp; the model's
 // table breaks it (run A fails the assert, validated), run B does not:
 // status 10, the table value that differs from the real one
-// RUN: bash -c 'sea-vc --fp-exp=uf --program=unconfirmed %s > %t.unc; test $? -eq 10'
+// RUN: bash -c 'sea-vc --fp-math=uf --program=unconfirmed %s > %t.unc; test $? -eq 10'
 // RUN: FileCheck %s --check-prefix=UNC < %t.unc
-// RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-exp=uf --program=unconfirmed --solver=bitwuzla %s > %t.uncb; test $? -eq 10' %}
+// RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-math=uf --program=unconfirmed --solver=bitwuzla %s > %t.uncb; test $? -eq 10' %}
 // RUN: %if bitwuzla %{ FileCheck %s --check-prefix=UNC < %t.uncb %}
 // UNC: replay: assert-failed
 // UNC: validate: {{.*}}mismatches=0
 // UNC: uf.value: exp([[X:[0-9]+]]) = {{[0-9]+}} real={{[0-9]+}} type=f32
 // UNC: uf-cex: unconfirmed diffs=1 status=halted
 // UNC: result: unknown
-// RUN: not sea-vc --fp-exp=uf --program=unconfirmed --format=jsonl %s > %t.unc.jsonl
+// RUN: not sea-vc --fp-math=uf --program=unconfirmed --format=jsonl %s > %t.unc.jsonl
 // RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.unc --jsonl %t.unc.jsonl
 // RUN: FileCheck %s --check-prefix=UNCJ < %t.unc.jsonl
 // UNCJ: "kind":"uf-value"{{.*}}"fn":"exp"
@@ -69,9 +69,9 @@
 // value back (with completion a numeral, no FP subterm; Bitwuzla: the
 // argument's constant keeps its bits' constraint in the check), so the
 // table is consistent and the replay validates
-// RUN: bash -c 'sea-vc --fp-exp=uf --program=fparg %s > %t.fparg; test $? -eq 10'
+// RUN: bash -c 'sea-vc --fp-math=uf --program=fparg %s > %t.fparg; test $? -eq 10'
 // RUN: FileCheck %s --check-prefix=FPARG < %t.fparg
-// RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-exp=uf --program=fparg --solver=bitwuzla %s > %t.fpargb; test $? -eq 10' %}
+// RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-math=uf --program=fparg --solver=bitwuzla %s > %t.fpargb; test $? -eq 10' %}
 // RUN: %if bitwuzla %{ FileCheck %s --check-prefix=FPARG < %t.fpargb %}
 // FPARG: vc.uf-model: defaulted=0 inconsistent=0
 // FPARG: validate: {{.*}}mismatches=0 dontcare=0
@@ -80,7 +80,7 @@
 // gone: --simplify removes the only application (xor(b, b) = 0), the
 // replay still computes exp: the table's default, counted, and the
 // vc.uf-model line printed all the same
-// RUN: sea-vc --fp-exp=uf --program=gone --simplify %s | FileCheck %s --check-prefix=GONE
+// RUN: sea-vc --fp-math=uf --program=gone --simplify %s | FileCheck %s --check-prefix=GONE
 // GONE-NOT: vc.ackermann-uf:
 // GONE: vc.uf-model: defaulted={{[1-9][0-9]*}} inconsistent=0
 // GONE: validate: {{.*}}mismatches=0
@@ -89,26 +89,26 @@
 //
 // stored: exp's value through memory, a store in the query (the arrays
 // are not lowered, the applications are), and its argument loaded back
-// RUN: sea-vc --fp-exp=uf --program=stored --lower %s | FileCheck %s --check-prefixes=STORED,UNSAT
-// RUN: %if yices %{ sea-vc --fp-exp=uf --program=stored --lower --solver=yices %s | FileCheck %s --check-prefixes=STORED,UNSAT %}
-// RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --program=stored --lower --solver=bitwuzla %s | FileCheck %s --check-prefixes=STORED,UNSAT %}
+// RUN: sea-vc --fp-math=uf --program=stored --lower %s | FileCheck %s --check-prefixes=STORED,UNSAT
+// RUN: %if yices %{ sea-vc --fp-math=uf --program=stored --lower --solver=yices %s | FileCheck %s --check-prefixes=STORED,UNSAT %}
+// RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=stored --lower --solver=bitwuzla %s | FileCheck %s --check-prefixes=STORED,UNSAT %}
 // STORED: vc.ackermann: off
 // STORED: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=2 pairs=1 {{.*}}constraints=1
 //
 // loop: unrolled, two calls per iteration on equal arguments and one
 // loop-invariant call: 3 * 2 + 1 applications (the invariant call is one
 // term in every copy), 21 pairs
-// RUN: sea-vc --fp-exp=uf --program=loop --lower --unroll=4 %s | FileCheck %s --check-prefixes=LOOP,UNSAT
-// RUN: %if yices %{ sea-vc --fp-exp=uf --program=loop --lower --unroll=4 --solver=yices %s | FileCheck %s --check-prefixes=LOOP,UNSAT %}
-// RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --program=loop --lower --unroll=4 --solver=bitwuzla %s | FileCheck %s --check-prefixes=LOOP,UNSAT %}
+// RUN: sea-vc --fp-math=uf --program=loop --lower --unroll=4 %s | FileCheck %s --check-prefixes=LOOP,UNSAT
+// RUN: %if yices %{ sea-vc --fp-math=uf --program=loop --lower --unroll=4 --solver=yices %s | FileCheck %s --check-prefixes=LOOP,UNSAT %}
+// RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=loop --lower --unroll=4 --solver=bitwuzla %s | FileCheck %s --check-prefixes=LOOP,UNSAT %}
 // LOOP: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=7 pairs=21 {{.*}}constraints=21
 //
 // the tripwire (an untuned threshold, here lowered)
-// RUN: sea-vc --fp-exp=uf --program=loop --lower --unroll=4 --uf-pairs-warn=20 %s 2>&1 | FileCheck %s --check-prefix=WARN
+// RUN: sea-vc --fp-math=uf --program=loop --lower --unroll=4 --uf-pairs-warn=20 %s 2>&1 | FileCheck %s --check-prefix=WARN
 // WARN: Warning: 21 functional-consistency constraints {{.*}}[vc.uf-pairs-large]
 //
 // f64 and f16: one function per type
-// RUN: sea-vc --fp-exp=uf --program=types %s | FileCheck %s --check-prefixes=TYPES,UNSAT
+// RUN: sea-vc --fp-math=uf --program=types %s | FileCheck %s --check-prefixes=TYPES,UNSAT
 // TYPES-DAG: vc.ackermann-uf: fn.sea.fp.exp.f64 apps=2
 // TYPES-DAG: vc.ackermann-uf: fn.sea.fp.exp.f16 apps=2
 //

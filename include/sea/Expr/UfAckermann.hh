@@ -7,9 +7,10 @@
 //
 // A UF is an Expr function: a declaration FDECL named `fn.<name>` with a
 // domain (arity above 0), applied as FAPP(decl, args...). Two sources:
-// sea.fp.exp under sea-vc --fp-exp=uf, FAPP(fn.sea.fp.exp.fT, x),
-// (bv w) -> (bv w); and a sea.call of a `sea.uf` declaration @f,
-// FAPP(fn.f, a_1, ..., a_n), each argument and the result a bit-vector of
+// the math ops sea-vc --fp-math=uf abstracts (isFpMathUf),
+// FAPP(fn.sea.fp.<op>.fT[.<mode>.ulp<n>], x), (bv w) -> (bv w); and a
+// sea.call of a `sea.uf` declaration @f, FAPP(fn.f, a_1, ..., a_n), each
+// argument and the result a bit-vector of
 // its type's width (section 7). An encoding step of the solver-facing query,
 // after the boundary (SeaOpSem::solverTerm) and before the Ackermann
 // lowering of arrays (Ackermann.hh), which then sees no UF: every distinct

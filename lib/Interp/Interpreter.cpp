@@ -2586,7 +2586,7 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
 FailureOr<std::optional<APInt>> Interpreter::valueOf(Operation &op,
                                                      ArrayRef<APInt> operands,
                                                      std::string &error) {
-  if (!isa<FpExpOp>(op))
+  if (!isFpMathUf(&op))
     return evalValue(op, operands);
   std::string origin;
   FailureOr<std::optional<APInt>> u =

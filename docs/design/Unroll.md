@@ -309,7 +309,7 @@ in the job's query, and the job's unsat covers it. The job's ledger lines
 (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`,
 `seam.inb-violation*`, `premise.failed`), on which its unsat rests, the
 lines that explain a failure status of the job (`seam-check*`,
-`narrow-check*`, `budget*`), and under `sea-vc --fp-exp=uf` the lines of
+`narrow-check*`, `budget*`), and under `sea-vc --fp-math=uf` the lines of
 its two runs (`uf-cex*`, `uf.value`, `vc.uf-model`) are relayed with the
 prefix `unroll-cuts.`, those of the last round only: its answer (unsat,
 unknown or an error)
@@ -390,7 +390,7 @@ keeps them. Assuming what the job drops would hide cuts that the job's
 executions reach; dropping what it assumes would report cuts that no
 execution the job considers reaches.
 
-Uninterpreted functions (`--fp-exp=uf`,
+Uninterpreted functions (`--fp-math=uf`,
 UninterpretedFunctions.md): a cut the job reaches only with the model's
 table of exp (its sat is `uf-cex: unconfirmed`, the job's status 10) is
 reported as reached, `unroll-bound-reached: ... uf=model`, and

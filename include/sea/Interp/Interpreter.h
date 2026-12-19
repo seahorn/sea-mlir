@@ -94,7 +94,7 @@ public:
            llvm::StringRef object, unsigned cellWidth, std::string &origin);
 
   /// The value of an op the VC abstracts as an uninterpreted function
-  /// (sea.fp.exp under sea-vc --fp-exp=uf, a sea.call of a sea.uf
+  /// (a math op, isFpMathUf, under sea-vc --fp-math=uf, a sea.call of a sea.uf
   /// declaration; docs/design/UninterpretedFunctions.md, sections 6 and 7)
   /// at operand values \p args, keyed by those values (a model's table): a
   /// value (and \p origin) to take instead of computing the op,
@@ -166,8 +166,8 @@ public:
     ufRows[{std::move(name), std::move(args)}] = std::move(text);
   }
 
-  /// sea-vc --fp-exp=uf or sea.uf calls: take the value of each abstracted
-  /// op (sea.fp.exp, a sea.uf call) from \p reads (a replay of a model: its
+  /// sea-vc --fp-math=uf or sea.uf calls: take the value of each abstracted
+  /// op (isFpMathUf, a sea.uf call) from \p reads (a replay of a model: its
   /// table), keyed by the function (sea::ufNameOf) and the argument bits,
   /// so a run of another copy of the
   /// program (sea-vc's abstract program) follows the same function; an
@@ -646,9 +646,9 @@ struct RunOptions {
   /// once. null + k (k != 0) and a non-null range outside its object stay
   /// errors; a placed program havocs address 0 as the VC does.
   bool memhavocNullNoop = true;
-  /// Record each sea.fp.exp and sea.uf call execution in
-  /// RunResult::ufReads (sea-vc --fp-exp=uf or sea.uf calls, the replay
-  /// with the model's table). Off: nothing kept.
+  /// Record each execution of a math op the VC abstracts (isFpMathUf) and
+  /// of a sea.uf call in RunResult::ufReads (sea-vc --fp-math=uf or sea.uf
+  /// calls, the replay with the model's tables). Off: nothing kept.
   bool recordUfReads = false;
 };
 

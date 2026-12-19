@@ -84,9 +84,9 @@ CORPUSB: reach: {{.*}}reachable op=sea.assert via=run {{.*}}uf=model
 RUN: sea-vc --program=model --reach --reach-corpus=%t/seed.txt %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=CORPUS
 CORPUS: reach: {{.*}} reachable op=sea.assert via=run {{.*}}uf=model
 
-// with sea.fp.exp under --fp-exp=uf: run B computes the real exp and takes
+// with sea.fp.exp under --fp-math=uf: run B computes the real exp and takes
 // g's values from the table; g is named on the uf-cex line
-RUN: bash -c 'sea-vc --fp-exp=uf %t/mix.mlir > %t/mix.txt; test $? -eq 10'
+RUN: bash -c 'sea-vc --fp-math=uf %t/mix.mlir > %t/mix.txt; test $? -eq 10'
 RUN: FileCheck %s --check-prefix=MIX < %t/mix.txt
 MIX: fnval: fn=g arg={{[0-9]+}} value={{[0-9]+}} origin=model
 MIX: uf.value: exp(1084227584) = {{[0-9]+}} real=1125411269 type=f32

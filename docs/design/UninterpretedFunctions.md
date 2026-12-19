@@ -1,12 +1,15 @@
 # Uninterpreted functions (proposal)
 
 Status: accepted. The first version (sections 5 and 6, the refusals of
-9.8) is implemented as `sea-vc --fp-exp=uf`; "As implemented" at the end
+9.8) is implemented as `sea-vc --fp-math=uf` (first `--fp-exp=uf`, for
+`sea.fp.exp` only; docs/design/FpMath.md, M10, made it one switch for the
+math ops without an exact encoding, one function per (op, type, mode,
+n), with run B within the declared bounds, FpMath.md 7.3); "As implemented" at the end
 of section 6 lists where it differs from the text. User declarations
 (`sea.uf`) and n-ary functions (section 7) are implemented; "As
 implemented" at the end of section 7. Axioms and their manual instances
 (9.1, 9.2, 9.6, 9.7) and unary triggers (9.4, 9.5) are implemented for
-`sea.fp.exp` and `sea.uf` calls; "As implemented" at the end of section
+the math ops under `--fp-math=uf` and `sea.uf` calls; "As implemented" at the end of section
 9. Decisions **D1** to **D8**: section 11 (D4 revised there).
 
 ## 1. Goal
@@ -94,9 +97,10 @@ path, once there is a use.
 
 ## 5. The VC (first version: `sea.fp.exp`)
 
-- **The switch.** `--fp-exp=refuse|uf`, default `refuse` (today's
-  `vc.fp-op-unsupported`). An op-specific switch, not a catch-all: each
-  further op is added by name when there is a use (**D1**).
+- **The switch.** `--fp-math=refuse|uf`, default `refuse` (today's
+  `vc.fp-op-unsupported`). It was `--fp-exp`, op-specific as **D1**
+  said; FpMath.md M10 replaced it by one switch for the math ops without
+  an exact encoding (exp, log, rsqrt; sqrt / reciprocal with `ulp`).
 - **OpSem.** `uf` encodes `sea.fp.exp` on `fT` as `FAPP(fn.sea.fp.exp.fT,
   x)`, a declaration `(_ BitVec w) -> (_ BitVec w)`, and records the
   application with its argument list (9.3). The declaration's name is
@@ -106,7 +110,7 @@ path, once there is a use.
   an arity-1 `FAPP` of a 0-ary declaration for a constant (section 7,
   audit list) keep doing so; a UF application has an argument, so it is
   never one. A test pins this for each rule set that runs under
-  `--fp-exp=uf`.
+  `--fp-math=uf`.
 - **Always lowered.** UF applications are lowered eagerly regardless of
   `--ackermannize=auto`: with a store in the query, the memory arrays are
   kept (or lowered as today) and the UF applications lowered; with
@@ -180,7 +184,7 @@ As implemented (first version):
   keeps no list of the applications it made (dropped until a use, such
   as the instantiation of 9.3, needs one). An application the rewriting
   removes has no row; run A then reads the default 0 at it (counted in
-  `vc.uf-model: defaulted=`, printed on every sat under `--fp-exp=uf`).
+  `vc.uf-model: defaulted=`, printed on every sat under `--fp-math=uf`).
 - `--ack-dump-pairs` lists the array reads and pairs only; the UF
   applications and pairs are counted in `vc.ackermann-uf` but not dumped.
 - A constant of the VC whose name has the prefix `fn.` is the error
@@ -226,7 +230,7 @@ As implemented (first version):
   sat is the model's.
 - Refused: `vc.uf-binder`, `vc.uf-arena` (`--terms`, `--rewrite-log`,
   `--solver=arena`), `lemma.uf` (a lemma that mentions `sea.fp.exp`, only
-  under `--fp-exp=uf`; without it the module is refused as before).
+  under `--fp-math=uf`; without it the module is refused as before).
 - The tripwire `vc.uf-pairs-large` fires above 10000 constraints, a value
   not set from a measurement (hidden `--uf-pairs-warn`).
 
@@ -291,7 +295,7 @@ As implemented (user declarations):
   (`sea::copyUfDecls`). A theorem (a lemma with a body) that mentions
   one is refused by sea-vc and sea-split-lemmas (`lemma.uf`,
   `sea::firstUfApplication`, include/sea/Dialect/Sea/Uf.h, with or
-  without `--fp-exp=uf`); an axiom over one reaches sea-lower-lemmas
+  without `--fp-math=uf`); an axiom over one reaches sea-lower-lemmas
   (section 9). sea-seam-export
   refuses a call (`export.uf`: its schema has no function application). The declarations sea-summarize-loops `generate=` makes
   have no `sea.uf`: left undefined they stay `call.undefined`.
@@ -302,7 +306,7 @@ As implemented (user declarations):
   abstracts FP ops before the VC),
   always: `SeaOpSem::setUfCalls` is set when the program has such a call,
   and the lowering, the model's table and the replays run as under
-  `--fp-exp=uf` (`SeaOpSem::ufAny`). No option is needed; `--fp-exp=uf`
+  `--fp-math=uf` (`SeaOpSem::ufAny`). No option is needed; `--fp-math=uf`
   stays about exp.
 - **n-ary.** `UfAckermann` keeps the argument tuple per application (no
   concatenation): sharing when every component has the same linear form;
@@ -323,7 +327,7 @@ As implemented (user declarations):
   implemented: every sea.uf declaration is a function.
 - **Ledger.** `assume.uf-function: funcs=<n> calls=<n> names=<list>`: the
   declarations the VC applies and the encoded calls (trusted, section 4).
-  sea.fp.exp under `--fp-exp=uf` adds nothing to it (exp is a function by
+  sea.fp.exp under `--fp-math=uf` adds nothing to it (exp is a function by
   its semantics).
 - **No sides** (D4 revised). A sea.uf declaration stands for a function
   the module does not define: an external operator, or a function the
@@ -336,7 +340,7 @@ As implemented (user declarations):
   tuple; float components also as values, `floats=<f>(1.5)=-0`; sea-run
   replays the counterexample from these lines), and the sat is
   `uf-cex: model model-only=<f,...>`, `result: sat`, status 0: no run B,
-  no status 10. With sea.fp.exp under `--fp-exp=uf` too, run B runs for
+  no status 10. With sea.fp.exp under `--fp-math=uf` too, run B runs for
   exp and takes the sea.uf values from the table; its `uf-cex:` line ends
   with `model-only=`. The replay of the original program (summaries,
   `--replay-original`) takes them from the table too.
@@ -344,14 +348,14 @@ As implemented (user declarations):
   values the run took for the uninterpreted functions (the model's table,
   or a concrete run's), not for every function. A target a run reaches
   after taking a sea.uf value is `uf=model`; one reached before any is
-  `uf=real` (without `--fp-exp=uf` run A is that run); a concrete run of
+  `uf=real` (without `--fp-math=uf` run A is that run); a concrete run of
   `--reach-corpus` / `--reach-fuzz` alike: a target it reaches after
   taking a sea.uf value from its table is `uf=model`, one before any
   `uf=real` (`ReachHit::ufDependent`, `FuzzSource::ufTaken`). A cut job whose sat depends on the table marks the cut
   `uf=model`: the cut is reached for that function (status 9 as before).
 - **Parts.** A `--split-asserts` / `--check-inb` part line ends with
   `uf=model` when the part's sat depends on the table (`model-only=`, or
-  unconfirmed under `--fp-exp=uf`); `--split-asserts` relays the part's
+  unconfirmed under `--fp-math=uf`); `--split-asserts` relays the part's
   `fnval`, `uf-value` and `uf-cex` records with `part=`. A `--check-inb`
   part sat with `uf=model` is a bounds violation for the model's
   function, a real violation of a program with that function: the job
@@ -591,7 +595,7 @@ An unsat has no run, so it rests on the axioms of its instances:
   `sea::firstUfApplication` finds one in a region or the macros it calls
   (lemma.uf, lemma.axiom-no-uf).
 - **Theorems.** A lemma with a body that mentions `sea.fp.exp` (under
-  `--fp-exp=uf`) or a `sea.uf` call stays refused (`lemma.uf`, sea-vc and
+  `--fp-math=uf`) or a `sea.uf` call stays refused (`lemma.uf`, sea-vc and
   sea-split-lemmas): the call-site tag of 9.1 is not built. An axiom is applied in a program only
   (`lemma.axiom-apply-place`): a theorem resting on an axiom has no use yet.
 - **Instances.** sea-lower-lemmas lowers an application of an axiom, in
@@ -739,7 +743,7 @@ An unsat has no run, so it rests on the axioms of its instances:
 
 ## 11. Decisions
 
-- **D1.** First version: `sea.fp.exp` only, behind `--fp-exp=uf`, as a
+- **D1.** First version: `sea.fp.exp` only, behind `--fp-math=uf`, as a
   UF application (`FAPP`) lowered by the Ackermann step; user
   declarations next, n-ary after a use. Accepted.
 - **D2.** UF applications always lowered eagerly, whatever `--ackermannize`

@@ -5,8 +5,10 @@
 //
 // The ops sea-vc may abstract as uninterpreted functions
 // (docs/design/UninterpretedFunctions.md): the one place that says whether
-// an op is an application of such a function, and of which: `sea.fp.exp`
-// (abstracted under sea-vc --fp-exp=uf) and a `sea.call` of a `sea.uf`
+// an op is an application of such a function, and of which: a math op
+// without an exact encoding (sea::isFpMathUf: exp, log, rsqrt, bounded
+// sqrt / reciprocal; abstracted under sea-vc --fp-math=uf, FpMath.md 7.2)
+// and a `sea.call` of a `sea.uf`
 // declaration (always; section 7). The function's name is sea::ufNameOf's.
 //
 // Also the attribute that marks an axiom instance (section 9.2) on the
@@ -52,7 +54,8 @@ mlir::StringAttr axiomInstanceOf(mlir::Operation *op);
 mlir::Operation *forgedAxiomInstance(mlir::Operation *root);
 
 /// An application of a function the VC may abstract: \p fn names the
-/// function (sea::ufNameOf: `sea.fp.exp.<type>`, or the sea.uf symbol; the
+/// function (sea::ufNameOf: fpMathFnName without `fn.`, such as
+/// `sea.fp.exp.f32` or `sea.fp.sqrt.f32.rtp.ulp1`, or the sea.uf symbol; the
 /// VC's declaration is `fn.<fn>`), its arguments are the op's operands.
 /// Also a call of a definition that replaced a sea.uf declaration
 /// (sea::ufOverriddenCallee, \p fn its symbol): the function the axioms
@@ -79,9 +82,9 @@ findUfApplication(mlir::Operation *root,
                   llvm::function_ref<bool(const UfApplication &)> pred);
 
 /// The first application in \p root's regions or in a sea.func they call
-/// (transitively): a sea.fp.exp when \p exp, a sea.call of a sea.uf
-/// declaration always; null if none (lemma.uf, lemma.axiom-no-uf).
-mlir::Operation *firstUfApplication(mlir::Operation *root, bool exp = true);
+/// (transitively): a math op isFpMathUf when \p math, a sea.call of a
+/// sea.uf declaration always; null if none (lemma.uf, lemma.axiom-no-uf).
+mlir::Operation *firstUfApplication(mlir::Operation *root, bool math = true);
 
 /// An axiom of \p module over a function that sea-link replaced by a
 /// definition (an application with ufOverriddenCallee in its regions or the

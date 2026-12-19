@@ -3719,12 +3719,9 @@ FuncOp sea::ufOverriddenCallee(Operation *op) {
 }
 
 std::string sea::ufNameOf(Operation *op) {
-  if (isa<FpExpOp>(op)) {
-    std::string name;
-    llvm::raw_string_ostream os(name);
-    os << "sea.fp.exp." << op->getResult(0).getType();
-    return name;
-  }
+  // fpMathFnName without the reserved prefix `fn.`
+  if (isFpMathUf(op))
+    return StringRef(fpMathFnName(op)).drop_front(3).str();
   if (FuncOp fn = ufCallee(op))
     return fn.getSymName().str();
   return "";

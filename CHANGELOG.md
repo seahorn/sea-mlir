@@ -6,7 +6,7 @@
 
 Each item is described in full in its entry below.
 
-- New lines and records under `sea-vc --fp-exp=uf` only: `vc.ackermann-uf:`
+- New lines and records under `sea-vc --fp-math=uf` only: `vc.ackermann-uf:`
   (stat), `vc.uf-model:`, `uf-cex:` (record `uf-cex`, and `uf-cex-at` for
   `uf-cex: assert-at:`), `uf.value:` (record `uf-value`), the `result`
   reason `uf-unconfirmed` (status 10), and the diagnostic kinds
@@ -29,7 +29,7 @@ Each item is described in full in its entry below.
   value), the line `uf-cex: model model-only=<list>` (record `uf-cex`,
   `value` `model`, field `model_only`), ` model-only=<list>` at the end
   of `uf-cex: confirmed` and `uf-cex: unconfirmed` (also under
-  `--fp-exp=uf`), the `reach:` field `uf=real|model` (also on `via=run`
+  `--fp-math=uf`), the `reach:` field `uf=real|model` (also on `via=run`
   lines: a target a concrete run reached after taking a sea.uf value is
   `uf=model`) and
   `uf-model=` on `reach.summary:`, ` uf=model` on
@@ -40,7 +40,7 @@ Each item is described in full in its entry below.
   `sea-split-lemmas`), `vc.uf-arena`, `vc.uf-binder` also for sea.uf
   calls. `--split-asserts` and `--check-inb` part lines end with
   ` uf=model` (jsonl `uf`) when the part's sat depends on the model's
-  table, also under `--fp-exp=uf`, and `--split-asserts` relays a part's
+  table, also under `--fp-math=uf`, and `--split-asserts` relays a part's
   `fnval`, `uf-value` and `uf-cex*` records with ` part=<i>`. Inputs
   (`--input`, `--input-file`, corpus files) take rows
   `fn.<name>@<arg>[,<arg>...]=<value>` and `fnval:` lines; a comma
@@ -68,9 +68,13 @@ Each item is described in full in its entry below.
 
 ### Changes
 
-- `sea-vc --fp-exp=uf` (default `refuse`, the error
-  `vc.fp-op-unsupported` as before): `sea.fp.exp` is an uninterpreted
-  function of its argument's bits, one per type (`fn.sea.fp.exp.<type>`;
+- `sea-vc --fp-math=uf` (default `refuse`, the error
+  `vc.fp-op-unsupported` as before): each sea.fp math op without an exact
+  encoding (`sea.fp.exp`, `log`, `rsqrt`; `sqrt` and `reciprocal` with a
+  declared bound `ulp n`) is an uninterpreted function of its argument's
+  bits, one per (op, type, mode, n) (`fn.sea.fp.exp.<type>` without
+  `ulp`, `fn.sea.fp.<op>.<type>.<mode>.ulp<n>` with one, mode rne / rtn /
+  rtp / rtz / rna; docs/design/FpMath.md, 7.2;
   a VC constant with the prefix `fn.` is the error `vc.reserved-name`, with
   or without the option). Its applications are
   Ackermann-lowered eagerly for every solver and whatever `--ackermannize`
@@ -78,24 +82,28 @@ Each item is described in full in its entry below.
   ites leaf by leaf, `--ack-decider` without layout values): counters
   `vc.ackermann-uf:` per function, warning `vc.uf-pairs-large` above
   `--uf-pairs-warn` (10000, untuned). An unsat holds for every function
-  that agrees with exp at the constant arguments the lowering folds, so
-  for exp. A sat is replayed twice: with the model's table of exp
-  (validated as any replay, status 2 on a disagreement) and with the real
-  exp; if the real run fails an assert too, `uf-cex: confirmed
-  path=same|diverged`, `result: sat`, status 0; else the `uf.value:` lines
-  (model value against the real one) and `uf-cex: unconfirmed`, `result:
-  unknown`, status 10. Refused: an application under a binder
-  (`vc.uf-binder`), `--terms` / `--rewrite-log` / `--solver=arena`
-  (`vc.uf-arena`), a lemma over exp (`lemma.uf`). Under `--reach` an
-  unreachable answer holds for every function that agrees with exp at the
-  constant arguments the lowering folds, so for exp: vacuity checks stand;
-  a reachable target is `uf=real` when a run with the real exp reaches it
-  too, else `uf=model` (reachable for the model's table of exp only). The
+  that agrees with the reference at the constant arguments the lowering
+  folds (bounded ops never fold), so for the correctly rounded ops and
+  every table within a bound. A sat is replayed twice: run A with the
+  model's tables (validated as any replay, status 2 on a disagreement)
+  and run B, an execution of the declared semantics: the model's value
+  where the op's declaration allows it (within its bound; without `ulp`,
+  the reference) and the reference elsewhere; if run B fails an assert
+  too, `uf-cex: confirmed path=same|diverged`, `result: sat`, status 0;
+  else the `uf.value: <op>(<arg>) = <model> real=<ref> type=<t> [ulp=<n>
+  steps=<d>]` lines (model values the declaration does not allow; jsonl
+  `uf-value` with `fn` the op's short name, `ulp`, `steps`) and `uf-cex:
+  unconfirmed`, `result: unknown`, status 10. Refused: an application
+  under a binder (`vc.uf-binder`), `--terms` / `--rewrite-log` /
+  `--solver=arena` (`vc.uf-arena`), a lemma over an abstracted op
+  (`lemma.uf`). Under `--reach` an unreachable answer holds for every
+  such function: vacuity checks stand; a reachable target is `uf=real`
+  when run B reaches it too, else `uf=model` (reachable for the model's
+  tables only). The
   cut check of `--unroll-check-cuts` reports a cut reached only with the
   model's table as reached, marked `uf=model`, status 9. Under `--seam`
-  each run's A-INB check follows its own exp; the run with the real exp
-  leaving an object before a reach target is `replay=memory-error
-  run=real`, status 4. `--split-asserts` and `--check-inb` pass the option
+  each run's A-INB check follows its own values; run B leaving an object
+  before a reach target is `replay=memory-error run=real`, status 4. `--split-asserts` and `--check-inb` pass the option
   to their parts (docs/design/UninterpretedFunctions.md).
 - User-declared uninterpreted functions: the unit attribute `sea.uf` on a
   body-less private `sea.func` (integer or float arguments, at least one,
@@ -108,7 +116,7 @@ Each item is described in full in its entry below.
   client supplies: each `sea.call` of it stays a call (`sea-inline-calls`
   keeps it, in the program and in inlined macro bodies) and is the
   application `fn.<symbol>(args)`, Ackermann-lowered as `sea.fp.exp`
-  under `--fp-exp=uf` (no option needed), n-ary with one table entry per
+  under `--fp-math=uf` (no option needed), n-ary with one table entry per
   argument tuple (`ack.fn.<f>.<k>.arg.<i>` per argument; a pair is
   dropped when one component is decided apart). The declaration is
   trusted to be a deterministic, total, stateless function of its
@@ -117,7 +125,7 @@ Each item is described in full in its entry below.
   replayed with its table (validated, status 2 on a disagreement), its
   values printed as `fnval:` lines and the result marked as depending on
   it, `uf-cex: model model-only=<f>`, `result: sat`, status 0; with
-  `sea.fp.exp` under `--fp-exp=uf` run B computes exp and takes the
+  math ops under `--fp-math=uf` run B takes their declared values and the
   sea.uf values from the table. `--reach` marks a target reached after a
   sea.uf value `uf=model`; the cut check marks such a cut `uf=model`.
   `sea-run` executes a call: its value comes from a row
@@ -144,11 +152,11 @@ Each item is described in full in its entry below.
   `R(t) -> E(t)`: sea-lower-lemmas (both modes) makes it an assume named
   `apply.A.k.implication` marked `sea.axiom`, which sea-vc encodes as a
   global conjunct of the query (not guarded by its block). Under
-  `--fp-exp=uf` it proves facts congruence alone does not (`exp(x) >= 0`).
+  `--fp-math=uf` it proves facts congruence alone does not (`exp(x) >= 0`).
   The answer rests on the axioms: `assume.uf-axiom`, `uf.axiom: <A> ...
   check=none` (no check job yet). sea-run evaluates an instance with the
-  real exp (`lemma-violated`, R false is no failure); the run with the
-  real exp of a `sat` or a `--reach` model that finds an instance false is
+  values it computes (`lemma-violated`, R false is no failure); run B of
+  a `sat` or a `--reach` model that finds an instance false is
   error `uf.axiom-violated`, status 4. After an unsat with instances,
   `--uf-axioms-consistency` (default on) solves the query's facts without
   the negated property: unsat with the instances and sat without is

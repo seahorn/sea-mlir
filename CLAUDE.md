@@ -390,15 +390,18 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   sea-vc `vc.fp-op-unsupported`); these four and exp take a declared bound
   `ulp n` (a fixed function per (op, type, mode, n) within n steps,
   `fpMathFnName` / `checkFpBound` in FpOps.h; no fold; sea-run computes
-  the reference; sea-vc refuses it), the IEEE
+  the reference), the IEEE
   754-2019 `maximum` / `minimum` / `maximumnum` / `minimumnum`, the
   correctly rounded `sea.fp.exp` (`to_nearest_even` only, `llvm::exp`,
-  i.e. LLVM libc; f16 / bf16 through f64; sea-vc refuses it,
-  `vc.fp-op-unsupported`, unless `--fp-exp=uf`: an uninterpreted function
-  `fn.sea.fp.exp.<type>` lowered eagerly (include/sea/Expr/UfAckermann.hh),
-  a sat replayed with the model's table and with the real exp, `uf-cex:`;
-  axioms about it: `sea.lemma ... axiom`, instances as global facts;
-  docs/design/UninterpretedFunctions.md) and the
+  i.e. LLVM libc; f16 / bf16 through f64; sea-vc refuses it and log,
+  rsqrt and every op with `ulp`, `vc.fp-op-unsupported`, unless
+  `--fp-math=uf`: an uninterpreted function per (op, type, mode, n),
+  `fn.sea.fp.exp.<type>` / `fn.sea.fp.<op>.<type>.<mode>.ulp<n>`
+  (`isFpMathUf`), lowered eagerly (include/sea/Expr/UfAckermann.hh), a sat
+  replayed with the model's tables (run A) and with run B, the model's
+  value where the op's bound allows it else the reference, `uf-cex:`;
+  axioms about them: `sea.lemma ... axiom`, instances as global facts;
+  docs/design/UninterpretedFunctions.md, FpMath.md 7.3) and the
   conversions `sea.fp.convert` / `from_si` / `from_ui` / `to_si` / `to_ui`
   are computed in sea-run and the folders with APFloat
   (`lib/Dialect/Sea/FpSemantics.cpp`); every NaN result is canonical;

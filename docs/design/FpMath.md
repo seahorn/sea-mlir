@@ -3,9 +3,11 @@
 Status: accepted, decisions **M1** to **M15** (section 10) as
 recommended. Implemented: steps 1 to 3 of section 11 (`sea.fp.sqrt`,
 `sea.fp.reciprocal`, the vendored LLVM libc headers, `sea.fp.log`,
-`sea.fp.rsqrt`) and step 4 without the table rows of sea-run (the `ulp`
-attribute, `fp.ulp`, no folding, the bound check; the rows come with the
-row syntax of user UFs, 6.2). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
+`sea.fp.rsqrt`), step 4 without the table rows of sea-run (the `ulp`
+attribute, `fp.ulp`, no folding, the bound check) and step 5 without the
+`fnval:` rows of a confirmed sat (`--fp-math=refuse|uf`, run B with the
+bound, the `uf.value` fields). The rows, input and output, come with the
+row syntax of user UFs (6.2). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
 and docs/design/UninterpretedFunctions.md (sections 5 and 6, `--fp-exp=uf`),
 and changes two accepted decisions of the latter (UF D1 and D4; M10 and
 M14 say why).

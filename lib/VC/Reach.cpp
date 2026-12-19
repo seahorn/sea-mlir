@@ -75,7 +75,7 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
   const bool plantMismatch = ro.plantMismatch && !realUf;
   if (plantMismatch)
     ++r.mismatches;
-  // realUf (--fp-exp=uf): the real exp instead of the model's table, and
+  // realUf (--fp-math=uf): the real exp instead of the model's table, and
   // no value compared (UninterpretedFunctions.md, section 6, run B)
   ModelSource source(model, sem, ctx, /*ufFromModel=*/!realUf);
   RunOptions options;
@@ -83,7 +83,7 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
   options.warnEarlierVersion = false;
   options.addr0IsNull = ro.addr0IsNull;
   options.memhavocNullNoop = ro.memhavocNullNoop;
-  // run A's exp and sea.uf values: its A-INB check follows the same table
+  // run A's values of the abstracted math ops and sea.uf calls: its A-INB check follows the same table
   options.recordUfReads = sem.ufAny() && !realUf;
   options.onValue = [&](Value v, const llvm::APInt &interp) {
     if (r.reached || realUf)
@@ -273,7 +273,7 @@ struct AbstractRun {
 };
 
 /// \p placed's own exp values (RunResult::ufReads, the model's table under
-/// --fp-exp=uf; none: the real exp), so the check follows that run.
+/// --fp-math=uf; none: the real exp), so the check follows that run.
 AbstractRun runAbstract(ProgramOp abs, const RunResult &placed,
                         const ReachOptions &ro) {
   InputSource inputs(InputSource::Missing::Error);
@@ -555,7 +555,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   std::vector<Verdict> verdicts(targets.size(), Verdict::Unknown);
   // ReachOptions::verdicts: the answers, on every return (a target not
   // answered yet is unknown)
-  // --fp-exp=uf: the reachable targets marked uf=model
+  // --fp-math=uf: the reachable targets marked uf=model
   std::vector<bool> ufModelOf(targets.size(), false);
   auto copyVerdicts = llvm::scope_exit([&] {
     if (options.verdicts) {
@@ -567,13 +567,14 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       *options.ufModel = ufModelOf;
   });
   std::vector<bool> hitByRun(targets.size(), false);
-  // --fp-exp=uf: a reachable answer holds for the model's table of exp
-  // (uf=model) unless a run with the real exp reaches the target too
-  // (uf=real); an unreachable one holds for every function that agrees
-  // with exp at the constant arguments the lowering folds (FpExpOp::fold).
+  // --fp-math=uf: a reachable answer holds for the model's tables
+  // (uf=model) unless run B, an execution within the declared semantics
+  // (FpMath.md, 7.3), reaches the target too (uf=real); an unreachable one
+  // holds for every function that agrees with the reference at the
+  // constant arguments the lowering folds (ops without ulp only, M9).
   // sea.uf calls: a target a run reaches after taking a value of one is
   // reached for the model's table (uf=model: UF-dependent, a real answer
-  // for that function); without --fp-exp=uf run A is that run (no run
+  // for that function); without --fp-math=uf run A is that run (no run
   // B), its targets reached before any such value uf=real
   const bool ufMode = sem.ufAny();
   std::vector<bool> realReach(targets.size(), false);
@@ -677,7 +678,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
     rec.str("id", t.id);
     std::string extra; // text after the verdict, before at=
     std::string reason, replayStatus, witness, inbField;
-    // --fp-exp=uf: the run that broke A-INB (`real`: run B), when not run A
+    // --fp-math=uf: the run that broke A-INB (`real`: run B), when not run A
     std::string memErrorRun;
     uint64_t mismatches = 0;
     Verdict v = Verdict::Unknown;
@@ -769,19 +770,19 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
               }
             }
           };
-          if (sem.fpExpUf() && rp.reached && !rp.mismatches) {
+          if (sem.fpMathUf() && rp.reached && !rp.mismatches) {
             ReachReplay rb = replayToTarget(program, m, sem, ctx, index, t.op,
                                             options, /*realUf=*/true);
             used.useRun(rb.run);
-            // an axiom instance false with the real exp: a premise of
+            // an axiom instance false in run B: a premise of
             // every answer that the function this run computes does not
             // satisfy (UninterpretedFunctions.md, 9.6)
             if (rb.run.status == RunStatus::LemmaViolated && rb.run.at &&
                 axiomInstanceOf(rb.run.at)) {
               axiomViolated = true;
               diag::error("uf.axiom-violated",
-                          "the run with the real exp (--fp-exp=uf, run B) "
-                          "on a reach model's inputs: " +
+                          "run B (--fp-math=uf, the values the ops' "
+                          "declarations allow) on a reach model's inputs: " +
                               rb.run.message,
                           rb.run.at->getLoc());
             }
@@ -804,7 +805,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
             used.useRun(abs->r);
           // sea.uf calls only: run A computes every real function there
           // is
-          if (ufMode && !sem.fpExpUf() && rp.reached && !rp.mismatches)
+          if (ufMode && !sem.fpMathUf() && rp.reached && !rp.mismatches)
             markReal(rp, abs);
           // every target the run reaches before its turn is reachable
           // (the run is an execution; under --seam, the ones its input
@@ -849,7 +850,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
             memErrorRun = "real";
             memError = true;
             diag::warn("vc.reach-replay-memory-error",
-                       "the run with the real exp (--fp-exp=uf, run B) on a "
+                       "the run with the real exp (--fp-math=uf, run B) on a "
                        "reach model's inputs leaves an object without "
                        "reaching its target (the input program, every "
                        "access checked: " +

@@ -1782,8 +1782,8 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
 
     `axiom` (docs/design/UninterpretedFunctions.md, section 9): a fact
-    about uninterpreted functions (`sea.fp.exp` under `sea-vc
-    --fp-exp=uf`) with no body and no obligation in the VC: requires and
+    about uninterpreted functions (the math ops under `sea-vc
+    --fp-math=uf`, `sea.uf` calls) with no body and no obligation in the VC: requires and
     ensures only, which must mention one. An application of an axiom is
     the instance `R(t) -> E(t)` (no assert of R), in a program only.
     `trigger` (axioms only): the axiom is instantiated at every

@@ -1298,7 +1298,7 @@ the folders compute it with LLVM libc's correctly rounded `expf` / `exp`
 (through `llvm::exp`, APFloat.h); f16 and bf16 through the binary64
 result, rounded once more (checked exhaustively to be correctly
 rounded). sea-vc does not encode it (`vc.fp-op-unsupported`) unless
-`--fp-exp=uf`: an uninterpreted function of the argument's bits
+`--fp-math=uf`: an uninterpreted function of the argument's bits
 (docs/design/UninterpretedFunctions.md).
 
 With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
@@ -1506,7 +1506,8 @@ format, correctly rounded. The rounding mode must be `to_nearest_even`
 folders compute it with LLVM libc's correctly rounded `logf` / `log`
 (vendored, third_party/llvm-libc); f16 and bf16 through the binary64
 result, rounded once more. sea-vc does not encode it
-(`vc.fp-op-unsupported`; docs/design/FpMath.md).
+(`vc.fp-op-unsupported`) unless `--fp-math=uf`: an uninterpreted
+function of the argument's bits (docs/design/FpMath.md).
 
 With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
 is a declared error bound, as of a hardware table: one fixed function
@@ -1848,8 +1849,9 @@ must be `to_nearest_even` (other modes are a verifier error,
 `fp.rsqrt-rounding-mode`). `rsqrt(+-0) = +-inf`, `rsqrt(+inf) = +0`; a
 negative input (-inf included) or a NaN gives the environment's NaN.
 sea-run and the folders compute it exactly with integer arithmetic.
-sea-vc does not encode it (`vc.fp-op-unsupported`;
-docs/design/FpMath.md).
+sea-vc does not encode it (`vc.fp-op-unsupported`) unless
+`--fp-math=uf`: an uninterpreted function of the argument's bits
+(docs/design/FpMath.md).
 
 With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
 is a declared error bound, as of a hardware table: one fixed function
@@ -2433,7 +2435,7 @@ under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
 
 `axiom` (docs/design/UninterpretedFunctions.md, section 9): a fact
 about uninterpreted functions (`sea.fp.exp` under `sea-vc
---fp-exp=uf`) with no body and no obligation in the VC: requires and
+--fp-math=uf`) with no body and no obligation in the VC: requires and
 ensures only, which must mention one. An application of an axiom is
 the instance `R(t) -> E(t)` (no assert of R), in a program only.
 `trigger` (axioms only): the axiom is instantiated at every

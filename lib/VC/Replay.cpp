@@ -5,6 +5,7 @@
 
 #include "sea/VC/Replay.h"
 
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Expr/ExprAPInt.hh"
 #include "sea/Transforms/Passes.h"
 
@@ -119,9 +120,10 @@ FailureOr<std::optional<llvm::APInt>>
 ModelSource::ufValue(Operation *op, ArrayRef<llvm::APInt> args,
                      std::string &origin, std::string &error) {
   // a sea.uf call (no implementation in the module): the table in every
-  // run; sea.fp.exp the table in run A only
+  // run; a math op (isFpMathUf) the table in run A, in run B where its
+  // declaration allows the table's value
   const bool modelOnly = isa<CallOp>(op) && ufCallee(op);
-  if (!modelOnly && (!ufFromModel || !sem.fpExpUf() || !isa<FpExpOp>(op)))
+  if (!modelOnly && (!sem.fpMathUf() || !isFpMathUf(op) || args.size() != 1))
     return std::optional<llvm::APInt>();
   unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
   Expr decl = sem.ufDecl(op);
@@ -138,6 +140,11 @@ ModelSource::ufValue(Operation *op, ArrayRef<llvm::APInt> args,
         " at its arguments";
     return failure();
   }
+  // run B: the model's value of a math op only where its declaration
+  // allows it (within the bound of the reference; without ulp: the
+  // reference itself), else the reference (FpMath.md, 7.3)
+  if (!modelOnly && !ufFromModel && !checkFpBound(op, args[0], *val).within)
+    return std::optional<llvm::APInt>();
   origin = model.defaultCell(decl, app) ? "default" : "model";
   if (modelOnly)
     ++modelOnlyReads;
@@ -330,7 +337,7 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
       ptrInt->onOp(op, valueOf);
     };
   }
-  // under UFs: the path (run A against run B), and run A's exp and sea.uf
+  // under UFs: the path (run A against run B), and run A's values of the abstracted math ops and sea.uf
   // values
   if (sem.ufAny()) {
     options.recordUfReads = true;

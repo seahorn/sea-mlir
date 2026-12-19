@@ -108,6 +108,11 @@ bool isFpMathOp(Operation *op) {
   return isa<FpExpOp, FpLogOp, FpSqrtOp, FpRsqrtOp, FpReciprocalOp>(op);
 }
 
+bool isFpMathUf(Operation *op) {
+  return isa<FpExpOp, FpLogOp, FpRsqrtOp>(op) ||
+         (isa<FpSqrtOp, FpReciprocalOp>(op) && fpUlpOf(op));
+}
+
 std::optional<uint64_t> fpUlpOf(Operation *op) {
   if (!isFpMathOp(op))
     return std::nullopt;

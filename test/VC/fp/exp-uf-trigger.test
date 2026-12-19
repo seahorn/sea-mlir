@@ -7,9 +7,9 @@
 RUN: rm -rf %t && split-file %s %t
 
 // no sea.apply in the program: the trigger makes the instance
-RUN: sea-vc --fp-exp=uf --lower %t/trig.mlir | FileCheck %s --check-prefix=TRIG
-RUN: %if yices %{ sea-vc --fp-exp=uf --lower --solver=yices %t/trig.mlir | FileCheck %s --check-prefix=TRIG %}
-RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --lower --solver=bitwuzla %t/trig.mlir | FileCheck %s --check-prefix=TRIG %}
+RUN: sea-vc --fp-math=uf --lower %t/trig.mlir | FileCheck %s --check-prefix=TRIG
+RUN: %if yices %{ sea-vc --fp-math=uf --lower --solver=yices %t/trig.mlir | FileCheck %s --check-prefix=TRIG %}
+RUN: %if bitwuzla %{ sea-vc --fp-math=uf --lower --solver=bitwuzla %t/trig.mlir | FileCheck %s --check-prefix=TRIG %}
 TRIG: uf.instances: lemma=exp_nonneg n=1
 TRIG: lemmas: count=1 applies=1 axioms=1 instances=1
 TRIG: assume.uf-axiom: lemmas=1 instances=1
@@ -17,30 +17,30 @@ TRIG: uf.axioms-consistency: consistent
 TRIG: result: unsat
 // --uf-instantiate=none: no instance, the sat is unconfirmed (status 10),
 // and the unused trigger is a warning
-RUN: bash -c 'sea-vc --fp-exp=uf --lower --uf-instantiate=none %t/trig.mlir > %t/none.txt 2>&1; test $? -eq 10'
+RUN: bash -c 'sea-vc --fp-math=uf --lower --uf-instantiate=none %t/trig.mlir > %t/none.txt 2>&1; test $? -eq 10'
 RUN: FileCheck %s --check-prefix=NONE < %t/none.txt
 NONE: [uf.trigger-unused]
 NONE-NOT: uf.instances:
 NONE: uf-cex: unconfirmed
 
 // exp in a macro: inlined, then instantiated
-RUN: sea-vc --fp-exp=uf --lower %t/macro.mlir | FileCheck %s --check-prefix=MACRO
+RUN: sea-vc --fp-math=uf --lower %t/macro.mlir | FileCheck %s --check-prefix=MACRO
 MACRO: uf.instances: lemma=exp_nonneg n=1
 MACRO: result: unsat
 
 // exp in a CFG loop: one instance before the unrolling, one per copy after
-RUN: sea-vc --fp-exp=uf --lower --unroll=3 %t/loop.mlir | FileCheck %s --check-prefix=LOOP
+RUN: sea-vc --fp-math=uf --lower --unroll=3 %t/loop.mlir | FileCheck %s --check-prefix=LOOP
 LOOP: uf.instances: lemma=exp_nonneg n=1
 LOOP: assume.uf-axiom: lemmas=1 instances=3
 LOOP: result: unsat
 // exp in a sea.loop body: no program block to put the instance in, refused
-RUN: not sea-vc --fp-exp=uf --lower --unroll=3 %t/sealoop.mlir 2>&1 | FileCheck %s --check-prefix=SEALOOP
+RUN: not sea-vc --fp-math=uf --lower --unroll=3 %t/sealoop.mlir 2>&1 | FileCheck %s --check-prefix=SEALOOP
 SEALOOP: [uf-instantiate.region]
 
 // a false triggered axiom (exp(x) > 0 for non-NaN x; exp(-inf) = 0): run B
 // finds its instance false, status 4; sea-run on the instantiated program
 // too
-RUN: bash -c 'sea-vc --fp-exp=uf --lower %t/false.mlir > %t/false.txt 2>&1; test $? -eq 4'
+RUN: bash -c 'sea-vc --fp-math=uf --lower %t/false.mlir > %t/false.txt 2>&1; test $? -eq 4'
 RUN: FileCheck %s --check-prefix=FALSE < %t/false.txt
 FALSE: Error: {{.*}}axiom violated: @exp_pos {{.*}}[uf.axiom-violated]
 RUN: sea-opt --sea-instantiate-axioms %t/false.mlir 2>/dev/null | sea-run - --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNF
