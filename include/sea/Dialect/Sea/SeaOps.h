@@ -440,9 +440,9 @@ inline bool isUfSymbol(llvm::StringRef name) {
 /// axioms over that declaration are about, now computed by its body. Not an
 /// uninterpreted function (ufCallee is null: inlined, no fn.<f> in the VC);
 /// an application for the axioms (sea::ufApplication): sea-run checks them
-/// on the body, sea-vc refuses them (link.uf-axiom-overridden;
-/// docs/design/UninterpretedFunctions.md, section 9, "As implemented
-/// (axioms)").
+/// on the body, sea-lower-lemmas proves them as theorems
+/// (sea::proveOverriddenAxioms; docs/design/UninterpretedFunctions.md,
+/// section 9, "Override").
 inline constexpr llvm::StringLiteral kUfOverriddenAttrName =
     "sea.uf_overridden";
 /// Whether \p fn is a sea.uf declaration.

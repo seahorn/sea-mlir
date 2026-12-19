@@ -179,6 +179,13 @@ sea.lemma @exp_pos axiom requires {
   requires is true, so it has nothing to assert).
 - No `engine` or `z3_params` (`lemma.axiom-engine`): there is nothing to
   prove.
+- An axiom over a `sea.uf` declaration that `--link-override-uf` replaced
+  by a definition is a claim about that body: sea-lower-lemmas proves it
+  as a theorem with requires R and ensures `!G | E` (obligation `assume
+  R; assert !G | E`, i.e. `R & G -> E`; application `assert R; assume
+  !G | E`), in `sea.lemmas`, not in the axiom ledger; its triggers stay,
+  as theorem applications (UninterpretedFunctions.md, section 9,
+  "Override").
 - `sea.lemma @A axiom trigger ...`: instantiated automatically. The
   trigger is the application in requires / when / ensures whose operands
   are the axiom's arguments in order (`lemma.trigger` if there is none);

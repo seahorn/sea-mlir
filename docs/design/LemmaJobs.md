@@ -341,8 +341,14 @@ Errors, before any output:
   math op under either, as sea-vc does: `lemma.uf` under `--fp-math=uf`,
   `vc.fp-op-unsupported` otherwise (the obligation is in the query). The
   kind differs from sea-vc's only in the second case.
-- `lemma.axiom-no-uf`, `link.uf-axiom-overridden`: as in sea-lower-lemmas
-  (Lemmas.md, "Axioms").
+- `lemma.axiom-no-uf`: as in sea-lower-lemmas (Lemmas.md, "Axioms").
+- `split-lemmas.axiom-overridden`: an axiom over a function whose `sea.uf`
+  declaration `--link-override-uf` replaced (`sea.uf_overridden`).
+  sea-lower-lemmas proves it as a theorem (UninterpretedFunctions.md,
+  section 9, "Override"); the split would have to give it a part
+  `lemma.<A>` and leave it out of the manifest's `axioms`, which
+  `utils/check-lemma-split.py` (an oracle) reads from the module's
+  `axiom` keyword. Refused until that oracle change is agreed.
 
 And one change in `sea-split-asserts`, which a driver composes with this
 split: it refuses a module with `sea.lemma` or `sea.apply`,

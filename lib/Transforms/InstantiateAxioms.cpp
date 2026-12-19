@@ -20,9 +20,12 @@
 //   Accepts: a verified module, calls inlined (sea-vc runs sea-inline-calls
 //     first when there is a trigger): a sea.call in a program whose callee
 //     reaches an application of a trigger function is refused,
-//     uf-instantiate.call; an application of a trigger function outside a
-//     program block (a sea.loop body, a box body) is refused,
-//     uf-instantiate.region (sea.apply is allowed in program blocks only).
+//     uf-instantiate.call, and so is a call of a definition that replaced a
+//     sea.uf declaration (sea.uf_overridden; an application itself, kept by
+//     sea-vc's inlining) whose body reaches one; an application of a trigger
+//     function outside a program block (a sea.loop body, a box body) is
+//     refused, uf-instantiate.region (sea.apply is allowed in program blocks
+//     only).
 //   Produces: the applies; nothing else changes. Checked:
 //     sea-instantiate-axioms.postcondition (each inserted apply in its
 //     application's block, after it).
@@ -100,6 +103,21 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
           }
         return WalkResult::advance();
       }
+      // a linked body of a sea.uf (kept by sea-vc's inlining for this
+      // pass): an application of a trigger function in it would get no
+      // instance once the body is inlined
+      if (FuncOp f = ufOverriddenCallee(op))
+        if (Operation *a = findUfApplication(
+                f, [&](const UfApplication &u) { return byFn.count(u.fn); })) {
+          bad = op;
+          badKind = "uf-instantiate.call";
+          badWhy = "a call of @" + f.getSymName().str() +
+                   ", whose body (linked by --link-override-uf) applies " +
+                   ufApplication(a)->fn +
+                   ", a trigger function: no instance is made inside a "
+                   "linked body";
+          return WalkResult::interrupt();
+        }
       std::optional<UfApplication> a = app;
       if (!a || !byFn.count(a->fn))
         return WalkResult::advance();

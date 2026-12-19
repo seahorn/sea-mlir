@@ -22,8 +22,13 @@ namespace sea {
 /// Inlines every sea.call of every sea.program of `module` (calls in the
 /// copies included) but those of `sea.uf` declarations, which stay. Returns the
 /// number of calls inlined, or failure (with an error) on a postcondition
-/// violation (sea-inline-calls.postcondition).
-mlir::FailureOr<uint64_t> inlineCalls(mlir::ModuleOp module);
+/// violation (sea-inline-calls.postcondition). \p keepOverridden: the calls
+/// of a definition that replaced a sea.uf declaration (kUfOverriddenAttrName)
+/// stay too, so that sea-instantiate-axioms finds them (sea-vc inlines them
+/// after the lowering of lemmas; docs/design/UninterpretedFunctions.md,
+/// section 9, "Override").
+mlir::FailureOr<uint64_t> inlineCalls(mlir::ModuleOp module,
+                                      bool keepOverridden = false);
 
 /// The pass (on a module: it reads the callees, siblings of the programs).
 std::unique_ptr<mlir::Pass> createInlineCallsPass();

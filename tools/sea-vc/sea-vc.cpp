@@ -3774,10 +3774,6 @@ int main(int argc, char **argv) {
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
                   << "\n";
   }
-  // an axiom over a sea.uf the link replaced: no proof of it here
-  // (UninterpretedFunctions.md, section 9, "As implemented (axioms)")
-  if (failed(sea::refuseOverriddenAxioms(*module)))
-    return 1;
   // covers (sea.cover): reach targets of kind covers, otherwise ignored by
   // the query; erased here, before any job or pass sees them, unless the
   // run is a reach run (erased after the reach sites are tagged, so that the
@@ -3845,7 +3841,11 @@ int main(int argc, char **argv) {
                       "axioms marked `trigger` and --uf-instantiate=none: "
                       "only their sea.apply instances are used");
     if (hasTriggers && ufInstantiate == UfInstantiate::Unary) {
-      if (failed(sea::inlineCalls(*module)))
+      // the calls of a linked body of a sea.uf stay until after the
+      // lowering of lemmas: they are applications for the triggers, whose
+      // instances are then applications of a theorem
+      // (UninterpretedFunctions.md, section 9, "Override")
+      if (failed(sea::inlineCalls(*module, /*keepOverridden=*/true)))
         return 1;
       sea::AxiomInstantiateOptions io;
       io.maxInstances = ufInstancesWarn;

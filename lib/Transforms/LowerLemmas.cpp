@@ -40,7 +40,12 @@
 // interpreter's lemma-violated when false. An axiom whose regions mention no
 // uninterpreted function (sea.fp.exp, also through a macro) is refused,
 // lemma.axiom-no-uf: a fact about the program's own operations is a lemma
-// to prove.
+// to prove. An axiom over a function --link-override-uf gave a body
+// (sea.uf_overridden) is first made a theorem, proveOverriddenAxioms:
+// requires R, ensures !G | E, so its obligation is R & G -> E on the body
+// and its applications rest on it (UninterpretedFunctions.md, section 9,
+// "Override"); sea-split-lemmas refuses one,
+// split-lemmas.axiom-overridden.
 //
 // Mode assume-implication (LemmaLowering::AssumeImplication, option
 // `mode=assume-implication`; sea-vc's choice for --check-inb, --check-align
@@ -392,28 +397,109 @@ struct Lowering {
 
 } // namespace
 
-LogicalResult refuseOverriddenAxioms(ModuleOp module) {
+/// The axioms of \p module over a function --link-override-uf replaced by
+/// a definition (sea::overriddenAxiom), in module order.
+static SmallVector<LemmaOp> overriddenAxioms(ModuleOp module) {
+  SmallVector<LemmaOp> out;
+  for (LemmaOp l : module.getOps<LemmaOp>())
+    if (l.isAxiom() && findUfApplication(l, [](const UfApplication &a) {
+          return bool(ufOverriddenCallee(a.op));
+        }))
+      out.push_back(l);
+  return out;
+}
+
+/// sea-split-lemmas: error split-lemmas.axiom-overridden for an axiom over a
+/// function --link-override-uf replaced. The lowering proves such an axiom
+/// as a theorem (proveOverriddenAxioms); the split does not yet give it a
+/// part, since its manifest and oracle know such a lemma as an axiom.
+static LogicalResult refuseOverriddenAxiomsInSplit(ModuleOp module) {
   auto [l, app] = overriddenAxiom(module);
   if (!l)
     return success();
   return diag::error(
-             "link.uf-axiom-overridden",
-             "axiom @" + l.getSymName().str() + " is about @" +
-                 ufApplication(app)->fn +
-                 ", a sea.uf declaration a definition replaced "
-                 "(--link-override-uf): its function now has a body; prove "
-                 "it as a lemma or drop the override (sea-run checks it on "
-                 "the body; docs/design/UninterpretedFunctions.md, section 9, "
-                 "\"As implemented (axioms)\")",
+             "split-lemmas.axiom-overridden",
+             "sea-split-lemmas: axiom @" + l.getSymName().str() +
+                 " is about @" + ufApplication(app)->fn +
+                 ", whose sea.uf declaration a definition replaced "
+                 "(--link-override-uf): sea-vc proves it as a lemma on the "
+                 "body, the split does not; run sea-vc on the module "
+                 "(docs/design/UninterpretedFunctions.md, section 9, "
+                 "\"Override\")",
              l.getLoc()),
          failure();
 }
 
+FailureOr<unsigned> proveOverriddenAxioms(ModuleOp module) {
+  SmallVector<LemmaOp> axioms = overriddenAxioms(module);
+  for (LemmaOp l : axioms) {
+    // the obligation would keep an uninterpreted function: no proof of it
+    if (Operation *e = firstUfApplication(l)) {
+      const std::string what =
+          isFpMathUf(e) ? e->getName().getStringRef().str()
+                        : "@" + ufNameOf(e) + " (a sea.uf declaration)";
+      return diag::error(
+                 "link.uf-axiom-mixed",
+                 "axiom @" + l.getSymName().str() +
+                     " is about a function whose body --link-override-uf "
+                     "linked, so it is proved "
+                     "as a lemma on that body; it also mentions " +
+                     what +
+                     " (in its regions or a macro they call, the body "
+                     "included), an uninterpreted function, which the "
+                     "obligation cannot prove anything about "
+                     "(docs/design/UninterpretedFunctions.md, section 9, "
+                     "\"Override\")",
+                 e->getLoc()),
+             failure();
+    }
+  }
+  for (LemmaOp l : axioms) {
+    diag::warn("link.uf-axiom-proved",
+               "axiom @" + l.getSymName().str() +
+                   " is about a function whose body --link-override-uf "
+                   "linked: proved as a lemma on the body (obligation "
+                   "lemma." +
+                   l.getSymName().str() +
+                   "), its applications rest on it; not an axiom of this "
+                   "run",
+               l.getLoc());
+    // R & G -> E as the theorem requires R, ensures !G | E: the obligation
+    // `assume R; assert !G | E` fails exactly where `assume R & G; assert
+    // E` does, and an application `assert R; assume !G | E` assumes the
+    // axiom's instance where its assert passes (Lemmas.md, "Axioms")
+    if (!l.getGuard().empty()) {
+      Block &g = l.getGuard().front();
+      Block &post = l.getPost().front();
+      auto gy = cast<YieldOp>(g.getTerminator());
+      auto py = cast<YieldOp>(post.getTerminator());
+      for (auto [ga, pa] :
+           llvm::zip_equal(g.getArguments(), post.getArguments()))
+        ga.replaceAllUsesWith(pa);
+      Value gv = gy.getValue();
+      gy.erase();
+      post.getOperations().splice(post.begin(), g.getOperations());
+      OpBuilder b(py);
+      Location at = py.getLoc();
+      Type i1 = b.getI1Type();
+      Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
+      Value ng = XorOp::create(b, at, gv, one);
+      py.getValueMutable().set(OrOp::create(b, at, ng, py.getValue()));
+      l.getGuard().getBlocks().clear();
+    }
+    Block *body = new Block();
+    l.getBody().push_back(body);
+    for (Type t : l.getArgumentTypes())
+      body->addArgument(t, l.getLoc());
+    OpBuilder b = OpBuilder::atBlockEnd(body);
+    LemmaEndOp::create(b, l.getLoc());
+    l.setTrigger(false);
+    l.setAxiom(false);
+  }
+  return axioms.size();
+}
+
 static LogicalResult refuseAxiomsWithoutUf(ArrayRef<LemmaOp> lemmas) {
-  if (!lemmas.empty())
-    if (auto m = lemmas.front()->getParentOfType<ModuleOp>())
-      if (failed(refuseOverriddenAxioms(m)))
-        return failure();
   for (LemmaOp l : lemmas)
     if (l.isAxiom() && !firstUfApplication(l))
       return diag::error(
@@ -435,6 +521,11 @@ FailureOr<LemmaCounts> lowerLemmas(ModuleOp module, LemmaLowering mode) {
   SmallVector<LemmaOp> all(module.getOps<LemmaOp>());
   if (all.empty())
     return counts;
+  // an axiom over a function with a linked body: a theorem from here on
+  FailureOr<unsigned> proved = proveOverriddenAxioms(module);
+  if (failed(proved))
+    return failure();
+  counts.provedAxioms = *proved;
   if (failed(refuseAxiomsWithoutUf(all)))
     return failure();
   // the theorems: an obligation each; the axioms have none
@@ -812,7 +903,8 @@ public:
         return refuse("lemma.uf", lemmaUfMessage(l.getSymName(), e),
                       e->getLoc());
       }
-    if (failed(refuseAxiomsWithoutUf(lemmas)))
+    if (failed(refuseOverriddenAxiomsInSplit(module)) ||
+        failed(refuseAxiomsWithoutUf(lemmas)))
       return signalPassFailure();
     LemmaOp target;
     if (lemmaPart) {

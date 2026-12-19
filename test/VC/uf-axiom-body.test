@@ -1,0 +1,372 @@
+// An axiom over a sea.uf declaration that --link-override-uf replaced by a
+// definition is a claim about that body: sea-lower-lemmas proves it as a
+// theorem (docs/design/UninterpretedFunctions.md, section 9, "Override").
+// Axiom A (requires R, when G, ensures E) -> requires R, ensures !G | E:
+// the obligation `assume R; assert !G | E` (R & G -> E, a branch
+// lemma.<A> of the run), each application `assert R; assume !G | E`
+// resting on it (sea.lemmas, assume.lemma-obligations), no instance and no
+// axiom ledger (assume.uf-axiom, sea.axioms).
+RUN: rm -rf %t && split-file %s %t
+
+// holds on the body g(a, b) = a: the obligation is proved, the program
+// that applies it is safe
+RUN: sea-vc --lower --link=%t/id.mlir --link-override-uf %t/ge.mlir 2>&1 | FileCheck %s --check-prefix=HOLDS
+HOLDS: [link.uf-axiom-proved]
+HOLDS: lemmas: count=1 applies=1
+HOLDS-NOT: axioms=
+HOLDS-NOT: assume.uf-axiom
+HOLDS: result: unsat
+
+// violated by the body: sat on the obligation branch, replayed; the
+// trigger axiom g(a, b) <= b is instantiated at the call of @g before the
+// body is inlined (n=1), as an application of the theorem
+RUN: sea-vc --lower --link=%t/id.mlir --link-override-uf %t/le.mlir 2>&1 | FileCheck %s --check-prefix=VIOL
+RUN: %if bitwuzla %{ sea-vc --lower --solver=bitwuzla --link=%t/id.mlir --link-override-uf %t/le.mlir 2>&1 | FileCheck %s --check-prefix=VIOL %}
+VIOL: uf.instances: lemma=g_le n=1
+VIOL: lemmas: count=1 applies=1
+VIOL: nondet: {{.*}}callee=lemma.g_le width=1 value=1
+VIOL: replay: assert-op: {{.*}} name=lemma.g_le.ensures
+VIOL: validate: checked={{[0-9]+}} mismatches=0
+VIOL: result: sat
+// the same values in sea-run, which checks the axiom on the body
+RUN: sea-run --link=%t/id.mlir --link-override-uf --input=x=5,y=1 %t/le.mlir 2>&1 | FileCheck %s --check-prefix=RUNV
+RUNV: status: lemma-violated
+RUNV: message: axiom violated: @g_le (trigger)
+// one part per assert: the obligation's part fails, the program's holds
+RUN: sea-vc --lower --split-asserts --link=%t/id.mlir --link-override-uf %t/le.mlir 2>&1 | FileCheck %s --check-prefix=SPLITA
+SPLITA-DAG: name=lemma.g_le.ensures {{.*}}result=sat
+SPLITA-DAG: at={{.*}}le.mlir:17:3 result=unsat
+SPLITA: result: sat
+
+// R and G (when) on g(a, b) = (a == 5 ? b + 1 : a): R & G -> g(a, b) < b
+// holds; without R or without G it does not, and the obligation shows it
+RUN: sea-vc --lower --link=%t/sel.mlir --link-override-uf --program=uses %t/rg.mlir 2>&1 | FileCheck %s --check-prefix=RG
+RG: result: unsat
+RUN: sea-vc --lower --link=%t/sel.mlir --link-override-uf --program=uses %t/nor.mlir 2>&1 | FileCheck %s --check-prefix=NOR
+NOR: replay: assert-op: {{.*}} name=lemma.lt_nor.ensures
+NOR: result: sat
+RUN: sea-vc --lower --link=%t/sel.mlir --link-override-uf --program=uses %t/nog.mlir 2>&1 | FileCheck %s --check-prefix=NOG
+NOG: replay: assert-op: {{.*}} name=lemma.lt_nog.ensures
+NOG: result: sat
+// an application assumes !G | E, not E: where G is false it assumes
+// nothing (here x >= y passes it, and the assert x < y fails)
+RUN: sea-vc --lower --link=%t/sel.mlir --link-override-uf --program=guard_open %t/rg.mlir 2>&1 | FileCheck %s --check-prefix=GOPEN
+GOPEN: nondet: {{.*}}callee=lemma.lt width=1 value=0
+GOPEN: replay: assert-op: {{.*}}rg.mlir:{{[0-9]+}}:3
+GOPEN: result: sat
+// and asserts R at the call site
+RUN: sea-vc --lower --link=%t/sel.mlir --link-override-uf --program=no_req %t/rg.mlir 2>&1 | FileCheck %s --check-prefix=NOREQ
+NOREQ: replay: assert-op: {{.*}} name=apply.lt.0.requires
+NOREQ: result: sat
+// the lowering: assert R; assume !G | E at the application, the obligation
+// a branch, sea.lemmas, no axiom mark
+RUN: sea-opt --mlir-print-debuginfo '--sea-link=files=%t/sel.mlir override-uf=true' --sea-lower-lemmas %t/rg.mlir 2>/dev/null | FileCheck %s --check-prefix=LOW
+LOW-LABEL: sea.program @uses attributes {sea.lemmas = ["lt"]}
+LOW-NOT: sea.axiom
+LOW: sea.assert %{{.*}} loc(#[[REQ:loc[0-9]+]])
+LOW: %[[G:.*]] = sea.icmp ult
+LOW: %[[E:.*]] = sea.icmp ult
+LOW: %[[NG:.*]] = sea.xor %[[G]], %{{.*}} : i1
+LOW: %[[I:.*]] = sea.or %[[NG]], %[[E]] : i1
+LOW-NEXT: sea.assume %[[I]] loc(#[[ENS:loc[0-9]+]])
+LOW: sea.assert %{{.*}} {sea.lemma = "lt"} loc(#[[OBL:loc[0-9]+]])
+LOW-DAG: #[[REQ]] = loc("apply.lt.0.requires"
+LOW-DAG: #[[ENS]] = loc("apply.lt.0.ensures"
+LOW-DAG: #[[OBL]] = loc("lemma.lt.ensures"
+RUN: sea-opt --mlir-print-debuginfo '--sea-link=files=%t/sel.mlir override-uf=true' --sea-lower-lemmas=mode=assume-implication %t/rg.mlir 2>/dev/null | FileCheck %s --check-prefix=IMPL
+IMPL-LABEL: sea.program @uses attributes {sea.lemmas = ["lt"]}
+IMPL-NOT: sea.axiom
+IMPL-NOT: sea.assert
+IMPL: %[[GE:.*]] = sea.or
+IMPL: %[[NR:.*]] = sea.xor
+IMPL-NEXT: %[[I:.*]] = sea.or %[[NR]], %[[GE]] : i1
+IMPL-NEXT: sea.assume %[[I]] loc(#[[IM:loc[0-9]+]])
+IMPL: #[[IM]] = loc("apply.lt.0.implication"
+
+// --check-inb (assume-implication): a false axiom h(i) < 8 about the body
+// h(i) = i & 15 bounds the store into 8 bytes; the job's unsat rests on
+// the obligation, which the program's own run refutes
+RUN: sea-vc --program=use --check-inb --lower --seam --ackermannize=off --link=%t/and15.mlir --link-override-uf %t/inb.mlir 2>&1 | FileCheck %s --check-prefix=INB
+INB: assume.lemma-obligations: lemmas=1
+INB: under={{.*}}lemma-obligations
+INB-NOT: assume.uf-axiom
+INB: result: unsat
+RUN: sea-vc --program=noapply --check-inb --lower --seam --ackermannize=off --link=%t/and15.mlir --link-override-uf %t/inb.mlir 2>&1 | FileCheck %s --check-prefix=INBSAT
+INBSAT: result: sat
+RUN: sea-vc --program=use --lower --split-asserts --link=%t/and15.mlir --link-override-uf %t/inb.mlir 2>&1 | FileCheck %s --check-prefix=INBOWN
+INBOWN: name=lemma.h_lt8.ensures {{.*}}result=sat
+INBOWN: result: sat
+
+// refused: an overridden axiom that also mentions a function still
+// uninterpreted (here through the body), which no obligation proves
+RUN: not sea-vc --lower --link=%t/callk.mlir --link-override-uf %t/mixed.mlir 2>&1 | FileCheck %s --check-prefix=MIXED
+MIXED: axiom @g_ge is about a function whose body --link-override-uf linked{{.*}}also mentions @k (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
+// refused: a trigger function applied inside a linked body, where no
+// instance is made
+RUN: not sea-vc --lower --link=%t/nest.mlir --link-override-uf %t/nested.mlir 2>&1 | FileCheck %s --check-prefix=NEST
+NEST: a call of @f1, whose body (linked by --link-override-uf) applies f2, a trigger function{{.*}}[uf-instantiate.call]
+// refused by sea-split-lemmas, whose parts know such a lemma as an axiom
+RUN: sea-opt '--sea-link=files=%t/id.mlir override-uf=true' %t/ge.mlir -o %t/ge.linked.mlir
+RUN: not sea-opt %t/ge.linked.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null 2>&1 | FileCheck %s --check-prefix=SPLIT
+SPLIT: axiom @g_ge is about @g, whose sea.uf declaration a definition replaced{{.*}}[split-lemmas.axiom-overridden]
+
+//--- ge.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @g_ge axiom requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp uge, %r, %a : i32
+  sea.yield %ok
+}
+sea.program @manual {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  sea.apply @g_ge(%x, %y : i32, i32)
+  %ok = sea.icmp uge, %r, %x : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- le.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @g_le axiom trigger requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ule, %r, %b : i32
+  sea.yield %ok
+}
+sea.program @trig {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  %ok = sea.icmp eq, %r, %x : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- id.mlir
+sea.func @g(%a: i32, %b: i32) -> i32 {
+  sea.return %a : i32
+}
+
+//--- sel.mlir
+sea.func @g(%a: i32, %b: i32) -> i32 {
+  %c5 = sea.const 5 : i32
+  %one = sea.const 1 : i32
+  %is5 = sea.icmp eq, %a, %c5 : i32
+  %b1 = sea.add %b, %one : i32
+  %r = sea.select %is5, %b1, %a : i32
+  sea.return %r : i32
+}
+
+//--- rg.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @lt axiom requires {
+^bb0(%a: i32, %b: i32):
+  %c5 = sea.const 5 : i32
+  %ok = sea.icmp ne, %a, %c5 : i32
+  sea.yield %ok
+} when {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.icmp ult, %a, %b : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ult, %r, %b : i32
+  sea.yield %ok
+}
+sea.program @uses {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %c5 = sea.const 5 : i32
+  %n5 = sea.icmp ne, %x, %c5 : i32
+  sea.assume %n5
+  sea.apply @lt(%x, %y : i32, i32)
+  %lt = sea.icmp ult, %x, %y : i32
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  %e = sea.icmp ult, %r, %y : i32
+  %one = sea.const 1 : i1
+  %nlt = sea.xor %lt, %one : i1
+  %ok = sea.or %nlt, %e : i1
+  sea.assert %ok
+  sea.halt
+}
+sea.program @guard_open {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %c5 = sea.const 5 : i32
+  %n5 = sea.icmp ne, %x, %c5 : i32
+  sea.assume %n5
+  sea.apply @lt(%x, %y : i32, i32)
+  %ok = sea.icmp ult, %x, %y : i32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @no_req {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  sea.apply @lt(%x, %y : i32, i32)
+  %ok = sea.const 1 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- nor.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @lt_nor axiom requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.icmp ult, %a, %b : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ult, %r, %b : i32
+  sea.yield %ok
+}
+sea.program @uses {
+  %x = sea.nondet "x" [0] : i32
+  %ok = sea.const 1 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- nog.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @lt_nog axiom requires {
+^bb0(%a: i32, %b: i32):
+  %c5 = sea.const 5 : i32
+  %ok = sea.icmp ne, %a, %c5 : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ult, %r, %b : i32
+  sea.yield %ok
+}
+sea.program @uses {
+  %x = sea.nondet "x" [0] : i32
+  %ok = sea.const 1 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- inb.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+sea.func private @h(i64) -> i64 attributes {sea.uf}
+sea.lemma @h_lt8 axiom requires {
+^bb0(%i: i64):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%i: i64):
+  %r = sea.call @h(%i) : (i64) -> i64
+  %c8 = sea.const 8 : i64
+  %ok = sea.icmp ult, %r, %c8 : i64
+  sea.yield %ok
+}
+sea.program @use {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %c8 = sea.const 8 : i64
+  %a = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [2] : i64
+  %j = sea.call @h(%i) : (i64) -> i64
+  sea.apply @h_lt8(%i : i64)
+  %p = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %v = sea.const 7 : i8
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.halt
+}
+sea.program @noapply {
+  %m0 = sea.mem.nondet "m" [0] : !m
+  %c8 = sea.const 8 : i64
+  %a = sea.malloc %c8 align 8 [1] : i64 -> !sea.ptr<64>
+  %i = sea.nondet "i" [2] : i64
+  %j = sea.call @h(%i) : (i64) -> i64
+  %p = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %v = sea.const 7 : i8
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.halt
+}
+
+//--- and15.mlir
+sea.func @h(%i: i64) -> i64 {
+  %c15 = sea.const 15 : i64
+  %r = sea.and %i, %c15 : i64
+  sea.return %r : i64
+}
+
+//--- mixed.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.func private @k(i32) -> i32 attributes {sea.uf}
+sea.lemma @g_ge axiom requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp uge, %r, %a : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  sea.apply @g_ge(%x, %y : i32, i32)
+  %ok = sea.const 1 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- callk.mlir
+sea.func @g(%a: i32, %b: i32) -> i32 {
+  %r = sea.call @k(%a) : (i32) -> i32
+  sea.return %r : i32
+}
+
+//--- nested.mlir
+sea.func private @f1(i32) -> i32 attributes {sea.uf}
+sea.func private @f2(i32) -> i32 attributes {sea.uf}
+sea.lemma @f2_pos axiom trigger requires {
+^bb0(%a: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @f2(%a) : (i32) -> i32
+  %z = sea.const 0 : i32
+  %ok = sea.icmp uge, %r, %z : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %r = sea.call @f1(%x) : (i32) -> i32
+  %ok = sea.const 1 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- nest.mlir
+sea.func @f1(%a: i32) -> i32 {
+  %r = sea.call @f2(%a) : (i32) -> i32
+  sea.return %r : i32
+}
+sea.func @f2(%a: i32) -> i32 {
+  sea.return %a : i32
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

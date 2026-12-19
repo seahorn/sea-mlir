@@ -683,10 +683,48 @@ An unsat has no run, so it rests on the axioms of its instances:
   the verifier's `lemma.trigger`), not an uninterpreted function
   (`sea::ufCallee` is null: inlined, no `fn.` in the VC). sea-run checks
   them on the body's values: manual applies and the triggers at each call
-  of that name. sea-vc refuses such an axiom
-  (`link.uf-axiom-overridden`, also sea-lower-lemmas / sea-split-lemmas):
-  its function has a body, so it is a lemma to prove, and no obligation
-  is built for it (restrict and refuse until there is a use).
+  of that name. In the VC such an axiom is no longer a fact to trust: the
+  function has a body, so the axiom is a claim about it, and
+  sea-lower-lemmas proves it as a theorem (`sea::proveOverriddenAxioms`,
+  warning `link.uf-axiom-proved`): a discharged premise with a ledger,
+  never a trusted mark.
+  - The theorem. Axiom A with requires R, guard G (`when`) and ensures E
+    becomes the theorem with requires R and ensures `!G | E` (E when there
+    is no guard), body one `sea.lemma.end`, no `trigger`. A theorem has
+    no `when` (`lemma.when-theorem`), so G moves into the ensures; it
+    cannot move into the requires, which an application asserts at the
+    call site, where nothing establishes G.
+  - Meaning kept. The axiom's fact is `R & G -> E`. The obligation is
+    `assume R; assert !G | E`, which fails on exactly the arguments where
+    `assume R & G; assert E` fails (R, G and not E): it proves `R & G ->
+    E` on the body, a branch `lemma.<A>` of the run as for any theorem.
+    An application is `assert R; assume !G | E`; the axiom's was `assert
+    R; assume !R | !G | E`, the same assume on every execution that
+    passes the assert. In mode assume-implication both are the assume of
+    `!R | !G | E`.
+  - Ledger. The applications rest on the obligation: the program's
+    `sea.lemmas` names A, `--check-inb` and the other jobs that drop the
+    asserts report it in `assume.lemma-obligations`, `--split-asserts`
+    gives its obligation a part. It is no longer an axiom of the run:
+    no instance, not in `sea.axioms`, `assume.uf-axiom` or the
+    consistency query.
+  - Triggers. A trigger axiom keeps its instances, now applications of
+    the theorem, sound because the obligation is checked. sea-vc
+    instantiates the triggers before the lowering of lemmas with the
+    calls of the definition kept (`sea::inlineCalls(module,
+    keepOverridden)`), so each call of the function is still an
+    application, and inlines the body after the lowering. A call of such a
+    definition whose body applies a trigger function is refused
+    (`uf-instantiate.call`): inlined later, that application would get no
+    instance, while sea-run checks the trigger there.
+  - Refused: such an axiom that also mentions a function the VC does not
+    interpret (a `sea.uf` declaration or a math op without an exact
+    encoding, in its regions or a macro they call, the linked body
+    included), `link.uf-axiom-mixed`: no obligation proves a fact about
+    it. Not built: sea-split-lemmas, which would have to give the
+    theorem a part and leave it out of the manifest's `axioms`, changing
+    what the oracle `utils/check-lemma-split.py` accepts; it refuses such
+    an axiom, `split-lemmas.axiom-overridden` (LemmaJobs.md, section 4).
 - **Consistency query.** On by default (`--uf-axioms-consistency`, the
   cost is one more encoding and solve, only after an unsat whose encoded
   query has an instance; a sat already shows the facts consistent): the

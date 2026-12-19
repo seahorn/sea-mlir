@@ -102,6 +102,13 @@ Each item is described in full in its entry below.
 - The error kind `summarize.float-value` is gone; the summary manifest of
   a program with floats lists float arguments (`"type": "f32"`) in a
   function's `args`.
+- The error `link.uf-axiom-overridden` is gone: sea-vc and
+  `sea-lower-lemmas` prove an axiom over a function that
+  `--link-override-uf` gave a body as a lemma (warning
+  `link.uf-axiom-proved`; its obligation `lemma.<A>`, in `sea.lemmas`,
+  `lemmas: count=` and `assume.lemma-obligations`, not in `axioms=`,
+  `uf.axiom:` or `assume.uf-axiom`). New error kinds
+  `link.uf-axiom-mixed` and `split-lemmas.axiom-overridden`.
 
 ### Changes
 
@@ -117,6 +124,18 @@ Each item is described in full in its entry below.
   equation of arrays: no extensionality, and others). Needs the Lean tools.
   The SMT-LIB conversion and the driver are not verified
   (docs/design/QfbvDriver.md, "QF_ABV").
+- An axiom over a `sea.uf` declaration that `--link-override-uf` replaced
+  by a definition is proved on that body instead of refused: sea-lower-lemmas
+  makes it the theorem with requires R and ensures `!when | E` (obligation
+  `R & when -> E`, a branch of the run; each application `assert R; assume
+  !when | E`), and its answers rest on that obligation, not on an axiom.
+  Trigger axioms keep their instances, applications of the theorem: sea-vc
+  instantiates them before the body is inlined. Refused: such an axiom
+  that also mentions an uninterpreted function (`link.uf-axiom-mixed`), a
+  linked body that applies a trigger function (`uf-instantiate.call`), and
+  the axiom in `sea-split-lemmas` (`split-lemmas.axiom-overridden`;
+  docs/design/UninterpretedFunctions.md, section 9, "Override").
+
 - `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
   harnesses cut long output in the middle): the options of the common
   workflows (`--program`, `--link`, `--solver`, `--timeout`,

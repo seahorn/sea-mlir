@@ -100,7 +100,8 @@ std::string lemmaUfMessage(llvm::StringRef lemmaName, mlir::Operation *e);
 /// An axiom of \p module over a function that sea-link replaced by a
 /// definition (an application with ufOverriddenCallee in its regions or the
 /// macros they call): the axiom and that application, or {null, null}.
-/// sea-vc refuses one (link.uf-axiom-overridden): no obligation is built.
+/// sea-lower-lemmas proves such axioms as theorems (proveOverriddenAxioms);
+/// sea-split-lemmas refuses one (split-lemmas.axiom-overridden).
 std::pair<LemmaOp, mlir::Operation *> overriddenAxiom(mlir::Operation *module);
 
 } // namespace sea
