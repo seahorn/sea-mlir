@@ -6,6 +6,9 @@
 
 Each item is described in full in its entry below.
 
+- `sea-vc --help` lists only the main options (and the help pages); the
+  others are on `sea-vc --help-page=<page>`. Scripts that look up an
+  option read `--help-hidden` (unchanged: every option) or the pages.
 - New lines and records under `sea-vc --fp-math=uf` only: `vc.ackermann-uf:`
   (stat), `vc.uf-model:`, `uf-cex:` (record `uf-cex`, and `uf-cex-at` for
   `uf-cex: assert-at:`), `uf.value:` (record `uf-value`), the `result`
@@ -97,8 +100,13 @@ Each item is described in full in its entry below.
   `--mem-limit`, `--z3-param`, `--lower`, `--print-lowered`, `--unroll`,
   `--seam`, `--simplify`, `--reach`, `--check-inb`, `--recover-asserts`,
   `--split-asserts`, `--smt2`, `--vcgen-only`, `--config`, `--format`,
-  `--fp-math`, `--agent`, `--help-page`) and the list of help pages, each
-  with its title. `sea-vc --help-page=<category>` prints a category's other
+  `--ackermannize`, `--fp-math`, `--agent`, `--help-page`) and the list of
+  help pages, each with its title. The user-facing options that were in
+  `--help-hidden` only (many to keep the old `--help` within its budget:
+  `--check-shadow-start`, `--box-all-expand`, `--split-asserts-dir`,
+  `--split-asserts-only`, `--lower-disable`, `--place-*`, the `--seam-*`
+  rule switches, ...) are on their pages; test, measurement and internal
+  options stay hidden. `sea-vc --help-page=<category>` prints a category's other
   options, one entry each; `--help-page` lists the pages, an unknown page
   is an error that lists them (status 1). Each visible option is on
   exactly one of `--help` and its page; internal and test options stay in

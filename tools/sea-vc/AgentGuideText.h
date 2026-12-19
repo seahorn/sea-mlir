@@ -316,7 +316,7 @@ MORE: docs/agents/slow-vc.md (steps 0-8), docs/agents/blowups.md (census,
 growth, switches), docs/agents/sea-vc/slow.md (every stats and budget line),
 docs/agents/sea-vc/ackermann.md, docs/agents/sea-vc/encode.md,
 docs/agents/sea-vc/solve.md (--solver=arena);
-sea-vc --help-page=slow, =ackermann, =encode, =solve.
+sea-vc --help-page=slow, =ackermann, =encode, =solve, =seam, =lower.
 )"},
     {"split", "case-split a hard query; what to split on",
      R"(INTENT: a query times out and you suspect one path-merged value (an address
@@ -439,7 +439,7 @@ FOOT-GUNS:
 MORE: docs/reference/seam.md (background), docs/design/SeaM.md,
 docs/design/SeaM-memops.md, docs/agents/sea-vc/seam.md (every flag, rule
 counter and line), docs/agents/sea-vc/memory.md (memory model);
-sea-vc --help-page=seam and =memory.
+sea-vc --help-page=seam, =memory, =ackermann and =lower.
 )"},
     {"checks", "named assumptions and the jobs that discharge them",
      R"(INTENT: an answer that rests on a named assumption is only as good as the
@@ -686,7 +686,7 @@ FOOT-GUNS:
 
 MORE: docs/design/Unroll.md, docs/design/PureLoops.md (sea.loop and
 summaries), docs/reference/loops-file.md, docs/agents/sea-vc/unroll.md
-(every rule and line); sea-vc --help-page=unroll.
+(every rule and line); sea-vc --help-page=unroll and =replay.
 )"},
     {"loop-rules", "loop writes: footprint, effect, pair",
      R"(INTENT: prove what a sea.loop writes for every trip count, without
@@ -902,7 +902,8 @@ FOOT-GUNS:
     rewrite: compare queries made with the same flags.
 
 MORE: docs/agents/sea-vc/smt2.md, docs/agents/slow-vc.md section 1,
-docs/agents/gates.md; sea-vc --help-page=smt2 and =encode.
+docs/agents/gates.md; sea-vc --help-page=smt2, =encode, =ackermann and
+=split.
 )"},
     {"output", "jsonl and jq, BRUNCH stats, logs",
      R"(INTENT: drive sea-vc from a script: one JSON object per stdout line, a
@@ -1048,7 +1049,7 @@ FOOT-GUNS:
   - 3, 8, 9 and 10 print result: unknown: no verdict either way.
 
 MORE: docs/agents/sea-vc/status.md (every condition, --reach, split,
-which codes are bugs).
+which codes are bugs); sea-vc --help-page=seam.
 )"},
 };
 

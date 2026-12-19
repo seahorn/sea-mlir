@@ -37,14 +37,13 @@ RUN: %python %S/Inputs/agent-budget.py 6144 %t/help.txt
 # Help pages: one per category with options --help leaves out (config has
 # none), each within its budget and ending with the way back to --help.
 # --help lists every page with its title.
-RUN: sea-vc --help-page > %t/pages.txt
-RUN: FileCheck %s --check-prefix=PGLIST < %t/pages.txt
+RUN: %python %S/Inputs/help-pages-dump.py sea-vc %t/pages | FileCheck %s --check-prefix=DUMP
+DUMP: help-pages.dumped: 15 pages
+RUN: FileCheck %s --check-prefix=PGLIST < %t/pages/pages.txt
 PGLIST: {{^}}sea-vc help pages (sea-vc --help-page=<page>:
 PGLIST: {{^}}  solve {{ *}}solvers and limits{{$}}
 PGLIST: {{^}}  uf {{ *}}uninterpreted functions, axioms, FP math ops{{$}}
-RUN: grep -c '^  [a-z]' %t/pages.txt | FileCheck %s --check-prefix=NPAGES
-NPAGES: {{^}}15{{$}}
-RUN: grep '^  [a-z]' %t/pages.txt > %t/page-names.txt
+RUN: grep '^  [a-z]' %t/pages/pages.txt > %t/page-names.txt
 RUN: FileCheck %s --check-prefix=HELPPG < %t/help.txt
 HELPPG: {{^}}More options: `sea-vc --help-page=<page>` (details: docs/agents/sea-vc/<page>.md; --help-hidden: every option, internal too):
 HELPPG-NEXT: {{^}}  solve {{ *}}solvers and limits{{$}}
@@ -54,22 +53,6 @@ HELPPG-NEXT: {{^USAGE}}: sea-vc
 RUN: sed -n '/^More options:/,/^$/p' %t/help.txt | grep '^  [a-z]' | diff - %t/page-names.txt
 RUN: FileCheck %s --check-prefix=HELPOPT < %t/help.txt
 HELPOPT: {{^}}  --help-page[=<page>] {{.*}}- List the help pages
-RUN: mkdir -p %t/pages
-RUN: sea-vc --help-page=solve > %t/pages/page-solve.txt
-RUN: sea-vc --help-page=smt2 > %t/pages/page-smt2.txt
-RUN: sea-vc --help-page=encode > %t/pages/page-encode.txt
-RUN: sea-vc --help-page=lower > %t/pages/page-lower.txt
-RUN: sea-vc --help-page=unroll > %t/pages/page-unroll.txt
-RUN: sea-vc --help-page=memory > %t/pages/page-memory.txt
-RUN: sea-vc --help-page=seam > %t/pages/page-seam.txt
-RUN: sea-vc --help-page=ackermann > %t/pages/page-ackermann.txt
-RUN: sea-vc --help-page=checks > %t/pages/page-checks.txt
-RUN: sea-vc --help-page=split > %t/pages/page-split.txt
-RUN: sea-vc --help-page=reach > %t/pages/page-reach.txt
-RUN: sea-vc --help-page=replay > %t/pages/page-replay.txt
-RUN: sea-vc --help-page=output > %t/pages/page-output.txt
-RUN: sea-vc --help-page=slow > %t/pages/page-slow.txt
-RUN: sea-vc --help-page=uf > %t/pages/page-uf.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/pages/page-*.txt | FileCheck %s --check-prefix=PGBUDGET
 PGBUDGET-COUNT-15: agent-budget: page-
 RUN: tail -n 1 -q %t/pages/page-*.txt | FileCheck %s --check-prefix=PGBACK
@@ -80,7 +63,7 @@ PGBACK-COUNT-15: {{^BACK}}: sea-vc --help (the main options; sea-vc --help-page 
 RUN: sea-vc --help-hidden > %t/help-hidden.txt
 RUN: %python %S/Inputs/help-pages-check.py %t/help-hidden.txt %t/help.txt %t/pages/page-*.txt | FileCheck %s --check-prefix=ONCE
 ONCE-NOT: help-pages.
-ONCE: help-pages.checked: {{[1-9][0-9]+}} options
+ONCE: help-pages.checked: {{[1-9][0-9][0-9]+}} options
 RUN: printf '  --a - x\n  --b - x\n' > %t/hp-hidden.txt
 RUN: printf '  --a - x\n' > %t/hp-main.txt
 RUN: printf '  --a - x\n  --c - x\n' > %t/hp-page.txt
@@ -89,6 +72,23 @@ ONCE-BAD: help-pages.twice: --a hp-main.txt hp-page.txt
 ONCE-BAD: help-pages.unknown: --c hp-page.txt
 RUN: grep -q -e '--x-cut-query-arg' %t/help-hidden.txt
 RUN: not grep -h -e '--x-cut-query-arg' %t/help.txt %t/pages/page-*.txt
+
+# Options once hidden only to keep --help short are on their pages now;
+# internal and test options stay in --help-hidden only.
+RUN: cat %t/pages/page-*.txt > %t/pages-all.txt
+RUN: FileCheck %s --check-prefix=ONPAGE < %t/pages-all.txt
+ONPAGE-DAG: {{^}}  --check-shadow-start
+ONPAGE-DAG: {{^}}  --box-all-expand=
+ONPAGE-DAG: {{^}}  --split-asserts-dir=
+ONPAGE-DAG: {{^}}  --split-asserts-only=
+ONPAGE-DAG: {{^}}  --split-asserts-max-time=
+ONPAGE-DAG: {{^}}  --lower-disable=
+ONPAGE-DAG: {{^}}  --place-slots=
+ONPAGE-DAG: {{^}}  --place-in=
+ONPAGE-DAG: {{^}}  --yices-param=
+ONPAGE-DAG: {{^}}  --arena-effort=
+ONPAGE-DAG: {{^}}  --seam-row-expand
+RUN: not grep -E -e '^  --(x-|seam-plant-bug|mem-limit-plant)' %t/pages-all.txt %t/help.txt
 
 # --fp-math is in --help; the other uf options are on the uf page only,
 # formerly hidden ones included; a whole specialist category (seam) is on
@@ -121,7 +121,7 @@ RUN: FileCheck %s --check-prefix=PGUNKNOWN < %t/err.txt
 PGUNKNOWN: sea-vc: unknown --help-page 'nope'; the pages (sea-vc --help-page=<page>):
 PGUNKNOWN: {{^}}  uf {{ *}}uninterpreted functions
 RUN: not sea-vc --help-page=config 2>&1 | FileCheck %s --check-prefix=PGNONE
-PGNONE: sea-vc: unknown --help-page 'config'; the pages
+PGNONE: sea-vc: the category 'config' has no help page: its options are all in sea-vc --help; the pages
 RUN: not %python %S/Inputs/agent-budget.py 100 %t/router.txt | FileCheck %s --check-prefix=OVER
 OVER: agent-budget.over: router.txt
 
@@ -200,10 +200,14 @@ REC-MISS-NOT: --other
 REC-MISS: agent-recommended.missing: --gone (x COMBINATIONS)
 REC-MISS-NOT: --input-file
 REC-MISS: agent-recommended.checked: 2 flags
-# A flag on a help page counts as visible.
-RUN: printf '  --gone=<n> - x\n' > %t/rec-page.txt
-RUN: %python %S/Inputs/agent-recommended.py %t/rec-guide.txt %t/rec-help.txt %t/rec-page.txt | FileCheck %s --check-prefix=REC-PAGE
-REC-PAGE-NOT: agent-recommended.missing
+# A flag on a help page counts when its topic names the page
+# (--help-page=<page>, then =<page> in the same sentence).
+RUN: printf 'sea\055vc --help-page=pg: a page\n\n  --gone=<n> - x\n' > %t/rec-page.txt
+RUN: not %python %S/Inputs/agent-recommended.py %t/rec-guide.txt %t/rec-help.txt %t/rec-page.txt | FileCheck %s --check-prefix=REC-UNNAMED
+REC-UNNAMED: agent-recommended.unnamed-page: --gone pg (x COMBINATIONS)
+RUN: printf 'sea\055vc --agent=x: X\nCOMBINATIONS:\n  a  --shown --gone\nMORE: sea\055vc --help-page=other and =pg.\n' > %t/rec-named.txt
+RUN: %python %S/Inputs/agent-recommended.py %t/rec-named.txt %t/rec-help.txt %t/rec-page.txt | FileCheck %s --check-prefix=REC-PAGE
+REC-PAGE-NOT: agent-recommended.{{missing|unnamed}}
 REC-PAGE: agent-recommended.checked: 2 flags
 # In the status topic the advice (`->` lines and their continuations) is
 # checked, the condition is not.

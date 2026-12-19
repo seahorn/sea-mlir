@@ -18,8 +18,9 @@
 // and default. Other hidden options (internal, debug, test knobs) are on
 // no page: --help-hidden only, which lists every option. A category with
 // no page option has no page. `<tool> --help-page` lists the pages; an
-// unknown page is an error that lists them (status 1). helpPagesText is
-// the part of --help's overview that names every page with its gloss.
+// unknown page, or a category without one, is an error that lists them
+// (status 1). helpPagesText is the part of --help's overview that names
+// every page with its gloss.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_SUPPORT_HELPPAGES_H

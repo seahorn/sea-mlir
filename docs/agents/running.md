@@ -7,8 +7,9 @@ use it instead of reasoning by hand, typical commands, output lines and
 exit codes. `sea-vc --agent` is a short map: what the tool is for, which
 workflow answers which goal, the exit codes and a list of workflow topics,
 each printed by `sea-vc --agent=<topic>` (`--agent=all`: all of them). Its
-options are in `sea-vc --help`, one line each, grouped by category; each
-category names its page under [sea-vc reference](sea-vc/index.md), which
+main options are in `sea-vc --help`, one line each, grouped by category,
+with the list of help pages; `sea-vc --help-page=<page>` prints the other
+options of a category. Each category names its page under [sea-vc reference](sea-vc/index.md), which
 holds the details. `sea-run --agent` is a map of the same kind (running a
 program, fuzzing it, replaying inputs), with its pages under
 [sea-run reference](sea-run/index.md).

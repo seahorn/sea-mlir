@@ -473,7 +473,8 @@ sea-vc p.mlir --lower
 sea-vc p.mlir --config=seam                 # = --lower --seam (profiles/seam.cfg)
 sea-vc p.mlir --lower --format=jsonl | jq -c 'select(.kind=="result")'
 sea-vc --agent                              # workflows, exit codes, topics
-sea-vc --help                               # every option, one line each
+sea-vc --help                               # the main options and the help pages
+sea-vc --help-page=seam                     # one page: the other options of a category
 
 # run the interpreter on given nondet values (site=value)
 sea-run p.mlir --input=0=5,1=-1

@@ -206,19 +206,19 @@ static cl::opt<Backend>
 static cl::opt<std::string> arenaEffort(
     "arena-effort",
     cl::desc("With --solver=arena: rewrite effort, full (default) or fast"),
-    cl::init("full"), cl::cat(catSolve), cl::Hidden);
+    cl::init("full"), cl::cat(catSolve), sea::helpPageOnly);
 
 static cl::opt<bool> arenaDropDefs(
     "arena-drop-defs",
     cl::desc("With --solver=arena: drop unused definitions last; default off"),
-    cl::init(false), cl::cat(catSolve), cl::Hidden);
+    cl::init(false), cl::cat(catSolve), sea::helpPageOnly);
 
 static cl::opt<std::string>
     arenaSolverLog("arena-log",
                    cl::desc("With --solver=arena: write each rewrite's "
                             "certificate log (<prefix>.*)"),
                    cl::value_desc("prefix"), cl::init(""), cl::cat(catSolve),
-                   cl::Hidden);
+                   sea::helpPageOnly);
 
 /// z3 or the arena backend (z3 behind the rewrite): the z3 limits and
 /// settings apply
@@ -248,7 +248,7 @@ static cl::opt<bool> termsArrays(
     cl::desc("With --terms: select, store and const-array of bit-vector "
              "arrays in the arrays layer (`sea-terms 2 bv arrays`, "
              "docs/design/ArenaFormat.md); default off"),
-    cl::cat(catSmt2), cl::init(false), cl::Hidden);
+    cl::cat(catSmt2), cl::init(false), sea::helpPageOnly);
 
 /// --smt2 or --terms: stdout is the query, the statistics go to stderr
 static bool queryOut() { return smt2 || terms; }
@@ -326,7 +326,7 @@ static cl::opt<bool> lower(
 static cl::opt<bool>
     lowerOpt("lower-opt",
              cl::desc("With --lower: cse / canonicalize; default on"),
-             cl::init(true), cl::cat(catLower), cl::Hidden);
+             cl::init(true), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<sea::RangeFoldMode> rangeFoldOpt(
     "range-fold",
@@ -350,7 +350,7 @@ static cl::opt<unsigned>
                     cl::desc("With --lower: expand a constant sea.box.all of "
                              "<= K indices; default 16"),
                     cl::value_desc("K"), cl::init(sea::kBoxAllExpandDefault),
-                    cl::cat(catLower), cl::Hidden);
+                    cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<bool> mergeWitnessesOpt(
     "merge-witnesses",
@@ -364,12 +364,12 @@ static cl::list<std::string>
                           "canonicalize,assume-fold,prune-edges,"
                           "normalize-bool)"),
                  cl::value_desc("pass,..."), cl::CommaSeparated,
-                 cl::cat(catLower), cl::Hidden);
+                 cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<std::string> placeOut(
     "place-out",
     cl::desc("With --lower: write the placement of the objects to this file"),
-    cl::value_desc("file"), cl::cat(catLower), cl::Hidden);
+    cl::value_desc("file"), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<std::string>
     printLowered("print-lowered",
@@ -380,7 +380,7 @@ static cl::opt<std::string>
 static cl::opt<std::string>
     placeIn("place-in",
             cl::desc("With --lower: place the objects at this file's bases"),
-            cl::value_desc("file"), cl::cat(catLower), cl::Hidden);
+            cl::value_desc("file"), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<std::string>
     symbolicSizeOpt("symbolic-size",
@@ -395,21 +395,21 @@ static cl::opt<uint64_t>
                                 "allocation, units; default 4096"),
                        cl::value_desc("N"),
                        cl::init(sea::kPlaceMaxSymbolicSize), cl::cat(catLower),
-                       cl::Hidden);
+                       sea::helpPageOnly);
 
 static cl::opt<std::string> placeSlotsOpt(
     "place-slots",
     cl::desc(
         "With --lower: object placement aligned (default) or none (packed)"),
     cl::value_desc("aligned|none"), cl::init("aligned"), cl::cat(catLower),
-    cl::Hidden);
+    sea::helpPageOnly);
 
 static cl::opt<uint64_t> placeRedzoneOpt(
     "place-redzone",
     cl::desc(
         "With --lower: free units after every object; default 1 (at least 1)"),
     cl::value_desc("units"), cl::init(sea::kPlaceRedzoneDefault),
-    cl::cat(catLower), cl::Hidden);
+    cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
     "ptr-meta-addr",
@@ -441,7 +441,7 @@ static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
                    "length that is not a constant multiple of it), "
                    "`assume.ptr-int-copy-inb: checked=<n> int-loads=<n> "
                    "partial-ptr-writes=<n>`")),
-    cl::init(sea::PtrMetaAddr::Off), cl::cat(catMemory), cl::Hidden);
+    cl::init(sea::PtrMetaAddr::Off), cl::cat(catMemory), sea::helpPageOnly);
 
 static cl::opt<sea::PtrMetaRoot> ptrMetaRootOpt(
     "ptr-meta-root",
@@ -460,21 +460,20 @@ static cl::opt<sea::PtrMetaRoot> ptrMetaRootOpt(
                    "unconstrained: the program's own assumes about such a "
                    "pointer constrain them, and the queries of loaded "
                    "pointers rest on ptr-meta-intact")),
-    cl::init(sea::PtrMetaRoot::Zero), cl::cat(catMemory), cl::Hidden);
+    cl::init(sea::PtrMetaRoot::Zero), cl::cat(catMemory), sea::helpPageOnly);
 
 static cl::opt<bool> addr0IsNull(
     "addr0-is-null",
     cl::desc("In replays: address 0 is null (named assumption); default on"),
-    cl::init(true), cl::cat(catLower), cl::Hidden);
+    cl::init(true), cl::cat(catLower), sea::helpPageOnly);
 
 enum class MemhavocNull { Noop, Error };
-static cl::opt<MemhavocNull>
-    memhavocNull("memhavoc-null",
-                 cl::desc("sea.memhavoc of null: noop (default) or error"),
-                 cl::values(clEnumValN(MemhavocNull::Noop, "noop", "a no-op"),
-                            clEnumValN(MemhavocNull::Error, "error",
-                                       "a memory-safety error")),
-                 cl::init(MemhavocNull::Noop), cl::cat(catLower), cl::Hidden);
+static cl::opt<MemhavocNull> memhavocNull(
+    "memhavoc-null", cl::desc("sea.memhavoc of null: noop (default) or error"),
+    cl::values(clEnumValN(MemhavocNull::Noop, "noop", "a no-op"),
+               clEnumValN(MemhavocNull::Error, "error",
+                          "a memory-safety error")),
+    cl::init(MemhavocNull::Noop), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<bool>
     replayOriginalOpt("replay-original",
@@ -492,7 +491,7 @@ static cl::opt<bool>
     widenMemoryPerClass("widen-memory-per-class",
                         cl::desc("With --widen-memory: word size per memory; "
                                  "default true (false: k only)"),
-                        cl::init(true), cl::cat(catLower), cl::Hidden);
+                        cl::init(true), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<sea::JoinEncoding> joinEncoding(
     "vc-join", cl::desc("How joins define block arguments; default ite"),
@@ -500,25 +499,25 @@ static cl::opt<sea::JoinEncoding> joinEncoding(
                           "ite over the incoming edges (default)"),
                clEnumValN(sea::JoinEncoding::Eq, "eq",
                           "fresh constant, guarded equality per edge")),
-    cl::init(sea::JoinEncoding::Ite), cl::cat(catEncode), cl::Hidden);
+    cl::init(sea::JoinEncoding::Ite), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool>
     vcJoinCases("vc-join-cases",
                 cl::desc("Experimental: build ite joins as cases terms (same "
                          "query); default off"),
-                cl::init(false), cl::cat(catEncode), cl::Hidden);
+                cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool>
     vcCasesReorder("vc-cases-reorder",
                    cl::desc("Experimental, needs --vc-join-cases: merge "
                             "equal-value pairs; default off"),
-                   cl::init(false), cl::cat(catEncode), cl::Hidden);
+                   cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool>
     vcCasesDropDefault("vc-cases-drop-default",
                        cl::desc("Experimental, needs --vc-join-cases: drop "
                                 "default-value pairs; default off"),
-                       cl::init(false), cl::cat(catEncode), cl::Hidden);
+                       cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamWide("seam-wide",
@@ -535,7 +534,7 @@ static cl::opt<SeamBoxSet> seamBoxSet(
                           "constant count is expanded)"),
                clEnumValN(SeamBoxSet::All, "all",
                           "every one, constant counts too (default)")),
-    cl::init(SeamBoxSet::All), cl::cat(catSeam), cl::Hidden);
+    cl::init(SeamBoxSet::All), cl::cat(catSeam), sea::helpPageOnly);
 
 enum class WordsMode { Off, Auto, All };
 static cl::opt<WordsMode> seamWords(
@@ -563,12 +562,12 @@ static cl::opt<bool>
 static cl::opt<unsigned>
     wordsCheckTimeout("words-check-timeout",
                       cl::desc("Seconds for --words-check; default 60"),
-                      cl::init(60), cl::cat(catSeam), cl::Hidden);
+                      cl::init(60), cl::cat(catSeam), sea::helpPageOnly);
 static cl::opt<uint64_t>
     wordsCheckRlimit("words-check-rlimit",
                      cl::desc("z3 rlimit for --words-check; 0 (default): none"),
                      cl::init(0), cl::value_desc("n"), cl::cat(catSeam),
-                     cl::Hidden);
+                     sea::helpPageOnly);
 
 static cl::opt<bool> checkAlign(
     "check-align",
@@ -590,11 +589,11 @@ static cl::opt<bool> checkInbStatic(
     "check-inb-static",
     cl::desc(
         "With --check-inb: discharge constant checks statically; default on"),
-    cl::init(true), cl::cat(catChecks), cl::Hidden);
+    cl::init(true), cl::cat(catChecks), sea::helpPageOnly);
 static cl::opt<bool> checkInbKeep(
     "check-inb-keep",
     cl::desc("With --check-inb: keep the temporary job directory and print it"),
-    cl::init(false), cl::cat(catChecks), cl::Hidden);
+    cl::init(false), cl::cat(catChecks), sea::helpPageOnly);
 static cl::opt<sea::RangeFoldMode> checkInbRangeFold(
     "check-inb-range-fold",
     cl::desc("With --check-inb: sea-range-fold on the program with every "
@@ -605,12 +604,12 @@ static cl::opt<sea::RangeFoldMode> checkInbRangeFold(
                clEnumValN(sea::RangeFoldMode::Check, "check",
                           "the paranoid job: check every fold the job's range "
                           "fold makes, instead of the bounds")),
-    cl::init(sea::RangeFoldMode::Fold), cl::cat(catChecks), cl::Hidden);
+    cl::init(sea::RangeFoldMode::Fold), cl::cat(catChecks), sea::helpPageOnly);
 static cl::opt<unsigned> checkInbMaxTime(
     "check-inb-max-time",
     cl::desc("With --check-inb: start no part after this many s (a part not "
              "started: result=skipped reason=max-time); 0 (default): none"),
-    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
+    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), sea::helpPageOnly);
 
 static cl::opt<bool> recoverAsserts(
     "recover-asserts",
@@ -621,7 +620,7 @@ static cl::opt<bool> recoverAssertsMarkers(
     "recover-asserts-markers",
     cl::desc("With --recover-asserts: other asserts are markers (mode B); "
              "default off"),
-    cl::init(false), cl::cat(catChecks), cl::Hidden);
+    cl::init(false), cl::cat(catChecks), sea::helpPageOnly);
 static cl::opt<bool> splitAssertsOpt(
     "split-asserts",
     cl::desc("With --lower: one part per assert, earlier asserts assumed; "
@@ -631,19 +630,20 @@ static cl::opt<std::string> splitAssertsDir(
     "split-asserts-dir",
     cl::desc("With --split-asserts: keep parts and outputs in this "
              "directory; default none"),
-    cl::value_desc("dir"), cl::init(""), cl::cat(catChecks), cl::Hidden);
+    cl::value_desc("dir"), cl::init(""), cl::cat(catChecks), sea::helpPageOnly);
 static cl::opt<std::string> splitAssertsOnly(
     "split-asserts-only",
     cl::desc("With --split-asserts: check only the assert selected by the "
              "fields of its part line (name=, at=, inlined-at=, conjunct=, "
              "ctx=, part=; a lone word is a name); default all"),
-    cl::value_desc("selector"), cl::init(""), cl::cat(catChecks), cl::Hidden);
+    cl::value_desc("selector"), cl::init(""), cl::cat(catChecks),
+    sea::helpPageOnly);
 static cl::opt<unsigned> splitAssertsMaxTime(
     "split-asserts-max-time",
     cl::desc("With --split-asserts: start no part after this many s (a "
              "part not started: result=skipped reason=max-time); 0 "
              "(default): none"),
-    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), cl::Hidden);
+    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), sea::helpPageOnly);
 static cl::opt<std::string> abstractIn(
     "abstract-in",
     cl::desc("A --split-asserts part: the abstract program its SeaM replay "
@@ -665,13 +665,13 @@ static cl::opt<bool> checkShadowStart(
     "check-shadow-start",
     cl::desc("With --lower: assert that no range op of a pointer-keyed "
              "shadow memory starts before its object; default off"),
-    cl::init(false), cl::cat(catChecks), cl::Hidden);
+    cl::init(false), cl::cat(catChecks), sea::helpPageOnly);
 
 static cl::opt<bool>
     vcTypecheck("vc-typecheck",
                 cl::desc("Type-check the query before the solver (error "
                          "vc.ill-typed); default on"),
-                cl::init(true), cl::cat(catEncode), cl::Hidden);
+                cl::init(true), cl::cat(catEncode), sea::helpPageOnly);
 
 enum class PtrMode { Auto, Opaque, Address };
 static cl::opt<PtrMode> ptrMode(
@@ -689,7 +689,7 @@ static cl::opt<bool>
     ptrIntIdiom("ptr-int-idiom",
                 cl::desc("Rewrite pointer-or-null integer idioms (assume "
                          "ptrint-provenance); default off"),
-                cl::init(false), cl::cat(catLower), cl::Hidden);
+                cl::init(false), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<bool> vcTypecheckPlant(
     "vc-typecheck-plant", cl::Hidden,
@@ -697,7 +697,7 @@ static cl::opt<bool> vcTypecheckPlant(
     cl::init(false), cl::cat(catEncode));
 
 static cl::opt<bool> checkPtrIndexAssumeAsserts(
-    "check-ptr-index-assume-asserts", cl::Hidden,
+    "check-ptr-index-assume-asserts", sea::helpPageOnly,
     cl::desc("Diagnostic for --check-ptr-index: asserts become assumes"),
     cl::init(false), cl::cat(catChecks));
 
@@ -705,7 +705,7 @@ static cl::opt<bool> widenMemoryReport(
     "widen-memory-report",
     cl::desc(
         "With --widen-memory: a remark per memory, widened or not and why"),
-    cl::init(false), cl::cat(catLower), cl::Hidden);
+    cl::init(false), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<std::string> z3Tactic(
     "z3-tactic",
@@ -746,19 +746,19 @@ static cl::list<std::string> yicesParams(
     "yices-param",
     cl::desc("With --solver=yices: search parameter key=value; default Yices'"),
     cl::CommaSeparated, cl::value_desc("key=value"), cl::cat(catSolve),
-    cl::Hidden);
+    sea::helpPageOnly);
 
 static cl::list<std::string>
     yicesConfig("yices-config",
                 cl::desc("With --solver=yices: context config key=value; "
                          "default general context"),
                 cl::CommaSeparated, cl::value_desc("key=value"),
-                cl::cat(catSolve), cl::Hidden);
+                cl::cat(catSolve), sea::helpPageOnly);
 
 static cl::opt<std::string> yicesLogic(
     "yices-logic",
     cl::desc("With --solver=yices: context for this logic; default none"),
-    cl::init(""), cl::cat(catSolve), cl::Hidden);
+    cl::init(""), cl::cat(catSolve), sea::helpPageOnly);
 
 enum class MemEncoding { Array, Lambda };
 static cl::opt<MemEncoding> memEncoding(
@@ -779,12 +779,12 @@ static cl::opt<LambdaSimplify> lambdaSimplify(
                           "z3's simplifier, one cache per VC (SeaHorn's "
                           "--horn-bv2-simplify; default)"),
                clEnumValN(LambdaSimplify::None, "none", "none")),
-    cl::init(LambdaSimplify::Z3), cl::cat(catMemory), cl::Hidden);
+    cl::init(LambdaSimplify::Z3), cl::cat(catMemory), sea::helpPageOnly);
 
 static cl::opt<unsigned> lambdaSimplifyEvery(
     "lambda-simplify-every",
     cl::desc("--mem=lambda: simplify every k-th write; default 1"), cl::init(1),
-    cl::cat(catMemory), cl::Hidden);
+    cl::cat(catMemory), sea::helpPageOnly);
 
 static cl::opt<bool>
     lambdaCheckScopes("lambda-check-scopes",
@@ -796,7 +796,7 @@ static cl::opt<bool> lambdaFinalSimplify(
     "lambda-final-simplify",
     cl::desc(
         "--mem=lambda: also simplify the whole query with z3; default off"),
-    cl::init(false), cl::cat(catMemory), cl::Hidden);
+    cl::init(false), cl::cat(catMemory), sea::helpPageOnly);
 
 static cl::opt<bool>
     seam("seam",
@@ -815,7 +815,7 @@ static cl::opt<bool> simplifyArrays(
              "store / const-array as the SMT-LIB array theory, premise-free: "
              "every read walked down to a read of a base array "
              "(docs/design/RewriteLog.md \"Arrays\"); default off"),
-    cl::init(false), cl::cat(catEncode), cl::Hidden);
+    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool> simplifyAckermann(
     "simplify-ackermann",
@@ -824,7 +824,7 @@ static cl::opt<bool> simplifyAckermann(
              "cell and a consistency lemma per pair of cells the index "
              "decision leaves open (equisatisfiable; the step `ack` of "
              "--rewrite-log, docs/design/ArrayAckermann.md); default off"),
-    cl::init(false), cl::cat(catEncode), cl::Hidden);
+    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool> simplifyFixpointCheck(
     "simplify-fixpoint-check",
@@ -838,44 +838,45 @@ static cl::opt<bool> simplifyFixpointCheck(
 static cl::opt<bool>
     seamSimplify("seam-simplify",
                  cl::desc("With --seam: the --simplify rules; default on"),
-                 cl::init(true), cl::cat(catSeam), cl::Hidden);
+                 cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> ackStride("ack-stride",
                                cl::desc("With --seam: Ackermann stride rule "
                                         "(trusted GEP promises); default on"),
                                cl::init(true), cl::cat(catAckermann),
-                               cl::Hidden);
+                               sea::helpPageOnly);
 
 static cl::opt<bool>
     ackDecider("ack-decider",
                cl::desc("Ackermann difference decider (exact); default on"),
-               cl::init(true), cl::cat(catAckermann), cl::Hidden);
+               cl::init(true), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<unsigned> ackDeciderLeaves(
     "ack-decider-leaves",
     cl::desc("--ack-decider: leaves per index node; default 256"),
-    cl::init(256), cl::cat(catAckermann), cl::Hidden);
+    cl::init(256), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<unsigned> ackDeciderLeafPairs(
     "ack-decider-leaf-pairs",
     cl::desc("--ack-decider: leaf pairs per read pair; default 16384"),
-    cl::init(16384), cl::cat(catAckermann), cl::Hidden);
+    cl::init(16384), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<bool> ackOwn("ack-own",
                             cl::desc("With --seam: Ackermann ownership drop "
                                      "(sat rests on A-INB); default off"),
-                            cl::init(false), cl::cat(catAckermann), cl::Hidden);
+                            cl::init(false), cl::cat(catAckermann),
+                            sea::helpPageOnly);
 
 static cl::opt<bool>
     ackArm("ack-arm",
            cl::desc("With --seam: Ackermann ARM separation; default off"),
-           cl::init(false), cl::cat(catAckermann), cl::Hidden);
+           cl::init(false), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<bool>
     ackCellsPlan("ack-cells-plan",
                  cl::desc("With --seam: count what cell representatives would "
                           "change; default off"),
-                 cl::init(false), cl::cat(catAckermann), cl::Hidden);
+                 cl::init(false), cl::cat(catAckermann), sea::helpPageOnly);
 
 // --ack-cells-plan: one event per (array, object) of the plan
 static sea::log::Tag logCellsPlan(
@@ -892,7 +893,7 @@ static cl::opt<std::string>
 static cl::opt<unsigned> ackRelaxRounds(
     "ack-relax-rounds",
     cl::desc("--ack-relax: relaxed solves before the whole query; default 50"),
-    cl::init(50), cl::cat(catAckermann), cl::Hidden);
+    cl::init(50), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<unsigned> ackRelaxTestExpire(
     "ack-relax-test-expire",
@@ -908,7 +909,7 @@ static cl::opt<AckRelaxMode> ackRelaxMode(
                clEnumValN(AckRelaxMode::Incremental, "incremental",
                           "one solver; broken candidates are asserted into "
                           "it")),
-    cl::init(AckRelaxMode::Fresh), cl::cat(catAckermann), cl::Hidden);
+    cl::init(AckRelaxMode::Fresh), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<std::string> ackRelaxSmt2(
     "ack-relax-smt2",
@@ -935,7 +936,7 @@ static cl::opt<bool>
 static cl::opt<uint64_t> narrowCheckRlimit(
     "narrow-check-rlimit",
     cl::desc("z3 rlimit per --narrow-check obligation; default 50000000"),
-    cl::init(50000000), cl::cat(catSeam), cl::Hidden);
+    cl::init(50000000), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool>
     narrowCheck("narrow-check",
@@ -947,7 +948,7 @@ static cl::opt<bool>
     seamStride("seam-stride",
                cl::desc("With --seam: R-STRIDE, skip store-map entries by GEP "
                         "promises; default off"),
-               cl::init(false), cl::cat(catSeam), cl::Hidden);
+               cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 enum class AckMode { Auto, On, Off };
 static cl::opt<AckMode> ackermannize(
@@ -960,7 +961,7 @@ static cl::opt<AckMode> ackermannize(
         clEnumValN(AckMode::On, "on",
                    "always (arrays used other than by select are kept)"),
         clEnumValN(AckMode::Off, "off", "never")),
-    cl::init(AckMode::Auto), cl::cat(catAckermann));
+    cl::init(AckMode::Auto), sea::helpMain, cl::cat(catAckermann));
 
 // sea.fp.exp (docs/design/UninterpretedFunctions.md, section 5)
 static cl::opt<unsigned> ufPairsWarn(
@@ -1017,7 +1018,7 @@ static cl::opt<RoArrays> roArrays(
     cl::desc("Read-only arrays not lowered: array (default) or uf"),
     cl::values(clEnumValN(RoArrays::Array, "array", "arrays (default)"),
                clEnumValN(RoArrays::Uf, "uf", "uninterpreted functions")),
-    cl::init(RoArrays::Array), cl::cat(catAckermann), cl::Hidden);
+    cl::init(RoArrays::Array), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<bool>
     vcFoldTopEqs("vc-fold-top-eqs",
@@ -1035,7 +1036,7 @@ static cl::opt<sea::ConcatIte> vcFoldConcatIte(
                           "(default)"),
                clEnumValN(sea::ConcatIte::All, "all",
                           "wherever it applies (leaves of any kind)")),
-    cl::init(sea::ConcatIte::Numeral), cl::cat(catEncode), cl::Hidden);
+    cl::init(sea::ConcatIte::Numeral), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool> foldNoBaseSkip(
     "x-fold-top-eqs-no-base-skip", cl::Hidden,
@@ -1056,7 +1057,7 @@ static cl::opt<bool> modelTrailPlantSkip(
 static cl::opt<std::string> modelTrailOut(
     "model-trail-out",
     cl::desc("With the fold: write the model trail (JSON lines) to this file"),
-    cl::value_desc("file"), cl::cat(catEncode), cl::Hidden);
+    cl::value_desc("file"), cl::cat(catEncode), sea::helpPageOnly);
 
 enum class VcDefs { Inline, Nest, Eq, Hidden };
 static cl::opt<VcDefs> vcDefs(
@@ -1074,18 +1075,18 @@ static cl::opt<VcDefs> vcDefs(
                clEnumValN(VcDefs::Hidden, "hidden",
                           "names defined by two bvule atoms each, no "
                           "top-level equation")),
-    cl::init(VcDefs::Inline), cl::cat(catEncode), cl::Hidden);
+    cl::init(VcDefs::Inline), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool>
     vcCanonicalSums("vc-canonical-sums",
                     cl::desc("Canonical linear forms of the query sums; "
                              "default off; not with --vc-defs"),
-                    cl::init(false), cl::cat(catEncode), cl::Hidden);
+                    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool> solverNarySums(
     "solver-nary-sums",
     cl::desc("Give the solvers n-ary add/mul/and/or/xor terms; default off"),
-    cl::init(false), cl::cat(catEncode), cl::Hidden);
+    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 enum class CanonNeg { Bvnot, Sub, Auto };
 static cl::opt<CanonNeg> vcCanonicalSumsNeg(
@@ -1101,7 +1102,7 @@ static cl::opt<CanonNeg> vcCanonicalSumsNeg(
                           "by the solver the query goes to (--solver; also "
                           "for --smt2): sub for Yices, bvnot for z3 and "
                           "Bitwuzla")),
-    cl::init(CanonNeg::Bvnot), cl::cat(catEncode), cl::Hidden);
+    cl::init(CanonNeg::Bvnot), cl::cat(catEncode), sea::helpPageOnly);
 
 /// --vc-canonical-sums-neg, auto resolved by the solver of the query
 static expr::CanonicalSums::NegForm canonNegForm() {
@@ -1129,7 +1130,7 @@ static cl::opt<expr::CanonicalSums::EqForm> vcCanonicalSumsEq(
                clEnumValN(expr::CanonicalSums::EqForm::Keep, "keep",
                           "none: each side's sum canonical on its own")),
     cl::init(expr::CanonicalSums::EqForm::Balance), cl::cat(catEncode),
-    cl::Hidden);
+    sea::helpPageOnly);
 
 static cl::opt<expr::CanonicalSums::InnerForm> vcCanonicalSumsInner(
     "vc-canonical-sums-inner",
@@ -1143,7 +1144,7 @@ static cl::opt<expr::CanonicalSums::InnerForm> vcCanonicalSumsInner(
                           "canonical on its own, one node, and a leaf of "
                           "its parents")),
     cl::init(expr::CanonicalSums::InnerForm::Flatten), cl::cat(catEncode),
-    cl::Hidden);
+    sea::helpPageOnly);
 
 static cl::opt<bool> dagStats(
     "dag-stats",
@@ -1218,7 +1219,7 @@ static cl::opt<bool> iteStats("ite-stats",
 static cl::opt<unsigned>
     iteStatsMax("ite-stats-max",
                 cl::desc("--ite-stats: lines per kind; default 40 (0: all)"),
-                cl::init(40), cl::cat(catSlow), cl::Hidden);
+                cl::init(40), cl::cat(catSlow), sea::helpPageOnly);
 
 static cl::opt<bool> seamStats("seam-stats",
                                cl::desc("With --seam or --simplify: print the "
@@ -1247,7 +1248,7 @@ static cl::opt<bool>
     seamPruneSize0("seam-prune-size0",
                    cl::desc("With --seam: drop address leaves into size-0 "
                             "objects (A-NULL); default on"),
-                   cl::init(true), cl::cat(catSeam), cl::Hidden);
+                   cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamLayout("seam-layout",
@@ -1259,90 +1260,90 @@ static cl::opt<bool>
     seamRowExpand("seam-row-expand",
                   cl::desc("With --seam: expand undecided read-over-write into "
                            "an ite; default on"),
-                  cl::init(true), cl::cat(catSeam), cl::Hidden);
+                  cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamCancelNeg("seam-cancel-neg",
                   cl::desc("With --seam: cancel x + (0 - x); default on"),
-                  cl::init(true), cl::cat(catSeam), cl::Hidden);
+                  cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamShadowKeyIn(
     "seam-shadow-key-in",
     cl::desc("With --seam: shadow pair-key reads compare offsets; default on"),
-    cl::init(true), cl::cat(catSeam), cl::Hidden);
+    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamShadowKeyAligned(
     "seam-shadow-key-aligned",
     cl::desc("With --seam: box.set reads over pair keys test alignment on "
              "offsets; default on"),
-    cl::init(true), cl::cat(catSeam), cl::Hidden);
+    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamShadowKeyCopy("seam-shadow-key-copy",
                       cl::desc("With --seam: shadow reads through memmove use "
                                "source keys; default on"),
-                      cl::init(true), cl::cat(catSeam), cl::Hidden);
+                      cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamShadowIndex("seam-shadow-index",
                     cl::desc("With --seam: shadow reads skip other objects' "
                              "writes at once; default on"),
-                    cl::init(true), cl::cat(catSeam), cl::Hidden);
+                    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamRowGroup(
     "seam-row-group",
     cl::desc("With --seam: one ite over grouped undecided writes; default on"),
-    cl::init(true), cl::cat(catSeam), cl::Hidden);
+    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamCheckInbPremise("seam-check-inb-premise",
                         cl::desc("With --seam: check cross-object decisions' "
                                  "addresses in their objects; default off"),
-                        cl::init(false), cl::cat(catSeam), cl::Hidden);
+                        cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamPullIndex(
     "seam-pull-index",
     cl::desc("With --seam: pull pointer nodes through any ite; default off"),
-    cl::init(false), cl::cat(catSeam), cl::Hidden);
+    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<unsigned>
     seamResolveIteNodes("seam-resolve-ite-nodes",
                         cl::desc("With --seam: resolve loaded pointers through "
                                  "<= N ite nodes; default 0"),
-                        cl::init(0), cl::cat(catSeam), cl::Hidden);
+                        cl::init(0), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<unsigned>
     seamPullConcat("seam-pull-concat",
                    cl::desc("With --seam: pull ite conditions out of split "
                             "pointer loads, <= N; default 0"),
-                   cl::init(0), cl::cat(catSeam), cl::Hidden);
+                   cl::init(0), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamCongruence(
     "seam-congruence",
     cl::desc("With --seam: decide addresses apart by divisibility; default on"),
-    cl::init(true), cl::cat(catSeam), cl::Hidden);
+    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamWideIteOpen(
     "seam-wide-ite-open",
     cl::desc(
         "With --seam-wide: W-ITE with undecided leaf pairs too; default off"),
-    cl::init(false), cl::cat(catSeam), cl::Hidden);
+    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<unsigned>
     seamOffsetLeaves("seam-offset-leaves",
                      cl::desc("With --seam: push byte offsets into ite leaves "
                               "of <= N leaves; default 8"),
-                     cl::init(8), cl::cat(catSeam), cl::Hidden);
+                     cl::init(8), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamLeafSplit(
     "seam-leaf-split",
     cl::desc("With --seam: R-LEAVES on ite addresses; default on"),
-    cl::init(true), cl::cat(catSeam), cl::Hidden);
+    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamLeafSplitPartial(
     "seam-leaf-split-partial",
     cl::desc("With --seam: R-LEAVES with undecided leaves too; default off"),
-    cl::init(false), cl::cat(catSeam), cl::Hidden);
+    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 enum class CompanionMode { Off, Exact, Check, Assume };
 static cl::opt<CompanionMode> ptrCompanion(
@@ -1362,12 +1363,12 @@ static cl::opt<CompanionMode> ptrCompanion(
 static cl::opt<bool>
     seamArm("seam-arm",
             cl::desc("With --seam: ARM address range maps; default on"),
-            cl::init(true), cl::cat(catSeam), cl::Hidden);
+            cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamStoreMap(
     "seam-store-map",
     cl::desc("With --seam: Store-Map compression of writes; default on"),
-    cl::init(true), cl::cat(catSeam), cl::Hidden);
+    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<std::string>
     seamTrail("seam-trail",
@@ -1380,7 +1381,7 @@ static cl::opt<std::string> rewriteLog(
     cl::desc("With --simplify (no --seam): write the rewrite of the final "
              "pass as an arena certificate log, <p>.in.terms, <p>.out.terms "
              "and <p>.log (docs/design/RewriteLog.md); default none"),
-    cl::value_desc("prefix"), cl::cat(catSeam), cl::Hidden);
+    cl::value_desc("prefix"), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> rewriteLogArrays(
     "rewrite-log-arrays",
@@ -1388,18 +1389,18 @@ static cl::opt<bool> rewriteLogArrays(
              "bit-vector arrays in the arrays layer (log layer "
              "\"arrays\", docs/design/RewriteLog.md \"Arrays\"), not as "
              "foreign apps; default off"),
-    cl::init(false), cl::cat(catSeam), cl::Hidden);
+    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool> seamTrailText(
     "seam-trail-text",
     cl::desc("With --seam-trail: also the lhs / rhs terms of each firing"),
-    cl::init(false), cl::cat(catSeam), cl::Hidden);
+    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::list<std::string> seamTrace(
     "seam-trace",
     cl::desc("With --seam or --simplify: print these rules' firings to stderr"),
     cl::CommaSeparated, cl::value_desc("rule,..."), cl::cat(catSeam),
-    cl::Hidden);
+    sea::helpPageOnly);
 
 static cl::opt<std::string>
     seamCheck("seam-check",
@@ -1416,31 +1417,31 @@ static cl::opt<std::string>
 static cl::opt<unsigned>
     eqAuditTimeout("eq-audit-timeout",
                    cl::desc("Seconds per --eq-audit check; default 5"),
-                   cl::init(5), cl::cat(catSeam), cl::Hidden);
+                   cl::init(5), cl::cat(catSeam), sea::helpPageOnly);
 static cl::opt<uint64_t>
     eqAuditRlimit("eq-audit-rlimit",
                   cl::desc("z3 rlimit per --eq-audit check; 0 (default): none"),
                   cl::init(0), cl::value_desc("n"), cl::cat(catSeam),
-                  cl::Hidden);
+                  sea::helpPageOnly);
 
 static cl::opt<unsigned>
     eqAuditShapes("eq-audit-shapes",
                   cl::desc("--eq-audit: shapes printed per level; default 8"),
-                  cl::init(8), cl::cat(catSeam), cl::Hidden);
+                  cl::init(8), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<unsigned>
     seamCheckTimeout("seam-check-timeout",
                      cl::desc("Seconds per --seam-check query; default 10"),
-                     cl::init(10), cl::cat(catSeam), cl::Hidden);
+                     cl::init(10), cl::cat(catSeam), sea::helpPageOnly);
 static cl::opt<uint64_t> seamCheckRlimit(
     "seam-check-rlimit",
     cl::desc("z3 rlimit per --seam-check query; 0 (default): none"),
-    cl::init(0), cl::value_desc("n"), cl::cat(catSeam), cl::Hidden);
+    cl::init(0), cl::value_desc("n"), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamCheckCost("seam-check-cost",
                   cl::desc("--seam-check: a cost line per checked firing"),
-                  cl::init(false), cl::cat(catSeam), cl::Hidden);
+                  cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
 static cl::opt<std::string> seamPlantBug(
     "seam-plant-bug",
@@ -1692,7 +1693,7 @@ static cl::opt<uint64_t>
 static cl::opt<uint64_t> reachSeed("reach-seed",
                                    cl::desc("Seed of --reach-fuzz; default 0"),
                                    cl::init(0), cl::value_desc("n"),
-                                   cl::cat(catReach), cl::Hidden);
+                                   cl::cat(catReach), sea::helpPageOnly);
 static cl::opt<std::string> reachPrograms(
     "reach-programs",
     cl::desc(
@@ -1702,16 +1703,16 @@ static cl::opt<bool> reachIncremental(
     "reach-incremental",
     cl::desc(
         "One solver for all reach queries; default on unless corpus / fuzz"),
-    cl::init(true), cl::cat(catReach), cl::Hidden);
+    cl::init(true), cl::cat(catReach), sea::helpPageOnly);
 static cl::opt<bool>
     reachModelRuns("reach-model-runs",
                    cl::desc("A reachable target's replay decides the targets "
                             "it reaches; default on"),
-                   cl::init(true), cl::cat(catReach), cl::Hidden);
+                   cl::init(true), cl::cat(catReach), sea::helpPageOnly);
 static cl::opt<bool> reachKeepSites(
     "reach-keep-sites",
     cl::desc("With --reach: keep checks of constant true as targets"),
-    cl::init(false), cl::cat(catReach), cl::Hidden);
+    cl::init(false), cl::cat(catReach), sea::helpPageOnly);
 static cl::opt<bool> reachFoldFacts(
     "reach-fold-facts",
     cl::desc(
@@ -1725,7 +1726,7 @@ static cl::opt<bool>
 static cl::opt<bool>
     reachQuery("reach-query",
                cl::desc("=false: no reach query (runs only); default true"),
-               cl::init(true), cl::cat(catReach), cl::Hidden);
+               cl::init(true), cl::cat(catReach), sea::helpPageOnly);
 static cl::opt<sea::ReachOrder> reachOrder(
     "reach-order",
     cl::desc("Order of reach queries: deepest (default) or program"),
@@ -1734,7 +1735,7 @@ static cl::opt<sea::ReachOrder> reachOrder(
                clEnumValN(sea::ReachOrder::Deepest, "deepest",
                           "reverse program order (default): a model's run "
                           "passes through the targets before its own")),
-    cl::cat(catReach), cl::Hidden);
+    cl::cat(catReach), sea::helpPageOnly);
 
 // Flow logs (docs/reference/logging.md). Every event is written whole and
 // flushed, so the phase in progress is visible when a run is killed.
@@ -1762,15 +1763,17 @@ static cl::opt<bool> memTrace(
     }),
     cl::cat(catSlow));
 
-static cl::opt<double> memTraceInterval(
-    "mem-trace-interval", cl::desc("Seconds between vc.mem beats; default 10"),
-    cl::init(10.0), cl::value_desc("seconds"), cl::cat(catSlow), cl::Hidden);
+static cl::opt<double>
+    memTraceInterval("mem-trace-interval",
+                     cl::desc("Seconds between vc.mem beats; default 10"),
+                     cl::init(10.0), cl::value_desc("seconds"),
+                     cl::cat(catSlow), sea::helpPageOnly);
 
 static cl::opt<unsigned> memTop(
     "mem-top",
     cl::desc(
         "Length of the top lists of vc.mem and a budget census; default 8"),
-    cl::init(8), cl::value_desc("n"), cl::cat(catSlow), cl::Hidden);
+    cl::init(8), cl::value_desc("n"), cl::cat(catSlow), sea::helpPageOnly);
 
 static cl::opt<unsigned> memWatchStep(
     "mem-watch-step",
@@ -1804,7 +1807,8 @@ static cl::opt<bool> progress("progress",
 static cl::opt<double> progressInterval(
     "progress-interval",
     cl::desc("vc.phase progress lines inside encode, s; default 10"),
-    cl::init(10.0), cl::value_desc("seconds"), cl::cat(catSlow), cl::Hidden);
+    cl::init(10.0), cl::value_desc("seconds"), cl::cat(catSlow),
+    sea::helpPageOnly);
 
 static cl::opt<uint64_t> memLimitPlant(
     "mem-limit-plant",
@@ -2774,7 +2778,7 @@ static cl::opt<bool> splitCandidatesOpt(
 static cl::opt<unsigned> splitCandidatesMax(
     "split-candidates-max",
     cl::desc("--split-candidates: lines per list; default 20 (0: all)"),
-    cl::init(20), cl::cat(catSplit), cl::Hidden);
+    cl::init(20), cl::cat(catSplit), sea::helpPageOnly);
 static cl::opt<unsigned> splitMaxParts(
     "split-max-parts",
     cl::desc("Most parts of a split; default 64; more is an error"),
@@ -2782,15 +2786,15 @@ static cl::opt<unsigned> splitMaxParts(
 static cl::opt<unsigned> splitMaxPaths(
     "split-max-paths",
     cl::desc("--split-leaves: most paths of an ite tree; default 1024"),
-    cl::init(1024), cl::cat(catSplit), cl::Hidden);
+    cl::init(1024), cl::cat(catSplit), sea::helpPageOnly);
 static cl::opt<bool> splitCheck(
     "split-check",
     cl::desc("z3 check of each split level; default on (failed: exit 5)"),
-    cl::init(true), cl::cat(catSplit), cl::Hidden);
+    cl::init(true), cl::cat(catSplit), sea::helpPageOnly);
 static cl::opt<uint64_t> splitCheckRlimit(
     "split-check-rlimit",
     cl::desc("z3 rlimit per --split-check query; default 10000000"),
-    cl::init(10000000), cl::cat(catSplit), cl::Hidden);
+    cl::init(10000000), cl::cat(catSplit), sea::helpPageOnly);
 static cl::opt<bool>
     splitStopOnSat("split-stop-on-sat",
                    cl::desc("Stop at the first sat part; default off"),
@@ -3367,11 +3371,11 @@ int main(int argc, char **argv) {
       opt->setHiddenFlag(cl::Hidden);
     }
   }
-  // a usage error points to the guide as well
   sea::applyHelpPages(helpPages);
   const std::string helpOverview = "Verify a sea program with a VC\n\n" +
                                    sea::agentPointer("sea-vc") + "\n" +
                                    sea::helpPagesText(helpPages);
+  // a usage error points to the guide as well
   if (!sea::diag::parseCommandLine(args.size(), args.data(), helpOverview,
                                    "sea-vc",
                                    "sea-vc: " + sea::agentPointer("sea-vc") +

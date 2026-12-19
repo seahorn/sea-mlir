@@ -127,6 +127,14 @@ int runHelpPage(raw_ostream &err, const HelpPages &p, StringRef selection) {
        << " --help-page lists the pages)\n";
     return 0;
   }
+  for (cl::OptionCategory *c : p.categories)
+    if (helpPageName(*c) == selection) {
+      err << p.tool << ": the category '" << selection
+          << "' has no help page: its options are all in " << p.tool
+          << " --help; the pages (" << p.tool << " --help-page=<page>):\n";
+      printPageList(err, p);
+      return 1;
+    }
   err << p.tool << ": unknown --help-page '" << selection << "'; the pages ("
       << p.tool << " --help-page=<page>):\n";
   printPageList(err, p);
