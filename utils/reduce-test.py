@@ -189,7 +189,13 @@ class Run:
                 break
             if deadline and time.monotonic() > deadline:
                 self.timed_out = True
-                os.killpg(p.pid, signal.SIGKILL)
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except PermissionError:
+                    # macOS: EPERM once only zombies are left in the group (an exited,
+                    # unreaped leader); Linux signals them. The group is gone either way.
+                    if sys.platform != "darwin":
+                        raise
                 pid, status, ru = os.wait4(p.pid, 0)
                 break
             time.sleep(0.02)
