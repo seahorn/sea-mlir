@@ -7596,8 +7596,11 @@ int main(int argc, char **argv) {
                 " functional-consistency constraints of uninterpreted "
                 "functions (vc.ackermann-uf), above --uf-pairs-warn=" +
                 Twine(unsigned(ufPairsWarn)) +
-                " (an untuned tripwire): many distinct arguments, each pair "
-                "a w-bit equality and an implication");
+                " (--uf-pairs-warn): many distinct arguments, each pair a "
+                "w-bit "
+                "equality and an implication. Raise the option to silence "
+                "this, or reduce the number of distinct arguments the "
+                "functions are applied to");
       lap("uf-ackermann");
       SEA_PHASE_END(ufPhase)
           .kv("apps", t.apps)
