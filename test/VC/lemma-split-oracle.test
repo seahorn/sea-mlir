@@ -137,7 +137,7 @@ module run's: main with one of two applications of an axiom dropped
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt drop-axiom-apply-main:exp_nonneg" \
 RUN:   %S/../Transforms/lower-lemmas-axiom.mlir | FileCheck %s --check-prefix=AXLEDGER
-AXLEDGER: program=main module=sat parts=sat property=sat BAD main: axiom ledger {{.*}}'uf.axiom: exp_nonneg instances=1 check=none'{{.*}}, module {{.*}}'uf.axiom: exp_nonneg instances=2 check=none'
+AXLEDGER: program=main module=sat parts=sat property=sat BAD main: axiom ledger {{.*}}'uf.axiom: exp_nonneg instances=1 check=none scope=program'{{.*}}, module {{.*}}'uf.axiom: exp_nonneg instances=2 check=none scope=program'
 AXLEDGER: lemma-split-oracle: {{.*}} bad=1
 
 Axiom instances that leave no execution (a false axiom) next to a false

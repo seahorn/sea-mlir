@@ -106,10 +106,15 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
       if (!isa<ProgramOp>(op->getParentOp())) {
         bad = op;
         badKind = "uf-instantiate.region";
-        badWhy = "an application of " + a->fn + ", a trigger function, in a '" +
-                 op->getParentOp()->getName().getStringRef().str() +
-                 "' region: an instance (sea.apply) is in a program block "
-                 "only";
+        const std::string parent =
+            op->getParentOp()->getName().getStringRef().str();
+        badWhy =
+            std::string(StringRef(a->fn).starts_with("sea.fp.") ? "" : "@") +
+            a->fn + " is applied in a '" + parent +
+            "' body, where an axiom instance cannot be placed (instances "
+            "go in a program block). Lower the loop to a CFG loop first "
+            "(sea-opt --sea-inline-loops), or pass --uf-instantiate=none "
+            "and write the sea.apply instances by hand outside the loop";
         return WalkResult::interrupt();
       }
       apps.emplace_back(op, a->fn);
@@ -144,8 +149,10 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
     diag::warn("uf.instances-large",
                Twine(counts.total) + " axiom instances from triggers, above " +
                    Twine(options.maxInstances) +
-                   " (an untuned tripwire): each copies its axiom's "
-                   "when / ensures into the query");
+                   " (--uf-instances-warn): each copies its axiom's when / "
+                   "ensures into the query; raise the option to silence this, "
+                   "or drop the `trigger` of an axiom that is not needed "
+                   "everywhere");
   if (options.maxSize)
     for (LemmaOp l : module.getOps<LemmaOp>()) {
       if (!l.getTrigger())
@@ -158,8 +165,9 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
                    "axiom @" + l.getSymName().str() + " has " + Twine(n) +
                        " ops in requires / when / ensures, above " +
                        Twine(options.maxSize) +
-                       " (an untuned tripwire), copied at each of its " +
-                       Twine(countOf(l.getSymName())) + " instances",
+                       " (--uf-instance-size-warn), copied at each of its " +
+                       Twine(countOf(l.getSymName())) +
+                       " instances; shorten the axiom, or raise the option",
                    l.getLoc());
     }
   return counts;
@@ -189,7 +197,8 @@ public:
     if (failed(n))
       return signalPassFailure();
     for (const auto &[l, k] : n->perAxiom)
-      llvm::errs() << "uf.instances: lemma=" << l << " n=" << k << "\n";
+      llvm::errs() << "uf.instances: lemma=" << l << " n=" << k
+                   << " scope=module\n";
   }
 
   Option<uint64_t> maxInstances{

@@ -728,6 +728,16 @@ enum class PrintMode { Lines, Tree, Off };
 void printPrintRecords(out::Emitter &out, const RunResult &result,
                        PrintMode mode, bool locs);
 
+/// `<fn>(<a>,...)=<v>` for the application \p u read, with \p value as its
+/// result; a float argument or result shows as a float (as a print does),
+/// an integer as unsigned decimal. \p hasFloat (optional) is set when any
+/// of them is a float.
+std::string ufCallText(const UfRead &u, llvm::StringRef fn,
+                       const llvm::APInt &value, bool *hasFloat = nullptr);
+/// \p value as a result of \p u's op: a float as a float, else unsigned
+/// decimal.
+std::string ufValueText(const UfRead &u, const llvm::APInt &value);
+
 /// The values of sea.uf functions in \p reads (RunResult::ufReads; the
 /// reads of other ops are skipped), one record per function and argument
 /// tuple in the order of first use: `fnval: fn=<name> arg=<a>[,<b>...]

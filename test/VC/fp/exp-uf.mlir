@@ -52,17 +52,19 @@
 // status 10, the table value that differs from the real one
 // RUN: bash -c 'sea-vc --fp-math=uf --program=unconfirmed %s > %t.unc; test $? -eq 10'
 // RUN: FileCheck %s --check-prefix=UNC < %t.unc
+// RUN: bash -c 'sea-vc --fp-math=uf --program=unconfirmed %s 2>&1 >/dev/null | FileCheck %s --check-prefix=UNCW'
 // RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-math=uf --program=unconfirmed --solver=bitwuzla %s > %t.uncb; test $? -eq 10' %}
 // RUN: %if bitwuzla %{ FileCheck %s --check-prefix=UNC < %t.uncb %}
 // UNC: replay: assert-failed
 // UNC: validate: {{.*}}mismatches=0
-// UNC: uf.value: exp([[X:[0-9]+]]) = {{[0-9]+}} real={{[0-9]+}} type=f32
+// UNC: uf.value: exp([[X:[0-9]+]]) = {{[0-9]+}} real={{[0-9]+}} type=f32 floats=exp({{[^)]+}})={{[^ ]+}} real_floats={{[^ ]+}}
 // UNC: uf-cex: unconfirmed diffs=1 status=halted
+// UNCW: [uf.cex-unconfirmed]
 // UNC: result: unknown
 // RUN: not sea-vc --fp-math=uf --program=unconfirmed --format=jsonl %s > %t.unc.jsonl
 // RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.unc --jsonl %t.unc.jsonl
 // RUN: FileCheck %s --check-prefix=UNCJ < %t.unc.jsonl
-// UNCJ: "kind":"uf-value"{{.*}}"fn":"exp"
+// UNCJ: "kind":"uf-value"{{.*}}"fn":"exp"{{.*}}"floats":"exp({{[^"]+}})={{[^"]+}}","real_floats":"
 // UNCJ: "kind":"uf-cex"{{.*}}"value":"unconfirmed"
 //
 // fparg: the argument an FP term (sea.fp.add): the model's table reads its

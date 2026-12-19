@@ -6,7 +6,7 @@
 // letters, digits, `_ . $ -` only (it goes into key=value output). The
 // signature's types are the sea.func verifier's (integers and floats).
 
-// expected-error@+1 {{an uninterpreted function is a declaration (no body)}}
+// expected-error@+1 {{an uninterpreted function is a declaration without a body}}
 sea.func @body(%x: i32) -> i32 attributes {sea.uf} {
   sea.return %x : i32
 }
@@ -61,8 +61,14 @@ sea.program @prog attributes {sea.uf} {
 // -----
 
 // pointers are refused by the sea.func verifier
-// expected-error@+1 {{arguments and results must be signless integers or floats}}
+// expected-error@+1 {{Pass a pointer as its integer value (sea.ptr.to_int of a !sea.ptr, sea.addr.to_int of a !sea.addr) (uf.signature)}}
 sea.func private @ptr(!sea.ptr<64>) -> i32 attributes {sea.uf}
+
+// -----
+
+// a public declaration with sea.uf: private, and no --link advice
+// expected-error@+1 {{an uninterpreted function (sea.uf), which must be private: write `sea.func private @pub` (uf.visibility)}}
+sea.func @pub(i32) -> i32 attributes {sea.uf}
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

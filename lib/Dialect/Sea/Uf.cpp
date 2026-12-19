@@ -28,6 +28,24 @@ std::optional<UfApplication> ufApplication(Operation *op) {
   return a;
 }
 
+std::string fpOpUnsupportedMessage(Operation *op) {
+  return "add --fp-math=uf to verify " + op->getName().getStringRef().str() +
+         (fpUlpOf(op) ? " (with a declared bound, ulp)" : "") +
+         " as an uninterpreted function; without it only sea-run computes "
+         "this op (docs/design/FpMath.md)";
+}
+
+std::string lemmaUfMessage(StringRef lemmaName, Operation *e) {
+  const std::string what =
+      isFpMathUf(e) ? e->getName().getStringRef().str() +
+                          " (a math op, uninterpreted under --fp-math=uf)"
+                    : "@" + ufNameOf(e) + " (a sea.uf declaration)";
+  return "lemma @" + lemmaName.str() + " mentions " + what +
+         " (in its regions or a macro they call), and a theorem is proved, "
+         "which it cannot be with that function uninterpreted. Mark the "
+         "lemma `axiom` (assumed, not proved) if the fact is to be assumed";
+}
+
 StringAttr axiomInstanceOf(Operation *op) {
   auto name = op->getAttrOfType<StringAttr>(kAxiomInstanceAttr);
   if (!name || !isa<AssumeOp>(op))

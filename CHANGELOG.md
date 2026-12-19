@@ -26,6 +26,17 @@ Each item is described in full in its entry below.
   `uf.value:` lines end with ` ulp=<n> [steps=<d>]` for an op with a
   declared bound; the jsonl `uf-value` field `fn` is the op's short name
   (`exp`, `log`, `rsqrt`, `sqrt`, `reciprocal`), with `ulp` and `steps`.
+- Message texts of the `sea.uf` / axiom diagnostics changed (the kinds
+  stay; new kinds `uf.signature`, `func.signature`, `func.result`,
+  `uf.visibility`, `func.visibility`, warning `uf.cex-unconfirmed`): the
+  fix comes first and no text names an internal pass or run. Additive
+  output fields: `uf.value:` lines end with ` floats=<op>(<x>)=<m>
+  real_floats=<r>` (jsonl `uf-value` fields `floats`, `real_floats`);
+  `uf.instances:` and `lemmas:` (axioms) end with ` scope=module`,
+  `uf.axiom:` and `assume.uf-axiom:` with ` scope=program` (jsonl field
+  `scope` on `lemmas`): the counts are over the module, or per program.
+  Added, not renamed, so consumers that match the old fields
+  (utils/check-lemma-split.py) keep working.
 - New with `sea.uf` declarations only (no option): `vc.ackermann-uf:` lines
   for `fn.<symbol>`, the ledger line `assume.uf-function: funcs=<n>
   calls=<n> names=<list>`, `vc.uf-model:`, the line `fnval: fn=<f>

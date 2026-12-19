@@ -277,6 +277,30 @@ SmallVector<std::string> hexDumpRows(ArrayRef<DumpByte> bytes) {
   return rows;
 }
 
+std::string ufCallText(const UfRead &u, StringRef fn, const APInt &value,
+                       bool *hasFloat) {
+  Type resT = u.op->getResult(0).getType();
+  bool anyFloat =
+      isSeaFloat(resT) || llvm::any_of(u.op->getOperandTypes(),
+                                       [](Type t) { return isSeaFloat(t); });
+  if (hasFloat)
+    *hasFloat = anyFloat;
+  auto text = [](Type t, const APInt &v) {
+    return isSeaFloat(t) ? floatValueText(t, v)
+                         : llvm::toString(v, 10, /*Signed=*/false);
+  };
+  std::string s = fn.str() + "(";
+  for (size_t i = 0; i < u.args.size(); ++i)
+    s += (i ? "," : "") + text(u.op->getOperand(i).getType(), u.args[i]);
+  return s + ")=" + text(resT, value);
+}
+
+std::string ufValueText(const UfRead &u, const APInt &value) {
+  Type resT = u.op->getResult(0).getType();
+  return isSeaFloat(resT) ? floatValueText(resT, value)
+                          : llvm::toString(value, 10, /*Signed=*/false);
+}
+
 std::vector<out::Record> fnvalRecords(ArrayRef<UfRead> reads,
                                       std::string *names, bool calls,
                                       bool math) {
@@ -304,18 +328,9 @@ std::vector<out::Record> fnvalRecords(ArrayRef<UfRead> reads,
     rec.text = "fnval: fn=" + fn + " arg=" + args +
                " value=" + llvm::toString(u.value, 10, /*Signed=*/false) +
                " origin=" + u.origin;
-    Type resT = u.op->getResult(0).getType();
-    if (isSeaFloat(resT) || llvm::any_of(u.op->getOperandTypes(), [](Type t) {
-          return isSeaFloat(t);
-        })) {
-      auto text = [](Type t, const APInt &v) {
-        return isSeaFloat(t) ? floatValueText(t, v)
-                             : llvm::toString(v, 10, /*Signed=*/false);
-      };
-      std::string fl = fn + "(";
-      for (size_t i = 0; i < u.args.size(); ++i)
-        fl += (i ? "," : "") + text(u.op->getOperand(i).getType(), u.args[i]);
-      fl += ")=" + text(resT, u.value);
+    bool hasFloat = false;
+    std::string fl = ufCallText(u, fn, u.value, &hasFloat);
+    if (hasFloat) {
       rec.str("floats", fl);
       rec.text += " floats=" + fl;
     }

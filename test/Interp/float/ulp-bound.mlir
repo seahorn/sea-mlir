@@ -34,7 +34,7 @@
 // FOLD-NOT: {{sea.fp.[a-z]+ [a-z_]+ %[a-z0-9_]+ : f32}}
 // FOLD: sea.halt
 
-// VC: sea.fp.sqrt with a declared bound (ulp) is computed by sea-run only{{.*}}[vc.fp-op-unsupported]
+// VC: add --fp-math=uf to verify sea.fp.sqrt (with a declared bound, ulp) as an uninterpreted function; without it only sea-run computes this op{{.*}}[vc.fp-op-unsupported]
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {

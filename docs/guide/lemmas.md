@@ -197,7 +197,7 @@ nondet: site=1 callee=b width=16 value=5 origin=input
 nondet: site=2 callee=c width=16 value=9 origin=input
 status: lemma-violated
 at: loc("div-mono-bad.mlir":31:3)
-message: lemma ensures violated: @div_mono (its requires holds on these values, its ensures does not)
+message: lemma ensures violated: @div_mono at arguments (...): its requires holds there and its ensures does not
 steps: 13
 ```
 
@@ -213,7 +213,7 @@ $ sea-run div-mono-bad.mlir --fuzz=1000
 ...
 status: lemma-violated
 at: loc("div-mono-bad.mlir":31:3)
-message: lemma ensures violated: @div_mono (its requires holds on these values, its ensures does not)
+message: lemma ensures violated: @div_mono at arguments (...): its requires holds there and its ensures does not
 ...
 fuzz.lemma-violated: 1 trial=10 at=div-mono-bad.mlir:31:3 time=0.002
 ...

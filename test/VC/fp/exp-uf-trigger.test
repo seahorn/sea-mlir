@@ -50,7 +50,7 @@ SEARUNF: message: axiom violated: @exp_pos
 // implicit sea.apply (one round: not inside the axioms' own formulas)
 RUN: sea-run %t/false.mlir --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNT
 SEARUNT: status: lemma-violated
-SEARUNT: message: axiom violated: @exp_pos (trigger)
+SEARUNT: message: axiom violated: @exp_pos is false at {{.*}}exp{{.*}}fix the axiom or drop it
 RUN: sea-run %t/macro.mlir --input=0=0x3f800000 | FileCheck %s --check-prefix=SEARUNOK
 SEARUNOK: status: halted
 // sea-run, a guarded trigger axiom (when.mlir): at x = -1.0 the guard is

@@ -788,8 +788,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
                 axiomInstanceOf(rb.run.at)) {
               axiomViolated = true;
               diag::error("uf.axiom-violated",
-                          "run B (--fp-math=uf, the values the ops' "
-                          "declarations allow) on a reach model's inputs: " +
+                          "a reach model's inputs, run with values the "
+                          "ops' declarations allow, make an axiom false: " +
                               rb.run.message,
                           rb.run.at->getLoc());
             }

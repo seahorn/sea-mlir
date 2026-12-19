@@ -5,9 +5,9 @@
 //
 // refuse (default): log is sea-run only
 // RUN: not sea-vc --program=same_fn %s 2>&1 | FileCheck %s --check-prefix=REFUSE
-// REFUSE: sea.fp.log is computed by sea-run only; sea-vc encodes it only as an uninterpreted function, --fp-math=uf{{.*}}[vc.fp-op-unsupported]
+// REFUSE: add --fp-math=uf to verify sea.fp.log as an uninterpreted function; without it only sea-run computes this op{{.*}}[vc.fp-op-unsupported]
 // RUN: not sea-vc --program=in_bound %s 2>&1 | FileCheck %s --check-prefix=REFUSEB
-// REFUSEB: sea.fp.sqrt with a declared bound (ulp) is computed by sea-run only{{.*}}[vc.fp-op-unsupported]
+// REFUSEB: add --fp-math=uf to verify sea.fp.sqrt (with a declared bound, ulp) as an uninterpreted function; without it only sea-run computes this op{{.*}}[vc.fp-op-unsupported]
 //
 // one function: two log ops at one argument agree (unsat); rsqrt too
 // RUN: sea-vc --fp-math=uf --program=same_fn %s | FileCheck %s --check-prefix=SAME

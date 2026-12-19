@@ -18,7 +18,7 @@
 // MISMATCH: @le of side file '{{.*}}decl2.mlir' has the signature (i32) -> i1, expected (i32, i32) -> i1 as the declaration at {{.*}}decl-main.mlir:{{.*}}[link.signature-mismatch]
 // A memory argument: the verifier's message (sea.func takes integers).
 // RUN: not sea-vc --lower %t/mem-arg.mlir 2>&1 | FileCheck %s --check-prefix=MEMARG
-// MEMARG: 'sea.func' op arguments and results must be signless integers
+// MEMARG: 'sea.func' op @{{.*}}: arguments and results must be signless integers
 
 //--- def-main.mlir
 sea.func @le(%x: i32, %y: i32) -> i1 {

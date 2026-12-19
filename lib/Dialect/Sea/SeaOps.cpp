@@ -3416,17 +3416,35 @@ void FuncOp::print(OpAsmPrinter &p) {
 
 LogicalResult FuncOp::verify() {
   auto isValue = [](Type t) { return t.isSignlessInteger() || isSeaFloat(t); };
+  const bool uf = (*this)->hasAttr(kUfAttrName);
   if (!llvm::all_of(getArgumentTypes(), isValue) ||
       !llvm::all_of(getResultTypes(), isValue))
-    return emitOpError("arguments and results must be signless integers or "
-                       "floats (f64, f32, f16, bf16) (a macro is a function of "
-                       "values; memory, pointers and structs are later "
-                       "work)");
+    return emitOpError("@")
+           << getSymName()
+           << ": arguments and results must be signless integers or floats "
+              "(f64, f32, f16, bf16); a pointer, memory or struct is not "
+              "allowed. Pass a pointer as its integer value (sea.ptr.to_int "
+              "of a !sea.ptr, sea.addr.to_int of a !sea.addr) ("
+           << (uf ? "uf.signature" : "func.signature") << ")";
   if (getResultTypes().empty())
-    return emitOpError("needs at least one result (a macro is a value)");
-  if (isExternal() && isPublic())
-    return emitOpError("a declaration (no body) must be private: its "
-                       "definition comes from a side file (--link)");
+    return emitOpError("@")
+           << getSymName()
+           << " needs at least one result: a macro is a value, and so is a "
+              "sea.uf's application (func.result)";
+  if (isExternal() && isPublic()) {
+    if (uf)
+      return emitOpError("@")
+             << getSymName()
+             << " is an uninterpreted function (sea.uf), which must be "
+                "private: write `sea.func private @"
+             << getSymName() << "` (uf.visibility)";
+    return emitOpError("@")
+           << getSymName()
+           << " is a declaration (no body), which must be private: write "
+              "`sea.func private`, and give the definition in a side file "
+              "passed with --link, or add `attributes {sea.uf}` to leave it "
+              "an uninterpreted function (func.visibility)";
+  }
   return success();
 }
 
@@ -3731,14 +3749,21 @@ LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
            << getLemmaAttr() << " (lemma.apply-types)";
   // an axiom's instance is a fact of the program's query; a lemma's
   // obligation resting on one is not supported yet
-  if (l.isAxiom() && !isa<ProgramOp>((*this)->getParentOp()))
-    return emitOpError("application of axiom ")
-           << getLemmaAttr()
-           << (isa<LemmaOp>((*this)->getParentOp())
-                   ? " in a lemma body"
-                   : " outside a block of a sea.program")
-           << ": an axiom is applied in a program block only "
-              "(lemma.axiom-apply-place)";
+  if (l.isAxiom() && !isa<ProgramOp>((*this)->getParentOp())) {
+    Operation *parent = (*this)->getParentOp();
+    if (isa<LemmaOp>(parent))
+      return emitOpError("sea.apply of axiom ")
+             << getLemmaAttr()
+             << " in a lemma body: an axiom instance goes in a program block, "
+                "not in a lemma's body; apply it in the program instead "
+                "(lemma.axiom-apply-place)";
+    return emitOpError("sea.apply of axiom ")
+           << getLemmaAttr() << " is inside a '" << parent->getName()
+           << "' body, where an axiom instance cannot be placed (instances go "
+              "in a program block): lower the loop to a CFG loop first "
+              "(sea-opt --sea-inline-loops), or move the sea.apply out of "
+              "it (lemma.axiom-apply-place)";
+  }
   // the apply graph is acyclic (assume-guarantee needs it): an
   // application in a lemma's body whose lemma reaches that lemma again
   if (auto self = (*this)->getParentOfType<LemmaOp>()) {

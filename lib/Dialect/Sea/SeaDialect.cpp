@@ -140,10 +140,12 @@ static LogicalResult verifyUfAttr(Operation *op, Attribute value) {
   if (!fn)
     return op->emitError("sea.uf marks a sea.func declaration only (uf.attr)");
   if (!fn.isExternal())
-    return op->emitError(
-        "sea.uf on a sea.func with a body: an uninterpreted function is a "
-        "declaration (no body); a macro abstracted as a function is later "
-        "work (uf.body; docs/design/UninterpretedFunctions.md, section 7)");
+    return op->emitError("sea.uf on @")
+           << fn.getSymName()
+           << ", which has a body: an uninterpreted function is a "
+              "declaration without a body. Remove the body, or remove "
+              "`sea.uf` to keep @"
+           << fn.getSymName() << " a macro (uf.body)";
   if (fn.getArgumentTypes().empty() || fn.getResultTypes().size() != 1)
     return op->emitError("sea.uf needs at least one argument and exactly one "
                          "result (uf.signature)");

@@ -49,8 +49,8 @@
 // FOLD-NEXT: sea.print "r" %[[R]] : f32
 // FOLD-NEXT: sea.print "n" %[[N]] : f32
 
-// VC-LOG: sea.fp.log is computed by sea-run only{{.*}}[vc.fp-op-unsupported]
-// VC-RSQRT: sea.fp.rsqrt is computed by sea-run only{{.*}}[vc.fp-op-unsupported]
+// VC-LOG: add --fp-math=uf to verify sea.fp.log as an uninterpreted function; without it only sea-run computes this op{{.*}}[vc.fp-op-unsupported]
+// VC-RSQRT: add --fp-math=uf to verify sea.fp.rsqrt as an uninterpreted function; without it only sea-run computes this op{{.*}}[vc.fp-op-unsupported]
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {

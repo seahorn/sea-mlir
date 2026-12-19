@@ -49,11 +49,11 @@ RUN: FileCheck %s --check-prefix=FALSE < %t/false.txt
 RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-math=uf --lower --solver=bitwuzla %t/false.mlir > %t/falseb.txt 2>&1; test $? -eq 4' %}
 RUN: %if bitwuzla %{ FileCheck %s --check-prefix=FALSE < %t/falseb.txt %}
 FALSE: replay: assert-failed
-FALSE: Error: run B (--fp-math=uf, the values the ops' declarations allow) on the model's inputs: axiom violated: @exp_pos {{.*}}apply.exp_pos.0.implication{{.*}}[uf.axiom-violated]
+FALSE: Error: the model's inputs, run with values the ops' declarations allow, make an axiom the answer rests on false: axiom violated: @exp_pos is false{{.*}}fix the axiom or drop it{{.*}}apply.exp_pos.0.implication{{.*}}[uf.axiom-violated]
 FALSE: result: unknown
 RUN: bash -c 'sea-vc --fp-math=uf --lower --reach %t/false.mlir > %t/falser.txt 2>&1; test $? -eq 4'
 RUN: FileCheck %s --check-prefix=FALSER < %t/falser.txt
-FALSER: Error: run B (--fp-math=uf, the values the ops' declarations allow) on a reach model's inputs: axiom violated: @exp_pos {{.*}}[uf.axiom-violated]
+FALSER: Error: a reach model's inputs, run with values the ops' declarations allow, make an axiom false: axiom violated: @exp_pos {{.*}}[uf.axiom-violated]
 // sea-run on the program's input finds it too (lemma-violated)
 RUN: sea-run %t/false.mlir --input=0=0xFF800000 | FileCheck %s --check-prefix=SEARUNF
 SEARUNF: status: lemma-violated
@@ -73,7 +73,7 @@ RUN: sea-vc --fp-math=uf --program=contra --lower %t/incons.mlir 2>&1 | FileChec
 RUN: sea-vc --fp-math=uf --program=against --lower %t/incons.mlir 2>&1 | FileCheck %s --check-prefix=INCONS
 INCONS: solver-answer: unsat
 INCONS: uf.axioms-consistency: vacuous-with-axioms
-INCONS: Warning: the query's facts with the axiom instances are unsat, and sat without them{{.*}}[uf.axioms-vacuous]
+INCONS: Warning: unsat, but only because the axioms rule out every execution{{.*}}[uf.axioms-vacuous]
 INCONS: result: unsat
 // the option off: the unsat stands unchecked
 RUN: sea-vc --fp-math=uf --program=main --lower --uf-axioms-consistency=false %t/incons.mlir | FileCheck %s --check-prefix=INCONSOFF
@@ -149,7 +149,7 @@ LOOP: result: unsat
 // a theorem over sea.fp.exp stays refused (lemma.uf): its obligation would
 // be proved with exp uninterpreted
 RUN: not sea-vc --fp-math=uf --lower %t/theorem.mlir 2>&1 | FileCheck %s --check-prefix=THM
-THM: lemma @pos mentions sea.fp.exp {{.*}}only axioms {{.*}}[lemma.uf]
+THM: lemma @pos mentions sea.fp.exp {{.*}}Mark the lemma `axiom`{{.*}}[lemma.uf]
 // sea-split-lemmas refuses it the same way, whatever part is asked for
 RUN: not sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=main %t/theorem.mlir 2>&1 | FileCheck %s --check-prefix=THM
 RUN: not sea-opt --sea-split-lemmas='which=list manifest=-' -o /dev/null %t/theorem.mlir 2>&1 | FileCheck %s --check-prefix=THM

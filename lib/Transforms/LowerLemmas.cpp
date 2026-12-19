@@ -419,12 +419,12 @@ static LogicalResult refuseAxiomsWithoutUf(ArrayRef<LemmaOp> lemmas) {
       return diag::error(
                  "lemma.axiom-no-uf",
                  "axiom @" + l.getSymName().str() +
-                     " mentions no uninterpreted function (sea.fp.exp or a "
-                     "sea.uf call, in its requires / when / ensures or a macro "
-                     "they call): a fact "
-                     "about the program's own operations is a lemma to "
-                     "prove, not an axiom (docs/design/"
-                     "UninterpretedFunctions.md, 9.1)",
+                     " mentions no uninterpreted function: a sea.uf call, or "
+                     "one of the math ops exp, log, rsqrt, or an op with "
+                     "`ulp` (in its requires / when / ensures or a macro they "
+                     "call). A fact about ordinary ops is a theorem: remove "
+                     "`axiom` and give the lemma a body that proves it "
+                     "(docs/design/UninterpretedFunctions.md, 9.1)",
                  l.getLoc()),
              failure();
   return success();
@@ -809,17 +809,7 @@ public:
     // (its applications are instances, 9.2)
     for (LemmaOp l : lemmas)
       if (Operation *e = l.isAxiom() ? nullptr : firstUfApplication(l)) {
-        const std::string what =
-            isFpMathUf(e) ? e->getName().getStringRef().str()
-                          : "@" + ufNameOf(e) + " (a sea.uf declaration)";
-        return refuse("lemma.uf",
-                      Twine("lemma @") + l.getSymName() + " mentions " + what +
-                          " (in its regions or a macro they call): its "
-                          "obligation would be proved with the function "
-                          "uninterpreted (sea-vc refuses a math op without "
-                          "an exact encoding otherwise); only axioms "
-                          "(`axiom`, no obligation) may mention an "
-                          "uninterpreted function",
+        return refuse("lemma.uf", lemmaUfMessage(l.getSymName(), e),
                       e->getLoc());
       }
     if (failed(refuseAxiomsWithoutUf(lemmas)))
