@@ -1,12 +1,11 @@
 # The expected outcomes of the lemma split oracle's full corpus (`just
-# lemma-split-gate`; utils/check-lemma-split.py --expect, docs/agents/gates.md,
-# "Lemma split oracle"): OPEN per program, REFUSED per
-# module. Each must occur exactly as stated: an outcome that differs (it
-# agrees now, another run, verdict or refusal kind) or that the corpus no
-# longer has fails the gate as STALE; a REFUSED module not listed fails as
-# UNLISTED. FILE is
-# relative to this directory. Verdicts and kinds are exact strings. DISAGREE
-# and BAD cannot be listed.
+# lemma-split-gate`; utils/check-lemma-split.py --expect,
+# docs/agents/gates.md, "Lemma split oracle"): OPEN per program, REFUSED
+# per module. Each must occur exactly as stated: an outcome that differs
+# (it agrees now, another run, verdict or refusal kind) or that the corpus
+# no longer has fails the gate as STALE; a REFUSED module not listed fails
+# as UNLISTED. FILE is relative to this directory. Verdicts and kinds are
+# exact strings. DISAGREE and BAD cannot be listed.
 #
 # FILE[:MEMBER] program=P OPEN RUN=VERDICT ... -- WHY
 # FILE[:MEMBER] REFUSED KIND[,KIND] programs=P[,Q] -- WHY

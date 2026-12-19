@@ -15,10 +15,10 @@
 
 // CHECK-NOT: sea.lemma
 // CHECK-LABEL: sea.program @main
-// CHECK: sea.nondet "lemma.f" [{{[0-9]+}}] : i1
+// CHECK: sea.nondet "lemma.f" [{{[0-9]+}}] {sea.lemma_selector} : i1
 // CHECK: sea.cond_br %{{.*}}, ^[[F:bb[0-9]+]], ^[[D:bb[0-9]+]]
 // CHECK: ^[[D]]:
-// CHECK: sea.nondet "lemma.g" [{{[0-9]+}}] : i1
+// CHECK: sea.nondet "lemma.g" [{{[0-9]+}}] {sea.lemma_selector} : i1
 // CHECK: sea.cond_br %{{.*}}, ^[[G:bb[0-9]+]], ^[[MAIN:bb[0-9]+]]
 // CHECK: ^[[MAIN]]:
 // CHECK: sea.nondet "x" [0] : i8

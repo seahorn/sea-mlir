@@ -241,7 +241,7 @@ Options:
     no other attribute. No axiom is kept: no obligation has an instance of
     its own (an axiom is applied in a program only,
     `lemma.axiom-apply-place`; the triggers walk the programs before the
-    lowering builds the branches; the module's instances reach an
+    lowering builds the branches; nor do the module's instances reach an
     obligation at all: instances are local, section 3, "Exactness"), and a
     theorem that mentions an uninterpreted function is refused
     (`lemma.uf`, under Refusals).
@@ -641,7 +641,7 @@ it outside a driver.
 
   What it finds on every lemma module of the tests (the gate `just
   lemma-split-gate`, docs/agents/gates.md, "Lemma split oracle"; about 2
-  minutes at `-j 4`: 115 modules, 121 programs, 153 parts; 96 agree, no
+  minutes at `-j 4`: 117 modules, 123 programs, 156 parts; 98 agree, no
   disagreement, no BAD): eleven OPEN and 48 REFUSED (46 modules),
   all
   expected and listed in `test/VC/lemma-split-gate.expected` (`--expect`):

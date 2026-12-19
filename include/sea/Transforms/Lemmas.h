@@ -43,6 +43,16 @@ inline constexpr llvm::StringLiteral kLemmaEngineAttr = "sea.lemma_engine";
 /// L's obligation is in the part.
 inline constexpr llvm::StringLiteral kLemmasAttr = "sea.lemmas";
 
+/// On the i1 `sea.nondet "lemma.<L>"` of the dispatch that
+/// LemmaLowering::Obligations puts at a program's new entry (true: L's
+/// obligation branch): a unit attribute. sea-vc's consistency query of the
+/// axiom instances sets every selector false, so it asks about the
+/// program's own branch, the one with the instances
+/// (docs/design/UninterpretedFunctions.md, "As implemented (axioms)").
+/// A selector a later pass rebuilt without it leaves that query
+/// unrestricted (weaker: an obligation branch may make it sat).
+inline constexpr llvm::StringLiteral kLemmaSelectorAttr = "sea.lemma_selector";
+
 /// What lowerLemmas did: the lemmas of the module (axioms included), the
 /// applications in its programs (not counting those in lemma bodies),
 /// whether any lemma has z3_params, and the axioms and their applications

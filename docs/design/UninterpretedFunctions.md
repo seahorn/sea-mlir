@@ -585,8 +585,8 @@ An unsat has no run, so it rests on the axioms of its instances:
   function discharges an axiom (16-bit floats; a single f32 argument is
   feasible); sampled and none leave it trusted.
 - A consistency query: the side conditions, pairs and instances without
-  the negated property. Unsat means no execution passes the instances on
-  its path:
+  the negated property, on the program's own branch. Unsat means every
+  execution falsifies an instance on its path:
   contradictory axioms, or axioms the program's facts contradict (the two
   look the same). As implemented it is a vacuity warning, not a verdict
   (below).
@@ -683,19 +683,20 @@ An unsat has no run, so it rests on the axioms of its instances:
 - **Consistency query.** On by default (`--uf-axioms-consistency`, the
   cost is one more encoding and solve, only after an unsat whose encoded
   query has an instance; a sat already shows the facts consistent): the
-  query's side conditions without the negated property. Sat: `uf.axioms-
-  consistency: consistent`. Unsat: solved again without the instances;
-  sat there is `vacuous-with-axioms`: no execution satisfies the
-  instances, so the unsat holds for every function satisfying the axioms
+  query's side conditions without the negated property, restricted to
+  the program's own branch (every obligation selector of the lemma
+  lowering false, `kLemmaSelectorAttr`: an obligation branch has no
+  instance). Sat: `uf.axioms-consistency: consistent`. Unsat: solved
+  again without the instances; sat there is `vacuous-with-axioms`:
+  every execution of the program falsifies an instance on its path, so
+  the unsat holds for every function satisfying the axioms
   and says nothing of the property. The check cannot tell contradictory
   axioms from a true axiom that a program assume contradicts, so it takes
   no side: warning `uf.axioms-vacuous`, `result: unsat`, as for a vacuous
   lemma. The instances are local, so the query is sat as soon as one
   execution passes every instance on its path: an execution an instance
   blocks is not reported when another one passes (as for an ordinary
-  assume), and in a module with lemmas an obligation branch, which has
-  no instance, makes it sat (the vacuity of the program's branch alone
-  is not checked; open). Unsat there too is `vacuous` (the program's facts alone are
+  assume). Unsat there too is `vacuous` (the program's facts alone are
   unsat; the unsat does not rest on the axioms), `result: unsat`. Not
   built (open): replaying the model of the query without the instances
   with the real exp, which would tell a false instance there

@@ -6,8 +6,9 @@
 // range.mlir; f a sea.uf), on branch ^a after a path fact, and asserts
 // x != 0 | f(x) == 1 on branch ^b, where x = 0, f(0) = 0 is a
 // counterexample that satisfies the axiom: the answer is sat. When the VC
-// made the instance a global conjunct, each fold below left f(x) == 1
-// global and the answer was a wrong unsat:
+// made the instance a global conjunct, with this branch's lowering
+// (requires asserted), each fold below left f(x) == 1 global and the
+// answer was a wrong unsat:
 //   assert.mlir: the apply's own assert of requires (by-assert);
 //   assume.mlir: an assume of x != 0 (by-assume);
 //   int.mlir: x != 0 is the axiom's guard (no assert of requires);

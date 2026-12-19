@@ -376,6 +376,7 @@ struct Lowering {
       Location loc = named(name, l.getLoc());
       Value pick = NondetOp::create(b, loc, i1, b.getStringAttr(name),
                                     b.getI64IntegerAttr(0), ArrayAttr());
+      pick.getDefiningOp()->setAttr(kLemmaSelectorAttr, UnitAttr::get(ctx));
       CondBrOp::create(b, loc, pick, ValueRange(), ValueRange(), obligations[i],
                        next);
       next = d;

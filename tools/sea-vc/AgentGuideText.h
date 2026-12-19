@@ -119,9 +119,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   asserts its requires R (the call site's obligation) and is an instance
   R & G -> E (G its guard `when`), a local assume at the application
   (assume.uf-axiom); run B finding one false is uf.axiom-violated (status
-  4); no execution left by the instances is warning uf.axioms-vacuous. `axiom trigger` (requires
-  true, the condition in `when`): an instance after each application
-  (--uf-instantiate=unary, uf.instances:).
+  4); every execution falsifying an instance on its path is warning
+  uf.axioms-vacuous. `axiom trigger` (requires true, the condition in
+  `when`): an instance after each application (--uf-instantiate=unary,
+  uf.instances:).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla

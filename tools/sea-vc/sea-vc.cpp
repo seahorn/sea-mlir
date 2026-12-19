@@ -6514,6 +6514,14 @@ int main(int argc, char **argv) {
       for (size_t x = 0; x < side.size(); ++x)
         if (!skip.count(x))
           kept.push_back(side[x]);
+      // the program's own branch, the one with the instances: every
+      // obligation selector false (kLemmaSelectorAttr; an obligation
+      // branch has no instance and would make the query sat)
+      program.walk([&](sea::NondetOp nd) {
+        if (nd->hasAttr(sea::kLemmaSelectorAttr))
+          kept.push_back(expr::op::boolop::lneg(
+              sem.toBool(sem.lookup(nd.getResult(), ctx))));
+      });
       query = expr::op::boolop::land(kept, efac);
     }
     // the part's condition (case splitting): VC[t := value] /\ condition

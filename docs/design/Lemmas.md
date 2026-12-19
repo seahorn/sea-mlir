@@ -138,7 +138,7 @@ sea.lemma @exp_pos axiom requires {
   (a constant-true R and an absent G left out) named
   `apply.A.k.implication` with the attribute `sea.axiom = "A"`. Mode
   `assume-implication` (the jobs that drop the program's asserts) makes
-  the assume only, as for a theorem (`!R | E`): the program's own run
+  the assume only, as for a theorem (`!R | !G | E`): the program's own run
   checks R. The instance is a local assume at the application, encoded
   as any other, guarded by its block; the mark is bookkeeping (ledger,
   consistency query, run B). R is in the instance because the instance
