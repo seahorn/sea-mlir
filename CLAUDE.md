@@ -389,8 +389,10 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   `utils/vendor-llvm-libc.py`, rsqrt exactly with APInt; sea-run only,
   sea-vc `vc.fp-op-unsupported`); these four and exp take a declared bound
   `ulp n` (a fixed function per (op, type, mode, n) within n steps,
-  `fpMathFnName` / `checkFpBound` in FpOps.h; no fold; sea-run computes
-  the reference), the IEEE
+  `fpMathFnName` / `checkFpBound` in FpOps.h; no fold; sea-run takes the
+  reference, a row `fn.sea.fp.<op>.<type>.<mode>.ulp<n>@<x>=<v>` checked
+  against the bound (`interp.fp-bound`), or a draw within it under
+  `--missing=random` / the fuzzer, `fpMathDrawWithin`), the IEEE
   754-2019 `maximum` / `minimum` / `maximumnum` / `minimumnum`, the
   correctly rounded `sea.fp.exp` (`to_nearest_even` only, `llvm::exp`,
   i.e. LLVM libc; f16 / bf16 through f64; sea-vc refuses it and log,

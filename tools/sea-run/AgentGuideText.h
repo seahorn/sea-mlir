@@ -101,8 +101,9 @@ COMBINATIONS (goal -> flags):
 READ:
   nondet: site= [ctx=] callee= width= value= origin=input|zero|random
   memread: site= [ctx=] addr=<a>|<obj>+<off> width= value= origin=
-  fnval: fn= arg=<a>[,<b>] value= origin=   (a sea.uf function's value;
-    input row fn.<name>@<args>=<v>, else --missing / the fuzzer)
+  fnval: fn= arg=<a>[,<b>] value= origin=   (a sea.uf function's value,
+    or a bounded math op's other than the reference; input row
+    fn.<name>@<args>=<v>, else --missing / the fuzzer)
   assume-blocked: the inputs are infeasible, not a bug
   assert-failed: a bug if the inputs are feasible (assert-at: where the
     condition is computed; assert-path: the last branches)
@@ -427,6 +428,7 @@ LINES (text, stable order -> jsonl kind):
   program: @<name>                                    program
   nondet: / memread:                                  nondet / memread
   fnval: fn= arg= value= origin=                      fnval
+  fp.table: fn= rows= input= random=                  fp-table
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>          fp.env
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*

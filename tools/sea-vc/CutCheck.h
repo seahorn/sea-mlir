@@ -252,11 +252,13 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
           diag::relay(line, *text);
         continue;
       }
-      // reached for the model's table: unconfirmed by the real exp, or
-      // depending on a sea.uf function's values (UF-dependent)
+      // reached for the model's table: unconfirmed by run B, or depending
+      // on a sea.uf function's values or a bounded op's table
+      // (UF-dependent)
       if (*kind == "uf-cex")
-        if (auto s = o->getString("value");
-            (s && *s == "unconfirmed") || o->getString("model_only"))
+        if (auto s = o->getString("value"); (s && *s == "unconfirmed") ||
+                                            o->getString("model_only") ||
+                                            o->getString("table"))
           round.ufModel = true;
       std::optional<llvm::StringRef> key = o->getString("key");
       llvm::StringRef k =

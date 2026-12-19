@@ -1,0 +1,118 @@
+// The table of a bounded math op in sea-run (docs/design/FpMath.md, 6.2):
+// rows fn.<function>@<arg>=<value> of --input / --input-file (the row
+// syntax of sea.uf functions), checked against the declared bound when
+// the row becomes a value; without a row the reference, or under
+// --missing=random a value drawn within the bound; the fuzzer draws within
+// the bound too. Values other than the reference print as fnval: lines,
+// which --input-file reads back; fp.table: counts each function's values.
+RUN: rm -rf %t && split-file %s %t
+
+// a row within the bound (one step above 2.0): taken, printed, counted
+RUN: sea-run --program=main --input=fn.sea.fp.sqrt.f32.rtp.ulp1@0x40800000=0x40000001 %t/rows.mlir | FileCheck %s --check-prefix=ROW
+ROW: fnval: fn=sea.fp.sqrt.f32.rtp.ulp1 arg=1082130432 value=1073741825 origin=input floats=sea.fp.sqrt.f32.rtp.ulp1({{.*}})={{.*}}
+ROW: fp.table: fn=sea.fp.sqrt.f32.rtp.ulp1 rows=1 input=1 random=0
+ROW: status: assert-failed
+
+// no row: the reference (no fnval: line), also under --missing=zero
+RUN: sea-run --program=main %t/rows.mlir | FileCheck %s --check-prefix=REF
+RUN: sea-run --program=main --missing=zero %t/rows.mlir | FileCheck %s --check-prefix=REF
+REF-NOT: fnval:
+REF: fp.table: fn=sea.fp.sqrt.f32.rtp.ulp1 rows=2 input=0 random=0
+REF: status: halted
+
+// a row outside the bound, at a special input, of an exact op, of no op
+RUN: not sea-run --program=main --input=fn.sea.fp.sqrt.f32.rtp.ulp1@0x40800000=0x40000002 %t/rows.mlir 2>&1 | FileCheck %s --check-prefix=OUT
+OUT: input 'fn.sea.fp.sqrt.f32.rtp.ulp1@1082130432=0x40000002' is outside the declared bound of sea.fp.sqrt (ulp 1): it is 2 steps from the reference 0x40000000 ({{.*}}) {{.*}}[interp.fp-bound]
+RUN: not sea-run --program=main --input=fn.sea.fp.sqrt.f32.rtp.ulp1@0=1 %t/rows.mlir 2>&1 | FileCheck %s --check-prefix=SPECIAL
+SPECIAL: its argument {{.*}} is a special input, whose value is the reference 0x0 ({{.*}}) {{.*}}[interp.fp-bound]
+RUN: not sea-run --program=main --input=fn.sea.fp.exp.f32@0=0x3F800000 %t/rows.mlir 2>&1 | FileCheck %s --check-prefix=EXACT
+EXACT: sea.fp.exp without ulp is correctly rounded: its only value is the reference, it takes no row {{.*}}[interp.fp-exact]
+RUN: not sea-run --program=main --input=fn.sea.fp.log.f32.rne.ulp1@0=0 %t/rows.mlir 2>&1 | FileCheck %s --check-prefix=NOFN
+NOFN: the module has no math op of the function sea.fp.log.f32.rne.ulp1 {{.*}}[interp.input-fn]
+
+// --missing=random: a value within the bound (not at the special input
+// 0), one per argument in a run (the second sqrt at 4.0 takes the
+// first's); the asserts hold whatever the draw, for several seeds
+RUN: sea-run --program=congr --missing=random --seed=1 %t/rows.mlir | FileCheck %s --check-prefix=RAND
+RUN: sea-run --program=congr --missing=random --seed=2 %t/rows.mlir | FileCheck %s --check-prefix=RAND
+RUN: sea-run --program=congr --missing=random --seed=3 %t/rows.mlir | FileCheck %s --check-prefix=RAND
+RUN: sea-run --program=congr --missing=random --seed=4 %t/rows.mlir | FileCheck %s --check-prefix=RAND
+RAND: fp.table: fn=sea.fp.sqrt.f32.rtp.ulp1 rows=2 input=0 random=1
+RAND: status: halted
+RUN: sea-run --program=within --missing=random --seed=1 %t/rows.mlir | FileCheck %s --check-prefix=WITHIN
+RUN: sea-run --program=within --missing=random --seed=2 %t/rows.mlir | FileCheck %s --check-prefix=WITHIN
+RUN: sea-run --program=within --missing=random --seed=3 %t/rows.mlir | FileCheck %s --check-prefix=WITHIN
+WITHIN: status: halted
+
+// a saved run replays: its fnval: line is a row
+RUN: sea-run --program=main --input=fn.sea.fp.sqrt.f32.rtp.ulp1@0x40800000=0x3FFFFFFF %t/rows.mlir > %t/run.txt
+RUN: sea-run --program=main --input-file=%t/run.txt %t/rows.mlir | FileCheck %s --check-prefix=SAVED
+SAVED: fnval: fn=sea.fp.sqrt.f32.rtp.ulp1 arg=1082130432 value=1073741823 origin=input
+SAVED: status: assert-failed
+RUN: sea-run --program=main --input=fn.sea.fp.sqrt.f32.rtp.ulp1@0x40800000=0x3FFFFFFF --format=jsonl %t/rows.mlir > %t/run.jsonl
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/run.txt --jsonl %t/run.jsonl
+RUN: FileCheck %s --check-prefix=JSONL < %t/run.jsonl
+JSONL: "kind":"fnval"{{.*}}"fn":"sea.fp.sqrt.f32.rtp.ulp1"{{.*}}"origin":"input"
+JSONL: "kind":"fp-table"{{.*}}"fn":"sea.fp.sqrt.f32.rtp.ulp1"{{.*}}"rows":1{{.*}}"input":1
+
+// the fuzzer draws the op's values within the bound: it finds the value
+// that fails the assert, and its file replays with the row
+RUN: sea-run --program=main --fuzz=2000 --seed=1 --fuzz-out=%t/fz %t/rows.mlir | FileCheck %s --check-prefix=FUZZ
+FUZZ: fuzz.failure: 1
+RUN: cat %t/fz/failure-*.txt | FileCheck %s --check-prefix=FUZZFILE
+FUZZFILE: fn.sea.fp.sqrt.f32.rtp.ulp1@1082130432=
+RUN: sea-run --program=within --fuzz=500 --seed=1 %t/rows.mlir | FileCheck %s --check-prefix=FUZZW
+FUZZW: fuzz.status: halted=500 assert-failed=0
+
+//--- rows.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+// sqrt(4.0), bounded: the assert fails unless the value is 2.0
+sea.program @main {
+  %four = sea.const 4.0 : f32
+  %s = sea.fp.sqrt upward %four ulp 1 : f32
+  %sb = sea.bitcast %s : f32 to i32
+  %two = sea.const 1073741824 : i32
+  %eq = sea.icmp eq, %sb, %two : i32
+  sea.assert %eq
+  %zero = sea.const 0.0 : f32
+  %z = sea.fp.sqrt upward %zero ulp 1 : f32
+  %e = sea.fp.exp to_nearest_even %zero : f32
+  sea.halt
+}
+
+// one value per argument in a run; 0 is a special input (its value 0)
+sea.program @congr {
+  %four = sea.const 4.0 : f32
+  %s = sea.fp.sqrt upward %four ulp 1 : f32
+  %t = sea.fp.sqrt upward %four ulp 1 : f32
+  %sb = sea.bitcast %s : f32 to i32
+  %tb = sea.bitcast %t : f32 to i32
+  %same = sea.icmp eq, %sb, %tb : i32
+  sea.assert %same
+  %zero = sea.const 0.0 : f32
+  %z = sea.fp.sqrt upward %zero ulp 1 : f32
+  %zb = sea.bitcast %z : f32 to i32
+  %c0 = sea.const 0 : i32
+  %isz = sea.icmp eq, %zb, %c0 : i32
+  sea.assert %isz
+  sea.halt
+}
+
+// the value is within 1 step of 2.0, whatever the table
+sea.program @within {
+  %four = sea.const 4.0 : f32
+  %s = sea.fp.sqrt upward %four ulp 1 : f32
+  %sb = sea.bitcast %s : f32 to i32
+  %lo = sea.const 1073741823 : i32
+  %hi = sea.const 1073741825 : i32
+  %ge = sea.icmp uge, %sb, %lo : i32
+  %le = sea.icmp ule, %sb, %hi : i32
+  %in = sea.and %ge, %le : i1
+  sea.assert %in
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

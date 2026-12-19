@@ -209,6 +209,14 @@ private:
 /// (`1,2`).
 std::string ufArgsKey(llvm::ArrayRef<llvm::APInt> args);
 
+/// A row `\p row` giving value \p y to bounded math op \p op at argument
+/// \p x (FpMath.md, 6.2): fails with \p error (the reference and the
+/// distance) when the op's declaration does not allow \p y
+/// (checkFpBound), the error interp.fp-bound.
+mlir::LogicalResult checkFpMathRow(mlir::Operation *op, const llvm::APInt &x,
+                                   const llvm::APInt &y, llvm::StringRef row,
+                                   std::string &error);
+
 /// Parses `text` as a value of `width` bits: unsigned in [0, 2^w) or negative
 /// in [-2^(w-1), 0). Fails if the text is malformed or does not fit.
 mlir::FailureOr<llvm::APInt> parseBitVector(llvm::StringRef text,
@@ -728,9 +736,12 @@ void printPrintRecords(out::Emitter &out, const RunResult &result,
 /// with the float components as values, as a print shows them). An input
 /// file takes the lines back (`fn.<name>@<arg>=<value>`), so a run
 /// replays. \p names (optional): the functions, comma-separated, in the
-/// order of first use.
+/// order of first use. \p calls: the sea.uf calls; \p math: the bounded
+/// math ops whose value is not the reference (FpMath.md, 6.2; a row of
+/// the op's function, `fn=sea.fp.<op>.<type>.<mode>.ulp<n>`).
 std::vector<out::Record> fnvalRecords(llvm::ArrayRef<UfRead> reads,
-                                      std::string *names = nullptr);
+                                      std::string *names = nullptr,
+                                      bool calls = true, bool math = false);
 
 RunResult interpret(ProgramOp program, NondetSource &nondets,
                     const RunOptions &options = {});

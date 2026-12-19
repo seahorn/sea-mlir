@@ -21,7 +21,17 @@ OUTPUT (stdout, one `key: value` per line, stable order):
                                            tuple; bits unsigned; floats: the
                                            float components as values; a
                                            row fn.<name>@<args>=<v> of
-                                           --input-file)
+                                           --input-file; also each value of
+                                           a bounded math op other than the
+                                           reference, fn=sea.fp.<op>.<type>.
+                                           <mode>.ulp<n>, docs/design/
+                                           FpMath.md 6.2)
+  fp.table: fn=<f> rows=<n> input=<k> random=<r>
+                                           (per bounded math function the
+                                           run executed: n distinct
+                                           arguments, k values from rows, r
+                                           drawn by --missing=random; the
+                                           rest the reference)
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>  (a run that executed an op
                                            whose value depends on the
                                            module's sea.fp_env;

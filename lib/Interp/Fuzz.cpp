@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Interp/Fuzz.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Interp/ReachTargets.h"
 
 #include "sea/Support/Diag.h"
@@ -122,8 +123,58 @@ LogicalResult SiteNames::resolve(StringRef name, bool memory, uint64_t &site,
 }
 
 FailureOr<unsigned> ufRowWidth(ProgramOp program, const Assignment &a,
-                               std::string &error) {
+                               std::string &error, std::string *kind) {
+  if (kind)
+    *kind = "interp.input-fn";
   auto module = program->getParentOfType<ModuleOp>();
+  // a function of a math op (FpMath.md, 6.2): the module's ops by name
+  if (StringRef(a.fn).starts_with("sea.fp.")) {
+    Operation *math = nullptr;
+    Operation *root = module ? module.getOperation() : program.getOperation();
+    root->walk([&](Operation *op) {
+      if (!isFpMathOp(op) || StringRef(fpMathFnName(op)).drop_front(3) != a.fn)
+        return WalkResult::advance();
+      math = op;
+      return WalkResult::interrupt();
+    });
+    if (!math) {
+      error = "'" + formatAssignment(a) +
+              "': the module has no math op of the function " + a.fn +
+              " (fn.sea.fp.<op>.<type>[.<mode>.ulp<n>], docs/design/"
+              "FpMath.md, 6.2)";
+      return failure();
+    }
+    if (!fpUlpOf(math)) {
+      if (kind)
+        *kind = "interp.fp-exact";
+      error = "'" + formatAssignment(a) +
+              "': " + math->getName().getStringRef().str() +
+              " without ulp is correctly rounded: its only value is the "
+              "reference, it takes no row (docs/design/FpMath.md, 6.2)";
+      return failure();
+    }
+    unsigned w = math->getResult(0).getType().getIntOrFloatBitWidth();
+    APInt x;
+    if (StringRef(a.cell).contains(',') ||
+        StringRef(a.cell).getAsInteger(10, x) || x.getActiveBits() > w) {
+      error = "'" + formatAssignment(a) + "': " + a.fn +
+              " takes one argument of " + std::to_string(w) + " bits";
+      return failure();
+    }
+    FailureOr<APInt> y = parseBitVector(a.value, w);
+    if (failed(y)) {
+      error = "'" + formatAssignment(a) + "': not an i" + std::to_string(w) +
+              " value";
+      return failure();
+    }
+    if (failed(checkFpMathRow(math, x.zextOrTrunc(w), *y, formatAssignment(a),
+                              error))) {
+      if (kind)
+        *kind = "interp.fp-bound";
+      return failure();
+    }
+    return w;
+  }
   auto fn = module ? module.lookupSymbol<FuncOp>(a.fn) : FuncOp();
   if (!fn || !isUfDecl(fn)) {
     error = "'" + formatAssignment(a) +
@@ -848,10 +899,29 @@ public:
 
   /// A sea.uf call: a value of the trial, keyed by the function and the
   /// arguments (Key::fn), as a site's: preset, the seed's text, else fresh
-  /// (mutated and kept as every input); sea.fp.exp is computed.
+  /// (mutated and kept as every input). A bounded math op (FpMath.md, 6.2)
+  /// alike, its value moved into the op's bound (fpMathDrawWithin, picked
+  /// by the value's low bits) and kept so; another op is computed.
   FailureOr<std::optional<APInt>> ufValue(Operation *op, ArrayRef<APInt> args,
                                           std::string &origin,
                                           std::string &error) override {
+    if (isFpMathUf(op) && fpUlpOf(op) && args.size() == 1) {
+      Key key{0, "", ufArgsKey(args), ufNameOf(op)};
+      FailureOr<APInt> v =
+          lookup(key, op->getResult(0).getType().getIntOrFloatBitWidth(),
+                 origin, error);
+      if (failed(v))
+        return failure();
+      FpBoundCheck c = checkFpBound(op, args[0], *v);
+      APInt y = c.within ? *v
+                         : fpMathDrawWithin(op, args[0],
+                                            v->zextOrTrunc(64).getZExtValue());
+      values[key] = y;
+      used[key] = y;
+      // a value other than the reference: the run depends on the table
+      ufTaken = ufTaken || y != c.ref;
+      return std::optional<APInt>(y);
+    }
     if (!ufCallee(op))
       return std::optional<APInt>();
     FailureOr<APInt> v = lookup(
@@ -2033,11 +2103,14 @@ FailureOr<FuzzReport> fuzz(ProgramOp program,
   }
   // the rows of sea.uf functions name a declaration and fit its types
   for (const CorpusEntryText &s : seeds)
-    for (const Assignment &a : s.assignments)
-      if (!a.fn.empty() && failed(ufRowWidth(program, a, error))) {
-        error = s.name + ": " + error;
+    for (const Assignment &a : s.assignments) {
+      std::string kind;
+      if (!a.fn.empty() && failed(ufRowWidth(program, a, error, &kind))) {
+        error = s.name + ": " + error +
+                (kind == "interp.input-fn" ? "" : " (" + kind + ")");
         return failure();
       }
+    }
   Fuzzer f(program, options);
   return f.run(seeds, error);
 }
@@ -2100,9 +2173,13 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
   Entry preset;
   for (const Assignment &a : req.inputs) {
     if (!a.fn.empty()) {
-      FailureOr<unsigned> w = ufRowWidth(fuzzer.programOp(), a, error);
-      if (failed(w))
+      std::string kind;
+      FailureOr<unsigned> w = ufRowWidth(fuzzer.programOp(), a, error, &kind);
+      if (failed(w)) {
+        if (kind != "interp.input-fn")
+          error += " (" + kind + ")";
         return failure();
+      }
       FailureOr<APInt> v = parseBitVector(a.value, *w);
       if (failed(v)) {
         error = "'" + formatAssignment(a) + "': not an i" + std::to_string(*w) +

@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Dialect/Sea/FloatingPoint.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Interp/Interpreter.h"
 
 #include "llvm/ADT/StringExtras.h"
@@ -277,12 +278,17 @@ SmallVector<std::string> hexDumpRows(ArrayRef<DumpByte> bytes) {
 }
 
 std::vector<out::Record> fnvalRecords(ArrayRef<UfRead> reads,
-                                      std::string *names) {
+                                      std::string *names, bool calls,
+                                      bool math) {
   std::vector<out::Record> recs;
   std::set<std::pair<std::string, std::string>> seen;
   llvm::StringSet<> seenName;
   for (const UfRead &u : reads) {
-    if (!ufCallee(u.op))
+    if (ufCallee(u.op)
+            ? !calls
+            : !math || !isFpMathUf(u.op) || !fpUlpOf(u.op) ||
+                  u.args.size() != 1 ||
+                  checkFpBound(u.op, u.args[0], u.value).ref == u.value)
       continue;
     const std::string fn = ufNameOf(u.op);
     const std::string args = ufArgsKey(u.args);

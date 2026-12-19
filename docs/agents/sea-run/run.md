@@ -71,6 +71,17 @@ wider than its type is interp.input-fn. The run prints each value as a
 `fnval:` line, which --input-file reads back. A key starting with `fn.`
 is always such a row: a nondet whose callee starts with `fn.` is given
 by its site number (by name it is a malformed row, an error).
+The same rows give the table of a math op with a declared bound
+(`sea.fp.sqrt upward %x ulp 1`, docs/design/FpMath.md 6.2): <name> is its
+function, `sea.fp.<op>.<type>.<mode>.ulp<n>` (mode rne, rtn, rtp, rtz,
+rna), one argument. A row's value must be within the bound
+(interp.fp-bound: the reference and the distance); a row of a math op
+without ulp is interp.fp-exact (its only value is the reference); a
+name no op of the module has is interp.input-fn. Without a row the
+value is the reference, under --missing=random a value drawn within the
+bound (special inputs: the reference); the fuzzer draws within the bound
+too. Values other than the reference print as `fnval:` lines, and
+`fp.table: fn= rows= input= random=` counts each function's values.
 
 ```
 

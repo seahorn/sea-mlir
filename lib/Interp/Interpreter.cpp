@@ -4,6 +4,7 @@
 //===- Interpreter.cpp - concrete interpreter for sea programs --*- C++ -*-===//
 
 #include "sea/Interp/Interpreter.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
@@ -47,6 +48,30 @@ std::string ufArgsKey(ArrayRef<APInt> args) {
   return k;
 }
 
+LogicalResult checkFpMathRow(Operation *op, const APInt &x, const APInt &y,
+                             StringRef row, std::string &error) {
+  FpBoundCheck c = checkFpBound(op, x, y);
+  if (c.within)
+    return success();
+  Type t = op->getResult(0).getType();
+  auto hex = [](const APInt &v) {
+    return "0x" + llvm::toString(v, 16, /*Signed=*/false);
+  };
+  std::string why;
+  if (isFpMathSpecialInput(op, x))
+    why = "its argument " + floatValueText(t, x) +
+          " is a special input, whose value is the reference";
+  else if (c.steps)
+    why = "it is " + std::to_string(*c.steps) + " steps from the reference";
+  else
+    why = "it is a NaN or of the other sign than the reference";
+  error = "input '" + row.str() + "' is outside the declared bound of " +
+          op->getName().getStringRef().str() + " (ulp " +
+          std::to_string(*fpUlpOf(op)) + "): " + why + " " + hex(c.ref) + " (" +
+          floatValueText(t, c.ref) + ")";
+  return failure();
+}
+
 namespace {
 /// The function (sea::ufNameOf, one per function) and the argument bits.
 std::pair<std::string, std::string> ufKey(Operation *op, ArrayRef<APInt> args) {
@@ -64,9 +89,40 @@ FailureOr<std::optional<APInt>> InputSource::ufValue(Operation *op,
                                                      ArrayRef<APInt> args,
                                                      std::string &origin,
                                                      std::string &error) {
+  if (!ufTable && isFpMathUf(op)) {
+    // sea-run, a math op the VC abstracts (FpMath.md, 6.2): an op without
+    // ulp is computed (its only value is the reference; sea-run refuses a
+    // row of it, interp.fp-exact); a bounded op takes its input row,
+    // checked against the bound, else under --missing=random a value drawn
+    // within the bound, else the reference (computed)
+    if (!fpUlpOf(op) || args.size() != 1)
+      return std::optional<APInt>();
+    auto key = ufKey(op, args);
+    if (auto it = ufRows.find(key); it != ufRows.end()) {
+      unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
+      FailureOr<APInt> v = parseBitVector(it->second, width);
+      std::string bad;
+      if (failed(v) ||
+          failed(checkFpMathRow(
+              op, args[0], *v,
+              "fn." + key.first + "@" + key.second + "=" + it->second, bad))) {
+        error = failed(v) ? "input 'fn." + key.first + "@" + key.second + "=" +
+                                it->second + "' is not an i" +
+                                std::to_string(width) + " value"
+                          : bad + " (interp.fp-bound)";
+        return failure();
+      }
+      origin = "input";
+      return std::optional<APInt>(*v);
+    }
+    if (missing != Missing::Random || isFpMathSpecialInput(op, args[0]))
+      return std::optional<APInt>();
+    origin = "random";
+    return std::optional<APInt>(fpMathDrawWithin(op, args[0], rng()));
+  }
   if (!ufTable) {
     // sea-run: a sea.uf call takes its input row, else the missing-input
-    // policy's value; sea.fp.exp is computed
+    // policy's value; another op is computed
     if (!ufCallee(op))
       return std::optional<APInt>();
     unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
@@ -2589,12 +2645,24 @@ FailureOr<std::optional<APInt>> Interpreter::valueOf(Operation &op,
                                                      std::string &error) {
   if (!isFpMathUf(&op))
     return evalValue(op, operands);
+  // a value the source gives is kept in the run's table, so every
+  // execution at one argument takes it (one function per run, FpMath.md
+  // 5.2); the reference is computed each time (its counters)
+  auto key = std::make_pair(ufNameOf(&op), ufArgsKey(operands));
   std::string origin;
-  FailureOr<std::optional<APInt>> u =
-      nondets.ufValue(&op, operands, origin, error);
-  if (failed(u))
-    return failure();
-  std::optional<APInt> v = *u;
+  std::optional<APInt> v;
+  if (auto it = ufTableOfRun.find(key); it != ufTableOfRun.end()) {
+    v = it->second.first;
+    origin = it->second.second;
+  } else {
+    FailureOr<std::optional<APInt>> u =
+        nondets.ufValue(&op, operands, origin, error);
+    if (failed(u))
+      return failure();
+    v = *u;
+    if (v)
+      ufTableOfRun.try_emplace(key, *v, origin);
+  }
   if (!v) {
     v = evalValue(op, operands);
     origin = "real";

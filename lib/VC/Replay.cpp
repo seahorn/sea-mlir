@@ -361,6 +361,8 @@ ReplayResult replayReal(ProgramOp program, solver::Model &model, SeaOpSem &sem,
   ModelSource source(model, sem, ctx, /*ufFromModel=*/false);
   RunOptions options;
   options.prints = false;
+  // run B's values (the bounded ops' rows of a confirmed sat)
+  options.recordUfReads = sem.ufAny();
   options.addr0IsNull = addr0IsNull;
   options.memhavocNullNoop = memhavocNullNoop;
   options.warnEarlierVersion = false;

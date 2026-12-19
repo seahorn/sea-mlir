@@ -176,6 +176,32 @@ FpBoundCheck checkFpBound(Operation *op, const llvm::APInt &x,
   return c;
 }
 
+APInt fpMathDrawWithin(Operation *op, const APInt &x, uint64_t pick) {
+  FpBoundCheck c = checkFpBound(op, x, x);
+  std::optional<uint64_t> n = fpUlpOf(op);
+  if (!n || isFpMathSpecialInput(op, x))
+    return c.ref;
+  const llvm::fltSemantics &sem =
+      cast<FloatType>(op->getResult(0).getType()).getFloatSemantics();
+  // k steps in the encoding: the magnitude moves by k, the sign stays
+  // (fpSteps' measure), clamped to [+-0, +-inf]
+  int64_t k = int64_t(pick % (2 * *n + 1)) - int64_t(*n);
+  unsigned w = c.ref.getBitWidth();
+  APInt signBit = APInt::getSignMask(w);
+  APInt mag = c.ref & ~signBit;
+  APInt infMag = llvm::APFloat::getInf(sem).bitcastToAPInt();
+  // |k| < 2^31 (M15); at most the distance to inf, so it fits in w bits
+  APInt step(
+      w, std::min<uint64_t>(uint64_t(k < 0 ? -k : k), infMag.getZExtValue()));
+  APInt m = mag;
+  if (k >= 0)
+    m = (infMag - mag).ult(step) ? infMag : mag + step;
+  else
+    m = mag.ult(step) ? APInt::getZero(w) : mag - step;
+  APInt y = (c.ref & signBit) | m;
+  return checkFpBound(op, x, y).within ? y : c.ref;
+}
+
 /// `ulp`: 1 <= n < 2^31 (FpMath.md, M15)
 static LogicalResult verifyUlp(Operation *op) {
   auto a = op->getAttrOfType<IntegerAttr>("ulp");

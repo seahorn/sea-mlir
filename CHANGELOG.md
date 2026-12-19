@@ -71,7 +71,11 @@ Each item is described in full in its entry below.
 - `sea-vc --fp-exp` is removed (it was in no release): `--fp-math=uf`
   (breaking for scripts that used the unreleased option).
 - New diagnostic kinds of the verifier: `fp.ulp`, `fp.log-rounding-mode`,
-  `fp.rsqrt-rounding-mode`.
+  `fp.rsqrt-rounding-mode`; of sea-run: `interp.fp-bound`,
+  `interp.fp-exact`. sea-run prints `fnval:` lines for bounded math ops
+  (`fn=sea.fp.<op>.<type>.<mode>.ulp<n>`) and the new line `fp.table:`
+  (record `fp-table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
+  `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
 
 ### Changes
 
@@ -210,9 +214,20 @@ Each item is described in full in its entry below.
   `fp.ulp`) is one fixed function per (op, type, mode, n) within n steps
   of the correctly rounded value, same sign, exact on special inputs, as
   a hardware table (docs/design/FpMath.md, section 5). Bounded ops do not
-  fold; sea-run computes the correctly rounded value (one valid table;
-  rows of the table as inputs are a later step). sea-vc refuses a
-  bounded op (`vc.fp-op-unsupported`) unless `--fp-math=uf`.
+  fold. sea-run takes the correctly rounded value (one valid table), or
+  the op's table from rows `fn.sea.fp.<op>.<type>.<mode>.ulp<n>@<x>=<v>`
+  of `--input` / `--input-file` (the row syntax of `sea.uf` functions;
+  errors `interp.fp-bound`, a value outside the bound, with the reference
+  and the distance, and `interp.fp-exact`, a row of an op without `ulp`),
+  or under `--missing=random` and in the fuzzer a value drawn within the
+  bound; values other than the reference print as `fnval:` lines, and
+  `fp.table: fn= rows= input= random=` counts each function's values.
+  sea-vc refuses a bounded op (`vc.fp-op-unsupported`) unless
+  `--fp-math=uf`; a confirmed sat whose run B took values other than the
+  reference prints them as `fnval:` lines (sea-run replays them) and ends
+  its `uf-cex:` line with ` table=<f,...>`: the counterexample depends on
+  that table (as `model-only=` for sea.uf functions; the cut check and
+  the job parts mark it `uf=model`).
 
 ## 0.12.0
 

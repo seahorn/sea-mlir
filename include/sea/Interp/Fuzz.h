@@ -608,10 +608,16 @@ mlir::FailureOr<FuzzReport> fuzz(ProgramOp program,
 
 /// Checks a row of a sea.uf function (Assignment::fn) against the module
 /// of \p program: a sea.uf declaration of that name, one argument per
-/// parameter, each fitting its width. Returns the result's width, or fails
-/// with \p error.
+/// parameter, each fitting its width; or a function of a bounded math op
+/// of the module (FpMath.md, 6.2: fpMathFnName without `fn.`), one
+/// argument, its value within the op's bound (checkFpMathRow). Returns the
+/// result's width, or fails with \p error and \p kind (when given):
+/// `interp.fp-exact` for a row of a math op without `ulp` (its only value
+/// is the reference), `interp.fp-bound` for a value outside the bound,
+/// else `interp.input-fn`.
 mlir::FailureOr<unsigned> ufRowWidth(ProgramOp program, const Assignment &a,
-                                     std::string &error);
+                                     std::string &error,
+                                     std::string *kind = nullptr);
 
 /// The --input-syntax text of an assignment: `<site>=<value>`,
 /// `<site>@<cell>=<value>` or `fn.<name>@<args>=<value>`.

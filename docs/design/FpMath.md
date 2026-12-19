@@ -3,12 +3,12 @@
 Status: accepted, decisions **M1** to **M15** (section 10) as
 recommended. Implemented: steps 1 to 3 of section 11 (`sea.fp.sqrt`,
 `sea.fp.reciprocal`, the vendored LLVM libc headers, `sea.fp.log`,
-`sea.fp.rsqrt`), step 4 without the table rows of sea-run (the `ulp`
-attribute, `fp.ulp`, no folding, the bound check) and step 5 without the
-`fnval:` rows of a confirmed sat (`--fp-math=refuse|uf`, run B with the
-bound, the `uf.value` fields) and step 6 without the f32 rsqrt driver
-(the `--exhaustive-fp` batches of the four ops). The rows, input and
-output, come with the row syntax of user UFs (6.2). Validation is
+`sea.fp.rsqrt`), step 4 (the `ulp` attribute, `fp.ulp`, no folding, the
+bound check, the table rows of sea-run in the row syntax of user UFs;
+"As implemented" at the end of 6.2), step 5 (`--fp-math=refuse|uf`, run
+B with the bound, the `uf.value` fields, the `fnval:` rows and the
+`table=` mark of a confirmed sat; end of 7.3) and step 6 without the f32
+rsqrt driver (the `--exhaustive-fp` batches of the four ops). Validation is
 narrower than section 8: rsqrt is checked against `decimal` only (no z3
 bracket over reals); the step helper's unit test counts APFloat `next`
 steps from a sample of f16 values (every f16 pair within 8 steps of
@@ -308,6 +308,34 @@ process).
   took from the reference. jsonl records `fnval` and `fp-table`.
 - **Fuzzing** varies no table values yet (O-M2).
 
+As implemented (rows):
+
+- Rows are the sea.uf rows of `--input` / `--input-file` / fuzz seeds
+  (one parser, `parseUfRow`); a name starting with `sea.fp.` names a math
+  op's function (a sea.uf symbol cannot start with `sea.`), checked when
+  the input is read (`ufRowWidth`): a name no op of the module has, a
+  second argument, an argument or value wider than the type are
+  `interp.input-fn` (not the separate `interp.fn-unknown` /
+  `interp.fn-row` above: one kind for every malformed row); the value
+  outside the bound `interp.fp-bound` (`checkFpMathRow`: the reference and
+  the distance); an op without `ulp` `interp.fp-exact`; a second row
+  `interp.input-duplicate`.
+- Without a row: the reference, also under `--missing=error` and
+  `--missing=zero` (a bounded op always has one); under
+  `--missing=random` a value drawn within the bound
+  (`fpMathDrawWithin`: k encodings from the reference, k uniform in
+  [-n, n], clamped at +-0 and +-inf, the reference at a special input).
+  The run's table keeps one value per argument (`origin=random`).
+- Fuzzing draws too (a change of the decision above, O-M2): a fresh or
+  mutated value outside the bound is moved into it by its low bits
+  (`fpMathDrawWithin`) and kept as the trial's input, so a corpus file
+  holds rows within the bound; a target reached after a value other than
+  the reference is `uf=model` under `sea-vc --reach-fuzz`, as after a
+  sea.uf value.
+- `fnval:` lines: the values other than the reference only (a
+  reference value is no row a replay needs); `fp.table:` adds
+  `random=<r>`, the values drawn by `--missing=random`.
+
 ## 7. sea-vc
 
 ### 7.1 Exact encodings
@@ -367,6 +395,17 @@ declared semantics.
   means "reached by run B", an execution within the declared bounds.
 - A model-only function (a future user UF with no body) has no run B, as
   section 6 of UninterpretedFunctions.md says; nothing here changes that.
+
+As implemented: run B records its reads (`replayReal`); on a confirmed
+sat, the values run B took that are not the reference (bounded ops only,
+within their bounds) print as `fnval:` lines (`origin=model`, before the
+`uf-cex:` line) and the line ends with ` table=<f,...>` (jsonl `table`),
+the functions whose table the counterexample depends on: no side is
+taken on which table the hardware has, as for `model-only=` of sea.uf
+functions. The cut check and the `--check-inb` / `--split-asserts`
+parts read `table` as `model_only`: the cut or part is `uf=model`.
+`--reach` does not mark run B's non-reference values (open: a reached
+target's `uf=real` is "reached by run B", whatever table it took).
 
 ### 7.4 Folding and the abstraction
 

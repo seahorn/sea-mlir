@@ -19,6 +19,7 @@
 
 #include "AgentGuideText.h"
 
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
@@ -51,6 +52,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
 
@@ -494,9 +496,48 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
     out.emit(rec);
   }
   // the values of sea.uf functions (docs/design/UninterpretedFunctions.md,
-  // section 7): one per function and argument tuple
-  for (sea::out::Record &rec : sea::fnvalRecords(r.ufReads))
+  // section 7) and of bounded math ops other than the reference
+  // (FpMath.md, 6.2): one per function and argument tuple
+  for (sea::out::Record &rec : sea::fnvalRecords(r.ufReads, nullptr,
+                                                 /*calls=*/true,
+                                                 /*math=*/true))
     out.emit(rec);
+  // per bounded math function executed: its distinct arguments, and how
+  // many values came from input rows and from --missing=random (the rest
+  // are the reference)
+  {
+    struct Table {
+      std::set<std::string> args;
+      unsigned input = 0, random = 0;
+    };
+    std::vector<std::string> order;
+    std::map<std::string, Table> tables;
+    for (const sea::UfRead &u : r.ufReads) {
+      if (!sea::isFpMathUf(u.op) || !sea::fpUlpOf(u.op))
+        continue;
+      std::string fn = sea::ufNameOf(u.op);
+      auto [it, fresh] = tables.try_emplace(fn);
+      if (fresh)
+        order.push_back(fn);
+      if (!it->second.args.insert(sea::ufArgsKey(u.args)).second)
+        continue;
+      it->second.input += u.origin == "input";
+      it->second.random += u.origin == "random";
+    }
+    for (const std::string &fn : order) {
+      const Table &t = tables[fn];
+      sea::out::Record rec("fp-table");
+      rec.str("fn", fn)
+          .num("rows", t.args.size())
+          .num("input", t.input)
+          .num("random", t.random);
+      rec.text = "fp.table: fn=" + fn +
+                 " rows=" + std::to_string(t.args.size()) +
+                 " input=" + std::to_string(t.input) +
+                 " random=" + std::to_string(t.random);
+      out.emit(rec);
+    }
+  }
   sea::printPrintRecords(out, r, printMode, printLocs);
   // the covers the run reached with their condition 1, in the order of the
   // first such hit
@@ -1693,9 +1734,9 @@ int main(int argc, char **argv) {
     // a key given twice is an error unless both lines are records of a
     // saved run (last wins there)
     for (const sea::Assignment &a : entries.front().assignments) {
-      std::string why;
-      if (!a.fn.empty() && failed(sea::ufRowWidth(program, a, why))) {
-        sea::diag::error("interp.input-fn", "--input-file: " + why);
+      std::string why, kind;
+      if (!a.fn.empty() && failed(sea::ufRowWidth(program, a, why, &kind))) {
+        sea::diag::error(kind, "--input-file: " + why);
         return 1;
       }
       GivenKey key{a.site, a.ctx, a.cell, a.fn};
@@ -1742,8 +1783,10 @@ int main(int argc, char **argv) {
       std::string expected;
       if (failed(sea::parseAssignment(in, a, expected, &siteNames)))
         return fail("bad --input '" + in + "', " + expected);
-      if (!a.fn.empty() && failed(sea::ufRowWidth(program, a, expected))) {
-        sea::diag::error("interp.input-fn", "--input: " + expected);
+      std::string kind;
+      if (!a.fn.empty() &&
+          failed(sea::ufRowWidth(program, a, expected, &kind))) {
+        sea::diag::error(kind, "--input: " + expected);
         return 1;
       }
       auto it = given.find({a.site, a.ctx, a.cell, a.fn});

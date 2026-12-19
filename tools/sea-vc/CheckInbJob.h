@@ -522,8 +522,9 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
       if (auto t = o->getString("text"))
         m.text = t->str();
       if (*kind == "uf-cex")
-        if (auto v = o->getString("value");
-            (v && *v == "unconfirmed") || o->getString("model_only"))
+        if (auto v = o->getString("value"); (v && *v == "unconfirmed") ||
+                                            o->getString("model_only") ||
+                                            o->getString("table"))
           r.ufModel = true;
       r.model.push_back(std::move(m));
     } else if (std::optional<diag::ReadRecord> d = diag::readRecord(*o)) {

@@ -10729,12 +10729,25 @@ int main(int argc, char **argv) {
           return settleSat(4);
         }
       if (confirmed) {
+        // run B's values of bounded ops other than the reference (within
+        // the bound): an execution with that table, the answer depends on
+        // it (no side taken: a table the declaration allows). Its rows, as
+        // sea-run takes them, and the functions (`table=`)
+        std::string tableNames;
+        for (sea::out::Record &r :
+             sea::fnvalRecords(runB.run.ufReads, &tableNames,
+                               /*calls=*/false, /*math=*/true))
+          gOut->emit(r);
         const bool same = runB.blocks == replay.blocks;
         sea::out::Record rec("uf-cex");
         rec.str("value", "confirmed").str("path", same ? "same" : "diverged");
         rec.text = std::string("uf-cex: confirmed path=") +
                    (same ? "same" : "diverged");
         addModelOnly(rec);
+        if (!tableNames.empty()) {
+          rec.str("table", tableNames);
+          rec.text += " table=" + tableNames;
+        }
         gOut->emit(rec);
         if (!same && runB.run.failLoc)
           if (std::string l = sea::formatLoc(*runB.run.failLoc); !l.empty()) {

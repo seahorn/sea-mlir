@@ -37,8 +37,19 @@
 // RUN: %if yices %{ sea-vc --fp-math=uf --program=in_bound --solver=yices %s | FileCheck %s --check-prefix=INB %}
 // INB: vc.ackermann-uf: fn.sea.fp.sqrt.f32.rtp.ulp1 apps=1
 // INB: replay: assert-failed
-// INB: uf-cex: confirmed path=same
+// INB: fnval: fn=sea.fp.sqrt.f32.rtp.ulp1 arg=1082130432 value={{1073741823|1073741825}} origin=model
+// INB: uf-cex: confirmed path=same table=sea.fp.sqrt.f32.rtp.ulp1
 // INB: result: sat
+// the answer depends on that table (no side taken): the fnval: row of run
+// B's value replays the counterexample in sea-run
+// RUN: sea-vc --fp-math=uf --program=in_bound %s > %t.inb
+// RUN: sea-run --program=in_bound --input-file=%t.inb %s | FileCheck %s --check-prefix=INBREPLAY
+// INBREPLAY: fnval: fn=sea.fp.sqrt.f32.rtp.ulp1 arg=1082130432 value={{1073741823|1073741825}} origin=input
+// INBREPLAY: status: assert-failed
+// RUN: sea-vc --fp-math=uf --program=in_bound --format=jsonl %s > %t.inb.jsonl
+// RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.inb --jsonl %t.inb.jsonl
+// RUN: FileCheck %s --check-prefix=INBJ < %t.inb.jsonl
+// INBJ: "kind":"uf-cex"{{.*}}"table":"sea.fp.sqrt.f32.rtp.ulp1"
 //
 // out_bound: the model's sqrt(4) is more than 1 step above 2.0, outside
 // ulp 1: run B takes the reference 2.0, which passes: unconfirmed, the
