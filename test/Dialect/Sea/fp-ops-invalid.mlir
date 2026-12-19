@@ -185,5 +185,30 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
   }
 }
 
+// -----
+
+// a declared bound is 1 <= n < 2^31 (docs/design/FpMath.md, M15)
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @ulp_zero {
+    %a = sea.nondet "nd" [0] : f32
+    // expected-error@+1 {{ulp = 0 is not a bound: 1 <= n < 2^31 (omit the attribute for the correctly rounded op; docs/design/FpMath.md, M15) (fp.ulp)}}
+    %e = sea.fp.sqrt upward %a ulp 0 : f32
+    sea.halt
+  }
+}
+
+// -----
+
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @ulp_large {
+    %a = sea.nondet "nd" [0] : f32
+    // expected-error@+1 {{(fp.ulp)}}
+    %e = sea.fp.exp to_nearest_even %a ulp 2147483648 : f32
+    sea.halt
+  }
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

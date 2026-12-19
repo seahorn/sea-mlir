@@ -190,6 +190,14 @@ Each item is described in full in its entry below.
   `third_party/llvm-libc` (`utils/vendor-llvm-libc.py`; f16 and bf16
   through the binary64 result), rsqrt exactly with integer arithmetic.
   sea-vc refuses both (`vc.fp-op-unsupported`).
+- A declared error bound on the sea.fp math ops: `sea.fp.exp` / `log` /
+  `sqrt` / `rsqrt` / `reciprocal ... ulp n` (1 <= n < 2^31, else
+  `fp.ulp`) is one fixed function per (op, type, mode, n) within n steps
+  of the correctly rounded value, same sign, exact on special inputs, as
+  a hardware table (docs/design/FpMath.md, section 5). Bounded ops do not
+  fold; sea-run computes the correctly rounded value (one valid table;
+  rows of the table as inputs are a later step). sea-vc refuses a
+  bounded op for now (`vc.fp-op-unsupported`).
 
 ## 0.12.0
 

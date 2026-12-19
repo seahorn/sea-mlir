@@ -82,6 +82,7 @@ llvm_config.add_tool_substitutions(
         "sea-small-arith-test",
         "sea-join-cases-test",
         "sea-int-ranges-test",
+        "sea-fp-math-test",
         "sea-diff-decider-test",
         "sea-uf-ackermann-test",
         "sea-fold-top-eqs-test",

@@ -18,6 +18,8 @@
 #include "llvm/ADT/APInt.h"
 
 #include <cstdint>
+#include <optional>
+#include <string>
 
 namespace sea {
 
@@ -54,6 +56,38 @@ bool isSaturatingFpToInt(mlir::Operation *op);
 /// arithmetic ops and the conversions. sea.fp.cmp, sea.fp.class and
 /// sea.bitcast are bit-vector logic: no FP term, every backend.
 bool encodesFpTerms(mlir::Operation *op);
+
+/// True for the math ops that take a declared error bound `{ulp = n}`:
+/// sea.fp.exp / log / sqrt / rsqrt / reciprocal (docs/design/FpMath.md).
+bool isFpMathOp(mlir::Operation *op);
+
+/// The declared bound n of a math op, none without `ulp` (or for another op).
+std::optional<uint64_t> fpUlpOf(mlir::Operation *op);
+
+/// The VC name of the function a math op computes (FpMath.md, M12):
+/// `fn.sea.fp.<op>.<type>` without `ulp`, `fn.sea.fp.<op>.<type>.<mode>.ulp<n>`
+/// with one (mode: rne, rtn, rtp, rtz, rna). One function per name across
+/// the module (5.2).
+std::string fpMathFnName(mlir::Operation *op);
+
+/// True if \p x (bits of the op's type) is a special input of math op
+/// \p op (FpMath.md, 2.3 and 5.1 rule 1): NaN, +-inf, +-0, and a negative
+/// value for log / sqrt / rsqrt. A bounded op's value there is the
+/// reference.
+bool isFpMathSpecialInput(mlir::Operation *op, const llvm::APInt &x);
+
+/// A value \p y of math op \p op at argument \p x checked against its
+/// declared bound (FpMath.md, 5.1): `ref` the correctly rounded value,
+/// `steps` the distance in the encoding when both are non-NaN with one
+/// sign, `within` whether \p y is an allowed value (for an op without
+/// `ulp`: y == ref).
+struct FpBoundCheck {
+  llvm::APInt ref;
+  std::optional<uint64_t> steps;
+  bool within = false;
+};
+FpBoundCheck checkFpBound(mlir::Operation *op, const llvm::APInt &x,
+                          const llvm::APInt &y);
 
 /// The class list of sea.fp.class: `[nan, inf]`, names of the single
 /// classes and the unions (nan, inf, normal, subnormal, zero, finite).

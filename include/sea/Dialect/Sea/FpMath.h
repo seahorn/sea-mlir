@@ -44,6 +44,13 @@ llvm::APInt fpSqrtBits(const llvm::fltSemantics &sem, const llvm::APInt &x,
 llvm::APInt fpRsqrtBits(const llvm::fltSemantics &sem, const llvm::APInt &x,
                         llvm::RoundingMode rm, bool *inexact = nullptr);
 
+/// The distance in steps of the encoding between \p y and \p c (bits of
+/// `sem`): |mag(y) - mag(c)|, mag the bits without the sign, when neither
+/// is a NaN and both have one sign (zeros' signs included); none otherwise.
+/// An infinity is one step past the largest finite (FpMath.md, 2.1, 5.1).
+std::optional<uint64_t> fpSteps(const llvm::fltSemantics &sem,
+                                const llvm::APInt &y, const llvm::APInt &c);
+
 /// ln(x) correctly rounded to nearest even (LLVM libc's logf / log,
 /// vendored in third_party/llvm-libc; f16 and bf16 through the binary64
 /// result, rounded once more): log(+-0) = -inf, log(+inf) = +inf, log(1) =

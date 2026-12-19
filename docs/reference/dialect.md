@@ -1286,7 +1286,7 @@ _The exponential function e^x, correctly rounded_
 Syntax:
 
 ```
-operation ::= `sea.fp.exp` $roundingmode $input attr-dict `:` type($result)
+operation ::= `sea.fp.exp` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
 ```
 
 `R(e^F(input))`: the exact exponential rounded once to the format,
@@ -1300,6 +1300,14 @@ result, rounded once more (checked exhaustively to be correctly
 rounded). sea-vc does not encode it (`vc.fp-op-unsupported`) unless
 `--fp-exp=uf`: an uninterpreted function of the argument's bits
 (docs/design/UninterpretedFunctions.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
 
 ```mlir
 %y = sea.fp.exp to_nearest_even %x : f32
@@ -1316,6 +1324,7 @@ Effects: `MemoryEffects::Effect{}`
 <table>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1486,7 +1495,7 @@ _The natural logarithm, correctly rounded_
 Syntax:
 
 ```
-operation ::= `sea.fp.log` $roundingmode $input attr-dict `:` type($result)
+operation ::= `sea.fp.log` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
 ```
 
 `R(ln F(input))`: the exact natural logarithm rounded once to the
@@ -1498,6 +1507,14 @@ folders compute it with LLVM libc's correctly rounded `logf` / `log`
 (vendored, third_party/llvm-libc); f16 and bf16 through the binary64
 result, rounded once more. sea-vc does not encode it
 (`vc.fp-op-unsupported`; docs/design/FpMath.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
 
 ```mlir
 %y = sea.fp.log to_nearest_even %x : f32
@@ -1514,6 +1531,7 @@ Effects: `MemoryEffects::Effect{}`
 <table>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1765,7 +1783,7 @@ _Reciprocal 1 / x, correctly rounded by the op's mode_
 Syntax:
 
 ```
-operation ::= `sea.fp.reciprocal` $roundingmode $input attr-dict `:` type($result)
+operation ::= `sea.fp.reciprocal` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
 ```
 
 `R(1 / F(input))`, the value of `sea.fp.div` of 1.0 by the input:
@@ -1773,6 +1791,14 @@ operation ::= `sea.fp.reciprocal` $roundingmode $input attr-dict `:` type($resul
 An op of its own so that a bound can be declared on it (hardware
 reciprocal units are approximate; docs/design/FpMath.md). sea-vc
 encodes it as `fp.div rm 1.0 x`.
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
 
 ```mlir
 %r = sea.fp.reciprocal to_nearest_even %x : f16
@@ -1789,6 +1815,7 @@ Effects: `MemoryEffects::Effect{}`
 <table>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1812,7 +1839,7 @@ _The reciprocal square root 1 / sqrt(x), correctly rounded_
 Syntax:
 
 ```
-operation ::= `sea.fp.rsqrt` $roundingmode $input attr-dict `:` type($result)
+operation ::= `sea.fp.rsqrt` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
 ```
 
 `R(1 / sqrt F(input))` rounded once (not `div(1, sqrt(x))`, which
@@ -1823,6 +1850,14 @@ negative input (-inf included) or a NaN gives the environment's NaN.
 sea-run and the folders compute it exactly with integer arithmetic.
 sea-vc does not encode it (`vc.fp-op-unsupported`;
 docs/design/FpMath.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
 
 ```mlir
 %r = sea.fp.rsqrt to_nearest_even %x : f32
@@ -1839,6 +1874,7 @@ Effects: `MemoryEffects::Effect{}`
 <table>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1862,7 +1898,7 @@ _Square root, correctly rounded by the op's mode_
 Syntax:
 
 ```
-operation ::= `sea.fp.sqrt` $roundingmode $input attr-dict `:` type($result)
+operation ::= `sea.fp.sqrt` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
 ```
 
 `R(sqrt F(input))`: the exact square root rounded once by the required
@@ -1870,6 +1906,14 @@ mode (IEEE 754 squareRoot). `sqrt(+-0) = +-0`, `sqrt(+inf) = +inf`, a
 negative input (-inf included) or a NaN gives the environment's NaN.
 sea-run and the folders compute it exactly with integer arithmetic;
 sea-vc encodes it as SMT-LIB `fp.sqrt` (docs/design/FpMath.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
 
 ```mlir
 %s = sea.fp.sqrt to_nearest_even %x : f32
@@ -1886,6 +1930,7 @@ Effects: `MemoryEffects::Effect{}`
 <table>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
 </table>
 
 #### Operands:

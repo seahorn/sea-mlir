@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+//===- FpMathTest.cpp - the declared bound of the sea.fp math ops ---------===//
+//
+// fpSteps (FpMath.h) and checkFpBound / fpMathFnName (FpOps.h) on f32
+// values chosen at the edges of docs/design/FpMath.md, 5.1: one step and
+// n + 1 steps, overflow to inf, a zero's sign, NaN, special inputs.
+// Prints one line per failed check and `fp-math: checks=<n> failures=<k>`.
+//
+//===----------------------------------------------------------------------===//
+
+#include "sea/Dialect/Sea/FpMath.h"
+#include "sea/Dialect/Sea/FpOps.h"
+#include "sea/Dialect/Sea/SeaDialect.h"
+#include "sea/Dialect/Sea/SeaOps.h"
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/Parser/Parser.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <map>
+#include <string>
+
+using namespace mlir;
+using llvm::APInt;
+
+static unsigned checks = 0, failures = 0;
+
+static void expect(bool ok, const std::string &what) {
+  ++checks;
+  if (!ok) {
+    ++failures;
+    llvm::outs() << "FAIL: " << what << "\n";
+  }
+}
+
+static APInt f32(uint32_t bits) { return APInt(32, bits); }
+
+static const char *kModule = R"mlir(
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @p {
+  %x = sea.nondet "x" [0] : f32
+  %e2 = sea.fp.exp to_nearest_even %x ulp 2 : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %l1 = sea.fp.log to_nearest_even %x ulp 1 : f32
+  %s1 = sea.fp.sqrt upward %x ulp 1 : f32
+  %r3 = sea.fp.reciprocal toward_zero %x ulp 3 : f32
+  sea.halt
+}
+}
+)mlir";
+
+int main() {
+  MLIRContext ctx;
+  ctx.loadDialect<sea::SeaDialect>();
+  OwningOpRef<ModuleOp> m = parseSourceString<ModuleOp>(kModule, &ctx);
+  if (!m) {
+    llvm::outs() << "FAIL: parse\n";
+    return 1;
+  }
+  std::vector<Operation *> math;
+  m->walk([&](Operation *op) {
+    if (sea::isFpMathOp(op))
+      math.push_back(op);
+  });
+  Operation *exp2 = math[0], *exp0 = math[1], *log1 = math[2], *sqrt1 = math[3],
+            *recip3 = math[4];
+  const llvm::fltSemantics &sem = llvm::APFloat::IEEEsingle();
+
+  // fpSteps: the encoding's distance, same sign and non-NaN only
+  expect(sea::fpSteps(sem, f32(0x3f800000), f32(0x3f800000)) == 0u, "steps 0");
+  expect(sea::fpSteps(sem, f32(0x3f800001), f32(0x3f800000)) == 1u, "steps 1");
+  expect(sea::fpSteps(sem, f32(0x3f7fffff), f32(0x3f800000)) == 1u,
+         "steps 1 across the binade");
+  expect(sea::fpSteps(sem, f32(0x7f800000), f32(0x7f7fffff)) == 1u,
+         "inf is one step past the largest finite");
+  expect(sea::fpSteps(sem, f32(0x00000001), f32(0x00000000)) == 1u,
+         "the smallest subnormal is one step from +0");
+  expect(!sea::fpSteps(sem, f32(0x80000000), f32(0x00000000)),
+         "-0 and +0: other sign");
+  expect(!sea::fpSteps(sem, f32(0x7fc00000), f32(0x7fc00000)), "NaN");
+  expect(sea::fpSteps(sem, f32(0xbf800002), f32(0xbf800000)) == 2u,
+         "negative values");
+
+  // names (M12)
+  expect(sea::fpMathFnName(exp2) == "fn.sea.fp.exp.f32.rne.ulp2", "name exp");
+  expect(sea::fpMathFnName(exp0) == "fn.sea.fp.exp.f32", "name exact exp");
+  expect(sea::fpMathFnName(sqrt1) == "fn.sea.fp.sqrt.f32.rtp.ulp1",
+         "name sqrt");
+  expect(sea::fpMathFnName(recip3) == "fn.sea.fp.reciprocal.f32.rtz.ulp3",
+         "name reciprocal");
+
+  // exp ulp 2 at 1.0: reference 0x402df854
+  auto within = [](Operation *op, uint32_t x, uint32_t y) {
+    return sea::checkFpBound(op, f32(x), f32(y)).within;
+  };
+  expect(sea::checkFpBound(exp2, f32(0x3f800000), f32(0x402df854)).ref ==
+             f32(0x402df854),
+         "exp(1) reference");
+  expect(within(exp2, 0x3f800000, 0x402df856), "exp 2 steps up");
+  expect(within(exp2, 0x3f800000, 0x402df852), "exp 2 steps down");
+  expect(!within(exp2, 0x3f800000, 0x402df857), "exp 3 steps");
+  expect(!within(exp0, 0x3f800000, 0x402df855),
+         "exact exp: only the reference");
+  expect(within(exp0, 0x3f800000, 0x402df854), "exact exp: the reference");
+  // overflow: exp(0x42b17218) = +inf; 2 steps down is allowed, 3 not
+  expect(within(exp2, 0x42b17218, 0x7f7ffffe), "overflow, 2 below inf");
+  expect(!within(exp2, 0x42b17218, 0x7f7ffffd), "overflow, 3 below inf");
+  expect(!within(exp2, 0x42b17218, 0xff800000), "overflow, -inf");
+  expect(!within(exp2, 0x42b17218, 0x7fc00000), "overflow, NaN");
+  // special inputs: only the reference
+  expect(!within(exp2, 0x00000000, 0x3f800001), "exp(+0) is exact");
+  expect(within(exp2, 0x00000000, 0x3f800000), "exp(+0) = 1");
+  expect(!within(exp2, 0xff800000, 0x00000001), "exp(-inf) is exact");
+  expect(within(exp2, 0x7fc00000, 0x7fc00000), "exp(NaN) = NaN");
+  expect(!within(exp2, 0x7fc00000, 0x3f800000), "exp(NaN) only NaN");
+  // log ulp 1: log(1) = +0 is not special: +0 or the smallest subnormal
+  expect(within(log1, 0x3f800000, 0x00000000), "log(1) = +0");
+  expect(within(log1, 0x3f800000, 0x00000001), "log(1) one step");
+  expect(!within(log1, 0x3f800000, 0x80000000), "log(1) not -0");
+  expect(!within(log1, 0xbf800000, 0x00000000), "log(-1) only NaN");
+  expect(within(log1, 0xbf800000, 0x7fc00000), "log(-1) = NaN");
+  // sqrt upward ulp 1 at 2: reference 0x3fb504f4
+  expect(within(sqrt1, 0x40000000, 0x3fb504f3), "sqrt one step down");
+  expect(!within(sqrt1, 0x40000000, 0x3fb504f2), "sqrt two steps down");
+  expect(!within(sqrt1, 0x80000000, 0x00000000), "sqrt(-0) = -0 exactly");
+  // reciprocal toward_zero ulp 3 at 3: reference 0x3eaaaaaa
+  expect(within(recip3, 0x40400000, 0x3eaaaaad), "recip 3 steps");
+  expect(!within(recip3, 0x40400000, 0x3eaaaaae), "recip 4 steps");
+  expect(!within(recip3, 0xc0400000, 0x3eaaaaaa), "recip(-3): sign");
+
+  llvm::outs() << "fp-math: checks=" << checks << " failures=" << failures
+               << "\n";
+  return failures ? 1 : 0;
+}

@@ -3,7 +3,9 @@
 Status: accepted, decisions **M1** to **M15** (section 10) as
 recommended. Implemented: steps 1 to 3 of section 11 (`sea.fp.sqrt`,
 `sea.fp.reciprocal`, the vendored LLVM libc headers, `sea.fp.log`,
-`sea.fp.rsqrt`). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
+`sea.fp.rsqrt`) and step 4 without the table rows of sea-run (the `ulp`
+attribute, `fp.ulp`, no folding, the bound check; the rows come with the
+row syntax of user UFs, 6.2). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
 and docs/design/UninterpretedFunctions.md (sections 5 and 6, `--fp-exp=uf`),
 and changes two accepted decisions of the latter (UF D1 and D4; M10 and
 M14 say why).
@@ -12,7 +14,7 @@ M14 say why).
 
 - New ops for sea-run: `sea.fp.log`, `sea.fp.sqrt`, `sea.fp.rsqrt`
   (`1 / sqrt(x)`), `sea.fp.reciprocal` (`1 / x`), f16, bf16, f32 and f64.
-- A declared error bound per op, `{ulp = n}`, on these four and on the
+- A declared error bound per op, `ulp n`, on these four and on the
   existing `sea.fp.exp`. An accelerator computes `exp` or `rsqrt` from a
   lookup table and an interpolation, not correctly rounded: the program
   states how far its result may be from the correctly rounded one.
@@ -116,7 +118,7 @@ rounded one.
   all five rounding modes; `exp`, `log` and `rsqrt` only `to_nearest_even`
   (M6).
 - An optional attribute `ulp` on the five ops: absent means correctly
-  rounded; `{ulp = n}`, n >= 1, means the result is some value within n
+  rounded; `ulp n`, n >= 1, means the result is some value within n
   steps of the correctly rounded value, same sign, for every input that is
   not special; special inputs (NaN, +-inf, +-0, and the negative inputs
   of `log` / `sqrt` / `rsqrt`) keep their exact result (M2 to M4).
@@ -145,9 +147,9 @@ rounded one.
 ```mlir
 %l = sea.fp.log to_nearest_even %x : f32
 %s = sea.fp.sqrt toward_zero %x : f64
-%r = sea.fp.rsqrt to_nearest_even %x {ulp = 2} : bf16
-%q = sea.fp.reciprocal to_nearest_even %x {ulp = 1} : f16
-%e = sea.fp.exp to_nearest_even %x {ulp = 3} : f32
+%r = sea.fp.rsqrt to_nearest_even %x ulp 2 : bf16
+%q = sea.fp.reciprocal to_nearest_even %x ulp 1 : f16
+%e = sea.fp.exp to_nearest_even %x ulp 3 : f32
 ```
 
 `R(v)` is the correctly rounded value of the real or special `v` under the
@@ -175,7 +177,7 @@ All five ops are `Pure`, carry `FpEnvDependent` as the other `sea.fp` ops
 
 ### 5.1 Definition
 
-For an op with `{ulp = n}` and input `x` of type T, let `c` be the value
+For an op with `ulp n` and input `x` of type T, let `c` be the value
 of the op without `ulp` (section 4). The op's result is `t(x)`, where `t`
 is a function from T's bits to T's bits (5.2) such that, for every `x`:
 
@@ -208,7 +210,7 @@ Consequences, each a direct reading of rule 2 (no extra rule):
 ### 5.2 A function, not a choice per execution
 
 The op is one unknown function per **(op, type, rounding mode, n)**
-across the module: every `sea.fp.exp to_nearest_even ... {ulp = 2} : f32`
+across the module: every `sea.fp.exp to_nearest_even ... ulp 2 : f32`
 in every program of the module computes the same `t`. Two calls with equal
 argument bits give equal results.
 
@@ -271,18 +273,29 @@ process).
   (`origin=real`). A run that never pins a value is one valid execution,
   the one where the hardware is correctly rounded.
 - **Inputs.** `--input` and `--input-file` take a row of a function:
-  `fn.sea.fp.exp.f32.ulp2@0x3F800000=0x402DF855`, the function's VC name
-  (7.2), `@`, the argument bits, `=`, the value bits (the shape of the
-  memory-cell syntax `<site>@<addr>=<v>`). A row outside the bound is the
+  `fn.sea.fp.exp.f32.rne.ulp2@0x3F800000=0x402DF855`, the function's VC
+  name (7.2), `@`, the argument bits, `=`, the value bits (the shape of
+  the memory-cell syntax `<site>@<addr>=<v>`). The syntax is the one of
+  a user's uninterpreted function's rows (`sea.uf`),
+  `fn.<name>@<arg>[,<arg>...]=<value>`, bits in unsigned decimal or 0x
+  hex, read by the same parser; the bounded op adds the bound check
+  when a row becomes a value. A value within
+  the bound is a behaviour the op declares (a hardware table may give it),
+  not an approximation of the reference. A row outside the bound is the
   error `interp.fp-bound` (with the reference and the step count), not a
   clamp; a row for an op without `ulp` is the error `interp.fp-exact`
   (its only value is the reference); a row for a function the program has
-  no op of is an error, as an unknown site is.
-- **Output.** One `fnval: fn=<name> arg=<bits> value=<bits> origin=input`
-  line per pinned row used, in the `nondet:` style, so a saved run
-  replays; one `fp.table: fn=<name> rows=<n> input=<k>` line per bounded
-  function executed (also with k = 0), so every run says how many values
-  it took from the reference. jsonl records `fnval` and `fp-table`.
+  no op of is the error `interp.fn-unknown`, as an unknown site is; a
+  second row for one argument `interp.input-duplicate`; a row whose bits
+  do not fit the type `interp.fn-row`.
+- **Output.** One `fnval: fn=<f> arg=<bits> value=<bits> origin=input`
+  line per pinned row used, in the `nondet:` style and the format of the
+  user UFs' rows (`fn=` the bare name, without `fn.`:
+  `fn=sea.fp.exp.f32.rne.ulp2`), so a saved run replays; one
+  `fp.table: fn=<f> rows=<n> input=<k>`
+  line per bounded function executed (also with k = 0): n distinct
+  arguments, k of them from rows, so every run says how many values it
+  took from the reference. jsonl records `fnval` and `fp-table`.
 - **Fuzzing** varies no table values yet (O-M2).
 
 ## 7. sea-vc
@@ -541,7 +554,10 @@ user UFs.
 
 ### M15. Attribute details
 
-`ulp` is an optional `I64Attr` (prints as `{ulp = 2}`), 1 <= n < 2^31;
+`ulp` is an optional `I64Attr`, written after the operand as `align` is
+on memory ops (`sea.fp.exp to_nearest_even %x ulp 2 : f32`; the generic
+form `{ulp = 2}` the proposal had is not available under the dialect's
+strict properties), 1 <= n < 2^31;
 0, a negative value or a larger one is the verifier error `fp.ulp`. Zero
 is refused so that "correctly rounded" has one spelling (absent);
 relaxing it later is cheap. The upper limit only keeps the step

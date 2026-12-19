@@ -9,7 +9,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Dialect/Sea/FpOps.h"
+#include "sea/Dialect/Sea/FpMath.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/Semantics.h"
 
 #include "mlir/IR/Builders.h"
 
@@ -102,7 +104,94 @@ LogicalResult FpClassOp::verify() {
   return success();
 }
 
+bool isFpMathOp(Operation *op) {
+  return isa<FpExpOp, FpLogOp, FpSqrtOp, FpRsqrtOp, FpReciprocalOp>(op);
+}
+
+std::optional<uint64_t> fpUlpOf(Operation *op) {
+  if (!isFpMathOp(op))
+    return std::nullopt;
+  if (auto a = op->getAttrOfType<IntegerAttr>("ulp"))
+    return a.getValue().getZExtValue();
+  return std::nullopt;
+}
+
+/// The SMT-LIB short name of a rounding mode, lower case.
+static StringRef shortModeName(FpRoundingMode m) {
+  switch (m) {
+  case FpRoundingMode::to_nearest_even:
+    return "rne";
+  case FpRoundingMode::downward:
+    return "rtn";
+  case FpRoundingMode::upward:
+    return "rtp";
+  case FpRoundingMode::toward_zero:
+    return "rtz";
+  case FpRoundingMode::to_nearest_away:
+    return "rna";
+  }
+  llvm_unreachable("rounding mode");
+}
+
+std::string fpMathFnName(Operation *op) {
+  assert(isFpMathOp(op) && "a math op");
+  std::string name;
+  llvm::raw_string_ostream os(name);
+  os << "fn." << op->getName().getStringRef() << "."
+     << op->getResult(0).getType();
+  if (std::optional<uint64_t> n = fpUlpOf(op)) {
+    auto mode = op->getAttrOfType<FpRoundingModeAttr>("roundingmode");
+    os << "." << shortModeName(mode.getValue()) << ".ulp" << *n;
+  }
+  return name;
+}
+
+bool isFpMathSpecialInput(Operation *op, const llvm::APInt &x) {
+  const llvm::fltSemantics &sem =
+      cast<FloatType>(op->getResult(0).getType()).getFloatSemantics();
+  llvm::APFloat v(sem, x);
+  if (v.isNaN() || v.isInfinity() || v.isZero())
+    return true;
+  return v.isNegative() && isa<FpLogOp, FpSqrtOp, FpRsqrtOp>(op);
+}
+
+FpBoundCheck checkFpBound(Operation *op, const llvm::APInt &x,
+                          const llvm::APInt &y) {
+  std::optional<FpResult> r = evalFpOp(op, {x});
+  assert(r && "a math op has a value");
+  FpBoundCheck c{r->bits, std::nullopt, false};
+  const llvm::fltSemantics &sem =
+      cast<FloatType>(op->getResult(0).getType()).getFloatSemantics();
+  c.steps = fpSteps(sem, y, c.ref);
+  std::optional<uint64_t> n = fpUlpOf(op);
+  if (!n || isFpMathSpecialInput(op, x))
+    c.within = y == c.ref;
+  else
+    c.within = c.steps && *c.steps <= *n;
+  return c;
+}
+
+/// `ulp`: 1 <= n < 2^31 (FpMath.md, M15)
+static LogicalResult verifyUlp(Operation *op) {
+  auto a = op->getAttrOfType<IntegerAttr>("ulp");
+  if (!a)
+    return success();
+  int64_t n = a.getValue().getSExtValue();
+  if (n >= 1 && n < (int64_t(1) << 31))
+    return success();
+  return op->emitOpError("ulp = ")
+         << n
+         << " is not a bound: 1 <= n < 2^31 (omit the attribute for the "
+            "correctly rounded op; docs/design/FpMath.md, M15) (fp.ulp)";
+}
+
+LogicalResult FpSqrtOp::verify() { return verifyUlp(*this); }
+
+LogicalResult FpReciprocalOp::verify() { return verifyUlp(*this); }
+
 LogicalResult FpExpOp::verify() {
+  if (failed(verifyUlp(*this)))
+    return failure();
   // correct rounding is implemented to nearest even only (FloatingPoint.md,
   // D24)
   if (getRoundingmode() != FpRoundingMode::to_nearest_even)
@@ -128,10 +217,14 @@ static LogicalResult verifyNearestOnly(Operation *op, FpRoundingMode mode,
 }
 
 LogicalResult FpLogOp::verify() {
+  if (failed(verifyUlp(*this)))
+    return failure();
   return verifyNearestOnly(*this, getRoundingmode(), "log");
 }
 
 LogicalResult FpRsqrtOp::verify() {
+  if (failed(verifyUlp(*this)))
+    return failure();
   return verifyNearestOnly(*this, getRoundingmode(), "rsqrt");
 }
 

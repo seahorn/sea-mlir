@@ -214,6 +214,18 @@ APInt fpRsqrtBits(const llvm::fltSemantics &sem, const APInt &x,
                     inexact);
 }
 
+std::optional<uint64_t> fpSteps(const llvm::fltSemantics &sem, const APInt &y,
+                                const APInt &c) {
+  if (APFloat(sem, y).isNaN() || APFloat(sem, c).isNaN())
+    return std::nullopt;
+  unsigned w = y.getBitWidth();
+  if (y[w - 1] != c[w - 1])
+    return std::nullopt;
+  uint64_t a = y.getLoBits(w - 1).getZExtValue();
+  uint64_t b = c.getLoBits(w - 1).getZExtValue();
+  return a > b ? a - b : b - a;
+}
+
 std::optional<APInt> fpLogBits(const llvm::fltSemantics &sem, const APInt &x) {
   APFloat::Semantics k = APFloat::SemanticsToEnum(sem);
   APInt r;

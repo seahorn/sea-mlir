@@ -1261,16 +1261,17 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     // --fp-exp=uf (UninterpretedFunctions.md, section 5); else sea-run only
     // (FloatingPoint.md, D24): sea-vc refuses it before encoding, this is
     // the backstop of the other callers
-    if (fpExpUfMode && isa<FpExpOp>(op)) {
+    if (fpExpUfMode && isa<FpExpOp>(op) && !fpUlpOf(&op)) {
       Expr decl = fpExpDecl(op.getResult(0).getType());
       Expr app = bind::fapp(decl, in(0));
       ++numFpOps;
       ctx.write(mkSymbReg(op.getResult(0)), app);
       continue;
     }
-    if (isa<FpLogOp, FpRsqrtOp>(op)) {
+    if (isa<FpLogOp, FpRsqrtOp>(op) || fpUlpOf(&op)) {
       diag::error("vc.fp-op-unsupported",
                   op.getName().getStringRef().str() +
+                      (fpUlpOf(&op) ? " with a declared bound (ulp)" : "") +
                       " is computed by sea-run only; the VC does not encode "
                       "it (docs/design/FpMath.md)",
                   op.getLoc());

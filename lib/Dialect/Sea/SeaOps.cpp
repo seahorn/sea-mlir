@@ -1279,7 +1279,9 @@ OpFoldResult BitcastOp::fold(FoldAdaptor a) {
 /// fold that would break an nsw promise is refused. No identity folders
 /// (O12).
 static OpFoldResult foldFpByEval(Operation *op, ArrayRef<Attribute> operands) {
-  if (!fpEnvOf(op))
+  // a declared bound: the value is a table's, not the reference
+  // (docs/design/FpMath.md, M9)
+  if (!fpEnvOf(op) || fpUlpOf(op))
     return {};
   SmallVector<APInt> vals;
   for (Attribute a : operands) {
