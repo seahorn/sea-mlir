@@ -468,6 +468,9 @@ struct ReachHit {
   /// FP over-definitions (fp-nan-bits, fp-to-int-in-range)
   uint64_t addr0IsNullUses = 0, memhavocNullNoopUses = 0;
   uint64_t fpNanBitsUses = 0, fpToIntInRangeUses = 0;
+  /// the run took a value of a sea.uf function before it reached the
+  /// target: the hit depends on those values (sea-vc --reach: uf=model)
+  bool ufDependent = false;
 };
 
 /// The trials that failed at one op (a failing assert, a reached memory-safety

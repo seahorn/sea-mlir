@@ -1042,7 +1042,8 @@ both is an error (`interp.input-duplicate`). A row
 the fuzzer draws, mutates and keeps these values as it does a site's (one
 per function and argument tuple in a trial), and writes them in its files;
 a `fnval: fn=<name> arg=<a,...> value=<v>` line of a saved run is the same
-row.
+row. A key starting with `fn.` is always a row: a nondet whose callee
+starts with `fn.` is given by its site number.
 The `nondet:`, `memread:` and `fnval:` lines of a
 `sea-run` or `sea-vc` output are read too, and the other `key: value` lines
 of such an output are skipped, so a saved run is a seed. A `memread:` line

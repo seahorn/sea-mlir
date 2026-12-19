@@ -112,7 +112,7 @@ static cl::list<std::string>
 
 static cl::opt<sea::InputSource::Missing> missing(
     "missing",
-    cl::desc("What a site or cell without an input gets; "
+    cl::desc("What a site, cell or sea.uf call without an input gets; "
              "default error"),
     cl::init(sea::InputSource::Missing::Error),
     cl::values(clEnumValN(sea::InputSource::Missing::Error, "error",

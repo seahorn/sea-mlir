@@ -77,6 +77,10 @@ REACH: reach: {{.*}}uf.mlir:{{[0-9]+}}:{{[0-9]+}} reachable op=block {{.*}}uf=re
 REACH: reach: {{.*}} reachable op=sea.assert replay=reached uf=model
 REACH: reach.summary: {{.*}} uf-model=
 RUN: printf '0=5\n' > %t/seed.txt
+// the entry block is hit before the call: uf=real for that run too
+RUN: sea-vc --program=model --reach=all --reach-corpus=%t/seed.txt %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=CORPUSB
+CORPUSB: reach: {{.*}}reachable op=block via=run {{.*}}uf=real
+CORPUSB: reach: {{.*}}reachable op=sea.assert via=run {{.*}}uf=model
 RUN: sea-vc --program=model --reach --reach-corpus=%t/seed.txt %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=CORPUS
 CORPUS: reach: {{.*}} reachable op=sea.assert via=run {{.*}}uf=model
 

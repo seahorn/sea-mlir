@@ -15,6 +15,11 @@ CUT: unroll-cuts.fnval: fn=f arg={{[0-9]+}} value={{[0-9]+}} origin=model
 CUT: unroll-cuts.uf-cex: model model-only=f
 CUT: unroll-bound-reached: head=1 ctx=[6] uf=model
 CUT: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts --format=jsonl %t/cut.mlir > %t/cut.jsonl; test $? -eq 9'
+RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cutt.txt; test $? -eq 9'
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/cutt.txt --jsonl %t/cut.jsonl
+RUN: FileCheck %s --check-prefix=CUTJ < %t/cut.jsonl
+CUTJ: "kind":"unroll-cuts.fnval"{{.*}}"fn":"f"
 RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts --reach %t/cut.mlir > %t/cutr.txt 2>&1; test $? -eq 9'
 RUN: FileCheck %s --check-prefix=CUTR < %t/cutr.txt
 CUTR: reach: {{.*}} reachable op=sea.unreachable {{.*}}uf=model

@@ -152,8 +152,9 @@ struct ReachRunDecision {
   /// under the A-INB check: the input program's run read a nondet memory
   /// cell and decided nothing (as inb=undetermined of a model's run)
   bool inbUndetermined = false;
-  /// the run took values of sea.uf functions (its table, rows of its
-  /// input): the answer depends on them (uf=model)
+  /// the run took a value of a sea.uf function (its table, rows of its
+  /// input) before it reached the target: the answer depends on it
+  /// (uf=model)
   bool ufDependent = false;
 };
 

@@ -473,8 +473,7 @@ FailureOr<ReachRuns> runReachRuns(ProgramOp program,
       d.inbUndetermined = c == InbCheck::Undetermined;
     }
     d.reached = true;
-    d.ufDependent = llvm::any_of(
-        h.input, [](const Assignment &a) { return !a.fn.empty(); });
+    d.ufDependent = h.ufDependent;
     ++out.decided;
     d.by =
         h.seed.empty() ? "trial:" + std::to_string(h.trial) : "seed:" + h.seed;

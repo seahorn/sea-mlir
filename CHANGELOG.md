@@ -30,7 +30,8 @@ Each item is described in full in its entry below.
   `value` `model`, field `model_only`), ` model-only=<list>` at the end
   of `uf-cex: confirmed` and `uf-cex: unconfirmed` (also under
   `--fp-exp=uf`), the `reach:` field `uf=real|model` (also on `via=run`
-  lines: a concrete run that took sea.uf values is `uf=model`) and
+  lines: a target a concrete run reached after taking a sea.uf value is
+  `uf=model`) and
   `uf-model=` on `reach.summary:`, ` uf=model` on
   `unroll-bound-reached:` and the relayed record `unroll-cuts.fnval`, and
   the diagnostic kinds `vc.uf-name-clash`, `link.uf-defined`,

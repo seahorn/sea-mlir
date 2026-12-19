@@ -160,7 +160,9 @@ static LogicalResult parseUfRow(StringRef text, Assignment &out,
                                 std::string &error) {
   const char *expected =
       "expected fn.<name>@<arg>[,<arg>...]=<value> (a sea.uf function's "
-      "value at the arguments' bits: unsigned decimal or 0x hex)";
+      "value at the arguments' bits: unsigned decimal or 0x hex; a key "
+      "starting with fn. is such a row, so a nondet whose callee starts "
+      "with fn. is given by its site number)";
   auto [key, value] = text.split('=');
   auto [name, argsText] = key.drop_front(strlen("fn.")).split('@');
   out = Assignment();
@@ -806,6 +808,7 @@ public:
   void reset(Entry preset, const std::map<Key, std::string> *seedText) {
     values = std::move(preset);
     used.clear();
+    ufTaken = false;
     text = seedText;
     badSeed = false;
   }
@@ -856,11 +859,14 @@ public:
         op->getResult(0).getType().getIntOrFloatBitWidth(), origin, error);
     if (failed(v))
       return failure();
+    ufTaken = true;
     return std::optional<APInt>(*v);
   }
 
   /// The values the trial read.
   Entry used;
+  /// the trial took a value of a sea.uf function so far
+  bool ufTaken = false;
 
 private:
   /// The entry of `key` in `m`, else, in a non-empty context, the entry of
@@ -1037,7 +1043,7 @@ public:
           return;
         for (size_t i : it->second)
           if (!report.reachHits[i].trial)
-            runHits.push_back(i);
+            runHits.push_back({i, source.ufTaken});
       };
     }
   }
@@ -1435,7 +1441,9 @@ private:
   /// FuzzOptions::reachTargets: op -> index; the targets the current run
   /// reached that no earlier one did (repeats possible)
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 1>> targetIndex;
-  std::vector<size_t> runHits;
+  /// the targets the run reached, each with whether a sea.uf value was
+  /// taken before (FuzzSource::ufTaken)
+  std::vector<std::pair<size_t, bool>> runHits;
   /// the blocking ops' ids (blockingOpsOf); the run (epoch) that last
   /// passed each; the current run and its frontier
   llvm::DenseMap<Operation *, unsigned> gateIdx;
@@ -1490,7 +1498,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     else
       report.pathsCapped = true;
   }
-  for (size_t i : runHits) {
+  for (auto [i, ufBefore] : runHits) {
     ReachHit &h = report.reachHits[i];
     if (h.trial)
       continue;
@@ -1501,6 +1509,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     h.memhavocNullNoopUses = r.memhavocNullNoopUses;
     h.fpNanBitsUses = r.fpNanBitsUses;
     h.fpToIntInRangeUses = r.fpToIntInRangeUses;
+    h.ufDependent = ufBefore;
   }
   ++report.statusCount[static_cast<unsigned>(r.status)];
   report.assumptions.useRun(r);

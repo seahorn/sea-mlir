@@ -68,7 +68,9 @@ asks once per argument tuple in a run (equal arguments, equal values);
 a tuple without a row takes --missing (error: interp.uf-value). A row
 naming no sea.uf declaration, of another arity, or with an argument
 wider than its type is interp.input-fn. The run prints each value as a
-`fnval:` line, which --input-file reads back.
+`fnval:` line, which --input-file reads back. A key starting with `fn.`
+is always such a row: a nondet whose callee starts with `fn.` is given
+by its site number (by name it is a malformed row, an error).
 
 ```
 
@@ -120,7 +122,7 @@ The full descriptions; `sea-run --help` shows one line each.
 - `--input-match=<value>`: How --input-file's nondet: lines name their site; only with `--input-file`
     - `=site`: by site= (default; a callee= that differs from the site's is warned)
     - `=callee`: by callee=, which must name one value site (a saved run of another program; memread: lines are an error)
-- `--missing=<value>`: What a nondet site without --input gets (cells too)
+- `--missing=<value>`: What a site, cell or sea.uf call without an input gets
     - `=error`: stop with an error (default)
     - `=zero`: zero
     - `=random`: a random value (see --seed)

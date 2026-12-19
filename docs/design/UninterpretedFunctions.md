@@ -341,9 +341,9 @@ As implemented (user declarations):
   or a concrete run's), not for every function. A target a run reaches
   after taking a sea.uf value is `uf=model`; one reached before any is
   `uf=real` (without `--fp-exp=uf` run A is that run); a concrete run of
-  `--reach-corpus` / `--reach-fuzz` that took a sea.uf value marks its
-  targets `uf=model` (any value of its table, not only the ones before
-  the target). A cut job whose sat depends on the table marks the cut
+  `--reach-corpus` / `--reach-fuzz` alike: a target it reaches after
+  taking a sea.uf value from its table is `uf=model`, one before any
+  `uf=real` (`ReachHit::ufDependent`, `FuzzSource::ufTaken`). A cut job whose sat depends on the table marks the cut
   `uf=model`: the cut is reached for that function (status 9 as before).
 - **Parts.** A `--split-asserts` / `--check-inb` part line ends with
   `uf=model` when the part's sat depends on the table (`model-only=`, or
