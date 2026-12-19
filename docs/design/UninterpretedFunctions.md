@@ -650,7 +650,9 @@ An unsat has no run, so it rests on the axioms of its instances:
   and says nothing of the property. The check cannot tell contradictory
   axioms from a true axiom that a program assume contradicts, so it takes
   no side: warning `uf.axioms-vacuous`, `result: unsat`, as for a vacuous
-  lemma. Unsat there too is `vacuous` (the program's facts alone are
+  lemma. The instances are global, so the vacuity covers the lemmas'
+  obligation branches as well; a `sea-split-lemmas` lemma part has no
+  instance and may be sat there (LemmaJobs.md, section 3). Unsat there too is `vacuous` (the program's facts alone are
   unsat; the unsat does not rest on the axioms), `result: unsat`. Not
   built (open): replaying the model of the query without the instances
   with the real exp, which would tell a false instance there

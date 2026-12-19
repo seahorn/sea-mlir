@@ -1,13 +1,15 @@
 # The expected outcomes of the lemma split oracle's full corpus (`just
 # lemma-split-gate`; utils/check-lemma-split.py --expect, docs/agents/gates.md,
-# "Lemma split oracle"): OPEN per program, REFUSED per module. Each must
-# occur exactly as stated: an outcome that differs (it agrees now, another
-# run, verdict or refusal kind) or that the corpus no longer has fails the
-# gate as STALE; a REFUSED module not listed fails as UNLISTED. FILE is
+# "Lemma split oracle"): OPEN and VACUOUS-AXIOMS per program, REFUSED per
+# module. Each must occur exactly as stated: an outcome that differs (it
+# agrees now, another run, verdict or refusal kind) or that the corpus no
+# longer has fails the gate as STALE; a REFUSED module not listed fails as
+# UNLISTED. FILE is
 # relative to this directory. Verdicts and kinds are exact strings. DISAGREE
 # and BAD cannot be listed.
 #
 # FILE[:MEMBER] program=P OPEN RUN=VERDICT ... -- WHY
+# FILE[:MEMBER] program=P VACUOUS-AXIOMS RUN=VERDICT ... -- WHY
 # FILE[:MEMBER] REFUSED KIND[,KIND] programs=P[,Q] -- WHY
 #
 # A REFUSED entry names the refused programs (`-`: the module has none)
@@ -27,6 +29,11 @@ fp/exp-uf-axioms.test:false.mlir program=main OPEN module=unknown:exit4 split-as
 fp/exp-uf-trigger.test:false.mlir program=main OPEN module=unknown:exit4 split-asserts=unknown:exit4 main=unknown:exit4 -- a false trigger axiom: run B finds its instance violated (uf.axiom-violated, status 4)
 fp/exp-uf-axioms.test:loop.mlir program=main OPEN module=error:exit1 split-asserts=unknown:exit1 main=error:exit1 -- a loop program: BMC form needs --unroll (the test runs it with --unroll=3); the --split-asserts part fails alike
 fp/exp-uf-trigger.test:loop.mlir program=main OPEN module=error:exit1 split-asserts=unknown:exit1 main=error:exit1 -- a loop program: BMC form needs --unroll (the test runs it with --unroll=3); the --split-asserts part fails alike
+
+# VACUOUS-AXIOMS: the module's one query is unsat with
+# uf.axioms-consistency: vacuous-with-axioms (no execution satisfies the
+# instances), a part is sat (LemmaJobs.md, section 3, "Exactness")
+Inputs/lemma-split-vacuous.mlir program=main VACUOUS-AXIOMS module=unsat lemma.wrong=sat -- a false axiom makes the module's unsat vacuous; the false theorem's part has no instance and is sat
 
 # REFUSED: the lemma verifier's negative tests (the split and sea-vc both
 # reject the module; the kind is the verifier's, no-kind where its message

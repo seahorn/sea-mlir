@@ -230,9 +230,10 @@ of `check-sea`, whose lit tests run a corpus of a few seconds, nor of
 verifier, and of the oracle. It took about 2 minutes (wall) on a Debug
 build at load 2.
 
-A pass ends `disagree=0 open=0 bad=0 ... stale=0 unlisted=0` and exits
-0. Every OPEN and every REFUSED outcome must be listed in
-`test/VC/lemma-split-gate.expected` (`--expect`), each with a reason. An
+A pass ends `disagree=0 open=0 vacuous=0 bad=0 ... stale=0 unlisted=0`
+and exits 0. Every OPEN, VACUOUS-AXIOMS and REFUSED outcome must be
+listed in `test/VC/lemma-split-gate.expected` (`--expect`), each with a
+reason. An
 OPEN entry names a program, the runs that have no answer and their exact
 verdicts; nine are listed: the one query of lemma-straddle-64 (no answer
 within `--timeout=60`), the bf16 lemma of lemma-engine.test (its engine,
@@ -250,10 +251,15 @@ axiom verifiers' negative tests, a module calling an undefined
 declaration, a loop program that needs `--unroll`, theorems over an
 uninterpreted function (`lemma.uf`), an axiom over none
 (`lemma.axiom-no-uf`), and a trigger function applied in a `sea.loop`
-body (`uf-instantiate.region`). An entry that no longer occurs exactly as listed fails
-as `STALE`, a REFUSED module without one as `UNLISTED`: update the file
-in the change that caused it, with the reason. DISAGREE and BAD cannot
-be listed, and entries hold no patterns. Skipped files (no `sea.lemma`
+body (`uf-instantiate.region`). A VACUOUS-AXIOMS entry names a program
+whose one-query module run is unsat with
+`uf.axioms-consistency: vacuous-with-axioms` (the axiom instances leave
+no execution) while a part is sat, with those runs; one is listed, the
+oracle's own probe (a false axiom next to a false theorem). An unlisted
+one fails the gate (`vacuous=`). An entry that no longer occurs exactly
+as listed fails as `STALE`, a REFUSED module without one as `UNLISTED`:
+update the file in the change that caused it, with the reason. DISAGREE
+and BAD cannot be listed, and entries hold no patterns. Skipped files (no `sea.lemma`
 op, no program) are counted, not listed.
 
 ## Benchmarks

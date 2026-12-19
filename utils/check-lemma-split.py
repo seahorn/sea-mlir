@@ -38,7 +38,9 @@ Checked, per program:
     part is sat, unsat iff all are unsat. Without the one query (mixed
     engines) this is a cross-check of two split mechanisms
     (`--split-asserts` against `sea-split-lemmas`), not against a
-    reference.
+    reference. Exception: a module run whose unsat its axiom consistency
+    check calls `vacuous-with-axioms` (the instances leave no execution)
+    may face sat parts: VACUOUS-AXIOMS, below;
   - the manifest and the parts' `sea.lemmas`, before any solver run,
     against the module as sea-opt prints it (no split pass; `Facts`):
     a part per lemma, `lemma` / `program` matching the role, every
@@ -55,7 +57,9 @@ Checked, per program:
     does), no theorem and no `sea.axioms`; a lemma part keeps no axiom
     (no obligation has an instance); `lemmas` counts the theorems only. A
     module with a sea.fp math op runs sea-vc with `--fp-math=uf` (unless
-    --vc-arg sets --fp-math);
+    --vc-arg sets --fp-math). main's axiom ledger (`assume.uf-axiom:`,
+    `uf.instances:`, `uf.axiom:` lines) is the one query's for the same
+    program (not with mixed engines: no one query);
   - on every part: a sat answer replays (a `replay: assert-failed` line
     and a `validate:` line with no mismatch), and the
     `assume.lemma-obligations: lemmas=<n>` line names as many lemmas as
@@ -79,16 +83,26 @@ Outcomes, one line per (module, program):
   lemma-split: <module> program=<P> module=sat parts=sat property=unsat ok
   lemma-split: <module> program=<P> module=sat parts=unsat DISAGREE ...
   lemma-split: <module> program=<P> module=unknown parts=unsat OPEN ...
+  lemma-split: <module> program=<P> module=unsat parts=sat VACUOUS-AXIOMS ...
 
 then `lemma-split-oracle: modules=<m> programs=<p> parts=<q> agree=<a>
-disagree=<d> open=<o> bad=<b> refused=<r> skip=<s>`. A disagreement
+disagree=<d> open=<o> vacuous=<v> bad=<b> refused=<r> skip=<s>`. A disagreement
 names the part (or the module run) and prints every verdict. OPEN: some
 run has no answer (an unknown, a timeout, an error, a crash, a sat with
 a non-zero status, an engine this sea-vc lacks), of a part, of an
 assert of `--split-asserts` or of the module, even when another part is
 sat; a split that fails, unless REFUSED. It is never agreement; an OPEN
 line also names the program's failed part checks (` bad: ...`). BAD: a
-failed part check (replay, ledger, property) or manifest check. REFUSED: every module run of the program exits 1
+failed part check (replay, ledger, axiom ledger, property) or manifest
+check. VACUOUS-AXIOMS: every run answers, no part check fails, and the
+only mismatches are module runs that are unsat with the line
+`uf.axioms-consistency: vacuous-with-axioms` against sat parts (the
+property check is skipped for such a one query); it names those runs
+and the sat parts. The split is the more precise side there: a lemma
+part has no instance, and its sat is a counterexample to the lemma. A
+`--split-asserts` module run prints no such line (its parts check
+themselves), so its mismatch stays DISAGREE. REFUSED: every module run
+of the program exits 1
 before any `result:` line, with no bug kind in its output
 (`*.postcondition`, `smt.z3-internal`: docs/agents/sea-vc/status.md,
 "Which are bugs"), and every part answers or is refused so (a run that
@@ -97,13 +111,14 @@ that its engine refuses); or the split exits 1 and
 `sea-vc --program=P` on the module is refused so for every program P of
 the text. A split status other than 0 or 1 is OPEN. Listed with the
 parts' verdicts, not agreement, not an error. Exit 1 on any DISAGREE,
-OPEN or BAD.
+OPEN, VACUOUS-AXIOMS or BAD.
 
 `--expect FILE` lists the outcomes that are expected (class
 Expectation): OPEN per program, with its runs without an answer and their
-verdicts, and REFUSED per module, with its refused programs and their
+verdicts, VACUOUS-AXIOMS per program, with the runs it names, and REFUSED
+per module, with its refused programs and their
 refusal kinds. One that occurs exactly as listed counts as `expected` (an
-OPEN no longer as `open`); a listed outcome that differs in any way (it
+OPEN no longer as `open`, a VACUOUS-AXIOMS as `vacuous`); a listed outcome that differs in any way (it
 agrees now, another run, verdict, refused program or kind, a failed part
 check, a DISAGREE) or that the corpus no
 longer has is STALE; a REFUSED module without an entry is UNLISTED; both
@@ -150,6 +165,12 @@ import time
 
 RESULT = re.compile(r"^result: (\S+)", re.M)
 LEDGER = re.compile(r"^assume\.lemma-obligations: lemmas=(\d+)", re.M)
+# the axiom ledger of a run (UninterpretedFunctions.md, 9.6): main's must
+# be the module's for the same program
+UF_LEDGER = re.compile(r"^(?:assume\.uf-axiom|uf\.instances|uf\.axiom): [^\n]*$", re.M)
+# the module run's consistency check found no execution under the axiom
+# instances: its unsat says nothing of the property (9.6)
+VACUOUS = re.compile(r"^uf\.axioms-consistency: vacuous-with-axioms\b", re.M)
 REPLAY = re.compile(r"^replay: (assert-failed)", re.M)
 VALIDATE = re.compile(r"^validate: .*mismatches=(\d+)", re.M)
 KIND = re.compile(r"\[([a-z0-9]+(?:[.-][a-z0-9]+)+)\]")
@@ -187,7 +208,10 @@ CLASS = {
     "open": "OPEN",
     "bad": "BAD",
     "refused": "REFUSED",
+    "vacuous": "VACUOUS-AXIOMS",
 }
+# the classes an expectation can list, by name: their count key
+LISTABLE = {"OPEN": "open", "VACUOUS-AXIOMS": "vacuous"}
 
 
 def modules_of(path):
@@ -589,6 +613,7 @@ class Expectation:
     """One line of an expectations file (--expect), one of
 
       FILE[:MEMBER] program=P OPEN RUN=VERDICT [RUN=VERDICT ...] -- WHY
+      FILE[:MEMBER] program=P VACUOUS-AXIOMS RUN=VERDICT [...] -- WHY
       FILE[:MEMBER] REFUSED KIND[,KIND ...] programs=P[,Q ...] -- WHY
 
     FILE is relative to the expectations file's directory; MEMBER as on
@@ -602,6 +627,10 @@ class Expectation:
     answer, one per assert, sorted, joined by commas) or `asserts` (the
     run's part files unreadable).
 
+    VACUOUS-AXIOMS, per program: the outcome must be VACUOUS-AXIOMS, the
+    runs it names (the vacuous module runs, `module=unsat`, and the sat
+    parts, `<role>=sat`) exactly the RUNs.
+
     REFUSED, per module (a refusal is the module's): the programs of the
     module's REFUSED outcomes are exactly the Ps (`-` for a module without
     a program), and their refusal kinds exactly the KINDs (refusal_kind:
@@ -609,7 +638,7 @@ class Expectation:
     MLIR error line, else `no-kind`). Under --expect a module with a
     REFUSED outcome and no entry is UNLISTED: a failure.
 
-    Only OPEN and REFUSED can be expected: a DISAGREE or BAD is a wrong
+    Only OPEN, VACUOUS-AXIOMS and REFUSED can be expected: a DISAGREE or BAD is a wrong
     answer of the split or of a part. Verdicts and kinds are exact
     strings, no patterns (`*`, `?`, `[` are refused). An entry whose
     outcome differs in any way, or that no outcome of the corpus has, is
@@ -633,9 +662,11 @@ class Expectation:
             self.kinds = self.names(toks[2], "KIND")
             self.programs = self.names(toks[3][len("programs=") :], "program")
         elif len(toks) >= 3 and toks[1].startswith("program="):
-            if toks[2] != "OPEN":
-                raise ValueError(f"{toks[2]} cannot be expected, only OPEN")
-            self.cls, self.program = "OPEN", toks[1][len("program=") :]
+            if toks[2] not in LISTABLE:
+                raise ValueError(
+                    f"{toks[2]} cannot be expected, only OPEN or VACUOUS-AXIOMS"
+                )
+            self.cls, self.program = toks[2], toks[1][len("program=") :]
             self.runs = {}
             for t in toks[3:]:
                 run, eq, verdict = t.rpartition("=")
@@ -643,7 +674,7 @@ class Expectation:
                     raise ValueError(f"bad or repeated RUN=VERDICT {t!r}")
                 self.runs[run] = verdict
             if not self.runs:
-                raise ValueError("OPEN with no RUN=VERDICT")
+                raise ValueError(f"{self.cls} with no RUN=VERDICT")
         elif len(toks) >= 2 and not toks[1].startswith("program="):
             raise ValueError(f"{toks[1]} cannot be expected, only REFUSED or OPEN")
         else:
@@ -666,9 +697,9 @@ class Expectation:
         return sorted(names)
 
     def matches(self, o):
-        """An OPEN entry against its program's outcome."""
+        """An OPEN or VACUOUS-AXIOMS entry against its program's outcome."""
         return (
-            o.cls == "OPEN"
+            o.cls == self.cls
             and not o.bad
             and len(dict(o.opens)) == len(o.opens)
             and dict(o.opens) == self.runs
@@ -678,7 +709,7 @@ class Expectation:
         if self.cls == "REFUSED":
             return refused_text(self.kinds, self.programs)
         runs = " ".join(f"{r}={v}" for r, v in self.runs.items())
-        return f"OPEN {runs}"
+        return f"{self.cls} {runs}"
 
 
 def refused_text(kinds, programs):
@@ -687,8 +718,8 @@ def refused_text(kinds, programs):
 
 def read_expectations(path):
     """{(realpath, member, program) or (realpath, member): Expectation}
-    of an expectations file (OPEN or REFUSED entries); an error stops the
-    run."""
+    of an expectations file (OPEN, VACUOUS-AXIOMS or REFUSED entries); an
+    error stops the run."""
     out = {}
     with open(path) as f:
         for i, ln in enumerate(f, 1):
@@ -699,7 +730,7 @@ def read_expectations(path):
                 e = Expectation(os.path.dirname(os.path.abspath(path)), i, ln)
             except ValueError as err:
                 sys.exit(f"check-lemma-split: {path}:{i}: {err}")
-            k = e.key + ((e.program,) if e.cls == "OPEN" else ())
+            k = e.key + ((e.program,) if e.cls in LISTABLE else ())
             if k in out:
                 sys.exit(
                     f"check-lemma-split: {path}:{i}: {e.label} {e.cls} listed twice"
@@ -922,7 +953,17 @@ def check_module_1(args, solvers, label, text, d, outcomes):
         used = reach(prog["rests_on"], lemma_rests)
         prop = combine([mr.verdict] + [part_runs[u].verdict for u in used])
         mod_v = mods[0][1].verdict
-        if mods[0][1].answered and prop in ANSWERS:
+        # main's axiom ledger is the one query's (same program, same
+        # instances); mixed engines have no one query
+        if not mixed and RESULT.search(mods[0][1].out) and RESULT.search(mr.out):
+            got = sorted(UF_LEDGER.findall(mr.out))
+            exp = sorted(UF_LEDGER.findall(mods[0][1].out))
+            if got != exp:
+                pbad.append(f"main: axiom ledger {got}, module {exp}")
+        # a vacuous unsat of the module (no execution satisfies the
+        # instances) is compared with nothing: the parts may be sat
+        mod_vacuous = mod_v == "unsat" and VACUOUS.search(mods[0][1].out)
+        if mods[0][1].answered and prop in ANSWERS and not mod_vacuous:
             if prop == "sat" and mod_v != "sat":
                 pbad.append("property sat, module not sat")
             if mod_v == "unsat" and prop != "unsat":
@@ -949,9 +990,19 @@ def check_module_1(args, solvers, label, text, d, outcomes):
                     disagree.append(
                         f"{role}: part={r.verdict} asserts={ors} ({len(vs)} asserts)"
                     )
+        # A module run's unsat against sat parts is VACUOUS-AXIOMS, not
+        # DISAGREE, only when that run's consistency check printed
+        # vacuous-with-axioms (its instances leave no execution; a lemma
+        # part has none, so its sat is a real counterexample to the
+        # lemma: LemmaJobs.md, section 3). Any other mismatch, the per-part
+        # ones included, stays DISAGREE.
+        vacuous = []
         for what, m in mods:
             if m.answered and parts in ANSWERS and m.verdict != parts:
-                disagree.append(f"{what}={m.verdict} parts={parts}")
+                if m.verdict == "unsat" and VACUOUS.search(m.out):
+                    vacuous.append((what, m.verdict))
+                else:
+                    disagree.append(f"{what}={m.verdict} parts={parts}")
 
         how = " split-asserts" if mixed else ""
         head = (
@@ -1005,6 +1056,16 @@ def check_module_1(args, solvers, label, text, d, outcomes):
         elif pbad:
             lines += [head + " BAD " + "; ".join(pbad)] + detail
             cls = "bad"
+        elif vacuous:
+            # the runs it names: the vacuous module runs and the sat parts
+            opens = vacuous + [
+                (r, v)
+                for r, v in sorted((role, r.verdict) for role, r in runs.items())
+                if v == "sat"
+            ]
+            names = ", ".join(f"{w}={v}" for w, v in opens)
+            lines += [head + f" VACUOUS-AXIOMS {names}"] + detail
+            cls = "vacuous"
         else:
             lines.append(head + " ok")
             cls = "agree"
@@ -1072,7 +1133,7 @@ def main():
     finally:
         if not args.keep:
             shutil.rmtree(root, ignore_errors=True)
-    keys = "modules programs parts agree disagree open bad refused skip".split()
+    keys = "modules programs parts agree disagree open vacuous bad refused skip".split()
     if expect is not None:
         for e in expect.values():
             if not e.used:
@@ -1085,7 +1146,7 @@ def main():
         keys += ["expected", "stale", "unlisted"]
     summary = " ".join(f"{k}={total.get(k, 0)}" for k in keys)
     print(f"lemma-split-oracle: {summary} wall={time.monotonic() - t0:.1f}")
-    fail = ("disagree", "open", "bad", "stale", "unlisted")
+    fail = ("disagree", "open", "vacuous", "bad", "stale", "unlisted")
     return 1 if any(total.get(k) for k in fail) else 0
 
 
@@ -1102,7 +1163,7 @@ def apply_expectations(expect, key, lines, counts, outcomes):
         e.used = True
         if e.matches(o):
             lines[o.line] += f" expected: {e.why}"
-            counts["open"] -= 1
+            counts[LISTABLE[o.cls]] -= 1
             counts["expected"] = counts.get("expected", 0) + 1
         else:
             lines[o.line] += (

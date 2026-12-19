@@ -183,8 +183,11 @@ Each item is described in full in its entry below.
   refuses a math op without an exact encoding whatever `--fp-math` the
   run takes); `sea-split-lemmas` takes axioms over either: `main` keeps
   the axioms and their applications, so its run instantiates the
-  triggers and lowers the instances as the module's run does. Run B is for exp only; for a `sea.uf`, sea-run
-  checks the axioms with the values a run takes. docs/design/Lemmas.md, "Axioms";
+  triggers and lowers the instances as the module's run does. The split
+  is exact unless the instances leave no execution: the module's unsat
+  is then vacuous (`uf.axioms-vacuous`) and a lemma part may be sat. Run
+  B is for exp only; for a `sea.uf`, sea-run checks the axioms with the
+  values a run takes. docs/design/Lemmas.md, "Axioms";
   docs/design/UninterpretedFunctions.md, section 9.
 - Unary triggers: `sea.lemma @A axiom trigger` (the trigger is the
   application in requires / ensures over the axiom's arguments in order,

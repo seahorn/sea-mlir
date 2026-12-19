@@ -19,7 +19,9 @@
 #     `axioms` and those of main and its programs removed);
 #   axioms-part: the manifest gives the axiom A a part (which=list);
 #   lower-axioms-main: main's axioms lowered by sea-lower-lemmas (instances
-#     made, the axioms erased: their triggers lost).
+#     made, the axioms erased: their triggers lost);
+#   drop-axiom-apply-main:A: main's second application of the axiom A
+#     removed (one instance fewer; the axioms each program applies stay).
 # The asserts and assumes are found by the names of their locations
 # (`apply.<L>.<k>.requires` / `.ensures`), which the split prints with
 # --mlir-print-debuginfo.
@@ -104,6 +106,13 @@ elif mode == "lower-axioms-main" and which == "main":
     ).returncode
     if code == 0:
         os.replace(out + ".tmp", out)
+elif mode == "drop-axiom-apply-main" and which == "main":
+    with open(out) as f:
+        lines = f.read().split("\n")
+    hits = [i for i, ln in enumerate(lines) if f"sea.apply @{ab[0]}(" in ln]
+    del lines[hits[1]]
+    with open(out, "w") as f:
+        f.write("\n".join(lines))
 elif mode == "crash-list" and which == "list":
     sys.exit(245)
 elif mode in ("rests-swap", "engine-set") and which == "list":

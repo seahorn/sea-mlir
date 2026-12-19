@@ -14,6 +14,7 @@ see it); fake/sea-vc wraps sea-vc to make one run of the oracle misbehave
 
 RUN: rm -rf %t && split-file %s %t
 RUN: chmod +x %t/fake/sea-vc && ln -s %sea_bin/sea-opt %t/fake/sea-opt
+RUN: cp %S/Inputs/lemma-split-vacuous.mlir %t/vacuous.mlir
 
 A listed OPEN and a listed REFUSED, exactly as they occur: exit 0.
 RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
@@ -22,7 +23,7 @@ RUN:   | FileCheck %s --check-prefix=LISTED
 LISTED-DAG: program=p {{.*}} OPEN expected: every run stops at the node budget
 LISTED-DAG: refused.input program=p REFUSED {{.*}} expected: engine 'lean'
 LISTED-DAG: refused.input program=q REFUSED {{.*}} expected: engine 'lean'
-LISTED: lemma-split-oracle: {{.*}} open=0 bad=0 refused=2 skip=0 expected=2 stale=0 unlisted=0 wall=
+LISTED: lemma-split-oracle: {{.*}} open=0 vacuous=0 bad=0 refused=2 skip=0 expected=2 stale=0 unlisted=0 wall=
 
 A REFUSED module not listed fails.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
@@ -77,6 +78,22 @@ RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --expect %t/glob.expected %t/m.mlir 2>&1 | FileCheck %s --check-prefix=GLOB
 GLOB: glob.expected:1: a pattern (`*`, `?`, `[`): verdicts are exact
 
+A listed VACUOUS-AXIOMS (the module's one query a vacuous unsat under a
+false axiom, a false theorem's part sat) counts as expected; the same
+mismatch without the module's vacuity line (FAKE_MODE=novacuous) is a
+DISAGREE, which the entry does not hide.
+RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --expect %t/vacuous.expected %t/vacuous.mlir \
+RUN:   | FileCheck %s --check-prefix=VACLISTED
+VACLISTED: program=main {{.*}} VACUOUS-AXIOMS module=unsat, lemma.wrong=sat expected: a false axiom
+VACLISTED: lemma-split-oracle: {{.*}} disagree=0 open=0 vacuous=0 bad=0 {{.*}} expected=1 stale=0 unlisted=0 wall=
+RUN: env FAKE_MODE=novacuous REAL_SEA_VC=%sea_bin/sea-vc not %python \
+RUN:   %sea_src_root/utils/check-lemma-split.py --sea-bin %t/fake \
+RUN:   --expect %t/vacuous.expected %t/vacuous.mlir \
+RUN:   | FileCheck %s --check-prefix=NOVAC
+NOVAC: program=main {{.*}} DISAGREE module=unsat parts=sat{{.*}} STALE expected VACUOUS-AXIOMS module=unsat lemma.wrong=sat (line 1), got DISAGREE
+NOVAC: lemma-split-oracle: {{.*}} disagree=1 {{.*}} expected=0 stale=1 unlisted=0 wall=
+
 An OPEN entry does not hide a DISAGREE (a wrong split: the requires of
 main's application dropped, as in lemma-split-oracle.test; fails.input
 fails that requires).
@@ -105,6 +122,8 @@ m.mlir program=p OPEN module=unknown:exit8 -- one run named, four open
 m.mlir program=p OPEN module=unknown:exit8 split-asserts=unknown:exit8 -- the module runs only
 //--- asserts.expected
 m.mlir program=p OPEN asserts.lemma.rem=unknown:exit3 asserts.main=unknown:exit3 -- one of main's asserts
+//--- vacuous.expected
+vacuous.mlir program=main VACUOUS-AXIOMS module=unsat lemma.wrong=sat -- a false axiom: the module's unsat is vacuous
 //--- disagree.expected
 m.mlir program=p DISAGREE -- never
 //--- glob.expected
@@ -115,7 +134,8 @@ fails.input program=p OPEN main=unknown:exit8 -- a DISAGREE is no OPEN
 #!/usr/bin/env python3
 # sea-vc, with one kind of run changed (FAKE_MODE): ledger: the runs on the
 # module stop at --max-nodes=1, main's part prints a second ledger line;
-# asserts: every part of a --split-asserts run prints result=unknown.
+# asserts: every part of a --split-asserts run prints result=unknown;
+# novacuous: the module runs print no uf.axioms-consistency line.
 import os
 import subprocess
 import sys
@@ -128,6 +148,11 @@ p = subprocess.run([os.environ["REAL_SEA_VC"]] + argv, capture_output=True, text
 out = p.stdout
 if mode == "ledger" and src == "main.mlir":
     out += "assume.lemma-obligations: lemmas=7\n"
+if mode == "novacuous" and src == "module.mlir":
+    out = "".join(
+        ln for ln in out.splitlines(True)
+        if not ln.startswith("uf.axioms-consistency:")
+    )
 if mode == "asserts" and "--split-asserts" in argv:
     out = out.replace("result=unsat status=0", "result=unknown status=3")
 sys.stdout.write(out)

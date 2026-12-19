@@ -24,12 +24,14 @@ RUN:   %S/../Transforms/lower-lemmas.mlir %S/../Transforms/float/func-lemma.mlir
 RUN:   %S/../Transforms/lower-lemmas-axiom.mlir \
 RUN:   %S/../Docs/Inputs/div-mono.mlir | FileCheck %s
 CHECK-NOT: {{DISAGREE|OPEN|BAD|REFUSED}}
-CHECK: lemma-split-oracle: modules=21 programs=32 parts=58 agree=32 disagree=0 open=0 bad=0 refused=0 skip=0 wall=
+CHECK: lemma-split-oracle: modules=21 programs=32 parts=58 agree=32 disagree=0 open=0 vacuous=0 bad=0 refused=0 skip=0 wall=
 
 RUN: %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
-RUN:   --vc-arg=--unroll=3 %S/split-asserts-unroll-ctx.mlir | FileCheck %s --check-prefix=UNROLL
+RUN:   --vc-arg=--unroll=3 %S/split-asserts-unroll-ctx.mlir \
+RUN:   %S/fp/exp-uf-axioms.test:loop.mlir %S/fp/exp-uf-trigger.test:loop.mlir \
+RUN:   | FileCheck %s --check-prefix=UNROLL
 UNROLL-NOT: {{DISAGREE|OPEN|BAD|REFUSED}}
-UNROLL: lemma-split-oracle: modules=1 programs=2 parts=2 agree=2 disagree=0 open=0 bad=0 refused=0 skip=0 wall=
+UNROLL: lemma-split-oracle: modules=3 programs=4 parts=4 agree=4 disagree=0 open=0 vacuous=0 bad=0 refused=0 skip=0 wall=
 
 The oracle fails on a wrong split (test/VC/Inputs/lemma-split-mutant.py),
 each on a module where only the per-part check sees it (the module's
@@ -41,12 +43,12 @@ RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt drop-requires-main" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:0 | FileCheck %s --check-prefix=REQ-MAIN
 REQ-MAIN: program=requires_fails module=sat parts=sat {{.*}} DISAGREE main: part=unsat asserts=sat
-REQ-MAIN: lemma-split-oracle: modules=1 programs=2 parts=4 agree=1 disagree=1 open=0 bad=0 refused=0 skip=0
+REQ-MAIN: lemma-split-oracle: modules=1 programs=2 parts=4 agree=1 disagree=1 open=0 vacuous=0 bad=0 refused=0 skip=0
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt drop-requires-lemma" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:3 | FileCheck %s --check-prefix=REQ-LEMMA
 REQ-LEMMA: program=uses module=sat parts=sat {{.*}} DISAGREE lemma.outer: part=unsat asserts=sat
-REQ-LEMMA: lemma-split-oracle: modules=1 programs=1 parts=4 agree=0 disagree=1 open=0 bad=0 refused=0 skip=0
+REQ-LEMMA: lemma-split-oracle: modules=1 programs=1 parts=4 agree=0 disagree=1 open=0 vacuous=0 bad=0 refused=0 skip=0
 
 Assumes of the ensures of an application dropped, of a false lemma: in
 main (main turns sat) and in a lemma part (on_false turns sat). Those of
@@ -55,12 +57,12 @@ RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt drop-ensures-main" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:2 | FileCheck %s --check-prefix=ENS-MAIN
 ENS-MAIN: program=relies module=sat parts=sat {{.*}} DISAGREE main: part=sat asserts=unsat
-ENS-MAIN: lemma-split-oracle: modules=1 programs=1 parts=2 agree=0 disagree=1 open=0 bad=0 refused=0 skip=0
+ENS-MAIN: lemma-split-oracle: modules=1 programs=1 parts=2 agree=0 disagree=1 open=0 vacuous=0 bad=0 refused=0 skip=0
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt drop-ensures-lemma" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:4 | FileCheck %s --check-prefix=ENS-LEMMA
 ENS-LEMMA: program=top module=sat parts=sat {{.*}} DISAGREE lemma.on_false: part=sat asserts=unsat
-ENS-LEMMA: lemma-split-oracle: modules=1 programs=1 parts=3 agree=0 disagree=1 open=0 bad=0 refused=0 skip=0
+ENS-LEMMA: lemma-split-oracle: modules=1 programs=1 parts=3 agree=0 disagree=1 open=0 vacuous=0 bad=0 refused=0 skip=0
 
 The manifest's last part dropped: the manifest no longer has a part per
 lemma of the module (an unused lemma's part; a lemma that a rests_on
@@ -71,7 +73,7 @@ RUN:   %S/Inputs/lemma-split-oracle.mlir:0 %S/Inputs/lemma-split-oracle.mlir:4 \
 RUN:   | FileCheck %s --check-prefix=LAST
 LAST: lemma-split-oracle.mlir:0 BAD manifest: lemma parts lemma.bound,lemma.rem for lemmas lemma.bound,lemma.rem,lemma.unused_false
 LAST: lemma-split-oracle.mlir:4 BAD manifest: {{.*}}; rests_on names no part: lemma.on_false
-LAST: lemma-split-oracle: modules=2 programs=0 parts=0 agree=0 disagree=0 open=0 bad=2 refused=0 skip=0
+LAST: lemma-split-oracle: modules=2 programs=0 parts=0 agree=0 disagree=0 open=0 vacuous=0 bad=2 refused=0 skip=0
 
 Wrong names, checked against the module as sea-opt prints it (no split):
 main's rests_on naming the valid lemma instead of the false one it
@@ -82,27 +84,27 @@ RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt rests-swap:lemma.false_used:lemma.valid" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:5 | FileCheck %s --check-prefix=RESTS
 RESTS: BAD manifest: main program=relies rests_on ['lemma.valid'], applies ['lemma.false_used']
-RESTS: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+RESTS: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt engine-set:lemma.rem:bitwuzla" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:0 | FileCheck %s --check-prefix=ENGINE
 ENGINE: BAD manifest: lemma.rem: engine bitwuzla, the lemma's None
-ENGINE: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+ENGINE: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt rename-part:lemma.v1" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:6 | FileCheck %s --check-prefix=RENAME
 RENAME: BAD part: lemma.v1: sea.lemmas {'renamed': ['v1']}, expected {'lemma.v1': ['v1']}
-RENAME: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+RENAME: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt swap:lemma.v1:lemma.valid" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:6 | FileCheck %s --check-prefix=SWAP
 SWAP: BAD part: lemma.v1: sea.lemmas {'lemma.valid': ['valid']}, expected {'lemma.v1': ['v1']}; lemma.valid:
-SWAP: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+SWAP: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt lemmas-attr:valid" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:5 | FileCheck %s --check-prefix=ATTR
 ATTR: BAD part: main: sea.lemmas {'relies': ['valid']}, expected {'relies': ['false_used']}
-ATTR: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+ATTR: lemma-split-oracle: modules=1 programs=0 parts=3 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
 
 An axiom has no part: the manifest lists it apart (`axioms`, per part the
 axioms it applies), and an application of it is no rests_on. The corpus
@@ -113,12 +115,12 @@ RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt axioms-drop" \
 RUN:   %S/../Transforms/lower-lemmas-axiom.mlir | FileCheck %s --check-prefix=AXDROP
 AXDROP: BAD manifest: axioms [] for axioms ['exp_nonneg']; main program=main axioms [], applies ['exp_nonneg']
-AXDROP: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+AXDROP: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt axioms-part:exp_nonneg" \
 RUN:   %S/../Transforms/lower-lemmas-axiom.mlir | FileCheck %s --check-prefix=AXPART
 AXPART: BAD manifest: lemma parts lemma.exp_nonneg,lemma.small for lemmas lemma.small; a part for an axiom
-AXPART: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+AXPART: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
 
 main keeps the axioms and their applications (its run instantiates the
 triggers); main with them lowered by sea-lower-lemmas, as the split once
@@ -127,14 +129,33 @@ RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt lower-axioms-main" \
 RUN:   %S/../Transforms/lower-lemmas-axiom.mlir | FileCheck %s --check-prefix=AXLOW
 AXLOW: BAD part: main: axioms [], expected ['exp_nonneg']; main: applications of axioms {'main': [], 'only_axioms': []}, expected {'main': ['exp_nonneg'], 'only_axioms': ['exp_nonneg']}; main: sea.axioms {{.*}}, expected none
-AXLOW: lemma-split-oracle: modules=1 programs=0 parts=2 agree=0 disagree=0 open=0 bad=1 refused=0 skip=0
+AXLOW: lemma-split-oracle: modules=1 programs=0 parts=2 agree=0 disagree=0 open=0 vacuous=0 bad=1 refused=0 skip=0
+
+main's axiom ledger (assume.uf-axiom, uf.axiom, uf.instances) is the
+module run's: main with one of two applications of an axiom dropped
+(the axioms each program applies, and the verdict, stay):
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt drop-axiom-apply-main:exp_nonneg" \
+RUN:   %S/../Transforms/lower-lemmas-axiom.mlir | FileCheck %s --check-prefix=AXLEDGER
+AXLEDGER: program=main module=sat parts=sat property=sat BAD main: axiom ledger {{.*}}'uf.axiom: exp_nonneg instances=1 check=none'{{.*}}, module {{.*}}'uf.axiom: exp_nonneg instances=2 check=none'
+AXLEDGER: lemma-split-oracle: {{.*}} bad=1
+
+Axiom instances that leave no execution (a false axiom) next to a false
+theorem: the module's one query is a vacuous unsat (uf.axioms-vacuous),
+the theorem's part sat. VACUOUS-AXIOMS, not DISAGREE and not agreement;
+not listed, so the run fails (lemma-split-expect.test lists it, and
+without the vacuity line the same mismatch is DISAGREE):
+RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
+RUN:   %S/Inputs/lemma-split-vacuous.mlir | FileCheck %s --check-prefix=VACUOUS
+VACUOUS: program=main module=unsat parts=sat property=sat VACUOUS-AXIOMS module=unsat, lemma.wrong=sat
+VACUOUS: lemma-split-oracle: modules=1 programs=1 parts=2 agree=0 disagree=0 open=0 vacuous=1 bad=0 refused=0 skip=0
 
 The split crashes (which=list, status 245): OPEN, not refused, not skipped.
 RUN: not %python %sea_src_root/utils/check-lemma-split.py --sea-bin %sea_bin \
 RUN:   --sea-opt "%python %S/Inputs/lemma-split-mutant.py %sea_bin/sea-opt crash-list" \
 RUN:   %S/Inputs/lemma-split-oracle.mlir:2 | FileCheck %s --check-prefix=CRASH
 CRASH: lemma-split-oracle.mlir:2 OPEN split=error:exit245
-CRASH: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=1 bad=0 refused=0 skip=0
+CRASH: lemma-split-oracle: modules=1 programs=0 parts=0 agree=0 disagree=0 open=1 vacuous=0 bad=0 refused=0 skip=0
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

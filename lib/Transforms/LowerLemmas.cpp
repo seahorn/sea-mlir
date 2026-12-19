@@ -76,7 +76,11 @@
 // module unchanged, the JSON manifest (format sea-split-lemmas) written.
 // Exact: the branches of the lowering are separate executions, so the
 // lowered program fails an assert iff one of the parts does
-// (LemmaJobs.md, section 3).
+// (LemmaJobs.md, section 3), unless the axiom instances leave no
+// execution: they are global conjuncts that reach the obligation branches
+// too, so the module run's unsat is then vacuous (uf.axioms-vacuous) while
+// a lemma part, which has none, may be sat (a real counterexample to the
+// lemma).
 //
 //===----------------------------------------------------------------------===//
 

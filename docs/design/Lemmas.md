@@ -134,7 +134,10 @@ sea.lemma @exp_nonneg axiom requires {
 - After an unsat whose query has an instance, sea-vc checks whether the
   instances leave any execution (`uf.axioms-consistency:`; none left is
   `vacuous-with-axioms`, warning `uf.axioms-vacuous`, the unsat stands;
-  `--uf-axioms-consistency=false` skips it).
+  `--uf-axioms-consistency=false` skips it). An instance is global, so
+  such an unsat covers the obligation branches too: a lemma's part of
+  `sea-split-lemmas`, which has no instance, may then be sat, a real
+  counterexample to the lemma (LemmaJobs.md, section 3, "Exactness").
 - Only the lowering makes instances: an input `sea.assume` with
   `sea.axiom` is refused (`lemma.axiom-forged`) unless the program lists
   the axiom in `sea.axioms`, which sea-lower-lemmas sets on a program it
