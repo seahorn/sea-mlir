@@ -178,3 +178,4 @@ The full descriptions; `sea-vc --help` shows one line each.
 - `--mem-limit-plant-fault-left=<MiB>`: Testing only: with --mem-limit-plant-fault, leave this much address space (default 0), for the rule of a write near null with little address space left
 - `--mem-limit-plant-yices`: Testing only: the planted failure is a Yices allocation (32 MiB) after the address space is used up: Yices's out-of-memory callback, `mem-limit-solver: yices` (needs a build with Yices)
 - `--mem-limit-plant-crash`: Testing only: the planted failure is a write through a null pointer with address space left: a crash, with LLVM's crash report and no `mem-limit:` lines
+- `--mem-limit-plant-hit-fault`: Testing only: the report of a --mem-limit hit faults (a write through a null pointer) after its `mem-limit-phase:` line, as a handler on a stack that cannot grow does once the address space is used up: the report goes on after it, every line once, with `mem-limit-fault: SIGSEGV`, exit 3

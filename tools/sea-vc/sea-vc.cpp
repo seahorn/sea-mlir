@@ -1775,6 +1775,12 @@ static cl::opt<bool> memLimitPlantCrash(
              "space left (a crash)"),
     cl::init(false), cl::Hidden, cl::cat(catSolve));
 
+static cl::opt<bool> memLimitPlantHitFault(
+    "mem-limit-plant-hit-fault",
+    cl::desc("Test only: the --mem-limit report faults (a null write) after "
+             "its phase line"),
+    cl::init(false), cl::Hidden, cl::cat(catSolve));
+
 namespace {
 /// A line the --mem-limit handler writes as is (no allocation there):
 /// formatted ahead, in the output format in effect, when its contents
@@ -2146,13 +2152,34 @@ static uint64_t countOps(Operation *op) {
 static volatile sig_atomic_t gMemLimitFault = 0;
 /// Yices ran out of memory (its out-of-memory callback: memLimitYices).
 static volatile sig_atomic_t gMemLimitYices = 0;
+/// The steps of memLimitHit started (0: none) and the status it ends with:
+/// a fault inside it (a stack that cannot grow once the address space is
+/// used up) enters it again through memLimitFaultHandler, which goes on
+/// after the step that faulted.
+static volatile sig_atomic_t gMemLimitHitStep = 0;
+static volatile sig_atomic_t gMemLimitHitStatus = 3;
+/// Read through a volatile, so no compiler knows it is null.
+static int *volatile gPlantNull = nullptr;
 
 /// --mem-limit: an allocation that fails (operator new; Bitwuzla, the VC)
 /// ends the run as unknown (LLVM containers fail through
 /// llvm::report_bad_alloc_error: memLimitHitLlvm; an unchecked malloc that
-/// faults: memLimitFaultHandler). Writes without allocating.
+/// faults: memLimitFaultHandler). Writes without allocating. Each step runs
+/// at most once: an entry after a fault in it skips the steps started.
 [[noreturn]] static void memLimitHit() {
-  outs().flush();
+  // the step `k` starts now unless an earlier entry started it
+  auto step = [](int k) {
+    if (gMemLimitHitStep >= k)
+      return false;
+    gMemLimitHitStep = k;
+    return true;
+  };
+  // a hit after the run's result line keeps its status (the answer is
+  // settled; `result: sat` never goes with status 3)
+  if (gMemLimitHitStep == 0)
+    gMemLimitHitStatus = gResultPrinted ? gSettledStatus : 3;
+  if (step(1))
+    outs().flush();
   // the run's one `result:` line, unless its answer was settled before
   static const char res[] = "result: unknown\n";
   static const char jres[] = "{\"kind\":\"result\",\"value\":\"unknown\","
@@ -2166,10 +2193,7 @@ static volatile sig_atomic_t gMemLimitYices = 0;
       "{\"kind\":\"stat\",\"key\":\"result\",\"value\":\"unknown\","
       "\"brunch\":true,\"text\":\"BRUNCH_STAT result unknown\"}\n";
   const bool jsonl = outFormat == sea::out::Format::Jsonl;
-  // a hit after the run's result line keeps its status (the answer is
-  // settled; `result: sat` never goes with status 3)
-  const bool settled = gResultPrinted;
-  if (!settled) {
+  if (step(2) && !gResultPrinted) {
     gResultPrinted = true;
     if (jsonl)
       (void)!::write(1, jres, sizeof(jres) - 1);
@@ -2182,15 +2206,22 @@ static volatile sig_atomic_t gMemLimitYices = 0;
         (void)!::write(1, bres, sizeof(bres) - 1);
     }
   }
-  if (jsonl)
-    (void)!::write(1, jmsg, sizeof(jmsg) - 1);
-  else
-    (void)!::write(1, msg, sizeof(msg) - 1);
+  if (step(3)) {
+    if (jsonl)
+      (void)!::write(1, jmsg, sizeof(jmsg) - 1);
+    else
+      (void)!::write(1, msg, sizeof(msg) - 1);
+  }
   // where: the phase in progress, and the last progress tick of encode
-  memPhaseNote.write(1);
-  memProgressNote.write(1);
-  writeMemCurOp(1);
-  if (gMemLimitFault) {
+  if (step(4))
+    memPhaseNote.write(1);
+  if (step(5) && memLimitPlantHitFault)
+    gPlantNull[1024] = 1;
+  if (step(6))
+    memProgressNote.write(1);
+  if (step(7))
+    writeMemCurOp(1);
+  if (step(8) && gMemLimitFault) {
     static const char fault[] = "mem-limit-fault: SIGSEGV\n";
     static const char jfault[] =
         "{\"kind\":\"stat\",\"key\":\"mem-limit-fault\",\"value\":"
@@ -2200,7 +2231,7 @@ static volatile sig_atomic_t gMemLimitYices = 0;
     else
       (void)!::write(1, fault, sizeof(fault) - 1);
   }
-  if (gMemLimitYices) {
+  if (step(9) && gMemLimitYices) {
     static const char ys[] = "mem-limit-solver: yices\n";
     static const char jys[] =
         "{\"kind\":\"stat\",\"key\":\"mem-limit-solver\",\"value\":"
@@ -2217,13 +2248,16 @@ static volatile sig_atomic_t gMemLimitYices = 0;
       "{\"kind\":\"diag\",\"level\":\"error\",\"tag\":\"vc.mem-limit\","
       "\"message\":\"memory limit (--mem-limit) hit\",\"text\":\"Error: "
       "memory limit (--mem-limit) hit [vc.mem-limit]\"}\n";
-  if (jsonl)
-    (void)!::write(1, jerr, sizeof(jerr) - 1);
-  else
-    (void)!::write(2, err, sizeof(err) - 1);
+  if (step(10)) {
+    if (jsonl)
+      (void)!::write(1, jerr, sizeof(jerr) - 1);
+    else
+      (void)!::write(2, err, sizeof(err) - 1);
+  }
   // a check job's directories (JobDirCleanup.h)
-  sea::jobdir::removeNow();
-  ::_exit(settled ? gSettledStatus : 3);
+  if (step(11))
+    sea::jobdir::removeNow();
+  ::_exit(gMemLimitHitStatus);
 }
 
 /// z3 ran out of memory outside a check (its memory_max_size, or an
@@ -2358,8 +2392,17 @@ static void memLimitYices() {
 
 /// --mem-limit-plant-fault: maps PROT_NONE address space until none is left
 /// but --mem-limit-plant-fault-left MiB (no resident memory; RLIMIT_AS
-/// counts it).
+/// counts it). The main stack grows first by kPlantStackRoom: the handler
+/// may run on it (Yices's callback), and a real failed allocation leaves
+/// room for that.
+static constexpr size_t kPlantStackRoom = size_t(64) << 10;
+[[gnu::noinline]] static void memLimitPlantGrowStack() {
+  volatile char room[kPlantStackRoom];
+  for (size_t i = 0; i < kPlantStackRoom; i += 1024)
+    room[i] = 0;
+}
 static void memLimitExhaustAddressSpace() {
+  memLimitPlantGrowStack();
   const size_t left = size_t(memLimitPlantFaultLeft) << 20;
   void *reserve = MAP_FAILED;
   if (left)
@@ -2373,9 +2416,6 @@ static void memLimitExhaustAddressSpace() {
   if (reserve != MAP_FAILED)
     ::munmap(reserve, left);
 }
-
-/// Read through a volatile, so no compiler knows it is null.
-static int *volatile gPlantNull = nullptr;
 
 [[noreturn]] static void memLimitPlantNow() {
 #ifdef WITH_YICES2
@@ -3507,6 +3547,8 @@ int main(int argc, char **argv) {
     return fail("--mem-limit-plant needs --mem-limit");
   if (!memLimitPlantPhase.empty() && !memLimit)
     return fail("--mem-limit-plant-phase needs --mem-limit");
+  if (memLimitPlantHitFault && !memLimit)
+    return fail("--mem-limit-plant-hit-fault needs --mem-limit");
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
