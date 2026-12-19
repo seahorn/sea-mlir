@@ -1,0 +1,383 @@
+// The loop write rules pair=, effect-mask= and effect=<h1>+<h2> on loops
+// that carry float state next to their memory
+// (docs/design/LoopWriteRules.md; docs/design/FloatingPoint.md, "As
+// implemented (passes)"): each loop adds the f32 input x to a float
+// accumulator and stores the bits of x (sea.bitcast to i32); the
+// declarations take the float state and inputs with the integers. Each
+// obligation program is proved with z3 (and Bitwuzla), and a mutant fails
+// its obligation with a replayed counterexample.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// DEFINE: %{rules} = sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops
+// DEFINE: %{vc} = sea-vc --link=%t/defs.mlir --lower --seam
+
+// pair: iteration i stores x's bits at 4 i; the pair program proves that
+// no byte is written by two iterations. With a stride of 3 the tiles of
+// consecutive iterations overlap: sea.pair.disjoint fails.
+// RUN: %{rules}='generate=inv pair=1 strip-markers=true manifest=%t/p.json' %t/pair.mlir -o %t/p.mlir
+// RUN: FileCheck %s --check-prefix=PDECL < %t/p.mlir
+// PDECL-DAG: sea.func private @pp.loop.1.inv(i64, f32, i64, f32) -> i1
+// PDECL-DAG: sea.func private @pp.loop.1.rank(i64, f32, i64, f32) -> i64
+// RUN: %{vc} --program=pp %t/p.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %{vc} --program=pp.pair.1 %t/p.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %if bitwuzla %{ %{vc} --solver=bitwuzla --program=pp.pair.1 %t/p.mlir | FileCheck %s --check-prefix=PROVED %}
+// RUN: %{vc} --program=pp3.pair.1 %t/p.mlir | FileCheck %s --check-prefix=DISJOINT
+// DISJOINT: replay: assert-op: {{.*}} name=sea.pair.disjoint
+// DISJOINT: validate: checked={{[0-9]+}} mismatches=0
+// DISJOINT: result: sat
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+
+// effect-mask: iteration i stores x's bits at 8 i; the 4 bytes after it
+// (zeroed before the loop) are gaps. After the loop a byte j < 8 n is a
+// byte of x's bits or 0. With the block set to 1 before the loop the gaps
+// do not hold the gap function: sea.loop.gap fails.
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/m.json' %t/mask.mlir -o %t/m.mlir
+// RUN: FileCheck %s --check-prefix=MDECL < %t/m.mlir
+// MDECL-DAG: sea.func private @mk.loop.1.effect.mask(i64, i64, f32) -> i1
+// MDECL-DAG: sea.func private @mk.loop.1.effect.gap(i64, i64, f32) -> i8
+// MDECL-DAG: sea.func private @mk.loop.1.effect.count.0(i64, f32, i64, f32) -> i64
+// RUN: %{vc} --program=mk %t/m.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %if bitwuzla %{ %{vc} --solver=bitwuzla --program=mk %t/m.mlir | FileCheck %s --check-prefix=PROVED %}
+// RUN: sed 's/%z = sea.const 0 : i8/%z = sea.const 1 : i8/' %t/mask.mlir > %t/dirty.mlir
+// RUN: %{rules}='generate=inv effect-mask=1 strip-markers=true manifest=%t/d.json' %t/dirty.mlir -o %t/d.mlir
+// RUN: %{vc} --program=mk %t/d.mlir | FileCheck %s --check-prefix=GAP
+// GAP: replay: assert-op: {{.*}} name=sea.loop.gap
+// GAP: validate: checked={{[0-9]+}} mismatches=0
+// GAP: result: sat
+
+// effect over two loops: L1 stores x's bits at 8 i, L2 at 8 i + 4, both
+// with a float accumulator; after L2 a byte k below 8 n is a byte of x's
+// bits, above it keeps its initial value. With L2's stores one byte late
+// (its tile functions unchanged), sea.loop.within fails.
+// RUN: %{rules}='generate=inv effect=1+5 strip-markers=true manifest=%t/t.json' %t/two.mlir -o %t/t.mlir
+// RUN: FileCheck %s --check-prefix=TDECL < %t/t.mlir
+// TDECL-DAG: sea.func private @tw.loop.1.rank(i64, f32, i64, f32) -> i64
+// TDECL-DAG: sea.func private @tw.loop.5.tile.lo(i64, i64, f32) -> i64
+// TDECL-DAG: sea.func private @tw.loop.5.trips.0(i64, f32) -> i64
+// TDECL-DAG: sea.func private @tw.loop.1.effect.value(i64, i64, f32) -> i8
+// RUN: %{vc} --program=tw %t/t.mlir | FileCheck %s --check-prefix=PROVED
+// RUN: %if bitwuzla %{ %{vc} --solver=bitwuzla --program=tw %t/t.mlir | FileCheck %s --check-prefix=PROVED %}
+// RUN: sed 's/strides \[8\] offset 4/strides [8] offset 5/' %t/two.mlir > %t/late.mlir
+// RUN: %{rules}='generate=inv effect=1+5 strip-markers=true manifest=%t/l.json' %t/late.mlir -o %t/l.mlir
+// RUN: %{vc} --program=tw %t/l.mlir | FileCheck %s --check-prefix=ADJ
+// ADJ: replay: assert-op: {{.*}} name=sea.loop.within
+// ADJ: validate: checked={{[0-9]+}} mismatches=0
+// ADJ: result: sat
+
+//--- pair.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @pp {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %x = sea.nondet "x" [5] : f32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  %f0 = sea.const 0.0 : f32
+  sea.loop iter(%c0, %f0, %m0 : i64, f32, !m) ins(%n, %x, %a : i64, f32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %acc: f32, %m: !m, %n_: i64, %x_: f32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [4] offset 0 : !sea.ptr<64>, i64
+    %w = sea.bitcast %x_ : f32 to i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %acc1 = sea.fp.add to_nearest_even %acc, %x_ : f32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %acc1, %m1 : i64, f32, !m
+  ^out:
+    sea.loop.exit 0 (%i, %acc, %m : i64, f32, !m)
+  }
+^done(%if: i64, %af: f32, %mf: !m):
+  sea.halt
+}
+sea.program @pp3 {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %x = sea.nondet "x" [5] : f32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  %f0 = sea.const 0.0 : f32
+  sea.loop iter(%c0, %f0, %m0 : i64, f32, !m) ins(%n, %x, %a : i64, f32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %acc: f32, %m: !m, %n_: i64, %x_: f32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [3] offset 0 : !sea.ptr<64>, i64
+    %w = sea.bitcast %x_ : f32 to i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %acc1 = sea.fp.add to_nearest_even %acc, %x_ : f32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %acc1, %m1 : i64, f32, !m
+  ^out:
+    sea.loop.exit 0 (%i, %acc, %m : i64, f32, !m)
+  }
+^done(%if: i64, %af: f32, %mf: !m):
+  sea.halt
+}
+}
+
+//--- mask.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @mk {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %x = sea.nondet "x" [5] : f32
+  %sz = sea.const 128 : i64
+  %a = sea.alloca %sz align 8 [2] : i64 -> !sea.ptr<64>
+  %mr = sea.mem.nondet "m" [3] : !m
+  %z = sea.const 0 : i8
+  %m0 = sea.memset %mr[%a], %z, %sz inplace : !m
+  %c0 = sea.const 0 : i64
+  %f0 = sea.const 0.0 : f32
+  sea.loop iter(%c0, %f0, %m0 : i64, f32, !m) ins(%n, %x, %a : i64, f32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %acc: f32, %m: !m, %n_: i64, %x_: f32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i64
+    %w = sea.bitcast %x_ : f32 to i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %acc1 = sea.fp.add to_nearest_even %acc, %x_ : f32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %acc1, %m1 : i64, f32, !m
+  ^out:
+    sea.loop.exit 0 (%i, %acc, %m : i64, f32, !m)
+  }
+^done(%if: i64, %af: f32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %c8 = sea.const 8 : i64
+  %lim = sea.mul %n, %c8 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %xb = sea.bitcast %x : f32 to i32
+  %xw = sea.zext %xb : i32 to i64
+  %three = sea.const 3 : i64
+  %r = sea.and %j, %three : i64
+  %sh = sea.mul %r, %c8 : i64
+  %xs = sea.lshr %xw, %sh : i64
+  %xbyte = sea.trunc %xs : i64 to i8
+  %seven = sea.const 7 : i64
+  %col = sea.and %j, %seven : i64
+  %four = sea.const 4 : i64
+  %isx = sea.icmp ult, %col, %four : i64
+  %want = sea.select %isx, %xbyte, %z : i8
+  %eq = sea.icmp eq, %vj, %want : i8
+  sea.assert %eq
+  sea.halt
+}
+}
+
+//--- two.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @tw {
+  %nn = sea.nondet "n" [1] : i64
+  %seven = sea.const 7 : i64
+  %n = sea.and %nn, %seven : i64
+  %x = sea.nondet "x" [5] : f32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  %f0 = sea.const 0.0 : f32
+  sea.loop iter(%c0, %f0, %m0 : i64, f32, !m) ins(%n, %x, %a : i64, f32, !sea.ptr<64>) exits [^mid] {
+  ^head(%i: i64, %acc: f32, %m: !m, %n_: i64, %x_: f32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 0 : !sea.ptr<64>, i64
+    %w = sea.bitcast %x_ : f32 to i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %acc1 = sea.fp.add to_nearest_even %acc, %x_ : f32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %acc1, %m1 : i64, f32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  }
+^mid(%mm: !m):
+  sea.loop iter(%c0, %f0, %mm : i64, f32, !m) ins(%n, %x, %a : i64, f32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %acc: f32, %m: !m, %n_: i64, %x_: f32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [8] offset 4 : !sea.ptr<64>, i64
+    %w = sea.bitcast %x_ : f32 to i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %acc1 = sea.fp.mul to_nearest_even %acc, %x_ : f32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %acc1, %m1 : i64, f32, !m
+  ^out:
+    sea.loop.exit 0 (%m : !m)
+  }
+^done(%rm: !m):
+  %k = sea.nondet "k" [4] : i64
+  %lim = sea.const 64 : i64
+  %kin = sea.icmp ult, %k, %lim : i64
+  sea.assume %kin
+  %c8 = sea.const 8 : i64
+  %end = sea.mul %n, %c8 : i64
+  %pk = sea.ptr.add %a, %k : !sea.ptr<64>, i64
+  %vk = sea.load %rm[%pk] : !m -> i8
+  %old = sea.load %m0[%pk] : !m -> i8
+  %xb = sea.bitcast %x : f32 to i32
+  %xw = sea.zext %xb : i32 to i64
+  %three = sea.const 3 : i64
+  %r = sea.and %k, %three : i64
+  %sh = sea.mul %r, %c8 : i64
+  %xs = sea.lshr %xw, %sh : i64
+  %xbyte = sea.trunc %xs : i64 to i8
+  %w1 = sea.icmp eq, %vk, %xbyte : i8
+  %w0 = sea.icmp eq, %vk, %old : i8
+  %below = sea.icmp ult, %k, %end : i64
+  %ok = sea.select %below, %w1, %w0 : i1
+  sea.assert %ok
+  sea.halt
+}
+}
+
+//--- defs.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+// pair: i <= n <= 16, the rank i
+sea.func @pp.loop.1.inv(%i: i64, %acc: f32, %n: i64, %x: f32) -> i1 {
+  %k = sea.const 16 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %k : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @pp.loop.1.rank(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  sea.return %i : i64
+}
+sea.func @pp3.loop.1.inv(%i: i64, %acc: f32, %n: i64, %x: f32) -> i1 {
+  %k = sea.const 16 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %k : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @pp3.loop.1.rank(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  sea.return %i : i64
+}
+// effect-mask: hull [8 i, 8 i + 8), x's bits on e mod 8 < 4, 0 elsewhere
+sea.func @mk.loop.1.inv(%i: i64, %acc: f32, %n: i64, %x: f32) -> i1 {
+  %k = sea.const 16 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %k : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @mk.loop.1.fp.lo(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %r = sea.mul %i, %c8 : i64
+  sea.return %r : i64
+}
+sea.func @mk.loop.1.fp.len(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  %c8 = sea.const 8 : i64
+  sea.return %c8 : i64
+}
+sea.func @mk.loop.1.effect.value(%e: i64, %n: i64, %x: f32) -> i8 {
+  %xb = sea.bitcast %x : f32 to i32
+  %xw = sea.zext %xb : i32 to i64
+  %three = sea.const 3 : i64
+  %r = sea.and %e, %three : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %xs = sea.lshr %xw, %sh : i64
+  %b = sea.trunc %xs : i64 to i8
+  sea.return %b : i8
+}
+sea.func @mk.loop.1.effect.mask(%e: i64, %n: i64, %x: f32) -> i1 {
+  %c7 = sea.const 7 : i64
+  %col = sea.and %e, %c7 : i64
+  %c4 = sea.const 4 : i64
+  %r = sea.icmp ult, %col, %c4 : i64
+  sea.return %r : i1
+}
+sea.func @mk.loop.1.effect.gap(%e: i64, %n: i64, %x: f32) -> i8 {
+  %z = sea.const 0 : i8
+  sea.return %z : i8
+}
+sea.func @mk.loop.1.effect.count.0(%n: i64, %x: f32, %i: i64, %acc: f32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %r = sea.mul %i, %c8 : i64
+  sea.return %r : i64
+}
+// two loops: tiles 8 r and 8 r + 4 of 4 bytes, n trips, x's bits
+sea.func @tw.loop.1.inv(%i: i64, %acc: f32, %n: i64, %x: f32) -> i1 {
+  %r = sea.icmp ule, %i, %n : i64
+  sea.return %r : i1
+}
+sea.func @tw.loop.5.inv(%i: i64, %acc: f32, %n: i64, %x: f32) -> i1 {
+  %r = sea.icmp ule, %i, %n : i64
+  sea.return %r : i1
+}
+sea.func @tw.loop.1.rank(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  sea.return %i : i64
+}
+sea.func @tw.loop.5.rank(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  sea.return %i : i64
+}
+sea.func @tw.loop.1.tile.lo(%r: i64, %n: i64, %x: f32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %o = sea.mul %r, %c8 : i64
+  sea.return %o : i64
+}
+sea.func @tw.loop.5.tile.lo(%r: i64, %n: i64, %x: f32) -> i64 {
+  %c8 = sea.const 8 : i64
+  %c4 = sea.const 4 : i64
+  %o = sea.mul %r, %c8 : i64
+  %o4 = sea.add %o, %c4 : i64
+  sea.return %o4 : i64
+}
+sea.func @tw.loop.1.tile.len(%r: i64, %n: i64, %x: f32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @tw.loop.5.tile.len(%r: i64, %n: i64, %x: f32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @tw.loop.1.trips.0(%n: i64, %x: f32) -> i64 {
+  sea.return %n : i64
+}
+sea.func @tw.loop.5.trips.0(%n: i64, %x: f32) -> i64 {
+  sea.return %n : i64
+}
+sea.func @tw.loop.1.effect.value(%e: i64, %n: i64, %x: f32) -> i8 {
+  %xb = sea.bitcast %x : f32 to i32
+  %xw = sea.zext %xb : i32 to i64
+  %three = sea.const 3 : i64
+  %r = sea.and %e, %three : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %xs = sea.lshr %xw, %sh : i64
+  %b = sea.trunc %xs : i64 to i8
+  sea.return %b : i8
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

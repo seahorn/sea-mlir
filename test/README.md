@@ -169,8 +169,9 @@ An oracle checks meaning against an independent reference. Today:
   integer accumulator, passed to both exits and printed after the loop;
   its fresh values are float nondets at `[*]`, a changed fresh float exit
   value expected in the prints; the rules' loops carry one too, which the
-  footprint declarations take. The integer draws are those of the
-  default run
+  footprint declarations take. The default runs are unchanged (the float draws come from a generator
+  of their own); a float mode's sites shift later site numbers, so its
+  programs are not the default ones with floats added.
 
 - `Transforms/loop-effect-random.test` + `unittests/LoopEffect`: Lemma E
   of the loop write rule effect (docs/design/LoopWriteRules.md, section
@@ -251,7 +252,9 @@ An oracle checks meaning against an independent reference. Today:
   from float nondets (NaNs, infinities, subnormals) or the integer nondet
   converted, printed, asserted or assumed on and converted into the
   integer variable, so loops carry float state (lifted ones must occur);
-  the integer draws are those of the default run.
+  the default runs are unchanged (the float draws come from a generator
+  of their own); a float mode's sites shift later site numbers, so its
+  programs are not the default ones with floats added.
 
 - `Transforms/promote-allocas-random.test` + `unittests/PromoteAllocas`:
   sea-promote-allocas on random seaimp programs over random CFGs with
@@ -264,7 +267,9 @@ An oracle checks meaning against an independent reference. Today:
   (docs/design/PromoteAllocas.md). `--float` (the first 60 seeds in
   check-sea, also with `--isolate`; the full runs are a gate): some
   stores of scalar slots write a float's bits and some loads are printed
-  as floats; the integer draws are those of the default run.
+  as floats; the default runs are unchanged (the float draws come from a generator
+  of their own); a float mode's sites shift later site numbers, so its
+  programs are not the default ones with floats added.
 
 - `Transforms/isolate-allocas-random.test` + `unittests/PromoteAllocas`
   (`--isolate`): sea-isolate-allocas on the same kind of programs plus

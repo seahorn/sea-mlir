@@ -120,9 +120,10 @@ public:
   const bool isolate, symbolic;
   /// `--float`: some stores of scalar slots write the bits of a float made
   /// from the nondet (f32 into an i32 slot, f64 into an i64 one), and some
-  /// loads are also printed as floats (sometimes asserted ordered), so
-  /// floats move through the cells the passes rewrite; the draws of the
-  /// integer program are the same (a generator of their own)
+  /// loads are also printed as floats (sometimes asserted `uge 1.0`), so
+  /// floats move through the cells the passes rewrite; the float draws
+  /// come from a generator of their own, so the default runs are
+  /// unchanged
   const bool fp;
 
   std::vector<Obj> objs;

@@ -85,8 +85,8 @@ int failures = 0;
 
 struct Gen {
   std::mt19937_64 rng;
-  /// the float draws only, so the integer skeleton of a seed is the same
-  /// with and without `fl`
+  /// the float draws only, so the default runs are unchanged (a float
+  /// mode's sites shift later site numbers)
   std::mt19937_64 frng;
   /// "" (integer state only) or the float type, "f32" / "f64": a float
   /// accumulator in the state between the integer accumulator and the

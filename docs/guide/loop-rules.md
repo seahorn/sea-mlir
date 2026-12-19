@@ -78,7 +78,7 @@ The loop's head is where `cond` is tested; the loop leaves through exit
   `tile_len`, `trips`: the functions you define in the side file
   (`@<program>.loop.<head>.inv`, `.fp.lo`, `.fp.len`, `.effect.value`,
   `.effect.count.0`, `.rank`, `.tile.lo`, `.tile.len`, `.trips.0`). A
-  call passes the integer components only: `fp_lo(i, x)` is
+  call passes the integer and float components only: `fp_lo(i, x)` is
   `fp_lo(i, n)`; memories and pointers are left out. With two loops, a
   suffix `1` or `2` names the loop: `tile_lo1` is
   `@<program>.loop.<h1>.tile.lo`, and `Inv1`, `cond1`, `o1` belong to
@@ -605,8 +605,8 @@ sea.func private @fill.loop.1.effect.count.0(i64, i64) -> i64
 ```
 
 The manifest's `functions` entry gives each argument's origin: `inv`,
-`fp.lo` and `fp.len` take the integer state and the integer inputs
-`(i, n)`; `effect.value` takes the byte offset `e` and the inputs
+`fp.lo` and `fp.len` take the integer and float state and the integer
+and float inputs `(i, n)`; `effect.value` takes the byte offset `e` and the inputs
 `(e, n)`; `effect.count.0` takes the inputs and the integer exit values
 of exit 0 `(n, i)`. Memories and pointers are left out (`omitted`).
 
@@ -922,7 +922,8 @@ leaves, are named together as `<h1>+<h2>`:
   (`sea.loop.adjacent`). One `effect.value` serves both loops. The
   memory after the second loop is one `sea.box.set`. Both loops must
   write from one base pointer defined before the first loop and take
-  the same integer inputs ([template](#effect-over-two-loops)).
+  the same integer and float inputs
+  ([template](#effect-over-two-loops)).
 - `pair=<h1>+<h2>`: the pair program `@<program>.pair.<h1>.<h2>` runs an
   iteration of the first loop and one of the second and asserts that
   their writes are disjoint. No rank is needed
@@ -1090,8 +1091,9 @@ $ sea-opt --mlir-print-debuginfo --sea-promote-allocas --sea-lower-seaimp --cano
   before or after `sea-stamp-block-ids`: it folds the block that the
   lifter puts before the second loop into the first loop's exit block,
   which the chain check needs (`summarize.effect-loops-chain` otherwise).
-- The generated functions take the lifted loop's integer state in the
-  order of the head's arguments, then the integer inputs; the manifest's
+- The generated functions take the lifted loop's integer and float
+  state in the order of the head's arguments, then the integer and float
+  inputs; the manifest's
   `functions` entry lists them.
 
 The tests in the repository carry complete examples.

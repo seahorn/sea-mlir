@@ -1276,14 +1276,15 @@ does; sea-mlir has no exporter of its own for them.
   work and the `sea.fp` ops are the VC's `vc.unsupported-op` until S4.
   Lemma arguments may be floats as well: O19 assumed they stay
   bit-vectors; a float argument is a float nondet in the obligation.
-- `loop.float-value` (lifted later, "As implemented (numerics)") and `lift.float-value` (lifted in "As implemented (passes)") stayed: the `sea.loop` passes
-  are not audited (7.1 item 2). The summary regions of a `sea.loop` (`inv`,
-  `post`) follow the `sea.func` body rule (`sea::macroBodyRefusal`), so
-  they admit float values computed from the integer state; sea-run ignores
-  them, as every summary, and sea-summarize-loops refused the program
-  (`summarize.float-value`, lifted: "As implemented (passes)"). A struct with a float leaf counts as a float
-  value in these refusals (`containsSeaFloat`): sea-run, sea-lift-loops and
-  the `sea.loop` verifier refuse it as they refuse a float.
+- `loop.float-value` (lifted in "As implemented (numerics)") and
+  `lift.float-value` (lifted in "As implemented (passes)") were kept in
+  S3: the `sea.loop` passes were not audited then (7.1 item 2). The
+  summary regions of a `sea.loop` (`inv`, `post`) follow the `sea.func`
+  body rule (`sea::macroBodyRefusal`), so they admit float values
+  computed from the state; sea-run ignores them, as every summary, and
+  sea-summarize-loops refused the program then (`summarize.float-value`,
+  lifted in "As implemented (passes)"). A struct with a float leaf
+  counted as a float value in these refusals (`containsSeaFloat`).
 - `link.fp-env-mismatch` is read strictly (section 6): a side file with
   an environment the main module lacks is refused even without FP ops, and
   a side file with FP ops must state the main module's environment.

@@ -1516,9 +1516,9 @@ checkLoopEffects(ModuleOp module, ProgramOp program, StringRef prefix,
     if (x1 != x2)
       return refuse("summarize.effect-loops-inputs",
                     "the loops' integer and float inputs are not the same "
-                    "values in "
-                    "the same order (value, the tile functions and the trip "
-                    "counts of both loops are functions of one input)",
+                    "values in the same order (value, the tile functions and "
+                    "the trip counts of both loops are functions of one "
+                    "input)",
                     second);
   }
 

@@ -62,8 +62,10 @@
 // --float=f32|f64: a float variable too, updated in every block by a random
 // sea.fp op (float nondets with special values, or the integer nondet
 // converted), printed, asserted or assumed on and converted into x, so the
-// loops carry float state (lifted loops with one must occur); the integer
-// draws are the default run's. --programs=N: seeds 0 .. N-1.
+// loops carry float state (lifted loops with one must occur). The float
+// draws have a generator of their own, so the default runs are unchanged;
+// a float mode's sites shift later site numbers. --programs=N: seeds
+// 0 .. N-1.
 //
 //===----------------------------------------------------------------------===//
 
@@ -113,7 +115,7 @@ class Gen {
 public:
   /// `fl`: "" or a float type ("f32", "f64"): a float variable too, updated
   /// in every block by a sea.fp op (draws from a generator of their own,
-  /// so the integer skeleton is the default run's)
+  /// so the default runs are unchanged)
   explicit Gen(unsigned seed, std::string fl = "")
       : rng(seed), frng(seed * 31 + 7), fl(std::move(fl)) {}
 

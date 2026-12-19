@@ -82,6 +82,9 @@ Each item is described in full in its entry below.
   `promote.float-value`, `isolate.float-value` and
   `erase-mem-ssa.float-value` are gone; `sea-test-loop-writes` prints a
   float constant in a term as its attribute (`2.000000e+00 : f32`).
+- The messages of `summarize.state-type` and
+  `summarize.effect-loops-inputs` name floats; the instance reason
+  `witness-unsupported` now means a pointer or address operand.
 - The error kind `summarize.float-value` is gone; the summary manifest of
   a program with floats lists float arguments (`"type": "f32"`) in a
   function's `args`.
