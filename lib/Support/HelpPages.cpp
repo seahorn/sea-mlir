@@ -15,8 +15,13 @@ using namespace llvm;
 
 namespace sea {
 
-static SmallPtrSet<const cl::Option *, 16> &pageOnlyOptions() {
-  static SmallPtrSet<const cl::Option *, 16> set;
+static SmallPtrSet<const cl::Option *, 32> &pageOnlyOptions() {
+  static SmallPtrSet<const cl::Option *, 32> set;
+  return set;
+}
+
+static SmallPtrSet<const cl::Option *, 32> &mainOptions() {
+  static SmallPtrSet<const cl::Option *, 32> set;
   return set;
 }
 
@@ -24,6 +29,8 @@ void HelpPageOnly::apply(cl::Option &o) const {
   o.setHiddenFlag(cl::Hidden);
   pageOnlyOptions().insert(&o);
 }
+
+void HelpMain::apply(cl::Option &o) const { mainOptions().insert(&o); }
 
 bool isHelpPageOnly(const cl::Option &o) {
   return pageOnlyOptions().contains(&o);
@@ -33,44 +40,65 @@ StringRef helpPageName(const cl::OptionCategory &cat) {
   return cat.getName().split(':').first.trim();
 }
 
-/// The options on \p cat's page, sorted by name: the visible ones and the
-/// page-only ones (each once; aliases and sinks are in the map too).
-static SmallVector<cl::Option *> pageOptions(const cl::OptionCategory &cat) {
+/// "solvers and limits" of "solve: solvers and limits (docs/...)"
+static StringRef helpPageGloss(const cl::OptionCategory &cat) {
+  StringRef rest = cat.getName().split(':').second.trim();
+  return rest.split(" (docs/").first.trim();
+}
+
+/// Each registered option once (aliases and sinks share the map).
+static SmallVector<cl::Option *> registeredOptions() {
   SmallVector<cl::Option *> opts;
   SmallPtrSet<cl::Option *, 32> seen;
-  for (auto &entry : cl::getRegisteredOptions()) {
-    cl::Option *o = entry.second;
-    if (!seen.insert(o).second || !is_contained(o->Categories, &cat))
+  for (auto &entry : cl::getRegisteredOptions())
+    if (seen.insert(entry.second).second)
+      opts.push_back(entry.second);
+  return opts;
+}
+
+void applyHelpPages(const HelpPages &p) {
+  for (cl::Option *o : registeredOptions()) {
+    if (o->getOptionHiddenFlag() != cl::NotHidden ||
+        mainOptions().contains(o) ||
+        none_of(p.categories, [&](cl::OptionCategory *c) {
+          return is_contained(o->Categories, c);
+        }))
       continue;
-    cl::OptionHidden h = o->getOptionHiddenFlag();
-    if (h == cl::ReallyHidden || (h == cl::Hidden && !isHelpPageOnly(*o)))
-      continue;
-    opts.push_back(o);
+    o->setHiddenFlag(cl::Hidden);
+    pageOnlyOptions().insert(o);
   }
+}
+
+/// The options on \p cat's page, sorted by name.
+static SmallVector<cl::Option *> pageOptions(const cl::OptionCategory &cat) {
+  SmallVector<cl::Option *> opts;
+  for (cl::Option *o : registeredOptions())
+    if (isHelpPageOnly(*o) && is_contained(o->Categories, &cat))
+      opts.push_back(o);
   llvm::sort(opts, [](const cl::Option *a, const cl::Option *b) {
     return a->ArgStr < b->ArgStr;
   });
   return opts;
 }
 
-static unsigned countPageOnly(ArrayRef<cl::Option *> opts) {
-  return llvm::count_if(opts,
-                        [](const cl::Option *o) { return isHelpPageOnly(*o); });
+/// The categories with a page (at least one page option).
+static SmallVector<cl::OptionCategory *> pages(const HelpPages &p) {
+  SmallVector<cl::OptionCategory *> out;
+  for (cl::OptionCategory *c : p.categories)
+    if (!pageOptions(*c).empty())
+      out.push_back(c);
+  return out;
 }
 
 static void printPageList(raw_ostream &os, const HelpPages &p) {
+  SmallVector<cl::OptionCategory *> cats = pages(p);
   size_t w = 0;
-  for (cl::OptionCategory *c : p.categories)
+  for (cl::OptionCategory *c : cats)
     w = std::max(w, helpPageName(*c).size());
-  for (cl::OptionCategory *c : p.categories) {
-    SmallVector<cl::Option *> opts = pageOptions(*c);
+  for (cl::OptionCategory *c : cats) {
     StringRef name = helpPageName(*c);
     os << "  " << name;
-    os.indent(w - name.size() + 2)
-        << opts.size() << (opts.size() == 1 ? " option" : " options");
-    if (unsigned n = countPageOnly(opts))
-      os << ", " << n << " not in --help";
-    os << '\n';
+    os.indent(w - name.size() + 2) << helpPageGloss(*c) << '\n';
   }
 }
 
@@ -78,13 +106,13 @@ int runHelpPage(raw_ostream &err, const HelpPages &p, StringRef selection) {
   raw_ostream &os = outs(); // the cl option printers write to outs()
   if (selection.empty()) {
     os << p.tool << " help pages (" << p.tool
-       << " --help-page=<page>: the page's options, with those --help "
-          "leaves out):\n";
+       << " --help-page=<page>: the options of that category --help leaves "
+          "out):\n";
     printPageList(os, p);
     os << "\nBACK: " << p.tool << " --help (the main options)\n";
     return 0;
   }
-  for (cl::OptionCategory *c : p.categories) {
+  for (cl::OptionCategory *c : pages(p)) {
     if (helpPageName(*c) != selection)
       continue;
     SmallVector<cl::Option *> opts = pageOptions(*c);
@@ -105,22 +133,14 @@ int runHelpPage(raw_ostream &err, const HelpPages &p, StringRef selection) {
   return 1;
 }
 
-std::string helpPagesLine(const HelpPages &p) {
-  std::string more;
-  for (cl::OptionCategory *c : p.categories)
-    if (countPageOnly(pageOptions(*c))) {
-      if (!more.empty())
-        more += ", ";
-      more += helpPageName(*c).str();
-    }
-  std::string line =
-      ("More options: `" + p.tool + " --help-page=<category>` (a heading below")
-          .str();
-  if (!more.empty())
-    line += "; only there: " + more;
-  line += "); details: docs/agents/" + p.tool.str() +
-          "/<category>.md; --help-hidden: all.\n";
-  return line;
+std::string helpPagesText(const HelpPages &p) {
+  std::string text;
+  raw_string_ostream os(text);
+  os << "More options: `" << p.tool
+     << " --help-page=<page>` (details: docs/agents/" << p.tool
+     << "/<page>.md; --help-hidden: every option, internal too):\n";
+  printPageList(os, p);
+  return text;
 }
 
 } // namespace sea

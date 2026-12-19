@@ -162,7 +162,8 @@ static cl::OptionCategory
 static cl::OptionCategory catUf("uf: uninterpreted functions, axioms, FP math "
                                 "ops (docs/agents/sea-vc/uf.md)");
 // the help pages (sea-vc --help-page=<page>, sea/Support/HelpPages.h): every
-// category above; options marked sea::helpPageOnly are on their page only
+// category above; --help lists the options marked sea::helpMain, a page the
+// other visible ones of its category and those marked sea::helpPageOnly
 static cl::OptionCategory *const helpPageCategories[] = {
     &catSolve,  &catSmt2,      &catEncode, &catLower, &catUnroll, &catMemory,
     &catSeam,   &catAckermann, &catChecks, &catSplit, &catReach,  &catReplay,
@@ -173,12 +174,12 @@ static cl::opt<std::string>
 static cl::opt<std::string> programName(
     "program",
     cl::desc("Program to check; default: the only one (several: an error)"),
-    cl::value_desc("name"), cl::cat(catSolve));
+    cl::value_desc("name"), sea::helpMain, cl::cat(catSolve));
 
 static cl::list<std::string> linkFiles(
     "link",
     cl::desc("Side file of sea.func macros to link (repeatable); default none"),
-    cl::value_desc("file"), cl::cat(catSolve));
+    cl::value_desc("file"), sea::helpMain, cl::cat(catSolve));
 
 static cl::opt<bool> linkOverrideUf(
     "link-override-uf",
@@ -198,7 +199,7 @@ static cl::opt<Backend>
                        clEnumValN(Backend::Arena, "arena",
                                   "arena rewrite, then z3 (experiment; "
                                   "docs/design/QfbvDriver.md)")),
-            cl::cat(catSolve));
+            sea::helpMain, cl::cat(catSolve));
 
 /// --solver=arena: the solver of the verdict and of the reach, --ack-relax
 /// and --split part checks; z3 for the auxiliary checks
@@ -234,7 +235,7 @@ static Backend auxBackend() {
 static cl::opt<bool> smt2(
     "smt2",
     cl::desc("Print the query as SMT-LIB and exit (no solver); default off"),
-    cl::init(false), cl::cat(catSmt2));
+    cl::init(false), sea::helpMain, cl::cat(catSmt2));
 
 static cl::opt<bool>
     terms("terms",
@@ -269,7 +270,8 @@ static cl::opt<unsigned>
     unrollBound("unroll",
                 cl::desc("With --lower: unroll loops to k head executions "
                          "(loops need it); default none"),
-                cl::value_desc("k"), cl::init(0), cl::cat(catUnroll));
+                cl::value_desc("k"), cl::init(0), sea::helpMain,
+                cl::cat(catUnroll));
 
 static cl::list<std::string>
     unrollAt("unroll-at",
@@ -319,7 +321,7 @@ static cl::opt<bool>
 static cl::opt<bool> lower(
     "lower",
     cl::desc("Run the VC lowering first (sea-opt --sea-vc-lower); default off"),
-    cl::init(false), cl::cat(catLower));
+    cl::init(false), sea::helpMain, cl::cat(catLower));
 
 static cl::opt<bool>
     lowerOpt("lower-opt",
@@ -373,7 +375,7 @@ static cl::opt<std::string>
     printLowered("print-lowered",
                  cl::desc("Write the program the VC encodes (VC names) to this "
                           "file; default none"),
-                 cl::value_desc("file"), cl::cat(catLower));
+                 cl::value_desc("file"), sea::helpMain, cl::cat(catLower));
 
 static cl::opt<std::string>
     placeIn("place-in",
@@ -578,7 +580,7 @@ static cl::opt<bool>
     checkInb("check-inb",
              cl::desc("A-INB job: bounds-check every access (needs --lower "
                       "--seam --ackermannize=off); default off"),
-             cl::init(false), cl::cat(catChecks));
+             cl::init(false), sea::helpMain, cl::cat(catChecks));
 static cl::opt<std::string>
     checkInbDir("check-inb-dir",
                 cl::desc("With --check-inb: keep parts and outputs in this "
@@ -614,7 +616,7 @@ static cl::opt<bool> recoverAsserts(
     "recover-asserts",
     cl::desc("With --lower: one assert per sassert site of SeaHorn's error "
              "block; default off"),
-    cl::init(false), cl::cat(catChecks));
+    cl::init(false), sea::helpMain, cl::cat(catChecks));
 static cl::opt<bool> recoverAssertsMarkers(
     "recover-asserts-markers",
     cl::desc("With --recover-asserts: other asserts are markers (mode B); "
@@ -624,7 +626,7 @@ static cl::opt<bool> splitAssertsOpt(
     "split-asserts",
     cl::desc("With --lower: one part per assert, earlier asserts assumed; "
              "default off"),
-    cl::init(false), cl::cat(catChecks));
+    cl::init(false), sea::helpMain, cl::cat(catChecks));
 static cl::opt<std::string> splitAssertsDir(
     "split-asserts-dir",
     cl::desc("With --split-asserts: keep parts and outputs in this "
@@ -726,7 +728,7 @@ static cl::list<std::string>
     z3Params("z3-param",
              cl::desc("Global z3 parameter key=value (repeatable or "
                       "comma-separated); default none"),
-             cl::CommaSeparated, cl::value_desc("key=value"),
+             cl::CommaSeparated, cl::value_desc("key=value"), sea::helpMain,
              cl::cat(catSolve));
 
 static cl::opt<unsigned> z3AigMaxMemory(
@@ -800,12 +802,12 @@ static cl::opt<bool>
     seam("seam",
          cl::desc("SeaM: object-aware rewriting of loads and "
                   "stores (needs placed objects); default off"),
-         cl::init(false), cl::cat(catSeam));
+         cl::init(false), sea::helpMain, cl::cat(catSeam));
 
 static cl::opt<bool> simplifyOpt(
     "simplify",
     cl::desc("Normalize every VC term (BvRules); default off, on under --seam"),
-    cl::init(false), cl::cat(catEncode));
+    cl::init(false), sea::helpMain, cl::cat(catEncode));
 
 static cl::opt<bool> simplifyArrays(
     "simplify-arrays",
@@ -979,7 +981,7 @@ static cl::opt<FpMath>
                                  "an uninterpreted function per (op, type, "
                                  "mode, n); a sat is replayed with the "
                                  "model's values and with run B (uf-cex:)")),
-           cl::init(FpMath::Refuse), sea::helpPageOnly, cl::cat(catUf));
+           cl::init(FpMath::Refuse), sea::helpMain, cl::cat(catUf));
 // axioms over uninterpreted functions (UninterpretedFunctions.md, 9.6)
 static cl::opt<bool> ufAxiomsConsistency(
     "uf-axioms-consistency",
@@ -1474,7 +1476,7 @@ static cl::opt<sea::out::Format> outFormat(
         clEnumValN(
             sea::out::Format::Jsonl, "jsonl",
             "one JSON object per line (docs/reference/output-formats.md)")),
-    cl::cat(catOutput));
+    sea::helpMain, cl::cat(catOutput));
 
 /// stdout: every line goes through it (sea/Support/Output.h); set in main
 static sea::out::Emitter *gOut = nullptr;
@@ -1585,7 +1587,8 @@ static cl::opt<unsigned>
     solveTimeout("timeout",
                  cl::desc("Solver check wall-clock limit, s (not VC "
                           "generation; expiry: unknown); 0 (default): none"),
-                 cl::init(0), cl::value_desc("seconds"), cl::cat(catSolve));
+                 cl::init(0), cl::value_desc("seconds"), sea::helpMain,
+                 cl::cat(catSolve));
 
 /// Warning vc.solve-timeout: the solve of the query ended at a limit
 /// (\p limit, as text). Says the backend and the limit, the query's size and
@@ -1635,13 +1638,13 @@ static void warnSolveLimit(const sea::ArithStats::Brief &shape,
 static cl::opt<unsigned> memLimit(
     "mem-limit",
     cl::desc("Memory limit, GB (RLIMIT_AS + solver limits); 0 (default): none"),
-    cl::init(0), cl::value_desc("GB"), cl::cat(catSolve));
+    cl::init(0), cl::value_desc("GB"), sea::helpMain, cl::cat(catSolve));
 
 static cl::opt<bool>
     vcgenOnly("vcgen-only",
               cl::desc("Generate and check the VC, print statistics; no "
                        "solver; default off"),
-              cl::init(false), cl::cat(catSmt2));
+              cl::init(false), sea::helpMain, cl::cat(catSmt2));
 
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
 // the safety query
@@ -1650,7 +1653,7 @@ static cl::opt<std::string> reachOpt(
     cl::desc("Is each target reached, earlier assumes holding? Kinds: "
              "checks, blocks, failures, covers, all (alone: checks,covers); "
              "default off"),
-    cl::init(""), cl::ValueOptional, cl::value_desc("kinds"),
+    cl::init(""), cl::ValueOptional, cl::value_desc("kinds"), sea::helpMain,
     cl::cat(catReach));
 // the kinds --reach selects (none: off), from reachOpt and --reach-failures
 static sea::ReachKinds reachKinds;
@@ -2605,7 +2608,7 @@ static cl::list<std::string>
     configFiles("config",
                 cl::desc("Read options from a config file or profile name "
                          "(repeatable); default none"),
-                cl::value_desc("file|name"), cl::cat(catConfig));
+                cl::value_desc("file|name"), sea::helpMain, cl::cat(catConfig));
 
 /// The directories a bare --config name is looked up in, in order.
 static std::vector<std::string> profileDirs(const char *argv0) {
@@ -2807,15 +2810,17 @@ static cl::opt<std::string> agent(
     "agent",
     cl::desc(
         "Print the agent guide (=<topic>: one topic) and exit; default none"),
-    cl::ValueOptional, cl::value_desc("topic"), cl::cat(catOutput));
+    cl::ValueOptional, cl::value_desc("topic"), sea::helpMain,
+    cl::cat(catOutput));
 
 // --help-page: the list of pages; --help-page=<page>: a category's options,
 // with those --help leaves out (sea/Support/HelpPages.h)
 static cl::opt<std::string>
     helpPage("help-page",
-             cl::desc("List the help pages (=<category>: print one) and "
+             cl::desc("List the help pages (=<page>: print one) and "
                       "exit; default none"),
-             cl::ValueOptional, cl::value_desc("page"), cl::cat(catOutput));
+             cl::ValueOptional, cl::value_desc("page"), sea::helpMain,
+             cl::cat(catOutput));
 
 // --help: the pointer to --agent first (the overview) and last; the
 // overview's second line names the help pages (built in main, once every
@@ -3363,9 +3368,10 @@ int main(int argc, char **argv) {
     }
   }
   // a usage error points to the guide as well
+  sea::applyHelpPages(helpPages);
   const std::string helpOverview = "Verify a sea program with a VC\n\n" +
                                    sea::agentPointer("sea-vc") + "\n" +
-                                   sea::helpPagesLine(helpPages);
+                                   sea::helpPagesText(helpPages);
   if (!sea::diag::parseCommandLine(args.size(), args.data(), helpOverview,
                                    "sea-vc",
                                    "sea-vc: " + sea::agentPointer("sea-vc") +

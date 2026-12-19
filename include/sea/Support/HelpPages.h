@@ -3,22 +3,23 @@
 
 //===- HelpPages.h - --help-page: option pages beside --help ----*- C++ -*-===//
 //
-// A tool's --help is the main option reference and stays short: agent
-// harnesses keep only a few KB of a command's output. Help pages hold the
-// rest. Every option category of a tool is a page, named by the
-// category's name up to its first `:` (`uf` for "uf: ... (docs/...)");
-// `<tool> --help-page=<page>` prints the category's options, one entry
-// each with its full description, values and default:
+// A tool's --help is the main page and stays short: agent harnesses keep
+// only a few KB of a command's output (cutting the middle). Help pages
+// hold the other options, each visible option on exactly one of them:
 //
-//   - the options --help lists (visible), and
-//   - the options marked `sea::helpPageOnly`: on their category's page,
-//     not in --help (cl::Hidden, so --help-hidden still lists them).
+//   - --help: the options marked `sea::helpMain` (what the common
+//     workflows run);
+//   - the page of its category, `<tool> --help-page=<page>` (the
+//     category's name up to its first `:`, `uf` for "uf: ... (docs/...)"):
+//     every other visible option of the tool's categories (applyHelpPages
+//     hides it from --help), and the options marked `sea::helpPageOnly`.
 //
-// Other hidden options (internal, debug, test knobs) are on no page:
-// --help-hidden only. `<tool> --help-page` lists the pages; an unknown
-// page is an error that lists them (status 1). helpPagesLine is the line
-// --help prints near its top: how to reach the pages and which pages hold
-// options --help leaves out.
+// A page prints its options, one entry each with the description, values
+// and default. Other hidden options (internal, debug, test knobs) are on
+// no page: --help-hidden only, which lists every option. A category with
+// no page option has no page. `<tool> --help-page` lists the pages; an
+// unknown page is an error that lists them (status 1). helpPagesText is
+// the part of --help's overview that names every page with its gloss.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_SUPPORT_HELPPAGES_H
@@ -34,11 +35,19 @@
 namespace sea {
 
 /// A cl modifier: the option is on its category's help page, not in
-/// --help (it is made cl::Hidden; --help-hidden lists it).
+/// --help (it is made cl::Hidden; --help-hidden lists it). For an option
+/// that would be hidden otherwise; applyHelpPages puts every unmarked
+/// visible option on its page too.
 struct HelpPageOnly {
   void apply(llvm::cl::Option &o) const;
 };
 inline constexpr HelpPageOnly helpPageOnly{};
+
+/// A cl modifier: the option is on --help, the main page.
+struct HelpMain {
+  void apply(llvm::cl::Option &o) const;
+};
+inline constexpr HelpMain helpMain{};
 
 /// Whether \p o was declared with helpPageOnly.
 bool isHelpPageOnly(const llvm::cl::Option &o);
@@ -54,6 +63,11 @@ struct HelpPages {
   llvm::ArrayRef<llvm::cl::OptionCategory *> categories;
 };
 
+/// Moves every visible option of \p pages' categories that is not marked
+/// helpMain to its page (cl::Hidden). Call it once every option is
+/// registered and categorized, before the command line is parsed.
+void applyHelpPages(const HelpPages &pages);
+
 /// Prints what `--help-page[=<selection>]` asks for to llvm::outs() (where
 /// the cl option printers write): "" the list of pages, a page's name that
 /// page. Returns the exit status: 0, or 1 for an unknown page (the error,
@@ -61,10 +75,10 @@ struct HelpPages {
 int runHelpPage(llvm::raw_ostream &err, const HelpPages &pages,
                 llvm::StringRef selection);
 
-/// The line of --help that names the pages: `More options: <tool>
-/// --help-page=<page> ...`, newline-terminated; it names the pages with
-/// options --help leaves out.
-std::string helpPagesLine(const HelpPages &pages);
+/// The part of --help's overview that names the pages: `More options:
+/// <tool> --help-page=<page> ...:` then one line per page, its name and
+/// gloss (the category's title).
+std::string helpPagesText(const HelpPages &pages);
 
 } // namespace sea
 

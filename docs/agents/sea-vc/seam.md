@@ -1,6 +1,6 @@
 # sea-vc: SeaM
 
-The details behind the `sea-vc --help` category `seam` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `seam` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Commands
 
@@ -357,7 +357,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--seam`: SeaM, the memory rewriter ([Background: SeaM](../../reference/seam.md), docs/design/SeaM.md): encode each object base (`sea.segment`) as the object term segment(obj.\<name\>, \<address\>), erased at the solver boundary to the constant obj.\<name\> with obj.\<name\> = \<address\> (docs/design/PtrSegment.md), and rewrite every load and store as it is encoded (object-aware read-over-write, pointer normalization, ite and Boolean simplification). Requires `--vc-join=ite`
 - `--seam-premises`: With --seam: use the named premises A-SEP (no cell is accessed through two different objects in one execution), A-NULL (no access of positive width through an object of size 0, such as null) and A-NOWRAP (an access address base + offset does not wrap); reported as assume.a-sep / a-null / a-nowrap. --seam-premises=0 uses no assumption: the rewriting is valid over plain bit-vectors and arrays

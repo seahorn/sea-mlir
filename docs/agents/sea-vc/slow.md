@@ -1,6 +1,6 @@
 # sea-vc: Slow runs and blowups
 
-The details behind the `sea-vc --help` category `slow` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `slow` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -81,7 +81,7 @@ The records of this area (`--format=jsonl`): `arith-total`, `arith-op`, `arith-l
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--progress`: Log the start and end of each phase on stderr, or the log file: an alias of --log=vc.phase (=false: vc.phase:0) (lower, encode, simplify, solver-term, ackermann, solve, replay, replay-original, check-inb, split-asserts); the end with time, memory and sizes; progress lines inside encode (--progress-interval)
 - `--progress-interval=<seconds>`: The `vc.phase progress` lines inside `encode`: one when this many seconds passed since the last (checked before each op and after each block); 0: one after every block (default 10, untuned); under `--mem-limit` also how often the mem-limit-progress note is refreshed ([Logging](../../reference/logging.md))

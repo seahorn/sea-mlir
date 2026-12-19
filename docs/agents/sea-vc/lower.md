@@ -1,6 +1,6 @@
 # sea-vc: The lowering and the input form
 
-The details behind the `sea-vc --help` category `lower` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `lower` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -201,7 +201,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--lower`: Run the VC lowering pipeline first (`sea-opt --sea-vc-lower`; lib/Transforms/Passes.cpp): `sea-lower-seaimp` (seaimp variables to SSA values, [SeaImp](../../design/SeaImp.md); run right after parsing), `sea-verify-shadow` (the shadow-memory refusals), `sea-apply-tracking`, sccp, `sea-normalize-bool` (the i1 normal forms, [Fact folds, K8](../../design/FactFolds.md#i1-normal-forms-k8)), `sea-scalarize-structs`; for abstract pointers `sea-lower-shadow` (pair keys of shadow memories), `sea-drop-fresh-memhavoc`, `sea-lower-tracking`, `sea-lower-fat-pointers`, `sea-place-static` (placement of abstract objects); `sea-widen-memory` (`--widen-memory=k`); `sea-expand-memset` (not with `--seam`); `sea-merge-asserts`, `sea-split-wide-access` (wide accesses kept whole with `--seam --seam-wide`), `sea-expand-intrinsics`, `sea-split-critical-edges`; cse after sccp and canonicalize + cse before splitting edges (`--lower-opt`)
 - `--lower-opt`: With --lower: upstream cse after sccp, canonicalize + cse after the lowerings (merge equal values, fold (constant assumes / asserts, straight blocks, a load of a just-stored value), erase dead ops and unreachable blocks; default on; =false keeps every op)

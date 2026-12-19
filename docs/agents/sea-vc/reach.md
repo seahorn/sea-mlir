@@ -1,6 +1,6 @@
 # sea-vc: Reachability of check sites
 
-The details behind the `sea-vc --help` category `reach` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `reach` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -194,7 +194,7 @@ The records of this area (`--format=jsonl`): `reach`, `reach.program`. Their fie
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--reach[=<kinds>]`: Instead of the safety query: decide, per target, whether an execution reaches it with every earlier assume holding (one query per target; no `result:` line); one `reach:` line per target ([Output formats](../../reference/output-formats.md#reach)). The kinds, a comma list:
     - `off`: the safety query (default)

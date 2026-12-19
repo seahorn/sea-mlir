@@ -91,19 +91,25 @@ Each item is described in full in its entry below.
 
 ### Changes
 
-- `sea-vc --help-page[=<category>]`: help pages beside `--help`, which
-  stays the short main option reference (within its size budget). Every
-  `--help` category is a page; `--help-page=<category>` prints its
-  options, also those `--help` leaves out, with their full one-entry
-  description and values; `--help-page` lists the pages, an unknown page
-  is an error that lists them (status 1). `--help` names the pages in its
-  second line. The new category `uf` (docs/agents/sea-vc/uf.md) is on its
-  page only: `--fp-math` (out of `--help`, its full description back),
-  `--uf-axioms-consistency`, `--uf-instantiate`, `--uf-instances-warn`,
-  `--uf-instance-size-warn`, `--uf-pairs-warn` (from `encode`) and
-  `--link-override-uf` (from `solve`); their reference text moved from
-  encode.md and solve.md to uf.md. Internal and test options stay in
-  `--help-hidden` only. No option changed its name, value or default.
+- `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
+  harnesses cut long output in the middle): the options of the common
+  workflows (`--program`, `--link`, `--solver`, `--timeout`,
+  `--mem-limit`, `--z3-param`, `--lower`, `--print-lowered`, `--unroll`,
+  `--seam`, `--simplify`, `--reach`, `--check-inb`, `--recover-asserts`,
+  `--split-asserts`, `--smt2`, `--vcgen-only`, `--config`, `--format`,
+  `--fp-math`, `--agent`, `--help-page`) and the list of help pages, each
+  with its title. `sea-vc --help-page=<category>` prints a category's other
+  options, one entry each; `--help-page` lists the pages, an unknown page
+  is an error that lists them (status 1). Each visible option is on
+  exactly one of `--help` and its page; internal and test options stay in
+  `--help-hidden` only, which lists every option. The new category `uf`
+  (docs/agents/sea-vc/uf.md): `--fp-math` (in `--help`, its full
+  description back), and on its page `--uf-axioms-consistency`,
+  `--uf-instantiate`, `--uf-instances-warn`, `--uf-instance-size-warn`,
+  `--uf-pairs-warn` (from `encode`, hidden before) and
+  `--link-override-uf` (from `solve`, hidden before); their reference
+  text moved from encode.md and solve.md to uf.md. No option changed its
+  name, value or default.
 - `sea-vc --fp-math=uf` (default `refuse`, the error
   `vc.fp-op-unsupported` as before): each sea.fp math op without an exact
   encoding (`sea.fp.exp`, `log`, `rsqrt`; `sqrt` and `reciprocal` with a

@@ -1,6 +1,6 @@
 # sea-vc: Loops
 
-The details behind the `sea-vc --help` category `unroll` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `unroll` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -20,7 +20,7 @@ The records of this area (`--format=jsonl`): `unroll-cuts`, `unroll-bound-reache
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--unroll=<k>`: With --lower: unroll the loops of the program to k head executions per loop and context (sea-lcssa, then sea-unroll{bound=k}, first, before sea-lower-seaimp and before anything reads the program; docs/design/Unroll.md). A loop cut at k is assumed not reached (assume.unroll-bound), unless --unroll-check-cuts checks it. No default: a program with a loop needs it
 - `--unroll-at=<head=k>`: With --unroll: the bound of one loop, \<head id\>=\<k\> (repeatable; the head id the cuts report, unroll-bound-reached: head=\<id\>): k head executions per context of that loop, inside an outer loop per outer iteration; other loops use --unroll. An id that heads no loop is error unroll.unknown-head, naming the heads

@@ -13,8 +13,8 @@
 // Budgets (test/Tools/agent-guide.test, Inputs/agent-budget.py): the
 // router <= 3 KB without its DOCS lines, a topic <= 6 KB, as printed. Every
 // option a DECIDE, SESSION or COMBINATIONS section names is in the visible
-// --help (Inputs/agent-recommended.py). Every command a topic shows runs on
-// a small input in test/Tools/agent-examples.test.
+// --help or on a help page (Inputs/agent-recommended.py). Every command a topic
+// shows runs on a small input in test/Tools/agent-examples.test.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_TOOLS_SEA_VC_AGENTGUIDETEXT_H
@@ -162,7 +162,7 @@ without --unroll or --summarize-loops; --mem=lambda is z3 only.
 
 MORE: docs/agents/running.md, docs/guide/output.md,
 docs/agents/sea-vc/solve.md, docs/agents/sea-vc/lower.md, docs/agents/profiles.md;
-sea-vc --help (categories solve, lower, config).
+sea-vc --help-page=solve and =lower.
 )"},
     {"replay", "read a counterexample; a replay that does not confirm it",
      R"(INTENT: read a counterexample, run it again, and tell a program bug from a
@@ -234,7 +234,7 @@ FOOT-GUNS:
 
 MORE: docs/guide/counterexamples.md, docs/reference/print.md,
 docs/agents/sea-vc/replay.md (every replay line), docs/design/Print.md,
-docs/agents/minimizing.md; sea-vc --help (category replay).
+docs/agents/minimizing.md; sea-vc --help-page=replay.
 )"},
     {"slow", "slow, timeout, out of memory: size or search, census",
      R"(INTENT: a job is slow, times out or runs out of memory: find whether the
@@ -316,7 +316,7 @@ MORE: docs/agents/slow-vc.md (steps 0-8), docs/agents/blowups.md (census,
 growth, switches), docs/agents/sea-vc/slow.md (every stats and budget line),
 docs/agents/sea-vc/ackermann.md, docs/agents/sea-vc/encode.md,
 docs/agents/sea-vc/solve.md (--solver=arena);
-sea-vc --help (categories slow, ackermann, encode, solve).
+sea-vc --help-page=slow, =ackermann, =encode, =solve.
 )"},
     {"split", "case-split a hard query; what to split on",
      R"(INTENT: a query times out and you suspect one path-merged value (an address
@@ -375,7 +375,7 @@ FOOT-GUNS:
   - Rankings are cheap counts, not a measure of hardness.
 
 MORE: docs/design/Split.md, docs/agents/sea-vc/split.md (every split line
-and field); sea-vc --help (category split).
+and field); sea-vc --help-page=split.
 )"},
     {"seam", "pointers and objects with SeaM; the premises it assumes",
      R"(INTENT: verify programs with pointers and objects efficiently. --seam
@@ -439,7 +439,7 @@ FOOT-GUNS:
 MORE: docs/reference/seam.md (background), docs/design/SeaM.md,
 docs/design/SeaM-memops.md, docs/agents/sea-vc/seam.md (every flag, rule
 counter and line), docs/agents/sea-vc/memory.md (memory model);
-sea-vc --help (categories seam, memory).
+sea-vc --help-page=seam and =memory.
 )"},
     {"checks", "named assumptions and the jobs that discharge them",
      R"(INTENT: an answer that rests on a named assumption is only as good as the
@@ -543,7 +543,7 @@ FOOT-GUNS:
 
 MORE: docs/design/CheckInb.md, docs/agents/sea-vc/checks.md (every ledger
 and job line), docs/reference/output-formats.md ("The A-INB discharge
-job"), docs/design/PtrIndex.md; sea-vc --help (category checks).
+job"), docs/design/PtrIndex.md; sea-vc --help-page=checks.
 )"},
     {"lemma", "a fact proved once, applied often: sea.lemma",
      R"(INTENT: prove a hard arithmetic fact once, in small guided queries, and
@@ -686,7 +686,7 @@ FOOT-GUNS:
 
 MORE: docs/design/Unroll.md, docs/design/PureLoops.md (sea.loop and
 summaries), docs/reference/loops-file.md, docs/agents/sea-vc/unroll.md
-(every rule and line); sea-vc --help (category unroll).
+(every rule and line); sea-vc --help-page=unroll.
 )"},
     {"loop-rules", "loop writes: footprint, effect, pair",
      R"(INTENT: prove what a sea.loop writes for every trip count, without
@@ -843,7 +843,7 @@ FOOT-GUNS:
 
 MORE: docs/guide/proof-controls.md, docs/reference/output-formats.md
 ("Reach"), docs/agents/sea-vc/reach.md (every rule and line);
-sea-vc --help (category reach).
+sea-vc --help-page=reach.
 )"},
     {"smt2", "the query as SMT-LIB; compare the queries of two builds",
      R"(INTENT: get the query out of the tool: to run a solver by hand, to measure
@@ -902,7 +902,7 @@ FOOT-GUNS:
     rewrite: compare queries made with the same flags.
 
 MORE: docs/agents/sea-vc/smt2.md, docs/agents/slow-vc.md section 1,
-docs/agents/gates.md; sea-vc --help (categories smt2, encode).
+docs/agents/gates.md; sea-vc --help-page=smt2 and =encode.
 )"},
     {"output", "jsonl and jq, BRUNCH stats, logs",
      R"(INTENT: drive sea-vc from a script: one JSON object per stdout line, a
@@ -967,8 +967,7 @@ FOOT-GUNS:
 
 MORE: docs/reference/output-formats.md, docs/reference/logging.md,
 docs/agents/sea-vc/output.md (the guide's full kind table and BRUNCH keys),
-docs/agents/running.md ("Machine-readable output"); sea-vc --help
-(category output).
+docs/agents/running.md ("Machine-readable output"); sea-vc --help-page=output.
 )"},
     {"status", "every exit status and what to do with it",
      R"(INTENT: act on the exit status of a run. The code says what kind of

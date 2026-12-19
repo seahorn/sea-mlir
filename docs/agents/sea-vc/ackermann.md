@@ -1,6 +1,6 @@
 # sea-vc: The Ackermann lowering
 
-The details behind the `sea-vc --help` category `ackermann` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `ackermann` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Commands
 
@@ -177,7 +177,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--ackermannize=<value>`: Lower reads of read-only array constants (initial memories, memhavoc arrays) to fresh constants with functional-consistency constraints, after the solver boundary (docs/design/Ackermann.md)
     - `=auto`: on when the query has no store, except with --solver=bitwuzla (default)

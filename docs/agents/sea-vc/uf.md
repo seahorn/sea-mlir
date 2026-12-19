@@ -1,6 +1,6 @@
 # sea-vc: Uninterpreted functions, axioms, FP math ops
 
-The details behind the help page `sea-vc --help-page=uf` (the category `uf`) and the workflow topics of `sea-vc --agent`, which point here. Its options are on that page only, not in `sea-vc --help`. Sections: the reference text of the area, its output lines and jsonl records, and every option of the category with its full description. [sea-vc reference](index.md) lists the pages; the design is [UninterpretedFunctions](../../design/UninterpretedFunctions.md) and [FpMath](../../design/FpMath.md).
+The details behind the help page `sea-vc --help-page=uf` (the category `uf`) and the workflow topics of `sea-vc --agent`, which point here. `--fp-math` is in `sea-vc --help`; the other options of the category are on that page only. Sections: the reference text of the area, its output lines and jsonl records, and every option of the category with its full description. [sea-vc reference](index.md) lists the pages; the design is [UninterpretedFunctions](../../design/UninterpretedFunctions.md) and [FpMath](../../design/FpMath.md).
 
 ## Commands
 
@@ -24,7 +24,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## Options
 
-The full descriptions; `sea-vc --help-page=uf` shows one entry each.
+The full descriptions; `sea-vc --help` (`--fp-math`) and `sea-vc --help-page=uf` (the others) show one entry each.
 
 - `--fp-math=<value>`: the sea.fp math ops without an exact encoding in the VC: `sea.fp.exp`, `log`, `rsqrt`, and `sqrt` / `reciprocal` with a declared bound `ulp n` (without one they are exact, `fp.sqrt` / `fp.div`, no switch) ([FpMath](../../design/FpMath.md), [UninterpretedFunctions](../../design/UninterpretedFunctions.md))
     - `=refuse`: error `vc.fp-op-unsupported` (default)

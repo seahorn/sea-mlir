@@ -1,6 +1,6 @@
 # sea-vc: Output formats
 
-The details behind the `sea-vc --help` category `output` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `output` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -88,13 +88,13 @@ The records of this area (`--format=jsonl`): `stat`, `line`, `lemmas`, `program`
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--format=<value>`: Output format of stdout
     - `=text`: `key: value` lines (default)
     - `=jsonl`: one JSON object per line (see --agent)
 - `--brunch-stats`: Also print BRUNCH\_STAT \<key\> \<value\> lines (brunch's format)
 - `--agent`: Print a terse guide for agents and exit
-- `--help-page[=<category>]`: Print the list of help pages and exit; `=<category>`: print that page, the category's options with their full one-entry description and values, also those `--help` leaves out (the `uf` category has only such options), then exit. `--help` stays the short main reference; `--help-hidden` lists every option, internal and test ones too. An unknown page is an error that lists the pages (status 1)
+- `--help-page[=<category>]`: Print the list of help pages and exit; `=<category>`: print that page, the category's options that `--help` leaves out, one entry each with description, values and default, then exit. `--help` is the short main page (the options of the common workflows, and the page list); every other visible option is on its category's page; `--help-hidden` lists every option, internal and test ones too. An unknown page is an error that lists the pages (status 1)
 - `--log=<pattern[:level],...>`: Select logs: comma-separated \<pattern\>\[:\<level\>\], pattern = a tag, \<prefix\>.\* or \*; level 1-3 (default 1), 0 = off; after SEA\_LOG, later entries win. `--log=help` lists the tags. `--log=warn.<kind>:2` prints every occurrence of a warning kind ([Logging](../../reference/logging.md))
 - `--log-file=<path>`: Append log events to this file instead of stderr (also SEA\_LOG\_FILE)

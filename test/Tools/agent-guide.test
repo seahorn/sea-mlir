@@ -1,11 +1,11 @@
 # sea-vc --agent: a router and workflow topics (tools/sea-vc/AgentGuideText.h,
-# include/sea/Support/AgentGuide.h); --help: one line per main option,
-# grouped by category, the pointer to --agent first and last; help pages
+# include/sea/Support/AgentGuide.h); --help: the main page, one line per
+# option of the common workflows, grouped by category, the list of help
+# pages, the pointer to --agent first and last; help pages
 # (--help-page=<category>, include/sea/Support/HelpPages.h): a category's
-# options, also those --help leaves out. Agent harnesses keep
-# about 7 KB of a tool's output (6.8 KB observed), cutting from the
-# middle: each printed piece stays within its budget, and the pointer
-# survives a cut.
+# other options. Agent harnesses keep about 7 KB of a tool's output
+# (6.8 KB observed), cutting from the middle: each printed piece stays
+# within its budget, and the pointer survives a cut.
 
 RUN: rm -rf %t && mkdir -p %t
 RUN: sea-vc --agent > %t/router.txt
@@ -26,25 +26,35 @@ RUN: sea-vc --help > %t/help.txt
 
 # Budgets, without the DOCS and DOCS-WEB lines (paths of the build's
 # source tree and the web site: their length is not the guide's;
-# agent-budget.py skips them): the router 3 KB, a topic 6 KB, --help 13.125 KB (every visible
-# option states its default).
+# agent-budget.py skips them): the router 3 KB, a topic 6 KB, --help 6 KB,
+# a help page 6 KB (every visible option states its default).
 RUN: grep -v -e '^DOCS: ' -e '^DOCS-WEB: ' %t/router.txt > %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
 TOPICS-COUNT-13: agent-budget: topic-
-RUN: %python %S/Inputs/agent-budget.py 13440 %t/help.txt
+RUN: %python %S/Inputs/agent-budget.py 6144 %t/help.txt
 
-# Help pages: one per category, each within a topic's budget (6 KB), each
-# ending with the way back to --help. --help names the pages and the ones
-# that hold only options --help leaves out.
+# Help pages: one per category with options --help leaves out (config has
+# none), each within its budget and ending with the way back to --help.
+# --help lists every page with its title.
 RUN: sea-vc --help-page > %t/pages.txt
 RUN: FileCheck %s --check-prefix=PGLIST < %t/pages.txt
 PGLIST: {{^}}sea-vc help pages (sea-vc --help-page=<page>:
-PGLIST: {{^}}  solve {{.*}}options{{$}}
-PGLIST: {{^}}  uf {{ *}}7 options, 7 not in --help{{$}}
-RUN: mkdir -p %t/pages
+PGLIST: {{^}}  solve {{ *}}solvers and limits{{$}}
+PGLIST: {{^}}  uf {{ *}}uninterpreted functions, axioms, FP math ops{{$}}
 RUN: grep -c '^  [a-z]' %t/pages.txt | FileCheck %s --check-prefix=NPAGES
-NPAGES: {{^}}16{{$}}
+NPAGES: {{^}}15{{$}}
+RUN: grep '^  [a-z]' %t/pages.txt > %t/page-names.txt
+RUN: FileCheck %s --check-prefix=HELPPG < %t/help.txt
+HELPPG: {{^}}More options: `sea-vc --help-page=<page>` (details: docs/agents/sea-vc/<page>.md; --help-hidden: every option, internal too):
+HELPPG-NEXT: {{^}}  solve {{ *}}solvers and limits{{$}}
+HELPPG: {{^}}  uf {{ *}}uninterpreted functions, axioms, FP math ops{{$}}
+HELPPG-EMPTY:
+HELPPG-NEXT: {{^USAGE}}: sea-vc
+RUN: sed -n '/^More options:/,/^$/p' %t/help.txt | grep '^  [a-z]' | diff - %t/page-names.txt
+RUN: FileCheck %s --check-prefix=HELPOPT < %t/help.txt
+HELPOPT: {{^}}  --help-page[=<page>] {{.*}}- List the help pages
+RUN: mkdir -p %t/pages
 RUN: sea-vc --help-page=solve > %t/pages/page-solve.txt
 RUN: sea-vc --help-page=smt2 > %t/pages/page-smt2.txt
 RUN: sea-vc --help-page=encode > %t/pages/page-encode.txt
@@ -59,45 +69,59 @@ RUN: sea-vc --help-page=reach > %t/pages/page-reach.txt
 RUN: sea-vc --help-page=replay > %t/pages/page-replay.txt
 RUN: sea-vc --help-page=output > %t/pages/page-output.txt
 RUN: sea-vc --help-page=slow > %t/pages/page-slow.txt
-RUN: sea-vc --help-page=config > %t/pages/page-config.txt
 RUN: sea-vc --help-page=uf > %t/pages/page-uf.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/pages/page-*.txt | FileCheck %s --check-prefix=PGBUDGET
-PGBUDGET-COUNT-16: agent-budget: page-
+PGBUDGET-COUNT-15: agent-budget: page-
 RUN: tail -n 1 -q %t/pages/page-*.txt | FileCheck %s --check-prefix=PGBACK
-PGBACK-COUNT-16: {{^BACK}}: sea-vc --help (the main options; sea-vc --help-page lists the pages){{$}}
-RUN: head -n 4 %t/help.txt | FileCheck %s --check-prefix=HELPPG
-HELPPG: More options: `sea-vc --help-page=<category>` (a heading below; only there: uf);
-RUN: FileCheck %s --check-prefix=HELPOPT < %t/help.txt
-HELPOPT: {{^}}  --help-page[=<page>] {{.*}}- List the help pages
+PGBACK-COUNT-15: {{^BACK}}: sea-vc --help (the main options; sea-vc --help-page lists the pages){{$}}
 
-# The uf page: its options, with their full text, none of them in --help;
-# a visible option of another category is on its page too.
+# Each option is on at most one of --help and the pages, and all are in
+# --help-hidden; an internal option (hidden, not for a page) is on none.
+RUN: sea-vc --help-hidden > %t/help-hidden.txt
+RUN: %python %S/Inputs/help-pages-check.py %t/help-hidden.txt %t/help.txt %t/pages/page-*.txt | FileCheck %s --check-prefix=ONCE
+ONCE-NOT: help-pages.
+ONCE: help-pages.checked: {{[1-9][0-9]+}} options
+RUN: printf '  --a - x\n  --b - x\n' > %t/hp-hidden.txt
+RUN: printf '  --a - x\n' > %t/hp-main.txt
+RUN: printf '  --a - x\n  --c - x\n' > %t/hp-page.txt
+RUN: not %python %S/Inputs/help-pages-check.py %t/hp-hidden.txt %t/hp-main.txt %t/hp-page.txt | FileCheck %s --check-prefix=ONCE-BAD
+ONCE-BAD: help-pages.twice: --a hp-main.txt hp-page.txt
+ONCE-BAD: help-pages.unknown: --c hp-page.txt
+RUN: grep -q -e '--x-cut-query-arg' %t/help-hidden.txt
+RUN: not grep -h -e '--x-cut-query-arg' %t/help.txt %t/pages/page-*.txt
+
+# --fp-math is in --help; the other uf options are on the uf page only,
+# formerly hidden ones included; a whole specialist category (seam) is on
+# its page but --seam.
+RUN: FileCheck %s --check-prefix=FPMAIN < %t/help.txt
+FPMAIN: {{^}}  --fp-math=<value> {{.*}}(exp, log, rsqrt; sqrt / reciprocal with `ulp n`); default refuse
+FPMAIN-NEXT: {{^}}    =refuse {{.*}}error vc.fp-op-unsupported (default)
+FPMAIN-NEXT: {{^}}    =uf {{.*}}an uninterpreted function per (op, type, mode, n)
 RUN: FileCheck %s --check-prefix=UF < %t/pages/page-uf.txt
 UF: {{^}}sea-vc --help-page=uf: uninterpreted functions, axioms, FP math ops (docs/agents/sea-vc/uf.md){{$}}
-UF: {{^}}  --fp-math=<value> {{.*}}(exp, log, rsqrt; sqrt / reciprocal with `ulp n`); default refuse
-UF-NEXT: {{^}}    =refuse {{.*}}error vc.fp-op-unsupported (default)
-UF-NEXT: {{^}}    =uf {{.*}}an uninterpreted function per (op, type, mode, n)
 UF: {{^}}  --link-override-uf {{.*}}- With --link
 UF: {{^}}  --uf-axioms-consistency {{.*}}- After an unsat
 UF: {{^}}  --uf-instance-size-warn=
 UF: {{^}}  --uf-instances-warn=
 UF: {{^}}  --uf-instantiate=
 UF: {{^}}  --uf-pairs-warn=
-RUN: not grep -E -e '--(fp-math|link-override-uf|uf-[a-z-]+)' %t/help.txt
+RUN: not grep -E -e '--(link-override-uf|uf-[a-z-]+)' %t/help.txt
 RUN: FileCheck %s --check-prefix=SEAMPG < %t/pages/page-seam.txt
 SEAMPG: {{^}}sea-vc --help-page=seam: SeaM (docs/agents/sea-vc/seam.md){{$}}
-SEAMPG: {{^}}  --seam {{.*}}
-# An internal option (hidden, not marked for a page) is on no page.
-RUN: sea-vc --help-hidden > %t/help-hidden.txt
-RUN: grep -q -e '--x-cut-query-arg' %t/help-hidden.txt
-RUN: not grep -h -e '--x-cut-query-arg' %t/pages/page-*.txt
+SEAMPG: {{^}}  --seam-check
+SEAMPG-NOT: {{^}}  --seam {{.*}}
+RUN: grep -q -e '^  --seam ' %t/help.txt
+RUN: not grep -e '^  --seam-' %t/help.txt
 
-# An unknown page: an error that lists the pages, status 1.
+# An unknown page, or a category without one: an error that lists the
+# pages, status 1.
 RUN: not sea-vc --help-page=nope > %t/out.txt 2> %t/err.txt
 RUN: not grep . %t/out.txt
 RUN: FileCheck %s --check-prefix=PGUNKNOWN < %t/err.txt
 PGUNKNOWN: sea-vc: unknown --help-page 'nope'; the pages (sea-vc --help-page=<page>):
-PGUNKNOWN: {{^}}  uf {{ *}}7 options
+PGUNKNOWN: {{^}}  uf {{ *}}uninterpreted functions
+RUN: not sea-vc --help-page=config 2>&1 | FileCheck %s --check-prefix=PGNONE
+PGNONE: sea-vc: unknown --help-page 'config'; the pages
 RUN: not %python %S/Inputs/agent-budget.py 100 %t/router.txt | FileCheck %s --check-prefix=OVER
 OVER: agent-budget.over: router.txt
 
