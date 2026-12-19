@@ -305,7 +305,7 @@ process).
   `fp.table: fn=<f> rows=<n> input=<k>`
   line per bounded function executed (also with k = 0): n distinct
   arguments, k of them from rows, so every run says how many values it
-  took from the reference. jsonl records `fnval` and `fp-table`.
+  took from the reference. jsonl records `fnval` and `fp.table`.
 - **Fuzzing** varies no table values yet (O-M2).
 
 As implemented (rows):

@@ -53,7 +53,7 @@ RUN: sea-run --program=main --input=fn.sea.fp.sqrt.f32.rtp.ulp1@0x40800000=0x3FF
 RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/run.txt --jsonl %t/run.jsonl
 RUN: FileCheck %s --check-prefix=JSONL < %t/run.jsonl
 JSONL: "kind":"fnval"{{.*}}"fn":"sea.fp.sqrt.f32.rtp.ulp1"{{.*}}"origin":"input"
-JSONL: "kind":"fp-table"{{.*}}"fn":"sea.fp.sqrt.f32.rtp.ulp1"{{.*}}"rows":1{{.*}}"input":1
+JSONL: "kind":"fp.table"{{.*}}"fn":"sea.fp.sqrt.f32.rtp.ulp1"{{.*}}"rows":1{{.*}}"input":1
 
 // the fuzzer draws the op's values within the bound: it finds the value
 // that fails the assert, and its file replays with the row

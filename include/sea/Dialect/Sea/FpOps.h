@@ -96,10 +96,10 @@ FpBoundCheck checkFpBound(mlir::Operation *op, const llvm::APInt &x,
                           const llvm::APInt &y);
 
 /// A value of math op \p op at argument \p x that its declaration allows,
-/// chosen by \p pick (a random draw, FpMath.md 6.2): the reference stepped
-/// k encodings away, k = pick mod (2n + 1) - n for `ulp n`, |k| reduced
-/// until checkFpBound accepts it (a sign change, a NaN); the reference for
-/// an op without `ulp` and on a special input.
+/// chosen by \p pick (a random draw, FpMath.md 6.2): the reference's
+/// magnitude moved by k encodings, k = pick mod (2n + 1) - n for `ulp n`,
+/// clamped at +-0 and +-inf, the sign kept; the reference if checkFpBound
+/// rejects the result, for an op without `ulp` and on a special input.
 llvm::APInt fpMathDrawWithin(mlir::Operation *op, const llvm::APInt &x,
                              uint64_t pick);
 

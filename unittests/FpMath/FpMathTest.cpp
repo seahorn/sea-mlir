@@ -48,6 +48,8 @@ sea.program @p {
   %l1 = sea.fp.log to_nearest_even %x ulp 1 : f32
   %s1 = sea.fp.sqrt upward %x ulp 1 : f32
   %r3 = sea.fp.reciprocal toward_zero %x ulp 3 : f32
+  %d = sea.nondet "d" [1] : f64
+  %e64 = sea.fp.exp to_nearest_even %d ulp 2 : f64
   sea.halt
 }
 }
@@ -67,7 +69,7 @@ int main() {
       math.push_back(op);
   });
   Operation *exp2 = math[0], *exp0 = math[1], *log1 = math[2], *sqrt1 = math[3],
-            *recip3 = math[4];
+            *recip3 = math[4], *exp64 = math[5];
   const llvm::fltSemantics &sem = llvm::APFloat::IEEEsingle();
 
   // fpSteps: the encoding's distance, same sign and non-NaN only
@@ -166,6 +168,53 @@ int main() {
   expect(within(recip3, 0x40400000, 0x3eaaaaad), "recip 3 steps");
   expect(!within(recip3, 0x40400000, 0x3eaaaaae), "recip 4 steps");
   expect(!within(recip3, 0xc0400000, 0x3eaaaaaa), "recip(-3): sign");
+
+  // fpMathDrawWithin: k = pick mod (2n + 1) - n steps of the magnitude,
+  // clamped at +-0 / +-inf, the sign kept; the reference for an exact op
+  // and a special input (FpMath.md 6.2)
+  auto draw = [](Operation *op, uint32_t x, uint64_t pick) {
+    return sea::fpMathDrawWithin(op, f32(x), pick).getZExtValue();
+  };
+  expect(draw(exp2, 0x3f800000, 0) == 0x402df852, "draw exp(1) k=-2");
+  expect(draw(exp2, 0x3f800000, 2) == 0x402df854, "draw exp(1) k=0");
+  expect(draw(exp2, 0x3f800000, 4) == 0x402df856, "draw exp(1) k=+2");
+  expect(draw(exp2, 0x3f800000, 9) == 0x402df856, "draw pick mod 5");
+  expect(draw(exp2, 0x42b17218, 4) == 0x7f800000, "draw clamped at +inf");
+  expect(draw(exp2, 0x42b17218, 0) == 0x7f7ffffe, "draw 2 below +inf");
+  expect(draw(log1, 0x3f800000, 0) == 0x00000000, "draw clamped at +0");
+  expect(draw(log1, 0x3f800000, 2) == 0x00000001, "draw log(1) k=+1");
+  expect(draw(recip3, 0xc0400000, 6) == 0xbeaaaaad, "draw sign kept");
+  expect(draw(recip3, 0xc0400000, 0) == 0xbeaaaaa7, "draw sign kept, down");
+  expect(draw(exp0, 0x3f800000, 0) == 0x402df854, "draw exact op");
+  expect(draw(exp2, 0x00000000, 0) == 0x3f800000, "draw exp(+0) special");
+  expect(draw(exp2, 0x7fc00000, 4) == 0x7fc00000, "draw exp(NaN) special");
+  expect(draw(log1, 0xbf800000, 0) == 0x7fc00000, "draw log(-1) special");
+  // f64: exp(1) ulp 2, reference 0x4005bf0a8b145769
+  {
+    APInt one(64, 0x3ff0000000000000ull);
+    expect(sea::fpMathDrawWithin(exp64, one, 2).getZExtValue() ==
+               0x4005bf0a8b145769ull,
+           "draw f64 k=0");
+    expect(sea::fpMathDrawWithin(exp64, one, 0).getZExtValue() ==
+               0x4005bf0a8b145767ull,
+           "draw f64 k=-2");
+    expect(sea::fpMathDrawWithin(exp64, one, 4).getZExtValue() ==
+               0x4005bf0a8b14576bull,
+           "draw f64 k=+2");
+  }
+  // every draw is within the bound: a sample of f32 inputs, every pick
+  {
+    unsigned bad = 0;
+    for (Operation *op : {exp2, log1, sqrt1, recip3})
+      for (uint64_t x = 0; x < (1ull << 32); x += 0x01000193)
+        for (uint64_t pick = 0; pick < 7; ++pick) {
+          APInt y = sea::fpMathDrawWithin(op, f32(uint32_t(x)), pick);
+          if (!sea::checkFpBound(op, f32(uint32_t(x)), y).within)
+            ++bad;
+        }
+    expect(bad == 0,
+           "draws within the bound (" + std::to_string(bad) + " outside)");
+  }
 
   llvm::outs() << "fp-math: checks=" << checks << " failures=" << failures
                << "\n";

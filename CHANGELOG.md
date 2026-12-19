@@ -74,7 +74,7 @@ Each item is described in full in its entry below.
   `fp.rsqrt-rounding-mode`; of sea-run: `interp.fp-bound`,
   `interp.fp-exact`. sea-run prints `fnval:` lines for bounded math ops
   (`fn=sea.fp.<op>.<type>.<mode>.ulp<n>`) and the new line `fp.table:`
-  (record `fp-table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
+  (record `fp.table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
   `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
 
 ### Changes

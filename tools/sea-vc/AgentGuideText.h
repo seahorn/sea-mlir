@@ -104,7 +104,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   uninterpreted function per (op, type, mode, n), Ackermann-lowered; a
   sat is replayed with the model's values and with run B, the model's
   value where the op's bound allows it, else the reference (uf-cex:
-  confirmed path=same|diverged, a run of the program, status 0;
+  confirmed path=same|diverged, a run of the program, status 0, ending
+  [table=<f,...>] when run B took in-bound values other than the
+  reference: printed as fnval: rows sea-run --input-file replays, the
+  answer marked as depending on those tables, no side taken;
   unconfirmed: the uf.value: lines, status 10). A call of a `sea.uf`
   declaration (a function the module does not define, e.g. one the
   client supplies) is an uninterpreted function, always: a sat is a

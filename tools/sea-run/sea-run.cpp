@@ -526,7 +526,7 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
     }
     for (const std::string &fn : order) {
       const Table &t = tables[fn];
-      sea::out::Record rec("fp-table");
+      sea::out::Record rec("fp.table");
       rec.str("fn", fn)
           .num("rows", t.args.size())
           .num("input", t.input)

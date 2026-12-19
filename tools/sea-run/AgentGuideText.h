@@ -427,9 +427,9 @@ SESSION:
 LINES (text, stable order -> jsonl kind):
   program: @<name>                                    program
   nondet: / memread:                                  nondet / memread
-  fnval: fn= arg= value= origin=                      fnval
-  fp.table: fn= rows= input= random=                  fp-table
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>          fp.env
+  fnval: fn= arg= value= origin=                      fnval
+  fp.table: fn= rows= input= random=                  fp.table
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*
   cover: <where> hits=<n>  (a sea.cover reached with 1)  cover
