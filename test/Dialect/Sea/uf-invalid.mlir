@@ -61,13 +61,13 @@ sea.program @prog attributes {sea.uf} {
 // -----
 
 // pointers are refused by the sea.func verifier
-// expected-error@+1 {{Pass a pointer as its integer value (sea.ptr.to_int of a !sea.ptr, sea.addr.to_int of a !sea.addr) (uf.signature)}}
+// expected-error@+1 {{@ptr: arguments and results must be signless integers or floats}}
 sea.func private @ptr(!sea.ptr<64>) -> i32 attributes {sea.uf}
 
 // -----
 
 // a public declaration with sea.uf: private, and no --link advice
-// expected-error@+1 {{an uninterpreted function (sea.uf), which must be private: write `sea.func private @pub` (uf.visibility)}}
+// expected-error@+1 {{@pub is an uninterpreted function (sea.uf), which must be private}}
 sea.func @pub(i32) -> i32 attributes {sea.uf}
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

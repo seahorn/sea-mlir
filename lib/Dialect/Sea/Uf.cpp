@@ -29,7 +29,8 @@ std::optional<UfApplication> ufApplication(Operation *op) {
 }
 
 std::string fpOpUnsupportedMessage(Operation *op) {
-  return "add --fp-math=uf to verify " + op->getName().getStringRef().str() +
+  return "sea-vc: add --fp-math=uf to verify " +
+         op->getName().getStringRef().str() +
          (fpUlpOf(op) ? " (with a declared bound, ulp)" : "") +
          " as an uninterpreted function; without it only sea-run computes "
          "this op (docs/design/FpMath.md)";
@@ -40,10 +41,11 @@ std::string lemmaUfMessage(StringRef lemmaName, Operation *e) {
       isFpMathUf(e) ? e->getName().getStringRef().str() +
                           " (a math op, uninterpreted under --fp-math=uf)"
                     : "@" + ufNameOf(e) + " (a sea.uf declaration)";
-  return "lemma @" + lemmaName.str() + " mentions " + what +
-         " (in its regions or a macro they call), and a theorem is proved, "
-         "which it cannot be with that function uninterpreted. Mark the "
-         "lemma `axiom` (assumed, not proved) if the fact is to be assumed";
+  return "mark lemma @" + lemmaName.str() +
+         " `axiom` (assumed, not proved) and remove its body: it mentions " +
+         what +
+         " (in its regions or a macro they call), and sea-vc does not prove "
+         "a theorem over an uninterpreted function";
 }
 
 StringAttr axiomInstanceOf(Operation *op) {

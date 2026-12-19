@@ -3918,11 +3918,10 @@ int main(int argc, char **argv) {
       // lowering gives the BMC form
       if (!lower && lc->axioms == lc->lemmas) {
         sea::diag::error("lemma.lower",
-                         "the input has axioms: add --lower, which places "
-                         "each application of the axioms' functions as an "
-                         "instance, an assumption of the program (no "
-                         "obligations; docs/design/UninterpretedFunctions.md, "
-                         "section 9)");
+                         "the input has axioms: add --lower, which turns each "
+                         "axiom application (a sea.apply, or a trigger's "
+                         "instance) into an assumption of the program "
+                         "(docs/design/UninterpretedFunctions.md, section 9)");
         return 1;
       }
       if (!lower) {
@@ -7552,11 +7551,11 @@ int main(int argc, char **argv) {
       if (ufAck.applicationTerms() && ufAck.binders()) {
         sea::diag::error(
             "vc.uf-binder",
-            "the query has uninterpreted function applications (math ops "
-            "under --fp-math=uf, sea.uf calls) under a quantifier or lambda, "
-            "which --mem=lambda memories use, and an application under a "
-            "binder is not lowered. Use the default memory encoding "
-            "(--mem=array), or drop the uninterpreted functions "
+            "use the default memory encoding (--mem=array), or drop the "
+            "uninterpreted functions: the query has uninterpreted function "
+            "applications (math ops under --fp-math=uf, sea.uf calls) and a "
+            "quantifier or lambda (--mem=lambda memories use them), and an "
+            "application under a binder is not lowered "
             "(docs/design/UninterpretedFunctions.md, section 5)");
         return 1;
       }
@@ -7596,11 +7595,10 @@ int main(int argc, char **argv) {
                 " functional-consistency constraints of uninterpreted "
                 "functions (vc.ackermann-uf), above --uf-pairs-warn=" +
                 Twine(unsigned(ufPairsWarn)) +
-                " (--uf-pairs-warn): many distinct arguments, each pair a "
-                "w-bit "
-                "equality and an implication. Raise the option to silence "
-                "this, or reduce the number of distinct arguments the "
-                "functions are applied to");
+                " (--uf-pairs-warn): raise the option to silence this, or "
+                "reduce the number of distinct arguments the functions are "
+                "applied to (many distinct arguments make many pairs, each a "
+                "w-bit equality and an implication)");
       lap("uf-ackermann");
       SEA_PHASE_END(ufPhase)
           .kv("apps", t.apps)
@@ -10762,10 +10760,10 @@ int main(int argc, char **argv) {
           sea::axiomInstanceOf(runB.run.at)) {
         gOut->flush();
         sea::diag::error("uf.axiom-violated",
-                         "the model's inputs, run with values the ops' "
-                         "declarations allow, make an axiom the answer rests "
-                         "on false: " +
-                             runB.run.message,
+                         runB.run.message +
+                             " (found on the model's inputs, with the values "
+                             "the ops' declarations allow; the answer rests "
+                             "on this axiom)",
                          runB.run.at->getLoc());
         gResultReason = "uf-axiom-violated";
         return settleSat(4);
@@ -10943,10 +10941,10 @@ int main(int argc, char **argv) {
       gOut->flush();
       sea::diag::warn(
           "uf.axioms-vacuous",
-          "unsat, but only because the axioms rule out every execution: "
-          "with the axiom instances the query is unsat, without them sat. "
-          "The proof says nothing about the property; check that the axioms "
-          "do not contradict each other or the program's assumes "
+          "check that the axioms do not contradict each other or the "
+          "program's assumes: the query is unsat with the axiom instances "
+          "and sat without them, so the axioms rule out every execution and "
+          "the proof says nothing about the property "
           "(docs/design/UninterpretedFunctions.md, 9.6)");
     }
     if (StringRef(answer) == "unknown")

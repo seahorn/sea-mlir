@@ -20,7 +20,7 @@ User-declared uninterpreted functions (no option; [UninterpretedFunctions](../..
 The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
 
 - [`vc.ackermann-uf`](../../reference/output-formats.md#lines-of-ackermann)
-- [`vc.uf-model`, `uf-cex`, `uf.value`](../../reference/output-formats.md#text) (records `uf-cex`, `uf-cex-at`, `uf-value`)
+- [`vc.uf-model`, `uf-cex`, `uf.value`](../../reference/output-formats.md#text) (records `uf-cex`, `uf-cex-at`, `uf-value`); `uf.value:` ends with `floats=` / `real_floats=` (the float forms); an unconfirmed `uf-cex` comes with the warning `uf.cex-unconfirmed` (the model needs values the ops' declarations do not allow; axioms can rule them out); the instance counts `uf.instances:` (module), `uf.axiom:` and `assume.uf-axiom:` (program) carry `scope=`
 
 ## Options
 

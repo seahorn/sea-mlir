@@ -54,7 +54,7 @@ PASS-NEXT: sea.apply @g_le(%[[X]], %[[Y]] : i32, i32)
 RUN: sea-run --program=trig --input=x=5,y=1,fn.g@5,1=3 %t/g.mlir | FileCheck %s --check-prefix=RUNV
 RUNV: fnval: fn=g arg=5,1 value=3 origin=input
 RUNV: status: lemma-violated
-RUNV: message: axiom violated: @g_le is false at g{{.*}}fix the axiom or drop it
+RUNV: message: axiom violated: @g_le. Fix the axiom or drop it{{.*}} at g{{.*}}
 RUN: sea-run --program=trig --input=x=5,y=1,fn.g@5,1=1 %t/g.mlir | FileCheck %s --check-prefix=RUNOK
 RUNOK: status: halted
 
@@ -65,7 +65,7 @@ RUNOK: status: halted
 RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=5,y=1 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRV
 OVRV: link.uf-overridden
 OVRV: status: lemma-violated
-OVRV: message: axiom violated: @g_le is false at g{{.*}}fix the axiom or drop it
+OVRV: message: axiom violated: @g_le. Fix the axiom or drop it{{.*}} at g{{.*}}
 RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
 OVROK: status: halted
 RUN: sea-run --program=manual --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
@@ -78,7 +78,7 @@ RUN: sea-opt %t/g.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null |
 SPLIT: "role": "axiom"
 RUN: not sea-opt %t/thm.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null 2>&1 | FileCheck %s --check-prefix=THM
 RUN: not sea-vc --lower %t/thm.mlir 2>&1 | FileCheck %s --check-prefix=THM
-THM: lemma @t mentions @g (a sea.uf declaration{{.*}}Mark the lemma `axiom`{{.*}}[lemma.uf]
+THM: mark lemma @t `axiom`{{.*}}@g (a sea.uf declaration{{.*}}[lemma.uf]
 
 //--- g.mlir
 sea.func private @g(i32, i32) -> i32 attributes {sea.uf}

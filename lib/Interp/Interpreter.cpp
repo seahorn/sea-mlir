@@ -1114,18 +1114,11 @@ private:
     return t;
   }
   /// Where an axiom is false, for a message: the application of an
-  /// uninterpreted function \p site is (or, an assume the lowering made
-  /// from an instance, the application right before it at its location),
-  /// else the arguments of a sea.apply \p site; empty when neither is
-  /// known.
+  /// uninterpreted function \p site is, else the arguments of a sea.apply
+  /// \p site; empty when neither is known.
   std::string axiomWhere(Operation *site, ValueRange args) {
     if (std::optional<UfApplication> a = ufApplication(site))
       return appText(*a);
-    if (isa<AssumeOp>(site))
-      for (Operation *p = site->getPrevNode(); p; p = p->getPrevNode())
-        if (p->getLoc() == site->getLoc())
-          if (std::optional<UfApplication> a = ufApplication(p))
-            return appText(*a);
     if (args.empty())
       return "";
     std::string t = "arguments (";
@@ -1133,15 +1126,35 @@ private:
       t += (i ? ", " : "") + valueText(args[i]);
     return t + ")";
   }
+  /// The instance sea-lower-lemmas made (an assume named
+  /// `apply.<A>.<k>.implication` at the application's location): its name
+  /// and source, as the lowered program has no argument values to show.
+  static std::string instanceWhere(AssumeOp assume) {
+    std::string name;
+    Location src = assume.getLoc();
+    if (auto n = dyn_cast<NameLoc>(src)) {
+      name = n.getName().str();
+      src = n.getChildLoc();
+      StringRef base = name;
+      base.consume_back(".implication");
+      name = base.str();
+    }
+    std::string t = "instance " + (name.empty() ? "of the axiom" : name);
+    if (std::string l = formatLoc(src); !l.empty())
+      t += " (" + l + ")";
+    return t;
+  }
   /// The message of a false axiom: the same for an axiom checked at an
-  /// apply or a trigger, and for the instance the lowering made.
-  static std::string axiomViolatedText(StringRef name,
-                                       const std::string &where) {
-    return "axiom violated: @" + name.str() + " is false" +
+  /// apply or a trigger, and for the instance the lowering made (\p note:
+  /// where the values are, when the message has none).
+  static std::string axiomViolatedText(StringRef name, const std::string &where,
+                                       StringRef note = "") {
+    return "axiom violated: @" + name.str() +
+           ". Fix the axiom or drop it: its ensures does not hold" +
            (where.empty() ? "" : " at " + where) +
-           ": its ensures does not hold there while its requires and when do; "
-           "the axiom is false for the function this run computes, so fix "
-           "the axiom or drop it";
+           " while its requires and when do, so the axiom is false for the "
+           "function this run computes" +
+           (note.empty() ? "" : "; " + note.str());
   }
   /// The trigger axioms of the module by function (built at the first
   /// application).
@@ -2975,9 +2988,10 @@ LogicalResult Interpreter::checkLemmaAt(LemmaOp lemma, ValueRange args,
       std::string vals;
       for (size_t i = 0; i < args.size(); ++i)
         vals += (i ? ", " : "") + valueText(args[i]);
-      error = "lemma ensures violated: @" + name + " at arguments (" + vals +
-              "): its requires holds there and its ensures does not; fix the "
-              "lemma, or the code it states a fact about";
+      error = "lemma ensures violated: @" + name +
+              ". Fix the lemma, or the code it states a fact about: its "
+              "requires holds at arguments (" +
+              vals + ") and its ensures does not";
     }
     return failure();
   }
@@ -3262,9 +3276,11 @@ RunResult Interpreter::run() {
         // (docs/design/UninterpretedFunctions.md, 9.6)
         if (StringAttr axiom = axiomInstanceOf(assume);
             axiom && env.lookup(assume.getCond()).isZero())
-          return finish(
-              RunStatus::LemmaViolated, &op,
-              axiomViolatedText(axiom.getValue(), axiomWhere(&op, {})));
+          return finish(RunStatus::LemmaViolated, &op,
+                        axiomViolatedText(
+                            axiom.getValue(), instanceWhere(assume),
+                            "run sea-run on the unlowered module to see the "
+                            "argument values"));
         if (env.lookup(assume.getCond()).isZero())
           return finish(RunStatus::AssumeBlocked, &op);
         if (options.onAssume)

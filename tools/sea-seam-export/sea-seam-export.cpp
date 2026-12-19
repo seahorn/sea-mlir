@@ -632,6 +632,14 @@ int main(int argc, char **argv) {
                "export's schema has no function application (export.uf)",
            "export.uf");
   });
+  m->walk([](Operation *op) {
+    if (sea::isFpMathUf(op))
+      fail(op->getName().getStringRef().str() +
+               " is a math op that sea-vc handles as an uninterpreted "
+               "function (--fp-math=uf): the export's schema has no "
+               "function application (export.uf)",
+           "export.uf");
+  });
   auto programs = m->getOps<sea::ProgramOp>();
   if (std::distance(programs.begin(), programs.end()) != 1)
     fail("exactly one program required");

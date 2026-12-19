@@ -108,21 +108,26 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
         badKind = "uf-instantiate.region";
         const std::string parent =
             op->getParentOp()->getName().getStringRef().str();
-        badWhy =
+        const std::string fn =
             std::string(StringRef(a->fn).starts_with("sea.fp.") ? "" : "@") +
-            a->fn + " is applied in a '" + parent +
-            "' body, where an axiom instance cannot be placed (instances "
-            "go in a program block). Lower the loop to a CFG loop first "
-            "(sea-opt --sea-inline-loops), or pass --uf-instantiate=none "
-            "and write the sea.apply instances by hand outside the loop";
+            a->fn;
+        badWhy =
+            fn + " is applied in a '" + parent +
+            "' body, where an axiom instance cannot be placed (instances go "
+            "in a program block). " +
+            (isa<LoopOp>(op->getParentOp())
+                 ? "Lower the loop to a CFG loop first (sea-opt "
+                   "--sea-inline-loops), or pass --uf-instantiate=none and "
+                   "write the sea.apply instances by hand outside the loop"
+                 : "Pass --uf-instantiate=none and write the sea.apply "
+                   "instances by hand outside the body");
         return WalkResult::interrupt();
       }
       apps.emplace_back(op, a->fn);
       return WalkResult::advance();
     });
     if (bad) {
-      (void)diag::error(badKind, "sea-instantiate-axioms: " + badWhy,
-                        bad->getLoc());
+      (void)diag::error(badKind, badWhy, bad->getLoc());
       return failure();
     }
     for (auto &[op, fn] : apps) {
@@ -147,12 +152,14 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
   // the tripwires (untuned values)
   if (options.maxInstances && counts.total > options.maxInstances)
     diag::warn("uf.instances-large",
-               Twine(counts.total) + " axiom instances from triggers, above " +
+               "raise --uf-instances-warn (sea-opt max-instances) to silence "
+               "this, or drop the `trigger` of an axiom that is not needed "
+               "everywhere: " +
+                   Twine(counts.total) +
+                   " axiom instances from triggers, above " +
                    Twine(options.maxInstances) +
-                   " (--uf-instances-warn): each copies its axiom's when / "
-                   "ensures into the query; raise the option to silence this, "
-                   "or drop the `trigger` of an axiom that is not needed "
-                   "everywhere");
+                   ", each copies its axiom's when / ensures into the "
+                   "query");
   if (options.maxSize)
     for (LemmaOp l : module.getOps<LemmaOp>()) {
       if (!l.getTrigger())
@@ -165,7 +172,8 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
                    "axiom @" + l.getSymName().str() + " has " + Twine(n) +
                        " ops in requires / when / ensures, above " +
                        Twine(options.maxSize) +
-                       " (--uf-instance-size-warn), copied at each of its " +
+                       " (--uf-instance-size-warn, sea-opt max-size), copied "
+                       "at each of its " +
                        Twine(countOf(l.getSymName())) +
                        " instances; shorten the axiom, or raise the option",
                    l.getLoc());

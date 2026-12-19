@@ -2,8 +2,10 @@
 
 // A module with axioms only, without --lower: the error is about
 // instances, not obligations (an axiom has none).
-// CHECK: the input has axioms: add --lower, which places each application of the axioms' functions as an instance{{.*}}[lemma.lower]
+// CHECK: the input has axioms: add --lower{{.*}}axiom application{{.*}}assumption{{.*}}[lemma.lower]
+// A theorem's text (obligations, branches) must not appear.
 // CHECK-NOT: obligation
+// CHECK-NOT: branch
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {

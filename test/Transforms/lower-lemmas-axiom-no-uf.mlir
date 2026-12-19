@@ -5,7 +5,7 @@
 // is refused: such a fact is a lemma to prove
 // (docs/design/UninterpretedFunctions.md, 9.1).
 
-// CHECK: axiom @sq mentions no uninterpreted function: a sea.uf call, or one of the math ops exp, log, rsqrt, or an op with `ulp`{{.*}}is a theorem{{.*}}[lemma.axiom-no-uf]
+// CHECK: axiom @sq mentions no uninterpreted function{{.*}}exp, log, rsqrt{{.*}}theorem{{.*}}[lemma.axiom-no-uf]
 
 sea.lemma @sq axiom requires {
 ^bb0(%x: i8):

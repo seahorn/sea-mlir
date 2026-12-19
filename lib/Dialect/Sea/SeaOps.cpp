@@ -3750,19 +3750,13 @@ LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   // an axiom's instance is a fact of the program's query; a lemma's
   // obligation resting on one is not supported yet
   if (l.isAxiom() && !isa<ProgramOp>((*this)->getParentOp())) {
-    Operation *parent = (*this)->getParentOp();
-    if (isa<LemmaOp>(parent))
-      return emitOpError("sea.apply of axiom ")
-             << getLemmaAttr()
-             << " in a lemma body: an axiom instance goes in a program block, "
-                "not in a lemma's body; apply it in the program instead "
-                "(lemma.axiom-apply-place)";
+    // another place is refused by lemma.apply-place before this
+    assert(isa<LemmaOp>((*this)->getParentOp()));
     return emitOpError("sea.apply of axiom ")
-           << getLemmaAttr() << " is inside a '" << parent->getName()
-           << "' body, where an axiom instance cannot be placed (instances go "
-              "in a program block): lower the loop to a CFG loop first "
-              "(sea-opt --sea-inline-loops), or move the sea.apply out of "
-              "it (lemma.axiom-apply-place)";
+           << getLemmaAttr()
+           << " in a lemma body: an axiom instance goes in a program block, "
+              "not in a lemma's body; apply it in the program instead "
+              "(lemma.axiom-apply-place)";
   }
   // the apply graph is acyclic (assume-guarantee needs it): an
   // application in a lemma's body whose lemma reaches that lemma again

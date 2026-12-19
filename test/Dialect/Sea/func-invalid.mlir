@@ -221,7 +221,7 @@ sea.program @ret_outside {
 // -----
 
 // A declaration must be private: its definition comes from a side file.
-// expected-error@+1 {{is a declaration (no body), which must be private: write `sea.func private`, and give the definition in a side file passed with --link, or add `attributes {sea.uf}` to leave it an uninterpreted function (func.visibility)}}
+// expected-error@+1 {{@public_decl is a declaration (no body), which must be private}}
 sea.func @public_decl(i32) -> i1
 
 // -----
