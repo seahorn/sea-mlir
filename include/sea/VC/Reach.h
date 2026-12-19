@@ -123,6 +123,9 @@ struct ReachOptions {
   /// not answered is `unknown`); sea-vc --unroll-check-cuts reads the
   /// cuts' answers from it
   std::vector<std::string> *verdicts = nullptr;
+  /// if set (with verdicts): per target, reachable only for the model's
+  /// table of an uninterpreted function (`uf=model`, --fp-exp=uf)
+  std::vector<bool> *ufModel = nullptr;
 };
 
 /// The concrete runs before the queries (sea-vc --reach-corpus,

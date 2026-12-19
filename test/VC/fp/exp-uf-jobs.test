@@ -37,6 +37,7 @@ RUN: sea-vc --fp-exp=uf --reach --lower --seam %t/reach.mlir | FileCheck %s --ch
 RUN: %if yices %{ sea-vc --fp-exp=uf --reach --lower --solver=yices %t/reach.mlir | FileCheck %s --check-prefix=REACH %}
 RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --reach --lower --solver=bitwuzla %t/reach.mlir | FileCheck %s --check-prefix=REACH %}
 REACH: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=2 pairs=1 {{.*}}constraints=1
+REACH: reach: {{.*}}reach.mlir:7:3 reachable op=sea.assume via=model-run by={{[^ ]+}} uf=real
 REACH: reach: {{.*}}reach.mlir:15:3 unreachable op=sea.cover
 REACH: reach: {{.*}}reach.mlir:23:3 reachable op=sea.cover {{.*}}uf=model
 REACH: reach: {{.*}}reach.mlir:26:3 reachable op=sea.cover {{.*}}uf=real
@@ -48,18 +49,51 @@ REACHJ: "kind":"reach"{{.*}}"status":"unreachable"
 REACHJ: "kind":"reach"{{.*}}"status":"reachable"{{.*}}"uf":"model"
 REACHJ: "kind":"reach"{{.*}}"status":"reachable"{{.*}}"uf":"real"
 
-// the cut check: a cut the loop leaves only when exp(5) > 1000. Its own
+// a concrete run (--reach-corpus: x = y = 5.0f) computes the real exp:
+// via=run, uf=real
+RUN: printf '0=1084227584\n1=1084227584\n' > %t/seed.txt
+RUN: sea-vc --fp-exp=uf --reach --reach-corpus=%t/seed.txt %t/reach.mlir | FileCheck %s --check-prefix=CORPUS
+CORPUS: reach: {{.*}}reach.mlir:15:3 unreachable op=sea.cover
+CORPUS: reach: {{.*}}reach.mlir:23:3 reachable op=sea.cover replay=reached uf=model
+CORPUS: reach: {{.*}}reach.mlir:26:3 reachable op=sea.cover via=run by=seed:{{.*}} uf=real
+CORPUS: reach.summary: targets=5 reachable=4 unreachable=1 {{.*}} uf-model=1
+
+// --seam: each run's A-INB check follows its own exp. seam: the model's
+// table takes the in-bounds store (offset 1) to the cover, the real exp
+// the out-of-bounds one (offset 9): reachable, uf=model (run B's check
+// fails), status 0. seam2: the table takes the out-of-bounds store before
+// the cover: memory-error, status 4, as with a nondet in place of exp.
+RUN: sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir 2>&1 | FileCheck %s --check-prefix=SEAM
+SEAM-NOT: vc.reach-replay-memory-error
+SEAM: reach: s.c:3:1 reachable op=sea.cover replay=reached uf=model
+RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam2.mlir > %t/seam2.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=SEAM2 < %t/seam2.txt
+SEAM2: offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
+SEAM2: reach: s.c:3:1 reachable op=sea.cover replay=memory-error uf=model
+
+// the cut check: a cut the loop reaches only when exp(5) > 1000. Its own
 // job (no --reach) is a safety query whose sat the real exp does not
-// confirm: status 10, the check's error. Under --reach the cut is a
-// target, reachable uf=model.
-RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.txt 2>&1; test $? -eq 10'
+// confirm (its status 10): the cut is reported reached, uf=model, status
+// 9, with the job's two-run lines relayed. Under --reach the cut is a
+// target, reachable uf=model, and the cut lines the same.
+RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.txt 2>&1; test $? -eq 9'
 RUN: FileCheck %s --check-prefix=CUT < %t/cut.txt
-CUT: status 10 {{.*}}[unroll.cut-check]
-CUT: unroll-cuts: error cuts=1 reached=0
+CUT-NOT: unroll.cut-check
+CUT: unroll-cuts.uf.value: exp(1084227584) =
+CUT: unroll-cuts.uf-cex: unconfirmed
+CUT: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUT: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.out; test $? -eq 9'
+RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts --format=jsonl %t/cut.mlir > %t/cut.jsonl; test $? -eq 9'
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/cut.out --jsonl %t/cut.jsonl
+RUN: FileCheck %s --check-prefix=CUTJ < %t/cut.jsonl
+CUTJ: "kind":"unroll-bound-reached"{{.*}}"uf":"model"
+CUTJ: "kind":"unroll-cuts"{{.*}}"uf_model":1
 RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts --reach %t/cut.mlir > %t/cutr.txt 2>&1; test $? -eq 9'
 RUN: FileCheck %s --check-prefix=CUTR < %t/cutr.txt
 CUTR: reach: {{.*}} reachable op=sea.unreachable {{.*}}uf=model
-CUTR: unroll-cuts: reached cuts=1 reached=1
+CUTR: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUTR: unroll-cuts: reached cuts=1 reached=1 uf-model=1
 
 // run B leaves the model's path: the model takes exp(5) > 1000 to the
 // failing branch ^a (every solver here; the model may also take the real
@@ -217,6 +251,68 @@ sea.program @cut {
 ^end:
   %t = sea.const true
   sea.assert %t
+  sea.halt
+}
+}
+
+//--- seam.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seam2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c9, %c1 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.assert %t loc("s.c":4:1)
   sea.halt
 }
 }

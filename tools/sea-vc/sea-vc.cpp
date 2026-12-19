@@ -6392,17 +6392,16 @@ int main(int argc, char **argv) {
     // with one name before erasure could become one term after it
     std::string clash;
     bool reservedName = false;
-    if (failed(sea::verifyUniqueNames(query, clash, &reservedName)) &&
-        reservedName) {
-      sea::diag::error("vc.reserved-name",
-                       "a VC constant is named '" + clash +
-                           "': the prefix fn. is reserved for uninterpreted "
-                           "functions (docs/design/UninterpretedFunctions.md, "
-                           "D6); the VC makes every constant name, so this is "
-                           "a bug in the naming");
-      return 1;
-    }
-    if (failed(sea::verifyUniqueNames(query, clash))) {
+    if (failed(sea::verifyUniqueNames(query, clash, &reservedName))) {
+      if (reservedName) {
+        sea::diag::error(
+            "vc.reserved-name",
+            "a VC constant is named '" + clash +
+                "': the prefix fn. is reserved for uninterpreted functions "
+                "(docs/design/UninterpretedFunctions.md, D6); the VC makes "
+                "every constant name, so this is a bug in the naming");
+        return 1;
+      }
       sea::diag::error("vc.ptr-erase-name-clash",
                        "two distinct VC constants are both named '" + clash +
                            "' (after the pointer sort is erased they would "
@@ -9328,8 +9327,11 @@ int main(int argc, char **argv) {
         vout() << " corpus=" << reachRuns->seedTrials << " fuzz=" << reachFuzz;
       vout() << "\n";
       std::vector<std::string> reachVerdicts;
-      if (unrollCheckCuts)
+      std::vector<bool> reachUfModel;
+      if (unrollCheckCuts) {
         ropts.verdicts = &reachVerdicts;
+        ropts.ufModel = &reachUfModel;
+      }
       Phase reachPhase("reach");
       int rc =
           sea::runReach(program, reachTargets, vcgen, query, sem, ctx, ropts,
@@ -9344,7 +9346,7 @@ int main(int argc, char **argv) {
       if (unrollCheckCuts)
         rc = writeReachedCuts(sea::cutcheck::reachAnswer(
             cutList, sea::reachTargetOps(reachTargets), reachVerdicts, rc,
-            &cutAnswer, *gOut));
+            &cutAnswer, *gOut, reachUfModel));
       return rc;
     }
     Phase solvePhase("solve");
@@ -10269,6 +10271,9 @@ int main(int argc, char **argv) {
         rd.value.toStringUnsigned(text);
         inputs.set(rd.site, sea::ctxText(rd.ctx), std::string(text));
       }
+      // --fp-exp=uf: the replay's exp values (the model's table)
+      if (!replay.run.ufReads.empty())
+        inputs.useUfTable(replay.run.ufReads);
       sea::RunOptions absOptions;
       absOptions.addr0IsNull = addr0IsNull;
       absOptions.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;

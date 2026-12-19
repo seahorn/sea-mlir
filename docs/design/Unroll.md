@@ -307,9 +307,10 @@ answer. A cut that the job's
 lowering folds or prunes away is unreachable by construction: it is not
 in the job's query, and the job's unsat covers it. The job's ledger lines
 (`assume.*`, `seam.premises`, `seam.out-of-object*`, `seam.ptrint*`,
-`seam.inb-violation*`, `premise.failed`), on which its unsat rests, and
-the lines that explain a failure status of the job (`seam-check*`,
-`narrow-check*`, `budget*`) are relayed with the prefix `unroll-cuts.`,
+`seam.inb-violation*`, `premise.failed`), on which its unsat rests, the
+lines that explain a failure status of the job (`seam-check*`,
+`narrow-check*`, `budget*`), and under `sea-vc --fp-exp=uf` the lines of
+its two runs (`uf-cex*`, `uf.value`, `vc.uf-model`) are relayed with the prefix `unroll-cuts.`,
 those of the last round only: its answer (unsat, unknown or an error)
 is the claim that no other cut is reachable, and rests on its premises;
 the reached cuts are replayed executions, and the premise-dependent
@@ -387,6 +388,18 @@ on, and only those: the program's asserts are assumed only when the job
 keeps them. Assuming what the job drops would hide cuts that the job's
 executions reach; dropping what it assumes would report cuts that no
 execution the job considers reaches.
+
+Uninterpreted functions (`--fp-exp=uf`,
+UninterpretedFunctions.md): a cut the job reaches only with the model's
+table of exp (its sat is `uf-cex: unconfirmed`, the job's status 10) is
+reported as reached, `unroll-bound-reached: ... uf=model`, and
+`unroll-cuts:` ends with `uf-model=<n>`; under `--reach` the cut target's
+`reach:` line carries `uf=model` and the cut lines the same marks. The
+run's status is 9 also when every reached cut is `uf=model`: the bound
+is reached for some interpretation of exp, the model's, so the unroll
+bound is not discharged (an unsat of the cut query, which holds for
+every function, would be); whether the real exp reaches the cut is
+open. A cut the real exp reaches too has no mark.
 
 When the cut check runs, and which answer wins:
 

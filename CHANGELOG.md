@@ -13,7 +13,10 @@ Each item is described in full in its entry below.
   `vc.uf-binder`, `vc.uf-arena`, `vc.uf-inconsistent`, `vc.reserved-name`,
   `vc.uf-pairs-large` and `lemma.uf`; under `--reach`, the field
   `uf=real|model` of a reachable `reach:` line (jsonl `uf`) and
-  `uf-model=` at the end of `reach.summary:`. Without the option nothing
+  `uf-model=` at the end of `reach.summary:`; with
+  `--unroll-check-cuts`, ` uf=model` at the end of an
+  `unroll-bound-reached:` line (jsonl `uf`) and ` uf-model=<n>` at the end
+  of `unroll-cuts:` (jsonl `uf_model`). Without the option nothing
   changes.
 
 ### Changes
@@ -36,10 +39,12 @@ Each item is described in full in its entry below.
   unknown`, status 10. Refused: an application under a binder
   (`vc.uf-binder`), `--terms` / `--rewrite-log` / `--solver=arena`
   (`vc.uf-arena`), a lemma over exp (`lemma.uf`). Under `--reach` an
-  unreachable answer holds for every function, so vacuity checks stand;
+  unreachable answer holds for every function that agrees with exp at the
+  constant arguments the lowering folds, so for exp: vacuity checks stand;
   a reachable target is `uf=real` when a run with the real exp reaches it
-  too, else `uf=model` (reachable for the model's table of exp only).
-  `--split-asserts` and `--check-inb` pass the option to their parts
+  too, else `uf=model` (reachable for the model's table of exp only). The
+  cut check of `--unroll-check-cuts` reports a cut reached only with the
+  model's table as reached, marked `uf=model`, status 9. `--split-asserts` and `--check-inb` pass the option to their parts
   (docs/design/UninterpretedFunctions.md).
 
 ## 0.12.0

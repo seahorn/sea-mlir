@@ -79,6 +79,8 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
   options.warnEarlierVersion = false;
   options.addr0IsNull = ro.addr0IsNull;
   options.memhavocNullNoop = ro.memhavocNullNoop;
+  // run A's exp values: its A-INB check follows the same table
+  options.recordUfReads = sem.fpExpUf() && !realUf;
   options.onValue = [&](Value v, const llvm::APInt &interp) {
     if (r.reached || realUf)
       return;
@@ -264,9 +266,13 @@ struct AbstractRun {
   }
 };
 
+/// \p placed's own exp values (RunResult::ufReads, the model's table under
+/// --fp-exp=uf; none: the real exp), so the check follows that run.
 AbstractRun runAbstract(ProgramOp abs, const RunResult &placed,
                         const ReachOptions &ro) {
   InputSource inputs(InputSource::Missing::Error);
+  if (!placed.ufReads.empty())
+    inputs.useUfTable(placed.ufReads);
   for (const NondetRead &rd : placed.reads) {
     llvm::SmallString<32> text;
     rd.value.toStringUnsigned(text);
@@ -540,12 +546,16 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   std::vector<Verdict> verdicts(targets.size(), Verdict::Unknown);
   // ReachOptions::verdicts: the answers, on every return (a target not
   // answered yet is unknown)
+  // --fp-exp=uf: the reachable targets marked uf=model
+  std::vector<bool> ufModelOf(targets.size(), false);
   auto copyVerdicts = llvm::scope_exit([&] {
     if (options.verdicts) {
       options.verdicts->clear();
       for (Verdict v : verdicts)
         options.verdicts->push_back(verdictName(v));
     }
+    if (options.ufModel)
+      *options.ufModel = ufModelOf;
   });
   std::vector<bool> hitByRun(targets.size(), false);
   // --fp-exp=uf: a reachable answer holds for the model's table of exp
@@ -554,11 +564,13 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   const bool ufMode = sem.fpExpUf();
   std::vector<bool> realReach(targets.size(), false);
   unsigned nUfModel = 0;
-  auto ufField = [&](out::Record &rec, raw_ostream &os, bool real) {
+  auto ufField = [&](out::Record &rec, raw_ostream &os, size_t i, bool real) {
     if (!ufMode)
       return;
-    if (!real)
+    if (!real) {
       ++nUfModel;
+      ufModelOf[i] = true;
+    }
     rec.str("uf", real ? "real" : "model");
     os << " uf=" << (real ? "real" : "model");
   };
@@ -588,7 +600,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       raw_string_ostream os(rec.text);
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=model-run by=" << src.id;
-      ufField(rec, os, realReach[i]);
+      ufField(rec, os, i, realReach[i]);
       if (modelInbUndetermined[i]) {
         rec.str("inb", "undetermined");
         os << " inb=undetermined";
@@ -617,7 +629,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=run by=" << d.by;
       // a concrete run computes the real exp
-      ufField(rec, os, true);
+      ufField(rec, os, i, true);
       if (d.inbUndetermined) {
         rec.str("inb", "undetermined");
         os << " inb=undetermined";
@@ -706,12 +718,26 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
               replayToTarget(program, m, sem, ctx, index, t.op, options);
           mismatches = rp.mismatches;
           // run B: the model's inputs, the real exp; the targets it
-          // reaches are reachable for the real function
+          // reaches are reachable for the real function, under --seam
+          // only those its own A-INB check (the abstract program with the
+          // real exp) reaches inside every object
           if (ufMode && rp.reached && !rp.mismatches) {
             ReachReplay rb = replayToTarget(program, m, sem, ctx, index, t.op,
                                             options, /*realUf=*/true);
-            for (size_t h : rb.hit)
-              realReach[h] = true;
+            used.useRun(rb.run);
+            std::optional<AbstractRun> absB;
+            if (options.abstractProgram) {
+              absB = runAbstract(options.abstractProgram, rb.run, options);
+              used.useRun(absB->r);
+            }
+            for (size_t h : rb.hit) {
+              std::string mb;
+              InbCheck hb =
+                  absB ? absB->check(targets[h], *sites, mb) : InbCheck::None;
+              if (hb == InbCheck::None || hb == InbCheck::Ok ||
+                  hb == InbCheck::After)
+                realReach[h] = true;
+            }
           }
           used.useRun(rp.run);
           std::string inbMessage;
@@ -852,7 +878,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       os << " witness=" << witness;
     }
     if (v == Verdict::Reachable)
-      ufField(rec, os, realReach[i]);
+      ufField(rec, os, i, realReach[i]);
     std::string secText = secondsText(sec);
     rec.set("time", out::jtoken(secText));
     os << " time=" << secText << " at=" << at;

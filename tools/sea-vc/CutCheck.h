@@ -142,12 +142,16 @@ struct Job {
 /// (`assume.*`), SeaM's premises (`seam.premises`, `seam.out-of-object*`,
 /// `seam.ptrint*`, `seam.inb-violation*`), a failed premise assert
 /// (`premise.failed`) and a constant goal (`vc.goal-constant`: the lowering
-/// erased every cut); and the lines that explain a failure status of the
-/// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8). The key is
-/// the record's `key`, else its text's.
+/// erased every cut); the lines that explain a failure status of the
+/// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8); and under
+/// --fp-exp=uf the two runs' answer (`uf-cex*`, `uf.value`, `vc.uf-model`:
+/// a cut reached only with the model's table of exp). The key is the
+/// record's `key`, else its text's.
 inline bool isLedgerKey(llvm::StringRef key) {
   return key.starts_with("assume.") || key == "seam.premises" ||
-         key == "vc.goal-constant" || key.starts_with("seam.out-of-object") ||
+         key.starts_with("uf-cex") || key == "uf.value" ||
+         key == "vc.uf-model" || key == "vc.goal-constant" ||
+         key.starts_with("seam.out-of-object") ||
          key.starts_with("seam.ptrint") ||
          key.starts_with("seam.inb-violation") || key == "premise.failed" ||
          key.starts_with("seam-check") || key.starts_with("narrow-check") ||
@@ -164,6 +168,9 @@ struct Round {
   std::string error;
   /// its `result:` value, and the failing assert of its replay (sat)
   std::string result, cutName;
+  /// --fp-exp=uf: its sat is the model's table's only (uf-cex:
+  /// unconfirmed, status 10): the cut is reached for that table
+  bool ufModel = false;
   /// its `assume.*` lines in effect (assumeInEffect), by name
   std::vector<std::string> assumes;
 };
@@ -243,14 +250,22 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
           diag::relay(line, *text);
         continue;
       }
+      if (*kind == "uf-cex")
+        if (auto s = o->getString("value"); s && *s == "unconfirmed")
+          round.ufModel = true;
       std::optional<llvm::StringRef> key = o->getString("key");
       llvm::StringRef k =
           key ? *key : (text ? text->split(": ").first : llvm::StringRef());
       if (text && isLedgerKey(k)) {
         if (k.starts_with("assume.") && assumeInEffect(*o))
           round.assumes.push_back(k.drop_front(7).str());
-        out::Record r("stat");
-        r.str("key", (kRelayPrefix + k).str());
+        // relayed as `stat` with the prefixed key, but the two-run
+        // records of --fp-exp=uf (their text is not their fields') keep
+        // their kind, their text prefixed
+        const bool isStat = !kind->starts_with("uf-");
+        out::Record r(isStat ? llvm::StringRef("stat") : *kind);
+        if (isStat)
+          r.str("key", (kRelayPrefix + k).str());
         // the fields in the job's order (a json::Object has none): by the
         // position of `"<name>":` in its line (inside a string value a
         // quote is escaped, so the first match is the field's)
@@ -299,11 +314,15 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
 /// error; \p incomplete: empty, unknown or error; \p folded (--reach): the
 /// cuts that are no target, printed when nonzero. Shared by the cut query
 /// job (run) and --reach, whose targets include the cuts.
+/// \p ufModel: the reached cuts (indices into \p cuts) reached only with
+/// the model's table of an uninterpreted function (--fp-exp=uf): ` uf=model`
+/// on their line, ` uf-model=<n>` on `unroll-cuts:`.
 inline void emitAnswer(llvm::ArrayRef<UnrollCut> cuts,
                        std::vector<unsigned> reached,
                        llvm::ArrayRef<out::Record> relayed, llvm::StringRef st,
                        llvm::StringRef incomplete, ReachedCuts *answer,
-                       out::Emitter &out, unsigned folded = 0) {
+                       out::Emitter &out, unsigned folded = 0,
+                       llvm::ArrayRef<unsigned> ufModel = {}) {
   llvm::sort(reached, [&](unsigned a, unsigned b) {
     const UnrollCut &x = cuts[a], &y = cuts[b];
     return std::tie(x.head, x.ctx) < std::tie(y.head, y.ctx);
@@ -316,6 +335,10 @@ inline void emitAnswer(llvm::ArrayRef<UnrollCut> cuts,
     r.str("head", cut.head).str("ctx", ctxText(cut.ctx));
     r.text =
         "unroll-bound-reached: head=" + cut.head + " ctx=" + ctxText(cut.ctx);
+    if (llvm::is_contained(ufModel, i)) {
+      r.str("uf", "model");
+      r.text += " uf=model";
+    }
     out.emit(r);
   }
   out::Record rec("unroll-cuts");
@@ -330,6 +353,10 @@ inline void emitAnswer(llvm::ArrayRef<UnrollCut> cuts,
   if (!incomplete.empty()) {
     rec.str("incomplete", incomplete);
     rec.text += (" incomplete=" + incomplete).str();
+  }
+  if (!ufModel.empty()) {
+    rec.num("uf_model", ufModel.size());
+    rec.text += (" uf-model=" + llvm::Twine(ufModel.size())).str();
   }
   out.emit(rec);
   out.flush();
@@ -373,12 +400,13 @@ inline int run(const Job &job, out::Emitter &out) {
   // the last round's ledger lines, relayed before the answer
   std::vector<out::Record> relayed;
   std::vector<std::string> lastAssumes;
-  std::vector<unsigned> reached;
+  std::vector<unsigned> reached, ufModel;
   auto status = [&](llvm::StringRef st, int code,
                     llvm::StringRef incomplete = {}) {
     if (job.assumes)
       *job.assumes = lastAssumes;
-    emitAnswer(job.cuts, reached, relayed, st, incomplete, job.answer, out);
+    emitAnswer(job.cuts, reached, relayed, st, incomplete, job.answer, out,
+               /*folded=*/0, ufModel);
     job.emitResult(code == 0 ? "unsat" : "unknown", code);
     return code;
   };
@@ -401,7 +429,10 @@ inline int run(const Job &job, out::Emitter &out) {
       return failedRound(round.error, 1);
     if (round.rc == 0 && round.result == "unsat")
       return reached.empty() ? status("unreachable", 0) : status("reached", 9);
-    if (round.rc == 0 && round.result == "sat") {
+    // --fp-exp=uf: a sat the real exp does not confirm (status 10) reaches
+    // the cut with the model's table: reported, uf=model
+    const bool ufOnly = round.rc == 10 && round.ufModel;
+    if ((round.rc == 0 && round.result == "sat") || ufOnly) {
       std::optional<unsigned> i = cutIndexOf(round.cutName);
       if (!i || *i >= job.cuts.size())
         return failedRound("the cut query's counterexample names no cut (its "
@@ -415,6 +446,8 @@ inline int run(const Job &job, out::Emitter &out) {
                                "query assumes unreachable",
                            1);
       reached.push_back(*i);
+      if (ufOnly)
+        ufModel.push_back(*i);
       if (reached.size() == job.cuts.size())
         return status("reached", 9);
       bool blocked = true;
@@ -460,12 +493,14 @@ inline int run(const Job &job, out::Emitter &out) {
 inline int reachAnswer(llvm::ArrayRef<UnrollCut> cuts,
                        llvm::ArrayRef<mlir::Operation *> targetOps,
                        llvm::ArrayRef<std::string> verdicts, int reachRc,
-                       ReachedCuts *answer, out::Emitter &out) {
-  std::vector<unsigned> reached;
+                       ReachedCuts *answer, out::Emitter &out,
+                       const std::vector<bool> &ufModelOf = {}) {
+  std::vector<unsigned> reached, ufModel;
   // the cuts that are targets; the others the lowering folded away
   llvm::SmallDenseSet<unsigned> targeted;
   bool unknown = false;
-  for (auto [op, v] : llvm::zip(targetOps, verdicts)) {
+  for (auto [t, ov] : llvm::enumerate(llvm::zip(targetOps, verdicts))) {
+    auto [op, v] = ov;
     auto u = llvm::dyn_cast<UnreachableOp>(op);
     auto d = u ? u->getAttrOfType<mlir::DictionaryAttr>(kUnrollCutAttr)
                : mlir::DictionaryAttr();
@@ -492,15 +527,17 @@ inline int reachAnswer(llvm::ArrayRef<UnrollCut> cuts,
       return 1;
     }
     targeted.insert(unsigned(c - cuts.begin()));
-    if (v == "reachable")
+    if (v == "reachable") {
       reached.push_back(unsigned(c - cuts.begin()));
-    else if (v != "unreachable")
+      if (t < ufModelOf.size() && ufModelOf[t])
+        ufModel.push_back(unsigned(c - cuts.begin()));
+    } else if (v != "unreachable")
       unknown = true;
   }
   const unsigned folded = cuts.size() - targeted.size();
   if (reachRc != 0 && reachRc != 3) {
     emitAnswer(cuts, reached, {}, "error", reached.empty() ? "" : "error",
-               answer, out, folded);
+               answer, out, folded, ufModel);
     return reachRc;
   }
   if (!reached.empty()) {
@@ -510,14 +547,15 @@ inline int reachAnswer(llvm::ArrayRef<UnrollCut> cuts,
                      std::to_string(reached.size()) +
                      " reported may be reachable");
     emitAnswer(cuts, reached, {}, "reached", unknown ? "unknown" : "", answer,
-               out, folded);
+               out, folded, ufModel);
     return 9;
   }
   if (unknown) {
-    emitAnswer(cuts, reached, {}, "unknown", "", answer, out, folded);
+    emitAnswer(cuts, reached, {}, "unknown", "", answer, out, folded, ufModel);
     return 3;
   }
-  emitAnswer(cuts, reached, {}, "unreachable", "", answer, out, folded);
+  emitAnswer(cuts, reached, {}, "unreachable", "", answer, out, folded,
+             ufModel);
   return reachRc;
 }
 

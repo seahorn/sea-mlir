@@ -639,7 +639,8 @@ COMBINATIONS:
 READ (text -> jsonl kind: fields):
   unroll: bound=<k> copies=<n> cuts=<m> loops=<l> [at=...]          stat
   assume.unroll-bound: cuts=<m> bound=<k>                            stat
-  unroll-bound-reached: head=<id> ctx=[i,j]   unroll-bound-reached: head, ctx
+  unroll-bound-reached: head=<id> ctx=[i,j] [uf=model]
+                                    unroll-bound-reached: head, ctx, [uf]
   unroll-cuts: unreachable|reached|unknown|error cuts=<m> reached=<r>
                                               unroll-cuts: status, ...
   summary-cex: unconfirmed loops=<n>          summary-cex: value, loops

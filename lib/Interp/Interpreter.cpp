@@ -39,6 +39,37 @@ FailureOr<std::optional<APInt>> NondetSource::ufValue(Operation *,
   return std::optional<APInt>();
 }
 
+namespace {
+std::pair<const void *, std::string> ufKey(Operation *op,
+                                           ArrayRef<APInt> args) {
+  std::string k;
+  for (const APInt &a : args)
+    k += llvm::toString(a, 16, /*Signed=*/false) + ",";
+  return {op->getResult(0).getType().getAsOpaquePointer(), k};
+}
+} // namespace
+
+void InputSource::useUfTable(ArrayRef<UfRead> reads) {
+  ufTable = true;
+  for (const UfRead &u : reads)
+    ufValues.emplace(ufKey(u.op, u.args), u.value);
+}
+
+FailureOr<std::optional<APInt>> InputSource::ufValue(Operation *op,
+                                                     ArrayRef<APInt> args,
+                                                     std::string &origin,
+                                                     std::string &error) {
+  if (!ufTable || !isa<FpExpOp>(op) || args.empty())
+    return std::optional<APInt>();
+  auto it = ufValues.find(ufKey(op, args));
+  if (it == ufValues.end()) {
+    origin = "default";
+    return std::optional<APInt>(APInt::getZero(args[0].getBitWidth()));
+  }
+  origin = "model";
+  return std::optional<APInt>(it->second);
+}
+
 /// The key of a cell in InputSource's map: the address in unsigned
 /// decimal, or <object>+<offset>.
 static std::string cellKeyOf(const APInt &addr, StringRef object) {

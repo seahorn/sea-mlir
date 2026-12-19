@@ -143,6 +143,13 @@ path, once there is a use.
   differ from the real ones (`uf.value: exp(<x>) = <model> real=<v>`).
 - **Premise outcomes** (exit 4, e.g. a broken stride promise) are judged
   on run B, the program's own run.
+- **Functions with a model only.** Run B exists only for a function with
+  a real implementation the interpreter can run (exp). Many functions
+  will have none: a front end's operator known only by its signature, or
+  a model that is not an abstraction of a deterministic function. For
+  them the answer under the model's table (`uf=model`, or a sat run A
+  confirms) is the final one, a first-class answer and not a failure to
+  confirm: no run B, no exit 10.
 
 As implemented (first version):
 
@@ -177,15 +184,27 @@ As implemented (first version):
 - An array read whose execution condition mentions an application counts
   as executed in the array lowering's model check (the condition is not
   evaluated on the lowered model).
-- `--reach`: an unreachable answer holds for every function, so for exp;
-  that is what a vacuity check needs. A reachable answer holds for the
-  model's table (run A, validated as before). Run B runs per reachable
-  target too: a target it reaches (or a concrete run of `--reach-corpus` /
-  `--reach-fuzz` reaches) is `uf=real`, the others `uf=model`
-  (`reach.summary` counts them, `uf-model=`). Under `--reach` the cut
-  targets of `--unroll-check-cuts` follow the same rule; without
-  `--reach` the cut check is a safety job of its own, and a cut reached
-  only under the model's table is its status 10.
+- `--reach`: an unreachable answer holds for every function that agrees
+  with exp at the constant arguments the lowering folds
+  (`FpExpOp::fold`), so for exp; that is what a vacuity check needs. A
+  reachable answer holds for the model's table (run A, validated as
+  before; under `--seam` its A-INB check runs the abstract program with
+  the same table). Run B runs per reachable target too: a target it
+  reaches, under `--seam` inside every object by its own A-INB check
+  (the abstract program with the real exp, its steps in the ledger), or a
+  concrete run of `--reach-corpus` / `--reach-fuzz` reaches, is `uf=real`;
+  the others `uf=model` (`reach.summary` counts them, `uf-model=`). The
+  mark is fixed when the target's record is made: a later run B that
+  reaches it does not change it.
+- The cut check of `--unroll-check-cuts`, with or without `--reach`: a
+  cut reached only with the model's table is reported reached and marked
+  (`unroll-bound-reached: ... uf=model`, `unroll-cuts: ... uf-model=<n>`),
+  status 9 (Unroll.md, "Composition with a job").
+- Run B is the only place that computes the real function: the
+  interpreter's `NondetSource::ufValue` default (compute it) and
+  `evalPureOp` in the list of differing values. A function with no
+  implementation would need run B skipped there and its sat reported as
+  the model's (section 6); exp always has one, so v1 has no such switch.
 - Refused: `vc.uf-binder`, `vc.uf-arena` (`--terms`, `--rewrite-log`,
   `--solver=arena`), `lemma.uf` (a lemma that mentions `sea.fp.exp`, only
   under `--fp-exp=uf`; without it the module is refused as before).
@@ -202,8 +221,10 @@ As implemented (first version):
 - **sea-link.** A definition replacing a `sea.uf` declaration keeps the
   attribute (the VC still abstracts; run B gets the body). Linking a
   reference body is how a counterexample of an external function is
-  confirmed. Without a body, every sat is unconfirmed (exit 10), with
-  the table printed; sea-run alone refuses the call as today (**D4**).
+  confirmed. Without a body the function has a model only (section 6):
+  a sat confirmed by run A is the answer for the model's table (no run
+  B, no exit 10), with the table printed; sea-run alone refuses the call
+  as today (**D4**).
 - **n-ary.** A tuple-shaped `Read` / `Constraint` in a small lowering
   class that reuses `LinearForms` and the deciders, rather than threading
   tuples through `Ackermannizer` or concatenating the arguments into one

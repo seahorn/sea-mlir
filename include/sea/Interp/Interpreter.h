@@ -104,6 +104,8 @@ public:
           std::string &origin, std::string &error);
 };
 
+struct UfRead;
+
 /// Values given per nondet site, with a policy for sites that have none.
 /// A value given for a (site, context) wins over one given for the site,
 /// which holds in every context (input syntax `7=v`, `7@[3,0]=v`;
@@ -151,6 +153,17 @@ public:
                                       unsigned cellWidth,
                                       std::string &origin) override;
 
+  /// sea-vc --fp-exp=uf: take the value of each abstracted op (sea.fp.exp)
+  /// from \p reads (a replay of a model: its table), keyed by the op's
+  /// result type and argument bits, so a run of another copy of the
+  /// program (sea-vc's abstract program) follows the same function; an
+  /// argument \p reads do not have gets 0, the model's default
+  /// (docs/design/UninterpretedFunctions.md, section 6).
+  void useUfTable(llvm::ArrayRef<UfRead> reads);
+  mlir::FailureOr<std::optional<llvm::APInt>>
+  ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
+          std::string &origin, std::string &error) override;
+
 private:
   /// \p floatType: the type of a float nondet (its input is the bits).
   mlir::FailureOr<llvm::APInt> bySite(uint64_t site, SiteCtx ctx,
@@ -169,6 +182,8 @@ private:
   std::map<std::tuple<uint64_t, std::string, std::string>, std::string> cells;
   Missing missing;
   std::mt19937_64 rng;
+  bool ufTable = false;
+  std::map<std::pair<const void *, std::string>, llvm::APInt> ufValues;
 };
 
 /// Parses `text` as a value of `width` bits: unsigned in [0, 2^w) or negative
