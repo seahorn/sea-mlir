@@ -17,5 +17,12 @@ CHECK: runs-out-of-bounds:
 CHECK: runs-out-of-bounds-isolated:
 CHECK: failures: 0
 
+The same with floats in the cells (--float, as in
+promote-allocas-random.test), the first 60 seeds.
+
+RUN: sea-promote-allocas-test --isolate --float --programs=60 | FileCheck %s --check-prefix=FLOAT
+FLOAT: runs-float-prints:
+FLOAT: failures: 0
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

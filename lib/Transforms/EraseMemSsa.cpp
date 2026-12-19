@@ -496,9 +496,6 @@ void Eraser::rewrite() {
 }
 
 void EraseMemSsaPass::runOnOperation() {
-  if (failed(refuseFloatValues(getOperation(), "erase-mem-ssa",
-                               "sea-erase-mem-ssa")))
-    return signalPassFailure();
   Eraser e(getOperation());
   if (failed(e.run()))
     signalPassFailure();

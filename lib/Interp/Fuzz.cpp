@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Interp/Fuzz.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Interp/ReachTargets.h"
 
 #include "sea/Support/Diag.h"
@@ -121,8 +122,130 @@ LogicalResult SiteNames::resolve(StringRef name, bool memory, uint64_t &site,
   return failure();
 }
 
+FailureOr<unsigned> ufRowWidth(ProgramOp program, const Assignment &a,
+                               std::string &error, std::string *kind) {
+  if (kind)
+    *kind = "interp.input-fn";
+  auto module = program->getParentOfType<ModuleOp>();
+  // a function of a math op (FpMath.md, 6.2): the module's ops by name
+  if (StringRef(a.fn).starts_with("sea.fp.")) {
+    Operation *math = nullptr;
+    Operation *root = module ? module.getOperation() : program.getOperation();
+    root->walk([&](Operation *op) {
+      if (!isFpMathOp(op) || StringRef(fpMathFnName(op)).drop_front(3) != a.fn)
+        return WalkResult::advance();
+      math = op;
+      return WalkResult::interrupt();
+    });
+    if (!math) {
+      error = "'" + formatAssignment(a) +
+              "': the module has no math op of the function " + a.fn +
+              " (fn.sea.fp.<op>.<type>[.<mode>.ulp<n>], docs/design/"
+              "FpMath.md, 6.2)";
+      return failure();
+    }
+    if (!fpUlpOf(math)) {
+      if (kind)
+        *kind = "interp.fp-exact";
+      error = "'" + formatAssignment(a) +
+              "': " + math->getName().getStringRef().str() +
+              " without ulp is correctly rounded: its only value is the "
+              "reference, it takes no row (docs/design/FpMath.md, 6.2)";
+      return failure();
+    }
+    unsigned w = math->getResult(0).getType().getIntOrFloatBitWidth();
+    APInt x;
+    if (StringRef(a.cell).contains(',') ||
+        StringRef(a.cell).getAsInteger(10, x) || x.getActiveBits() > w) {
+      error = "'" + formatAssignment(a) + "': " + a.fn +
+              " takes one argument of " + std::to_string(w) + " bits";
+      return failure();
+    }
+    FailureOr<APInt> y = parseBitVector(a.value, w);
+    if (failed(y)) {
+      error = "'" + formatAssignment(a) + "': not an i" + std::to_string(w) +
+              " value";
+      return failure();
+    }
+    if (failed(checkFpMathRow(math, x.zextOrTrunc(w), *y, formatAssignment(a),
+                              error))) {
+      if (kind)
+        *kind = "interp.fp-bound";
+      return failure();
+    }
+    return w;
+  }
+  auto fn = module ? module.lookupSymbol<FuncOp>(a.fn) : FuncOp();
+  if (!fn || !isUfDecl(fn)) {
+    error = "'" + formatAssignment(a) +
+            "': the module has no sea.uf "
+            "declaration @" +
+            a.fn;
+    return failure();
+  }
+  SmallVector<StringRef> args;
+  StringRef(a.cell).split(args, ',');
+  ArrayRef<Type> params = fn.getArgumentTypes();
+  if (args.size() != params.size()) {
+    error = "'" + formatAssignment(a) + "': @" + a.fn + " takes " +
+            std::to_string(params.size()) + " argument(s), not " +
+            std::to_string(args.size());
+    return failure();
+  }
+  for (auto [t, x] : llvm::zip(params, args)) {
+    APInt v;
+    (void)x.getAsInteger(10, v);
+    unsigned w = t.getIntOrFloatBitWidth();
+    if (v.getActiveBits() > w) {
+      error = "'" + formatAssignment(a) + "': argument " + x.str() +
+              " does not fit its type's " + std::to_string(w) + " bits";
+      return failure();
+    }
+  }
+  return fn.getResultTypes()[0].getIntOrFloatBitWidth();
+}
+
+/// `fn.<name>@<arg>[,<arg>...]=<value>` (parseAssignment): the arguments
+/// to ufArgsKey's form.
+static LogicalResult parseUfRow(StringRef text, Assignment &out,
+                                std::string &error) {
+  const char *expected =
+      "expected fn.<name>@<arg>[,<arg>...]=<value> (a sea.uf function's "
+      "value at the arguments' bits: unsigned decimal or 0x hex; a key "
+      "starting with fn. is such a row, so a nondet whose callee starts "
+      "with fn. is given by its site number)";
+  auto [key, value] = text.split('=');
+  auto [name, argsText] = key.drop_front(strlen("fn.")).split('@');
+  out = Assignment();
+  if (!key.contains('@') || !isUfSymbol(name) || argsText.empty() ||
+      value.empty() || !text.contains('=')) {
+    error = expected;
+    return failure();
+  }
+  SmallVector<StringRef> parts;
+  argsText.split(parts, ',', -1, /*KeepEmpty=*/true);
+  std::string args;
+  for (StringRef p : parts) {
+    unsigned radix = 10;
+    if (p.consume_front("0x") || p.consume_front("0X"))
+      radix = 16;
+    APInt v;
+    if (p.empty() || p.getAsInteger(radix, v)) {
+      error = expected;
+      return failure();
+    }
+    args += (args.empty() ? "" : ",") + llvm::toString(v, 10, false);
+  }
+  out.fn = name.str();
+  out.cell = std::move(args);
+  out.value = value.str();
+  return success();
+}
+
 LogicalResult parseAssignment(StringRef text, Assignment &out,
                               std::string &error, const SiteNames *names) {
+  if (text.starts_with("fn."))
+    return parseUfRow(text, out, error);
   auto [key, value] = text.split('=');
   auto [siteKey, addrRest] = key.split('@');
   StringRef siteText = siteKey, addrText = addrRest;
@@ -187,7 +310,9 @@ LogicalResult parseAssignment(StringRef text, Assignment &out,
 
 void addAssignments(InputSource &source, llvm::ArrayRef<Assignment> as) {
   for (const Assignment &a : as) {
-    if (a.cell.empty())
+    if (!a.fn.empty())
+      source.setUf(a.fn, a.cell, a.value);
+    else if (a.cell.empty())
       source.set(a.site, a.ctx, a.value);
     else
       source.setCell(a.site, a.cell, a.value, a.ctx);
@@ -195,6 +320,8 @@ void addAssignments(InputSource &source, llvm::ArrayRef<Assignment> as) {
 }
 
 std::string formatAssignment(const Assignment &a) {
+  if (!a.fn.empty())
+    return "fn." + a.fn + "@" + a.cell + "=" + a.value;
   std::string k = std::to_string(a.site);
   // the empty context (`[]`) is not written: a read in it is also what
   // `<site>=<value>` gives (the site has no context)
@@ -316,6 +443,23 @@ LogicalResult parseCorpusText(StringRef text, CorpusEntryText &out,
         error = "bad corpus line " + where() + ", " + why;
         return failure();
       }
+      a.line = lineNo;
+      out.assignments.push_back(std::move(a));
+      continue;
+    }
+    // a value of a sea.uf function (fnval: fn=<f> arg=<a,...> value=<v>)
+    if (head == "fnval") {
+      std::map<std::string, std::string> f = recordFields(rest);
+      Assignment a;
+      std::string why;
+      if (!f.count("fn") || !f.count("arg") || !f.count("value") ||
+          failed(parseUfRow("fn." + f["fn"] + "@" + f["arg"] + "=" + f["value"],
+                            a, why))) {
+        error = "bad corpus line " + where() +
+                ", expected fn=<name> arg=<a>[,<b>...] value=<v>";
+        return failure();
+      }
+      a.record = true;
       a.line = lineNo;
       out.assignments.push_back(std::move(a));
       continue;
@@ -673,11 +817,15 @@ namespace {
 struct Key {
   uint64_t site = 0;
   std::string ctx, cell;
-  auto tie() const { return std::tie(site, ctx, cell); }
+  /// a sea.uf function's row (Assignment::fn): cell holds the arguments
+  std::string fn = {};
+  auto tie() const { return std::tie(site, ctx, cell, fn); }
   bool operator<(const Key &o) const { return tie() < o.tie(); }
   bool operator==(const Key &o) const { return tie() == o.tie(); }
   /// `site 7`, `site 7 ctx [3,0]`, `cell 16 of memory site 7`
   std::string text() const {
+    if (!fn.empty())
+      return "fn." + fn + "@" + cell;
     std::string s =
         cell.empty() ? "site " : "cell " + cell + " of memory site ";
     s += std::to_string(site);
@@ -711,6 +859,7 @@ public:
   void reset(Entry preset, const std::map<Key, std::string> *seedText) {
     values = std::move(preset);
     used.clear();
+    ufTaken = false;
     text = seedText;
     badSeed = false;
   }
@@ -748,8 +897,46 @@ public:
     return it->second;
   }
 
+  /// A sea.uf call: a value of the trial, keyed by the function and the
+  /// arguments (Key::fn), as a site's: preset, the seed's text, else fresh
+  /// (mutated and kept as every input). A bounded math op (FpMath.md, 6.2)
+  /// alike, its value moved into the op's bound (fpMathDrawWithin, picked
+  /// by the value's low bits) and kept so; another op is computed.
+  FailureOr<std::optional<APInt>> ufValue(Operation *op, ArrayRef<APInt> args,
+                                          std::string &origin,
+                                          std::string &error) override {
+    if (isFpMathUf(op) && fpUlpOf(op) && args.size() == 1) {
+      Key key{0, "", ufArgsKey(args), ufNameOf(op)};
+      FailureOr<APInt> v =
+          lookup(key, op->getResult(0).getType().getIntOrFloatBitWidth(),
+                 origin, error);
+      if (failed(v))
+        return failure();
+      FpBoundCheck c = checkFpBound(op, args[0], *v);
+      APInt y = c.within ? *v
+                         : fpMathDrawWithin(op, args[0],
+                                            v->zextOrTrunc(64).getZExtValue());
+      values[key] = y;
+      used[key] = y;
+      // a value other than the reference: the run depends on the table
+      ufTaken = ufTaken || y != c.ref;
+      return std::optional<APInt>(y);
+    }
+    if (!ufCallee(op))
+      return std::optional<APInt>();
+    FailureOr<APInt> v = lookup(
+        {0, "", ufArgsKey(args), ufNameOf(op)},
+        op->getResult(0).getType().getIntOrFloatBitWidth(), origin, error);
+    if (failed(v))
+      return failure();
+    ufTaken = true;
+    return std::optional<APInt>(*v);
+  }
+
   /// The values the trial read.
   Entry used;
+  /// the trial took a value of a sea.uf function so far
+  bool ufTaken = false;
 
 private:
   /// The entry of `key` in `m`, else, in a non-empty context, the entry of
@@ -758,7 +945,7 @@ private:
   static typename M::const_iterator find(const M &m, const Key &key) {
     auto it = m.find(key);
     if (it == m.end() && !key.ctx.empty())
-      it = m.find(Key{key.site, "", key.cell});
+      it = m.find(Key{key.site, "", key.cell, key.fn});
     return it;
   }
 
@@ -813,6 +1000,7 @@ public:
 
 class Fuzzer {
 public:
+  ProgramOp programOp() const { return program; }
   Fuzzer(ProgramOp program, const FuzzOptions &options)
       : program(program), options(options), rng(options.seed),
         source([this](const Key &k, unsigned w, const Entry &values) {
@@ -925,7 +1113,7 @@ public:
           return;
         for (size_t i : it->second)
           if (!report.reachHits[i].trial)
-            runHits.push_back(i);
+            runHits.push_back({i, source.ufTaken});
       };
     }
   }
@@ -1199,8 +1387,10 @@ private:
 public:
   static std::vector<Assignment> assignmentsOf(const Entry &e) {
     std::vector<Assignment> as;
-    for (const auto &[k, v] : e)
+    for (const auto &[k, v] : e) {
       as.push_back({k.site, k.cell, llvm::toString(v, 10, false), k.ctx});
+      as.back().fn = k.fn;
+    }
     return as;
   }
 
@@ -1321,7 +1511,9 @@ private:
   /// FuzzOptions::reachTargets: op -> index; the targets the current run
   /// reached that no earlier one did (repeats possible)
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 1>> targetIndex;
-  std::vector<size_t> runHits;
+  /// the targets the run reached, each with whether a sea.uf value was
+  /// taken before (FuzzSource::ufTaken)
+  std::vector<std::pair<size_t, bool>> runHits;
   /// the blocking ops' ids (blockingOpsOf); the run (epoch) that last
   /// passed each; the current run and its frontier
   llvm::DenseMap<Operation *, unsigned> gateIdx;
@@ -1376,7 +1568,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     else
       report.pathsCapped = true;
   }
-  for (size_t i : runHits) {
+  for (auto [i, ufBefore] : runHits) {
     ReachHit &h = report.reachHits[i];
     if (h.trial)
       continue;
@@ -1387,6 +1579,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     h.memhavocNullNoopUses = r.memhavocNullNoopUses;
     h.fpNanBitsUses = r.fpNanBitsUses;
     h.fpToIntInRangeUses = r.fpToIntInRangeUses;
+    h.ufDependent = ufBefore;
   }
   ++report.statusCount[static_cast<unsigned>(r.status)];
   report.assumptions.useRun(r);
@@ -1764,7 +1957,7 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
         }
         std::map<Key, std::string> text;
         for (const Assignment &a : entry.front().assignments)
-          text[{a.site, a.ctx, a.cell}] = a.value;
+          text[{a.site, a.ctx, a.cell, a.fn}] = a.value;
         pickStrategy();
         if (failed(trial({}, &text, f, stop, error, /*imported=*/true)))
           return failure();
@@ -1779,7 +1972,7 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
       break;
     std::map<Key, std::string> text;
     for (const Assignment &a : s.assignments)
-      text[{a.site, a.ctx, a.cell}] = a.value;
+      text[{a.site, a.ctx, a.cell, a.fn}] = a.value;
     pickStrategy();
     if (failed(trial({}, &text, s.name, stop, error))) {
       error = s.name + ": " + error;
@@ -1908,6 +2101,16 @@ FailureOr<FuzzReport> fuzz(ProgramOp program,
     for (const CorpusEntryText &s : seeds)
       checkInputCallees(names, s);
   }
+  // the rows of sea.uf functions name a declaration and fit its types
+  for (const CorpusEntryText &s : seeds)
+    for (const Assignment &a : s.assignments) {
+      std::string kind;
+      if (!a.fn.empty() && failed(ufRowWidth(program, a, error, &kind))) {
+        error = s.name + ": " + error +
+                (kind == "interp.input-fn" ? "" : " (" + kind + ")");
+        return failure();
+      }
+    }
   Fuzzer f(program, options);
   return f.run(seeds, error);
 }
@@ -1969,6 +2172,23 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
   // check the whole request before running: a bad one changes no coverage
   Entry preset;
   for (const Assignment &a : req.inputs) {
+    if (!a.fn.empty()) {
+      std::string kind;
+      FailureOr<unsigned> w = ufRowWidth(fuzzer.programOp(), a, error, &kind);
+      if (failed(w)) {
+        if (kind != "interp.input-fn")
+          error += " (" + kind + ")";
+        return failure();
+      }
+      FailureOr<APInt> v = parseBitVector(a.value, *w);
+      if (failed(v)) {
+        error = "'" + formatAssignment(a) + "': not an i" + std::to_string(*w) +
+                " value";
+        return failure();
+      }
+      preset[{0, "", a.cell, a.fn}] = *v;
+      continue;
+    }
     auto it = sites.find(a.site);
     if (it == sites.end()) {
       error = "'" + formatAssignment(a) + "': the program has no input site " +

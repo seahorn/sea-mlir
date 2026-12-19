@@ -1,0 +1,20 @@
+// The Ackermann lowering of uninterpreted functions (include/sea/Expr/
+// UfAckermann.hh; docs/design/UninterpretedFunctions.md, section 5): the
+// premise-free pair drops and the kept pairs, equisatisfiability with z3's
+// native functions, no layout value used, nested and added applications,
+// binders, the model's tables, the reserved name prefix fn., and the
+// rewriter's rules taking an application for an atom.
+RUN: sea-uf-ackermann-test | FileCheck %s
+CHECK: test: pairs ok
+CHECK: test: premise-free ok
+CHECK: test: nested ok
+CHECK: test: extra ok
+CHECK: test: binder ok
+CHECK: test: model ok
+CHECK: test: nary ok
+CHECK: test: names ok
+CHECK: test: rewriter ok
+CHECK: failures: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

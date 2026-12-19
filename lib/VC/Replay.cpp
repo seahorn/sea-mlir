@@ -5,6 +5,7 @@
 
 #include "sea/VC/Replay.h"
 
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Expr/ExprAPInt.hh"
 #include "sea/Transforms/Passes.h"
 
@@ -113,6 +114,46 @@ ModelSource::peekCell(Operation *siteOp, SiteCtx siteCtx,
   if (failed(v))
     return std::nullopt;
   return *v;
+}
+
+FailureOr<std::optional<llvm::APInt>>
+ModelSource::ufValue(Operation *op, ArrayRef<llvm::APInt> args,
+                     std::string &origin, std::string &error) {
+  // a sea.uf call (no implementation in the module): the table in every
+  // run; a math op (isFpMathUf) the table in run A, in run B where its
+  // declaration allows the table's value
+  const bool modelOnly = isa<CallOp>(op) && ufCallee(op);
+  if (!modelOnly && (!sem.fpMathUf() || !isFpMathUf(op) || args.size() != 1))
+    return std::optional<llvm::APInt>();
+  unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
+  Expr decl = sem.ufDecl(op);
+  SmallVector<Expr> nums;
+  for (const llvm::APInt &a : args)
+    nums.push_back(sem.numeral(a));
+  Expr app = bind::fapp(decl, nums);
+  Expr v = model.eval(app, /*complete=*/true);
+  std::optional<llvm::APInt> val = numeralToAPInt(v, width);
+  if (!val) {
+    error =
+        "model has no value for " +
+        (modelOnly ? "@" + ufNameOf(op) : op->getName().getStringRef().str()) +
+        " at its arguments";
+    return failure();
+  }
+  // run B: the model's value of a math op only where its declaration
+  // allows it (within the bound of the reference; without ulp: the
+  // reference itself), else the reference (FpMath.md, 7.3)
+  if (!modelOnly && !ufFromModel) {
+    FpBoundCheck c = checkFpBound(op, args[0], *val);
+    if (!c.within)
+      return std::optional<llvm::APInt>();
+    if (*val != c.ref)
+      ++tableReads;
+  }
+  origin = model.defaultCell(decl, app) ? "default" : "model";
+  if (modelOnly)
+    ++modelOnlyReads;
+  return std::optional<llvm::APInt>(*val);
 }
 
 RunResult replayPrints(ProgramOp program, solver::Model &model, SeaOpSem &sem,
@@ -301,6 +342,40 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
       ptrInt->onOp(op, valueOf);
     };
   }
+  // under UFs: the path (run A against run B), and run A's values of the
+  // abstracted math ops and sea.uf calls
+  if (sem.ufAny()) {
+    options.recordUfReads = true;
+    auto inner = std::move(options.onOp);
+    options.onOp = [&, inner](Operation &op, auto valueOf) {
+      if (op.getParentRegion() == &program.getBody() &&
+          (result.blocks.empty() || result.blocks.back() != op.getBlock()))
+        result.blocks.push_back(op.getBlock());
+      if (inner)
+        inner(op, valueOf);
+    };
+  }
+  result.run = interpret(program, source, options);
+  return result;
+}
+
+ReplayResult replayReal(ProgramOp program, solver::Model &model, SeaOpSem &sem,
+                        OpSemContext &ctx, bool addr0IsNull,
+                        bool memhavocNullNoop) {
+  ReplayResult result;
+  ModelSource source(model, sem, ctx, /*ufFromModel=*/false);
+  RunOptions options;
+  options.prints = false;
+  // run B's values (the bounded ops' rows of a confirmed sat)
+  options.recordUfReads = sem.ufAny();
+  options.addr0IsNull = addr0IsNull;
+  options.memhavocNullNoop = memhavocNullNoop;
+  options.warnEarlierVersion = false;
+  options.onOp = [&](Operation &op, auto) {
+    if (op.getParentRegion() == &program.getBody() &&
+        (result.blocks.empty() || result.blocks.back() != op.getBlock()))
+      result.blocks.push_back(op.getBlock());
+  };
   result.run = interpret(program, source, options);
   return result;
 }
@@ -330,6 +405,18 @@ public:
           it->second = nullptr;
       }
     });
+  }
+
+  /// A sea.uf call: the model's table, as in the lowered program's replay
+  /// (no implementation in the module); sea.fp.exp: computed (the real
+  /// exp).
+  FailureOr<std::optional<llvm::APInt>> ufValue(Operation *op,
+                                                ArrayRef<llvm::APInt> args,
+                                                std::string &origin,
+                                                std::string &error) override {
+    if (!ufCallee(op))
+      return std::optional<llvm::APInt>();
+    return inner.ufValue(op, args, origin, error);
   }
 
   FailureOr<llvm::APInt> get(NondetOp op, SiteCtx siteCtx, std::string &origin,

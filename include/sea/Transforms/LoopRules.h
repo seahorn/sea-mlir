@@ -127,8 +127,8 @@ struct PairProgramInfo {
 /// What the summarizer needs to replace the written memory's exit value
 /// of an effect loop by the sea.box.set of Lemma E
 /// (docs/design/LoopWriteRules.md, section 4.2):
-///   lo0 = fp.lo(integer state of s0, integer inputs)   (before the loop)
-///   at an exit j with exit integers v (fresh under Post_j):
+///   lo0 = fp.lo(scalar state of s0, scalar inputs)   (before the loop)
+///   at an exit j with exit scalars v (fresh under Post_j):
 ///     sea.box.set m0[ptr.add(b, lo0)] (t) = 0 to (count_j(x, v) - lo0)
 ///       { value(lo0 + t, x) } inplace
 /// with m0 the loop's initial memory operand and b its base `ins` operand.
@@ -158,13 +158,13 @@ struct LoopEffectPlan {
   /// written memory (the head's block argument: checked)
   llvm::DenseMap<mlir::Operation *, unsigned> exitOperand;
   /// several loops: the box.set's operands (see above) and value's
-  /// integer inputs
+  /// scalar inputs
   mlir::Value multiM0, multiBase, multiLo0, multiEnd;
   llvm::SmallVector<mlir::Value> multiIns;
 };
 
 /// lo0 of `plan` before `loop` (at the builder's insertion point): the
-/// call of fp.lo on the integer state operands and integer inputs.
+/// call of fp.lo on the scalar state operands and scalar inputs.
 mlir::Value buildEffectLo0(mlir::OpBuilder &b, const LoopEffectPlan &plan,
                            LoopOp loop);
 
@@ -274,7 +274,7 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
 /// nothing is changed, `out.rules` records it and the result is failure.
 /// Otherwise:
 ///   footprint: two body-less declarations `@<program>.loop.<head>.fp.lo`
-///     and `.fp.len` (integer state components, then integer inputs ->
+///     and `.fp.len` (scalar state components, then scalar inputs ->
 ///     i64) at the end of `module`, called at the top of the head block,
 ///     and after each update u of the written memory, with offset o and
 ///     length L (i64 terms of the body):
@@ -286,26 +286,26 @@ void warnStateMemorySources(ProgramOp program, llvm::StringRef head,
 ///       assert box.all (t) = (0) to (L) { load D[ptr.add(p, t)] == 0 }
 ///     named sea.loop.distinct, then D := sea.memset D[p], 1, L;
 ///   effect: footprint, declarations `@<program>.loop.<head>.effect.value`
-///     ((e: i64, integer inputs) -> i8) and `.effect.count.<j>` per exit j
-///     ((integer inputs, integer exit values of j) -> i64), and
+///     ((e: i64, scalar inputs) -> i8) and `.effect.count.<j>` per exit j
+///     ((scalar inputs, scalar exit values of j) -> i64), and
 ///       at each sea.loop.next (memory m', state s'):
 ///         assert box.all (t) = (0) to (len)
 ///                  { load m'[ptr.add(b, lo + t)] == value(lo + t, x) }
 ///                                                   (sea.loop.value)
 ///         assert lo(s', x) == lo + len and lo + len uge lo
 ///                                                   (sea.loop.tile)
-///       at each sea.loop.exit j (integer values v):
+///       at each sea.loop.exit j (scalar values v):
 ///         assert count_j(x, v) == lo                (sea.loop.count)
 ///     (utils/derive-loop-effect.py); `out.effect` for the summarizer;
-///     with `req.masked` also declarations `.effect.mask` ((e: i64, integer
-///     inputs) -> i1) and `.effect.gap` ((e: i64, integer inputs) -> i8),
+///     with `req.masked` also declarations `.effect.mask` ((e: i64, scalar
+///     inputs) -> i1) and `.effect.gap` ((e: i64, scalar inputs) -> i8),
 ///     after each update's within assert, offset o, length L:
 ///         assert box.all (t) = (0) to (L) { mask(o + t, x) }
 ///                                                   (sea.loop.mask)
 ///     and the value assert's body `not mask(lo + t, x) or ...`; the
 ///     summarizer adds the gap assert (buildEffectGap) at each exit;
 ///   pair (same loop, section 4.3): a declaration
-///     `@<program>.loop.<head>.rank` ((integer state, integer inputs) ->
+///     `@<program>.loop.<head>.rank` ((scalar state, scalar inputs) ->
 ///     i64), called at the top of the head block, and at each
 ///     sea.loop.next (state s'):
 ///       assert rank ult rank(s', x)                 (sea.loop.rank)
@@ -415,7 +415,7 @@ struct LoopEffectsOutcome {
 /// by another block); summarize.pair-operands (an input or an initial state
 /// value of L2 other than its written memory defined after L1);
 /// summarize.effect-loops-base (the bases are not one SSA value);
-/// summarize.effect-loops-inputs (the integer inputs of the loops differ);
+/// summarize.effect-loops-inputs (the scalar inputs of the loops differ);
 /// summarize.rule-name-clash (`prefix` as for applyLoopRules).
 mlir::LogicalResult
 checkLoopEffects(mlir::ModuleOp module, ProgramOp program,
@@ -426,11 +426,11 @@ checkLoopEffects(mlir::ModuleOp module, ProgramOp program,
 
 /// The obligations of the effect over the loops of `plan`
 /// (checkLoopEffects applied), after the per-loop rules: per loop j,
-/// declarations `@<p>.loop.<hj>.tile.lo` / `.tile.len` ((r: i64, integer
-/// inputs) -> i64), `.rank` ((integer state, integer inputs) -> i64; an
-/// existing generated rank of that loop is shared), `.trips.0` ((integer
-/// inputs, integer exit values) -> i64), and `@<p>.loop.<h1>.effect.value`
-/// ((e: i64, integer inputs) -> i8), with r = rank(s), lo =
+/// declarations `@<p>.loop.<hj>.tile.lo` / `.tile.len` ((r: i64, scalar
+/// inputs) -> i64), `.rank` ((scalar state, scalar inputs) -> i64; an
+/// existing generated rank of that loop is shared), `.trips.0` ((scalar
+/// inputs, scalar exit values) -> i64), and `@<p>.loop.<h1>.effect.value`
+/// ((e: i64, scalar inputs) -> i8), with r = rank(s), lo =
 /// tile.lo(r, x), len = tile.len(r, x):
 ///   before Lj:          assert rank(s0, x) == 0         (sea.loop.rank.init)
 ///   after each update:  within [lo, lo + len), as footprint

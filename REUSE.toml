@@ -31,3 +31,11 @@ path = "docs/assets/katex/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2013-2020 Khan Academy and other contributors"
 SPDX-License-Identifier = "MIT"
+
+# Vendored LLVM libc headers (utils/vendor-llvm-libc.py; the commit of
+# LLVM_REVISION), each with LLVM's own SPDX line.
+[[annotations]]
+path = "third_party/llvm-libc/**"
+precedence = "override"
+SPDX-FileCopyrightText = "LLVM Project contributors"
+SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"

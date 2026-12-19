@@ -1,6 +1,6 @@
 # sea-vc: Counterexamples: replay, prints, locations
 
-The details behind the `sea-vc --help` category `replay` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `replay` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -87,7 +87,7 @@ The records of this area (`--format=jsonl`): `nondet`, `memread`, `replay`, `val
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--replay-original`: With `--lower` (or `--sink-assumes`), on `sat`: also run the input program as it was before any pass except sea-inline-calls (which sea-vc runs right after parsing) on the model's inputs (with `--ptr-int-idiom`: the program after `sea-ptr-int-idiom`, since the input before it cannot run abstractly) (nondet sites; cells \<object\>+\<offset\> at the placed bases) and check that it fails the same assertion (`replay.original:`; exit 6 if not: a lowering bug) ([Replay on the original program](../../reference/output-formats.md#replay-on-the-original-program))
 - `--print=<value>`: How the program's print ops (`sea.print*`) are shown in a sat replay

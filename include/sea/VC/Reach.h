@@ -93,6 +93,8 @@ struct ReachOptions {
   std::string programPath;
   /// the --link side files of the run (the replay command names them)
   std::vector<std::string> linkFiles;
+  /// --link-override-uf (the replay command names it)
+  bool linkOverrideUf = false;
   /// the witnesses replay on the lowered program (sea-vc --lower), else
   /// on the input program
   bool lowered = false;
@@ -123,6 +125,9 @@ struct ReachOptions {
   /// not answered is `unknown`); sea-vc --unroll-check-cuts reads the
   /// cuts' answers from it
   std::vector<std::string> *verdicts = nullptr;
+  /// if set (with verdicts): per target, reachable only for the model's
+  /// table of an uninterpreted function (`uf=model`, --fp-math=uf)
+  std::vector<bool> *ufModel = nullptr;
 };
 
 /// The concrete runs before the queries (sea-vc --reach-corpus,
@@ -147,6 +152,10 @@ struct ReachRunDecision {
   /// under the A-INB check: the input program's run read a nondet memory
   /// cell and decided nothing (as inb=undetermined of a model's run)
   bool inbUndetermined = false;
+  /// the run took a value of a sea.uf function (its table, rows of its
+  /// input) before it reached the target: the answer depends on it
+  /// (uf=model)
+  bool ufDependent = false;
 };
 
 struct ReachRuns {

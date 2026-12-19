@@ -806,6 +806,9 @@ private:
       case Z3_OP_FPA_ROUND_TO_INTEGRAL:
         res = mknary<FP_RTI>(kids_it, kids_it_end);
         break;
+      case Z3_OP_FPA_SQRT:
+        res = mknary<FP_SQRT>(kids_it, kids_it_end);
+        break;
       case Z3_OP_FPA_TO_SBV:
       case Z3_OP_FPA_TO_UBV: {
         Expr bs =

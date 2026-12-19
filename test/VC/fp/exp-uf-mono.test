@@ -1,0 +1,222 @@
+// Monotonicity of sea.fp.exp as a binary axiom, applied by hand under
+// sea-vc --fp-math=uf (docs/design/UninterpretedFunctions.md, section 9):
+// @exp_mono says x <= y -> exp(x) <= exp(y), which congruence alone does
+// not give. x <= y is its guard (`when`), so the instance is the
+// implication: the apply needs no assume of x <= y, and an apply where
+// x > y is possible is harmless. @exp_mono_pre states x <= y as its
+// requires instead: the call site's obligation, asserted at the apply.
+RUN: rm -rf %t && split-file %s %t
+
+// x <= y assumed, exp(x) <= exp(y) asserted, the axiom applied: unsat
+// with every solver; the ledger names the axiom
+RUN: sea-vc --fp-math=uf --program=assumed --lower %t/mono.mlir | FileCheck %s --check-prefix=ASSUMED
+RUN: %if yices %{ sea-vc --fp-math=uf --program=assumed --lower --solver=yices %t/mono.mlir | FileCheck %s --check-prefix=ASSUMED %}
+RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=assumed --lower --solver=bitwuzla %t/mono.mlir | FileCheck %s --check-prefix=ASSUMED %}
+ASSUMED: uf.axiom: exp_mono instances=1 check=none
+ASSUMED: assume.uf-axiom: lemmas=1 instances=1
+ASSUMED: solver-answer: unsat
+ASSUMED: uf.axioms-consistency: consistent
+ASSUMED: result: unsat
+
+// without the application: congruence alone does not prove it
+RUN: bash -c 'sea-vc --fp-math=uf --lower --program=bare %t/mono.mlir > %t/bare.txt; test $? -eq 10'
+RUN: FileCheck %s --check-prefix=BARE < %t/bare.txt
+BARE: uf-cex: unconfirmed
+
+// no assume of x <= y; the program asserts (x <= y) -> exp(x) <= exp(y):
+// the apply alone proves it, because the instance is !G | E (requires
+// is the constant true)
+RUN: sea-vc --fp-math=uf --program=implication --lower %t/mono.mlir | FileCheck %s --check-prefix=IMPL
+RUN: %if yices %{ sea-vc --fp-math=uf --program=implication --lower --solver=yices %t/mono.mlir | FileCheck %s --check-prefix=IMPL %}
+RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=implication --lower --solver=bitwuzla %t/mono.mlir | FileCheck %s --check-prefix=IMPL %}
+IMPL: uf.axiom: exp_mono instances=1 check=none
+IMPL: solver-answer: unsat
+IMPL: result: unsat
+
+// the lowered form: one assume marked as the axiom's instance; the
+// requires is the constant true, so nothing is asserted at the apply (the
+// program's own assert is the only one)
+RUN: sea-opt --sea-lower-lemmas %t/mono.mlir | FileCheck %s --check-prefix=LOWERED
+LOWERED-LABEL: sea.program @implication
+LOWERED-NOT: sea.assert
+LOWERED: sea.assume {{.*}}{sea.axiom = "exp_mono"}
+LOWERED: sea.assert
+LOWERED-NOT: sea.assert
+LOWERED-LABEL: sea.program @swapped
+
+// x > y possible: the instance is true there (guard false), the
+// application does not fail
+RUN: sea-vc --fp-math=uf --program=swapped --lower %t/mono.mlir | FileCheck %s --check-prefix=SWAPPED
+SWAPPED: assume.uf-axiom: lemmas=1 instances=1
+SWAPPED: result: unsat
+RUN: sea-run %t/mono.mlir --program=swapped --input=0=0x40000000,1=0x3f800000,2=0 | FileCheck %s --check-prefix=RUN1
+
+// x <= y as requires: the call site's obligation. Established by an
+// assume, the apply proves the assert; not established, the apply's
+// requires fails (a replayed counterexample at apply.exp_mono_pre.0.requires),
+// and sea-run fails it at x = 2.0, y = 1.0
+RUN: sea-vc --fp-math=uf --program=pre_assumed --lower %t/mono.mlir | FileCheck %s --check-prefix=ASSUMED-PRE
+ASSUMED-PRE: uf.axiom: exp_mono_pre instances=1 check=none
+ASSUMED-PRE: result: unsat
+RUN: sea-vc --fp-math=uf --program=pre_open --lower %t/mono.mlir | FileCheck %s --check-prefix=PRE-OPEN
+PRE-OPEN: replay: assert-failed
+PRE-OPEN: replay: assert-op: {{.*}} name=apply.exp_mono_pre.0.requires
+PRE-OPEN: result: sat
+RUN: sea-opt --sea-lower-lemmas --mlir-print-debuginfo %t/mono.mlir | FileCheck %s --check-prefix=LOWERED-PRE
+LOWERED-PRE-LABEL: sea.program @pre_open
+LOWERED-PRE: sea.assert {{.*}}loc(#[[R:[a-z0-9_]+]])
+LOWERED-PRE: sea.assume {{.*}}{sea.axiom = "exp_mono_pre"}
+LOWERED-PRE: #[[R]] = loc("apply.exp_mono_pre.0.requires"
+RUN: bash -c 'sea-run %t/mono.mlir --program=pre_open --input=0=0x40000000,1=0x3f800000 > %t/prerun.txt; true'
+RUN: FileCheck %s --check-prefix=PREFAIL < %t/prerun.txt
+PREFAIL: status: assert-failed
+RUN: sea-run %t/mono.mlir --program=pre_open --input=0=0x3f800000,1=0x40000000 | FileCheck %s --check-prefix=RUN1
+
+// sea-run on the program that assumes x <= y: x = 1.0, y = 2.0
+RUN: sea-run %t/mono.mlir --program=assumed --input=0=0x3f800000,1=0x40000000 | FileCheck %s --check-prefix=RUN1
+RUN1: status: halted
+
+// a bounded exp (ulp 2) with its own axiom: still unsat under sea-vc
+RUN: sea-vc --fp-math=uf --program=bounded --lower %t/mono.mlir | FileCheck %s --check-prefix=BOUNDED
+BOUNDED: uf.axiom: exp2_mono instances=1 check=none
+BOUNDED: result: unsat
+
+// sea-run: the reference of exp(1.0) is 1076754516 and of its successor
+// 1076754518 (bits); rows within 2 ulp of each, 1076754518 at x and
+// 1076754516 at y > x, are out of order: the axiom is false for the
+// function this run computes (lemma-violated). In order, or the
+// references, it halts.
+RUN: bash -c 'sea-run %t/mono.mlir --program=bounded --input=0=0x3f800000,1=0x3f800001,fn.sea.fp.exp.f32.rne.ulp2@1065353216=1076754518,fn.sea.fp.exp.f32.rne.ulp2@1065353217=1076754516 > %t/viol.txt; true'
+RUN: FileCheck %s --check-prefix=VIOL < %t/viol.txt
+VIOL: fnval: fn=sea.fp.exp.f32.rne.ulp2 arg=1065353216 value=1076754518
+VIOL: fnval: fn=sea.fp.exp.f32.rne.ulp2 arg=1065353217 value=1076754516
+VIOL: status: lemma-violated
+VIOL: axiom violated: @exp2_mono
+RUN: sea-run %t/mono.mlir --program=bounded --input=0=0x3f800000,1=0x3f800001,fn.sea.fp.exp.f32.rne.ulp2@1065353216=1076754514,fn.sea.fp.exp.f32.rne.ulp2@1065353217=1076754520 | FileCheck %s --check-prefix=INORDER
+RUN: sea-run %t/mono.mlir --program=bounded --input=0=0x3f800000,1=0x3f800001 | FileCheck %s --check-prefix=INORDER
+INORDER: status: halted
+
+//--- mono.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_mono axiom requires {
+^bb0(%x: f32, %y: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
+^bb0(%x: f32, %y: f32):
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.yield %le
+} ensures {
+^bb0(%x: f32, %y: f32):
+  %ex = sea.fp.exp to_nearest_even %x : f32
+  %ey = sea.fp.exp to_nearest_even %y : f32
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.yield %ok
+}
+sea.lemma @exp_mono_pre axiom requires {
+^bb0(%x: f32, %y: f32):
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.yield %le
+} ensures {
+^bb0(%x: f32, %y: f32):
+  %ex = sea.fp.exp to_nearest_even %x : f32
+  %ey = sea.fp.exp to_nearest_even %y : f32
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.yield %ok
+}
+sea.lemma @exp2_mono axiom requires {
+^bb0(%x: f32, %y: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
+^bb0(%x: f32, %y: f32):
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.yield %le
+} ensures {
+^bb0(%x: f32, %y: f32):
+  %ex = sea.fp.exp to_nearest_even %x ulp 2 : f32
+  %ey = sea.fp.exp to_nearest_even %y ulp 2 : f32
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.yield %ok
+}
+sea.program @assumed {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.assume %le
+  %ex = sea.fp.exp to_nearest_even %x : f32
+  %ey = sea.fp.exp to_nearest_even %y : f32
+  sea.apply @exp_mono(%x, %y : f32, f32)
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @bare {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.assume %le
+  %ex = sea.fp.exp to_nearest_even %x : f32
+  %ey = sea.fp.exp to_nearest_even %y : f32
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @implication {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  sea.apply @exp_mono(%x, %y : f32, f32)
+  %ex = sea.fp.exp to_nearest_even %x : f32
+  %ey = sea.fp.exp to_nearest_even %y : f32
+  %le = sea.fp.cmp ole, %x, %y : f32
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  %t = sea.const 1 : i1
+  %nle = sea.xor %le, %t : i1
+  %r = sea.or %nle, %ok : i1
+  sea.assert %r
+  sea.halt
+}
+sea.program @swapped {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  %i = sea.nondet "i" [2] : i8
+  sea.apply @exp_mono(%x, %y : f32, f32)
+  %c = sea.icmp eq, %i, %i : i8
+  sea.assert %c
+  sea.halt
+}
+sea.program @pre_assumed {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.assume %le
+  %ex = sea.fp.exp to_nearest_even %x : f32
+  %ey = sea.fp.exp to_nearest_even %y : f32
+  sea.apply @exp_mono_pre(%x, %y : f32, f32)
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @pre_open {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  sea.apply @exp_mono_pre(%x, %y : f32, f32)
+  sea.halt
+}
+sea.program @bounded {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.assume %le
+  %ex = sea.fp.exp to_nearest_even %x ulp 2 : f32
+  %ey = sea.fp.exp to_nearest_even %y ulp 2 : f32
+  sea.apply @exp2_mono(%x, %y : f32, f32)
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.assert %ok
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

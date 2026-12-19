@@ -59,6 +59,13 @@
 // failures, assume blocks, halts, reached cuts, and refusals for
 // allocation, memory linearity, dead code and irreducibility. Prints the counts
 // and `failures: N`.
+// --float=f32|f64: a float variable too, updated in every block by a random
+// sea.fp op (float nondets with special values, or the integer nondet
+// converted), printed, asserted or assumed on and converted into x, so the
+// loops carry float state (lifted loops with one must occur). The float
+// draws have a generator of their own, so the default runs are unchanged;
+// a float mode's sites shift later site numbers. --programs=N: seeds
+// 0 .. N-1.
 //
 //===----------------------------------------------------------------------===//
 
@@ -77,7 +84,9 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <deque>
@@ -104,11 +113,19 @@ int failures = 0;
 /// The program text of one random seaimp program on a random CFG.
 class Gen {
 public:
-  explicit Gen(unsigned seed) : rng(seed) {}
+  /// `fl`: "" or a float type ("f32", "f64"): a float variable too, updated
+  /// in every block by a sea.fp op (draws from a generator of their own,
+  /// so the default runs are unchanged)
+  explicit Gen(unsigned seed, std::string fl = "")
+      : rng(seed), frng(seed * 31 + 7), fl(std::move(fl)) {}
 
   std::string program() {
     randomCfg();
-    std::string s = "!m = !sea.mem<!sea.addr<64>, i8>\nsea.program @p {\n";
+    std::string s = "!m = !sea.mem<!sea.addr<64>, i8>\n";
+    if (!fl.empty())
+      s += "module attributes {sea.fp_env = {nan = \"canonical\", "
+           "denormal = \"ieee\", fp_to_int = \"saturate\"}} {\n";
+    s += "sea.program @p {\n";
     s += "  %f = seaimp.var \"f\" [1] : !seaimp.var<i32>\n";
     s += "  %x = seaimp.var \"x\" [2] : !seaimp.var<i32>\n";
     s += "  %mem = seaimp.var \"mem\" [3] : !seaimp.var<!m>\n";
@@ -129,13 +146,66 @@ public:
     s += "  seaimp.set %f, %fuel : !seaimp.var<i32>\n";
     s += "  %zero = sea.const 0 : i32\n";
     s += "  seaimp.set %x, %zero : !seaimp.var<i32>\n";
+    if (!fl.empty()) {
+      // never set before the blocks: its first read is a float nondet at
+      // the variable's site (site 9 is addTrivialArgs' error bit)
+      s += "  %g = seaimp.var \"g\" [8] : !seaimp.var<" + fl + ">\n";
+    }
     for (unsigned k = 0; k < n; ++k)
       s += block(k);
-    return s + "}\n";
+    return s + (fl.empty() ? "}\n" : "}\n}\n");
   }
 
 private:
   std::mt19937 rng;
+  std::mt19937 frng; ///< the float draws only
+  std::string fl;
+  bool fcoin(unsigned m) { return frng() % m == 0; }
+  std::string fpick(std::initializer_list<const char *> xs) {
+    return *(xs.begin() + frng() % xs.size());
+  }
+  std::string rounding() {
+    return fpick({"to_nearest_even", "downward", "upward", "toward_zero",
+                  "to_nearest_away"});
+  }
+  /// Block `id`'s float update: g := g op y, y a float nondet or the
+  /// block's integer nondet converted; printed; sometimes asserted or
+  /// assumed on; sometimes converted (saturating) into the integer
+  /// variable x.
+  std::string floatPart(const std::string &id) {
+    auto v = [&](const char *nm) { return "%" + std::string(nm) + "_" + id; };
+    std::string var = "!seaimp.var<" + fl + ">";
+    std::string s = "  " + v("gv") + " = seaimp.get %g : " + var + "\n";
+    if (fcoin(2))
+      s += "  " + v("gy") + " = sea.nondet \"y\" [" + site() + "] : " + fl +
+           "\n";
+    else
+      s += "  " + v("gy") + " = sea.fp.from_si " + rounding() + " " + v("n") +
+           " : i32 to " + fl + "\n";
+    std::string op =
+        fpick({"add", "sub", "mul", "div", "maximum", "minimumnum"});
+    if (op == "maximum" || op == "minimumnum")
+      s += "  " + v("g1") + " = sea.fp." + op + " " + v("gv") + ", " + v("gy") +
+           " : " + fl + "\n";
+    else
+      s += "  " + v("g1") + " = sea.fp." + op + " " + rounding() + " " +
+           v("gv") + ", " + v("gy") + " : " + fl + "\n";
+    s += "  seaimp.set %g, " + v("g1") + " : " + var + "\n";
+    s += "  sea.print \"g" + id + "\" " + v("g1") + " : " + fl + "\n";
+    if (fcoin(5))
+      s += "  " + v("gc") + " = sea.const " +
+           fpick({"0.0", "1.0", "-1.0", "0.5", "100.0"}) + " : " + fl + "\n  " +
+           v("gq") + " = sea.fp.cmp " +
+           fpick({"ord", "olt", "ogt", "uge", "une"}) + ", " + v("g1") + ", " +
+           v("gc") + " : " + fl + "\n  sea." +
+           (fcoin(2) ? "assert " : "assume ") + v("gq") + "\n";
+    if (fcoin(3))
+      s += "  " + v("gk") + " = sea.fp.to_si " + rounding() + " " + v("g1") +
+           " saturating : " + fl + " to i32\n  " + v("x4") + " = sea.add " +
+           v("x3") + ", " + v("gk") + " : i32\n  seaimp.set %x, " + v("x4") +
+           " : !seaimp.var<i32>\n";
+    return s;
+  }
   unsigned n = 0;
   std::vector<std::vector<unsigned>> succ;
   unsigned sites = 10;
@@ -278,6 +348,8 @@ private:
          "] : !seaimp.var<!m> -> i8\n";
     s += "  sea.print \"m" + id + "\" " + v("r") + " : i8\n";
     s += "  sea.print \"x" + id + "\" " + v("x3") + " : i32\n";
+    if (!fl.empty())
+      s += floatPart(id);
     if (coin(6)) {
       s += "  " + v("qr") + " = sea.load %q0[" + v("a") + "] : !m -> i8\n";
       s += "  sea.print \"q" + id + "\" " + v("qr") + " : i8\n";
@@ -312,6 +384,8 @@ public:
     origin = "hash";
     unsigned w = op.getType().getIntOrFloatBitWidth();
     uint64_t h = hash(op.getSite(), ctx, 0);
+    if (auto ft = dyn_cast<FloatType>(op.getType()))
+      return floatValue(ft.getFloatSemantics(), h);
     return llvm::APInt(w, w == 1 ? h & 1 : h % 8);
   }
   FailureOr<llvm::APInt> getCell(Operation *siteOp, sea::SiteCtx ctx,
@@ -322,6 +396,33 @@ public:
     return llvm::APInt(
         cellWidth,
         hash(sea::memSiteOf(siteOp), ctx, 1 + addr.getZExtValue()) % 16);
+  }
+
+  /// A float nondet's bits: a special value (signed zeros, infinities,
+  /// NaNs, extremes, a subnormal) or a small number, from `h`.
+  static llvm::APInt floatValue(const llvm::fltSemantics &sem, uint64_t h) {
+    using llvm::APFloat;
+    bool neg = (h >> 8) & 1;
+    switch (h % 12) {
+    case 0:
+      return APFloat::getZero(sem, neg).bitcastToAPInt();
+    case 1:
+      return APFloat::getInf(sem, neg).bitcastToAPInt();
+    case 2:
+      return APFloat::getQNaN(sem, neg).bitcastToAPInt();
+    case 3:
+      return APFloat::getLargest(sem, neg).bitcastToAPInt();
+    case 4:
+      return APFloat::getSmallest(sem, neg).bitcastToAPInt();
+    default: {
+      APFloat f(sem, (h >> 9) % 16);
+      if ((h >> 13) & 1)
+        f.add(APFloat(sem, "0.5"), APFloat::rmNearestTiesToEven);
+      if (neg)
+        f.changeSign();
+      return f.bitcastToAPInt();
+    }
+    }
   }
 
 private:
@@ -525,10 +626,14 @@ std::vector<std::string> cuts(sea::ProgramOp p) {
 
 unsigned countLoops(Operation *op, unsigned *nested = nullptr,
                     unsigned *withMemInput = nullptr,
-                    unsigned *memInputExit = nullptr) {
+                    unsigned *memInputExit = nullptr,
+                    unsigned *withFloatState = nullptr) {
   unsigned k = 0;
   op->walk([&](sea::LoopOp l) {
     ++k;
+    if (withFloatState &&
+        llvm::any_of(l.getIterInit().getTypes(), sea::isSeaFloat))
+      ++*withFloatState;
     // an exit block that passes a memory input of the loop itself (the
     // lift's block outside the body for such an exit edge)
     if (memInputExit && llvm::any_of(l.getExits(), [&](Block *e) {
@@ -551,20 +656,33 @@ unsigned countLoops(Operation *op, unsigned *nested = nullptr,
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  llvm::cl::opt<std::string> floatTy(
+      "float", llvm::cl::init("none"),
+      llvm::cl::desc("a float variable updated in every block: none "
+                     "(default), f32 or f64"));
+  llvm::cl::opt<unsigned> programs(
+      "programs", llvm::cl::init(300),
+      llvm::cl::desc("generate seeds 0 .. N-1 (default 300)"));
+  llvm::cl::ParseCommandLineOptions(argc, argv, "sea-lift-loops oracle\n");
+  if (floatTy != "none" && floatTy != "f32" && floatTy != "f64") {
+    llvm::errs() << "--float: none, f32 or f64\n";
+    return 2;
+  }
+  const std::string fl = floatTy == "none" ? "" : floatTy.getValue();
   MLIRContext ctx;
   ctx.loadDialect<sea::SeaDialect, sea::imp::SeaImpDialect>();
   ctx.printOpOnDiagnostic(true);
 
-  const unsigned kPrograms = 300, kInputs = 4;
+  const unsigned kPrograms = programs, kInputs = 4;
   unsigned runs = 0, assertFailed = 0, blocked = 0, halted = 0, depth2 = 0,
            index2 = 0, reachedCut = 0, nested = 0, memInputs = 0,
-           memInputExits = 0, irreducibleProgs = 0;
+           memInputExits = 0, irreducibleProgs = 0, floatState = 0;
   uint64_t lifted = 0, reducibleLoops = 0, refusedReducible = 0,
            trivialArgs = 0, trivialMem = 0, trivialMemErr = 0;
   std::map<std::string, uint64_t> refused;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
-    std::string text = Gen(seed).program();
+    std::string text = Gen(seed, fl).program();
     unsigned memThreaded = 0;
     OwningOpRef<ModuleOp> orig = prepare(ctx, text, seed, &memThreaded);
     CHECK(orig && succeeded(verify(*orig)),
@@ -613,7 +731,8 @@ int main() {
       refusedReducible += nRefused;
     CHECK(lc->lifted + nRefused == loops,
           "seed " << seed << ": lifted + refused != loops");
-    CHECK(countLoops(q, &nested, &memInputs, &memInputExits) == lc->lifted,
+    CHECK(countLoops(q, &nested, &memInputs, &memInputExits, &floatState) ==
+              lc->lifted,
           "seed " << seed << ": sea.loop count != lifted");
     CHECK(sea::Wto(q.getBody()).numComponents() == nRefused,
           "seed " << seed << ": CFG loops left != refused");
@@ -697,6 +816,10 @@ int main() {
                << "\nassume-blocked: " << blocked << "\nruns-depth2: " << depth2
                << "\nruns-index2: " << index2
                << "\nruns-unrolled-cut: " << reachedCut << "\n";
+  if (!fl.empty())
+    llvm::outs() << "float: " << fl << "\nsea-loops-float-state: " << floatState
+                 << "\n";
+  CHECK(fl.empty() || floatState > 0, "coverage of float loop state");
   CHECK(reducibleLoops > 0 && 5 * refusedReducible <= reducibleLoops,
         "fewer than 80% of the loops of reducible programs lifted");
   CHECK(nested > 0 && memInputs > 0 && memInputExits > 0,

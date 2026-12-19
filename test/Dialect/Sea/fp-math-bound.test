@@ -1,0 +1,10 @@
+The declared error bound of the sea.fp math ops (docs/design/FpMath.md,
+section 5): fpSteps, checkFpBound and the function names on f32 values at
+the edges of the rule (unittests/FpMath).
+
+RUN: sea-fp-math-test | FileCheck %s
+CHECK-NOT: FAIL
+CHECK: fp-math: checks={{[0-9]+}} failures=0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

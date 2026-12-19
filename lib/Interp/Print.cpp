@@ -11,10 +11,14 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Dialect/Sea/FloatingPoint.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Interp/Interpreter.h"
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/raw_ostream.h"
+
+#include <set>
 
 using namespace mlir;
 using llvm::APInt;
@@ -271,6 +275,53 @@ SmallVector<std::string> hexDumpRows(ArrayRef<DumpByte> bytes) {
                    ": " + body);
   }
   return rows;
+}
+
+std::vector<out::Record> fnvalRecords(ArrayRef<UfRead> reads,
+                                      std::string *names, bool calls,
+                                      bool math) {
+  std::vector<out::Record> recs;
+  std::set<std::pair<std::string, std::string>> seen;
+  llvm::StringSet<> seenName;
+  for (const UfRead &u : reads) {
+    if (ufCallee(u.op)
+            ? !calls
+            : !math || !isFpMathUf(u.op) || !fpUlpOf(u.op) ||
+                  u.args.size() != 1 ||
+                  checkFpBound(u.op, u.args[0], u.value).ref == u.value)
+      continue;
+    const std::string fn = ufNameOf(u.op);
+    const std::string args = ufArgsKey(u.args);
+    if (!seen.emplace(fn, args).second)
+      continue;
+    if (names && seenName.insert(fn).second)
+      *names += (names->empty() ? "" : ",") + fn;
+    out::Record rec("fnval");
+    rec.str("fn", fn)
+        .str("arg", args)
+        .integer("value", u.value)
+        .str("origin", u.origin);
+    rec.text = "fnval: fn=" + fn + " arg=" + args +
+               " value=" + llvm::toString(u.value, 10, /*Signed=*/false) +
+               " origin=" + u.origin;
+    Type resT = u.op->getResult(0).getType();
+    if (isSeaFloat(resT) || llvm::any_of(u.op->getOperandTypes(), [](Type t) {
+          return isSeaFloat(t);
+        })) {
+      auto text = [](Type t, const APInt &v) {
+        return isSeaFloat(t) ? floatValueText(t, v)
+                             : llvm::toString(v, 10, /*Signed=*/false);
+      };
+      std::string fl = fn + "(";
+      for (size_t i = 0; i < u.args.size(); ++i)
+        fl += (i ? "," : "") + text(u.op->getOperand(i).getType(), u.args[i]);
+      fl += ")=" + text(resT, u.value);
+      rec.str("floats", fl);
+      rec.text += " floats=" + fl;
+    }
+    recs.push_back(std::move(rec));
+  }
+  return recs;
 }
 
 void printPrintRecords(out::Emitter &out, const RunResult &result,

@@ -1,0 +1,482 @@
+// sea-vc --fp-math=uf (docs/design/UninterpretedFunctions.md): what the
+// first version refuses, run B's path report, --reach and the cut check,
+// and the jobs that run parts.
+RUN: rm -rf %t && split-file %s %t
+
+// a lemma over sea.fp.exp (here through a macro its ensures calls): its
+// obligation would be proved with exp uninterpreted (9.8). Without
+// --fp-math=uf sea.fp.exp is refused as before.
+RUN: not sea-vc --fp-math=uf --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=LEMMA
+LEMMA: Error: lemma @pos mentions sea.fp.exp {{.*}}[lemma.uf]
+RUN: not sea-vc --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=REFUSE
+REFUSE: [vc.fp-op-unsupported]
+// sea-split-lemmas refuses the lemma (it does not know the run's
+// --fp-math; sea-vc refuses its obligation under either)
+RUN: not sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=lemma.pos %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=SPLITLEM
+SPLITLEM: sea-split-lemmas: lemma @pos mentions sea.fp.exp {{.*}}[lemma.uf]
+
+// an application under a binder: --mem=lambda's memories, unsimplified
+RUN: not sea-vc --fp-math=uf --lower --mem=lambda --lambda-simplify=none %t/lam.mlir 2>&1 | FileCheck %s --check-prefix=BINDER
+BINDER: [vc.uf-binder]
+BINDER-NOT: result: sat
+BINDER-NOT: result: unsat
+
+// the arena paths
+RUN: not sea-vc --fp-math=uf --terms %t/diverged.mlir 2>&1 | FileCheck %s --check-prefix=TERMS
+TERMS: which --terms does not take {{.*}}[vc.uf-arena]
+RUN: not sea-vc --fp-math=uf --solver=arena %t/diverged.mlir 2>&1 | FileCheck %s --check-prefix=ARENA
+ARENA: which --solver=arena does not take {{.*}}[vc.uf-arena]
+RUN: not sea-vc --fp-math=uf --simplify --rewrite-log=%t/rl %t/diverged.mlir 2>&1 | FileCheck %s --check-prefix=RWLOG
+RWLOG: which --rewrite-log does not take {{.*}}[vc.uf-arena]
+
+// --reach (vacuity): an unreachable answer holds for every function, so
+// for exp: the first cover needs exp(x) != exp(y) with x = y, unreachable
+// by congruence alone. A reachable one is marked uf=real when a run with
+// the model's inputs and the real exp reaches it (run B), else uf=model:
+// reachable for the model's table of exp. exp(5) > 1000 is only the
+// table's; exp(5) < 1000 the real one's.
+RUN: sea-vc --fp-math=uf --reach %t/reach.mlir > %t/reach.txt
+RUN: FileCheck %s --check-prefix=REACH < %t/reach.txt
+RUN: sea-vc --fp-math=uf --reach --lower --seam %t/reach.mlir | FileCheck %s --check-prefix=REACH
+RUN: %if yices %{ sea-vc --fp-math=uf --reach --lower --solver=yices %t/reach.mlir | FileCheck %s --check-prefix=REACH %}
+RUN: %if bitwuzla %{ sea-vc --fp-math=uf --reach --lower --solver=bitwuzla %t/reach.mlir | FileCheck %s --check-prefix=REACH %}
+REACH: vc.ackermann-uf: fn.sea.fp.exp.f32 apps=2 pairs=1 {{.*}}constraints=1
+REACH: reach: {{.*}}reach.mlir:7:3 reachable op=sea.assume via=model-run by={{[^ ]+}} uf=real
+REACH: reach: {{.*}}reach.mlir:15:3 unreachable op=sea.cover
+REACH: reach: {{.*}}reach.mlir:23:3 reachable op=sea.cover {{.*}}uf=model
+REACH: reach: {{.*}}reach.mlir:26:3 reachable op=sea.cover {{.*}}uf=real
+REACH: reach.summary: targets=5 reachable=4 unreachable=1 {{.*}} uf-model=1
+RUN: sea-vc --fp-math=uf --reach --format=jsonl %t/reach.mlir > %t/reach.jsonl
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/reach.txt --jsonl %t/reach.jsonl
+RUN: FileCheck %s --check-prefix=REACHJ < %t/reach.jsonl
+REACHJ: "kind":"reach"{{.*}}"status":"unreachable"
+REACHJ: "kind":"reach"{{.*}}"status":"reachable"{{.*}}"uf":"model"
+REACHJ: "kind":"reach"{{.*}}"status":"reachable"{{.*}}"uf":"real"
+
+// a concrete run (--reach-corpus: x = y = 5.0f) computes the real exp:
+// via=run, uf=real
+RUN: printf '0=1084227584\n1=1084227584\n' > %t/seed.txt
+RUN: sea-vc --fp-math=uf --reach --reach-corpus=%t/seed.txt %t/reach.mlir | FileCheck %s --check-prefix=CORPUS
+CORPUS: reach: {{.*}}reach.mlir:15:3 unreachable op=sea.cover
+CORPUS: reach: {{.*}}reach.mlir:23:3 reachable op=sea.cover replay=reached uf=model
+CORPUS: reach: {{.*}}reach.mlir:26:3 reachable op=sea.cover via=run by=seed:{{.*}} uf=real
+CORPUS: reach.summary: targets=5 reachable=4 unreachable=1 {{.*}} uf-model=1
+
+// --seam: each run's A-INB check follows its own exp. seam: the model's
+// table takes the in-bounds store (offset 1) to the cover; run B, the real
+// exp on the same inputs, never reaches the cover but does the
+// out-of-bounds store (offset 9) first: a run of the program that breaks
+// A-INB, memory-error run=real, status 4. seamC: a second cover every run
+// past the assume reaches, the same. seamCn (a nondet in place of exp,
+// both values possible): no memory error. seam2: the table takes the
+// out-of-bounds store before the cover: memory-error (run A's), status 4,
+// as with a nondet in place of exp.
+RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir > %t/seam.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=SEAM < %t/seam.txt
+SEAM: run B (--fp-math=uf, the values the ops' declarations allow) {{.*}}offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
+SEAM: reach: s.c:3:1 reachable op=sea.cover replay=memory-error run=real uf=model
+RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir > %t/seam.out 2>/dev/null; test $? -eq 4'
+RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false --format=jsonl %t/seam.mlir > %t/seam.jsonl; test $? -eq 4'
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/seam.out --jsonl %t/seam.jsonl --require reach:run=real
+// p2: run B reaches the second cover and only then does the
+// out-of-bounds store: that cover stays reached, uf=real; the first one,
+// which run B passes without reaching, is run B's memory error
+RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/p2.mlir > %t/p2.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=P2 < %t/p2.txt
+P2: reach: s.c:3:1 reachable op=sea.cover replay=memory-error run=real uf=model
+P2: reach: s.c:6:1 reachable op=sea.cover replay=reached uf=real
+RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/seamC.mlir > %t/seamC.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=SEAMC < %t/seamC.txt
+SEAMC: reach: s.c:6:1 reachable op=sea.cover replay=memory-error run=real
+RUN: sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/seamCn.mlir 2>&1 | FileCheck %s --check-prefix=SEAMCN
+SEAMCN-NOT: memory-error
+SEAMCN: reach: s.c:6:1 reachable op=sea.cover replay=reached
+RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam2.mlir > %t/seam2.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=SEAM2 < %t/seam2.txt
+SEAM2: offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
+SEAM2: reach: s.c:3:1 reachable op=sea.cover replay=memory-error uf=model
+SEAM2-NOT: run=real
+// seamBn: exp does not decide the path; the checks are undetermined at
+// the assert: uf=real with inb=undetermined (run B's undetermined check
+// does not take uf=real away)
+RUN: sea-vc --fp-math=uf --reach --lower --seam %t/seamBn.mlir 2>&1 | FileCheck %s --check-prefix=SEAMBN
+SEAMBN: reach: {{.*}} reachable op=sea.assert replay=reached inb=undetermined uf=real
+
+// the cut check: a cut the loop reaches only when exp(5) > 1000. Its own
+// job (no --reach) is a safety query whose sat the real exp does not
+// confirm (its status 10): the cut is reported reached, uf=model, status
+// 9, with the job's two-run lines relayed. Under --reach the cut is a
+// target, reachable uf=model, and the cut lines the same.
+RUN: bash -c 'sea-vc --fp-math=uf --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.txt 2>&1; test $? -eq 9'
+RUN: FileCheck %s --check-prefix=CUT < %t/cut.txt
+CUT-NOT: unroll.cut-check
+CUT: unroll-cuts.uf.value: exp(1084227584) =
+CUT: unroll-cuts.uf-cex: unconfirmed
+CUT: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUT: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+RUN: bash -c 'sea-vc --fp-math=uf --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.out; test $? -eq 9'
+RUN: bash -c 'sea-vc --fp-math=uf --lower --unroll=6 --unroll-check-cuts --format=jsonl %t/cut.mlir > %t/cut.jsonl; test $? -eq 9'
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/cut.out --jsonl %t/cut.jsonl
+RUN: FileCheck %s --check-prefix=CUTJ < %t/cut.jsonl
+CUTJ: "kind":"unroll-cuts.uf-value"
+CUTJ: "kind":"unroll-cuts.uf-cex"
+CUTJ: "kind":"unroll-bound-reached"{{.*}}"uf":"model"
+CUTJ: "kind":"unroll-cuts"{{.*}}"uf_model":1
+RUN: bash -c 'sea-vc --fp-math=uf --lower --unroll=6 --unroll-check-cuts --reach %t/cut.mlir > %t/cutr.txt 2>&1; test $? -eq 9'
+RUN: FileCheck %s --check-prefix=CUTR < %t/cutr.txt
+CUTR: reach: {{.*}} reachable op=sea.unreachable {{.*}}uf=model
+CUTR: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUTR: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+
+// run B leaves the model's path: the model takes exp(5) > 1000 to the
+// failing branch ^a (every solver here; the model may also take the real
+// value to ^b, then path=same), the real exp goes to ^b, which fails too
+RUN: sea-vc --fp-math=uf %t/diverged.mlir | FileCheck %s --check-prefix=DIV
+RUN: %if yices %{ sea-vc --fp-math=uf --solver=yices %t/diverged.mlir | FileCheck %s --check-prefix=DIV %}
+RUN: %if bitwuzla %{ sea-vc --fp-math=uf --solver=bitwuzla %t/diverged.mlir | FileCheck %s --check-prefix=DIV %}
+DIV: uf-cex: confirmed path=diverged
+DIV: result: sat
+
+// --split-asserts runs each part with --fp-math=uf (forwarded)
+RUN: sea-vc --fp-math=uf --lower --split-asserts %t/diverged.mlir | FileCheck %s --check-prefix=SPLIT
+SPLIT: split-asserts.part: 0 {{.*}}result=sat status=0
+SPLIT: result: sat
+
+//--- lemma.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.func private @e(%x: f32) -> f32 {
+    %e = sea.fp.exp to_nearest_even %x : f32
+    sea.return %e : f32
+  }
+  sea.lemma @pos requires {
+  ^bb0(%x: f32):
+    %ok = sea.const 1 : i1
+    sea.yield %ok
+  } body {
+  ^bb0(%x: f32):
+    sea.lemma.end
+  } ensures {
+  ^bb0(%x: f32):
+    %e = sea.call @e(%x) : (f32) -> f32
+    %z = sea.const 0.0 : f32
+    %ok = sea.fp.cmp uge, %e, %z : f32
+    sea.yield %ok
+  }
+  sea.program @main {
+    %x = sea.nondet "x" [0] : f32
+    sea.apply @pos(%x : f32)
+    %c = sea.const 1 : i1
+    sea.assert %c
+    sea.halt
+  }
+}
+
+//--- lam.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @lam {
+    %m0 = sea.mem.nondet "m" [0] : !sea.mem<!sea.ptr<64>, i8>
+    %n = sea.const 64 : i64
+    %q = sea.alloca %n align 4 [1] : i64 -> !sea.ptr<64>
+    %x = sea.nondet "x" [2] : f32
+    %o = sea.nondet "o" [3] : i64
+    %o2 = sea.nondet "o2" [4] : i64
+    %ex = sea.fp.exp to_nearest_even %x : f32
+    %b = sea.bitcast %ex : f32 to i32
+    %p = sea.ptr.add %q, %o : !sea.ptr<64>, i64
+    %m1 = sea.store %m0[%p], %b inplace : !sea.mem<!sea.ptr<64>, i8>, i32
+    %p2 = sea.ptr.add %q, %o2 : !sea.ptr<64>, i64
+    %w = sea.load %m1[%p2] : !sea.mem<!sea.ptr<64>, i8> -> i32
+    %z = sea.const 0 : i32
+    %ok = sea.icmp ne, %w, %z : i32
+    sea.assert %ok
+    sea.halt
+  }
+}
+
+//--- diverged.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @diverged {
+  %x = sea.nondet "x" [0] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %f = sea.const false
+  %eb = sea.bitcast %e : f32 to i32
+  // exp(5) rounded to f32
+  %real = sea.const 0x431469c5 : i32
+  %ne = sea.icmp ne, %eb, %real : i32
+  sea.cond_br %big, ^a, ^b
+^a:
+  sea.br ^c(%f : i1)
+^b:
+  sea.br ^c(%ne : i1)
+^c(%ok: i1):
+  sea.assert %ok
+  sea.halt
+}
+}
+
+//--- reach.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @vac {
+  %xi = sea.nondet "x" [0] : i32
+  %yi = sea.nondet "y" [1] : i32
+  %eq = sea.icmp eq, %xi, %yi : i32
+  sea.assume %eq
+  %x = sea.bitcast %xi : i32 to f32
+  %y = sea.bitcast %yi : i32 to f32
+  %e1 = sea.fp.exp to_nearest_even %x : f32
+  %e2 = sea.fp.exp to_nearest_even %y : f32
+  %b1 = sea.bitcast %e1 : f32 to i32
+  %b2 = sea.bitcast %e2 : f32 to i32
+  %ne = sea.icmp ne, %b1, %b2 : i32
+  sea.cover %ne
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e1, %k : f32
+  %both = sea.and %is5, %big : i1
+  sea.cover %both
+  %small = sea.fp.cmp olt, %e1, %k : f32
+  %both2 = sea.and %is5, %small : i1
+  sea.cover %both2
+  %t = sea.const true
+  sea.assert %t
+  sea.halt
+}
+}
+
+//--- cut.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @cut {
+  %z = sea.const 0 : i32
+  %one = sea.const 1 : i32
+  %x = sea.nondet "x" [0] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  sea.br ^h(%z : i32)
+^h(%i: i32):
+  %n = sea.const 3 : i32
+  %lt = sea.icmp ult, %i, %n : i32
+  %c = sea.or %lt, %big : i1
+  sea.cond_br %c, ^b, ^end
+^b:
+  %i1 = sea.add %i, %one : i32
+  sea.br ^h(%i1 : i32)
+^end:
+  %t = sea.const true
+  sea.assert %t
+  sea.halt
+}
+}
+
+//--- seam.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seam2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c9, %c1 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seamC.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.cover %is5 loc("s.c":6:1)
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seamCn.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.nondet "b" [5] : i1
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.cover %is5 loc("s.c":6:1)
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- seamBn.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.nondet "b" [5] : i1
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  sea.cover %big loc("s.c":3:1)
+  %t = sea.const 1 : i1
+  sea.assume %t loc("s.c":5:1)
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- p2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  sea.cover %big loc("s.c":3:1)
+  sea.cover %is5 loc("s.c":6:1)
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  %t = sea.const 1 : i1
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

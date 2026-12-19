@@ -1,6 +1,6 @@
 # sea-vc: Memory and pointer encodings
 
-The details behind the `sea-vc --help` category `memory` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `memory` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -52,7 +52,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--mem=<value>`: Memory encoding of the VC
     - `=array`: SMT arrays (default; --seam rewrites them)

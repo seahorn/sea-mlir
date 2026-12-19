@@ -1,6 +1,6 @@
 # sea-vc: The query as SMT-LIB
 
-The details behind the `sea-vc --help` category `smt2` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `smt2` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -53,7 +53,7 @@ The records of this area (`--format=jsonl`): `smt2`, `terms`. Their fields: [Out
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--smt2`: Print the query as SMT-LIB and exit. With z3 (the default solver), z3's printer starts with a header: `; sea.smt2-dialect <dialect>`, one `; sea.smt2-nonportable <name>: read by <solvers>; <fix>` line per construct that Yices 2.8 or Bitwuzla 0.9 does not read (also the warning `smt2.nonportable.<name>`), `; sea.z3-logic <L>` when `--z3-logic` set the in-process logic, and `(set-logic ALL)` (z3 sets up for ALL as for no logic; Yices reads no query without a logic). Other solvers print their own query: `--solver=bitwuzla` gives Bitwuzla's `(set-logic QF_BV)` (or its logic, `QF_BVFP` with float ops) and no header; there the bits of each float result are a constant `fp.bits!<n>`, declared, with its definition asserted, `(assert (= ((_ to_fp e p) fp.bits!<n>) <FP term>))` (Bitwuzla has no `fp.to_ieee_bv`); `--solver=yices` prints nothing (warning `yices.smt2-unimplemented`)
 - `--terms`: Print the query in the arena term format (docs/design/ArenaFormat.md) and exit: the query --smt2 prints, pure bit-vector / Boolean or an error (vc.terms-not-bv); read it with sea-terms

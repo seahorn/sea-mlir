@@ -69,7 +69,7 @@ program's length: the operation reads through a history that gets longer.
 
 ## 3. Test the hypothesis with a switch
 
-Most SeaM rules have a switch (`sea-vc --help`, `--seam-*`). Rerun with
+Most SeaM rules have a switch (`--seam-*`, on `sea-vc --help-page=seam`; `sea-vc --help` has the main options only). Rerun with
 the switch that turns off the suspected rule and the same budget. A run
 that now passes the phase and grows in a later one moves the question
 there; the census says which phase and which operators.

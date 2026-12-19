@@ -1,6 +1,6 @@
 # sea-vc: Reachability of check sites
 
-The details behind the `sea-vc --help` category `reach` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `reach` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -15,27 +15,58 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
          [reason=cfg|rlimit|timeout|guard-free|
          no-query|...]
          [replay=reached|mismatch|memory-error|not-reached|error]
-         [inb=undetermined]
-         [mismatches=<n>] [witness=<file>] time=<s> at=<loc>
-         [site=<k> [cond=true [next=<k>]]]
+         [run=real] [inb=undetermined] [mismatches=<n>] [witness=<file>]
+         [uf=real|model] time=<s> at=<loc> [site=<k> [cond=true
+         [next=<k>]]]
                                   (one per target, in program order;
                                   reason=cfg: no path from the entry;
                                   replay=reached: the model's run reaches
                                   the target, its values agree up to it)
-  reach: <id> reachable op=<op> via=model-run by=<id> [inb=undetermined]
-         [witness=<file>] time=0.000 at=<loc> [site=<k>]
+  reach: <id> reachable op=<op> via=model-run by=<id> [uf=real|model]
+         [inb=undetermined] [witness=<file>] time=0.000 at=<loc> [site=<k>]
                                   (no query: the replay of the model of
                                   target by= reached it; witness: that
                                   model's run)
   reach.summary: targets=<n> reachable=<n> unreachable=<n> unknown=<n>
-                 queries=<n> time=<s> [model-runs=<n>]
+                 queries=<n> time=<s> [model-runs=<n>] [uf-model=<n>]
+  --fp-math=uf (the math ops without an exact encoding uninterpreted
+  functions): an unreachable answer holds for every function that agrees
+  with the reference at the constant arguments the lowering folds (the
+  folders, ops without ulp), so for the declared semantics (vacuity). A
+  reachable one has uf=real when run B (the model's inputs, the values
+  the ops' declarations allow) reaches the target too (under --seam its
+  own A-INB check, the abstract program with run B's values, not
+  violated; an undetermined check adds inb=undetermined), or a concrete
+  run (via=run) reached it; else uf=model: reachable for the model's
+  tables only; uf-model= counts those.
+  sea.uf calls (functions the module does not define): uf=model marks a
+  UF-dependent answer, a real one for that function. A target a run
+  reaches after taking a sea.uf value from the model's table is
+  uf=model, one reached before any uf=real (without --fp-math=uf the
+  model's run is that run); a concrete run (via=run) alike: a target it
+  reaches after taking a sea.uf value from its table (rows, fresh
+  values) is uf=model, one before any uf=real. Bounded math ops (ulp n)
+  alike: a target run B reaches after a value other than the reference
+  (within the bound) is uf=model, one before any uf=real.
+  Run
+  B's check finding it leaving an object before the target is A-INB
+  broken by a run of the program: replay=memory-error run=real (no inb=
+  on that line: inb= is about the model's run), warning
+  vc.reach-replay-memory-error, status 4, as for the model's own run.
+  Run B leaving an object only after it reached the target keeps
+  replay=reached uf=real, as for the model's run: the answer rests on
+  A-INB only for the run's prefix up to the target, a real execution.
 ```
 
 <a id="model-runs"></a>MODEL RUNS (--reach-model-runs, default on): a sat model's replay is an execution; every target it reaches (about to execute the op) whose query is still to come is reachable via=model-run, under --seam only if the input program's run on the model reaches it inside every object (as for the model's own target). The cross-check stays: a clean run that reaches a target the solver answers unreachable is vc.reach-inconsistent. --reach-order=deepest (default) queries in reverse program order, so a deep target's model passes the targets before it; =program: in order. CONCRETE FIRST (--reach-corpus=\<dir\|file,...\>, --reach-fuzz=\<N\>): before any query the corpus files run, in order, then N fuzz trials (sea-run --fuzz mutations), on the program the targets are on (after the lowering and the splits), with the reach replays' interpreter options (sites by number: a nondet: line whose callee= is not the site's callee is warned interp.input-callee-mismatch, its value still used); the queries of the rest use a fresh solver each (--reach-incremental=false) unless --reach-incremental is given. A run that is about to execute a target's op reached it (its prefix is an execution with every earlier assume holding; what it does later does not matter):
 
 ```text
   reach: <id> reachable op=<op> via=run by=seed:<file>|trial:<n>
-         [inb=undetermined] [witness=<file>] time=0.000 at=<loc> [site=<k>]
+         [uf=real|model] [inb=undetermined] [witness=<file>] time=0.000
+         at=<loc> [site=<k>]      (uf=real under --fp-math=uf: a concrete
+                                  run computes the reference values;
+                                  uf=model: it
+                                  took values of sea.uf functions)
                                   (no query; by: the first run that reached
                                   it; witness: that corpus file, or with
                                   --reach-witness the trial's inputs)
@@ -163,7 +194,7 @@ The records of this area (`--format=jsonl`): `reach`, `reach.program`. Their fie
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--reach[=<kinds>]`: Instead of the safety query: decide, per target, whether an execution reaches it with every earlier assume holding (one query per target; no `result:` line); one `reach:` line per target ([Output formats](../../reference/output-formats.md#reach)). The kinds, a comma list:
     - `off`: the safety query (default)

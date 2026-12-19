@@ -1669,6 +1669,23 @@ def Sea_FuncOp : Sea_Op<"func", [IsolatedFromAbove, SymbolName, FunctionOpInterf
     public (`sea.func private @f(i32) -> i1`). A call of a declaration that
     is still undefined when the program runs or is inlined is an error
     (`interp.call-undefined`, `call.undefined`).
+
+    A declaration with the unit attribute `sea.uf` is an uninterpreted
+    function (docs/design/UninterpretedFunctions.md, section 7): a function
+    the module does not define (an external operator, a function a client
+    supplies), trusted to be deterministic and total in its argument bits.
+    Its calls stay calls: sea-vc applies `fn.<symbol>` to the arguments and
+    a counterexample takes its values from the model's table; sea-run takes
+    them from its inputs (rows `fn.<name>@<args>=<v>`, `--missing`, the
+    fuzzer). `sea-link` refuses a definition of it (`link.uf-defined`)
+    unless `--link-override-uf`. It needs at least one argument and exactly
+    one result, and its symbol is letters, digits, `_ . $ -`, not starting
+    with `sea.` (verifier kinds `uf.body`, `uf.signature`,
+    `uf.reserved-name`, `uf.name`).
+
+    ```mlir
+    sea.func private @kernel(f32, i32) -> f32 attributes {sea.uf}
+    ```
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                    TypeAttrOf<FunctionType>:$function_type,
@@ -1764,6 +1781,38 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     (`key=value` strings) are z3 parameters for the parts of the obligation
     under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
 
+    `axiom` (docs/design/UninterpretedFunctions.md, section 9): a fact
+    about uninterpreted functions (the math ops under `sea-vc
+    --fp-math=uf`, `sea.uf` calls) with no body and no obligation in the VC:
+    requires, an optional guard `when` (G; absent: true) and ensures, which
+    must mention one. The fact is `R(x) & G(x) -> E(x)` for every x. An
+    application of an axiom, in a program only, means `assert R(t); assume
+    (R(t) & G(t) -> E(t))`: requires is the call site's obligation, as for
+    a theorem; the instance holds for any t. `when` is for axioms only
+    (`lemma.when-theorem`). `trigger` (axioms only): the axiom is
+    instantiated at every application of its trigger, the one
+    uninterpreted function application in its regions whose operands are
+    the axiom's arguments in order (`sea-instantiate-axioms`); its
+    requires must be the constant true (`lemma.trigger-requires`).
+
+    ```mlir
+    sea.lemma @exp_nonneg axiom trigger requires {
+    ^bb0(%x: f32):
+      %ok = sea.const 1 : i1
+      sea.yield %ok
+    } when {
+    ^bb0(%x: f32):
+      %ok = sea.fp.cmp ord, %x, %x : f32
+      sea.yield %ok
+    } ensures {
+    ^bb0(%x: f32):
+      %e = sea.fp.exp to_nearest_even %x : f32
+      %z = sea.const 0.0 : f32
+      %ok = sea.fp.cmp uge, %e, %z : f32
+      sea.yield %ok
+    }
+    ```
+
     ```mlir
     sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
     ^bb0(%t: i16):
@@ -1783,14 +1832,18 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                    OptionalAttr<StrAttr>:$sym_visibility,
+                   UnitAttr:$axiom, UnitAttr:$trigger,
                    OptionalAttr<StrAttr>:$engine,
                    OptionalAttr<StrArrayAttr>:$z3_params);
-  let regions = (region SizedRegion<1>:$pre, MinSizedRegion<1>:$body,
-                 SizedRegion<1>:$post);
+  // body: empty exactly for an axiom (the region verifier); guard (`when`):
+  // empty or one block, axioms only (the region verifier)
+  let regions = (region SizedRegion<1>:$pre, AnyRegion:$body,
+                 SizedRegion<1>:$post, AnyRegion:$guard);
   let assemblyFormat = [{
-    ($sym_visibility^)? $sym_name (`engine` $engine^)?
+    ($sym_visibility^)? $sym_name (`axiom` $axiom^)? (`trigger` $trigger^)?
+    (`engine` $engine^)?
     (`z3_params` $z3_params^)? attr-dict-with-keyword
-    `requires` $pre `body` $body
+    `requires` $pre `` custom<LemmaGuard>($guard) (`body` $body^)?
     `ensures` $post
   }];
   let hasVerifier = 1;
@@ -1803,6 +1856,17 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     /// The i1 that requires / ensures yields.
     ::mlir::Value getPreValue();
     ::mlir::Value getPostValue();
+    /// An axiom (no body, no obligation).
+    bool isAxiom() { return getAxiom(); }
+    /// The i1 that the guard (`when`) yields; null without a guard (true).
+    ::mlir::Value getGuardValue();
+    /// requires is the constant true (its yield's operand a `sea.const`
+    /// 1): an application has nothing to assert (docs/design/Lemmas.md,
+    /// "Axioms").
+    bool requiresIsTrue();
+    /// The regions an instance of the lemma copies: requires, the guard
+    /// when present, ensures.
+    ::llvm::SmallVector<::mlir::Region *, 3> getFormulaRegions();
   }];
 }
 
@@ -1824,7 +1888,11 @@ def Sea_ApplyOp : Sea_Op<"apply",
     ensures is assumed (docs/design/Lemmas.md). In a block of a
     `sea.program` or of a lemma's body; operand types are the lemma's
     argument types. The interpreter evaluates both: ensures false stops
-    the run with status `lemma-violated`.
+    the run with status `lemma-violated`. An application of an `axiom`
+    (in a program only) asserts R(t) (unless R is the constant true) and
+    is then the instance `R(t) & G(t) -> E(t)` of its guard G (`when`): G
+    true and E false stops the run with status `lemma-violated` (the axiom
+    is false).
 
     ```mlir
     sea.apply @shift3(%tau, %c4 : i16, i16)

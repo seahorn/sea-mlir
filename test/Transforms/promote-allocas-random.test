@@ -11,5 +11,16 @@ same prints; every object gets the verdict its kind expects.
 RUN: sea-promote-allocas-test | FileCheck %s
 CHECK: failures: 0
 
+With --float some stores of scalar slots write the bits of a float made
+from the nondet (f32 into an i32 slot, f64 into an i64 slot) and some loads
+are printed as floats too, sometimes asserted (docs/design/FloatingPoint.md,
+"As implemented (passes)"): floats move through the cells the pass turns
+into variables. Kept small in check-sea (the first 60 seeds); the full
+run is a gate (docs/agents/gates.md, "Floating point").
+
+RUN: sea-promote-allocas-test --float --programs=60 | FileCheck %s --check-prefix=FLOAT
+FLOAT: runs-float-prints:
+FLOAT: failures: 0
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

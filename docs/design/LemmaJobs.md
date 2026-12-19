@@ -115,9 +115,17 @@ So P' fails an assert iff `main`'s program P fails one or some `lemma.<L>`
 fails one, with the same assert (same name and attributes) and the same
 values of the branch's nondets. In words: `sea-vc --lower` on M (program
 P) is sat iff some part is sat, and unsat iff every part is unsat. This
-needs no assumption: it is a fact about the branches, not about the
-lemmas. A counterexample of a part is a counterexample of M (choose the
+needs no assumption about the lemmas: it is a fact about the branches.
+A counterexample of a part is a counterexample of M (choose the
 selectors) and replays on the part.
+
+Axioms change nothing here: an axiom instance is a local assume of the
+program's branch (UninterpretedFunctions.md, 9.2), so it constrains only
+the executions through it; no obligation branch has one. Instances that
+leave no execution of P's branch make that branch, and `main`, vacuous
+(`uf.axioms-consistency` reports it on `main`); a lemma part, and the
+module through the lemma's branch, are sat or unsat alike, so a
+mismatch between the module and the parts is a DISAGREE (section 7).
 
 **Meaning of the answers.** The split changes how the answer is computed,
 not what it means; what it means is Lemmas.md's:
@@ -201,8 +209,24 @@ Options:
   - `list`: write the manifest (`manifest=` is then required), leave the
     module unchanged.
   - `main`: every program lowered as B_P (D6), each with `sea.lemmas` as
-    in section 3; every `sea.lemma` erased; the rest of the module (macros,
-    module attributes) unchanged.
+    in section 3; every theorem erased; the rest of the module (macros,
+    module attributes) unchanged. The axioms (`sea.lemma @A axiom`,
+    UninterpretedFunctions.md, section 9) stay, and so do the programs'
+    applications of them: the run of `main` instantiates the triggers
+    (`--uf-instantiate`) and lowers each application to the assert of its
+    requires (`apply.A.k.requires`, an assert of the program, none when
+    the requires is the constant true) and its instance as the module's
+    run does, so the asserts, the instances, their names
+    (`apply.A.k.implication`: k counts A's applications only), the program
+    attribute `sea.axioms` and the ledger (`uf.instances:`, `uf.axiom:`,
+    `assume.uf-axiom:`) are the module run's. A part without them would
+    answer another question: an unsat that rests on a trigger instance
+    turns sat. Rejected: instantiating before the cut. It would inline the
+    macros of `main` (the pass refuses a call that reaches a trigger
+    function, `uf-instantiate.call`), fix `--uf-instantiate` at split
+    time, and leave the part's run without the module's `uf.instances:`
+    lines. The run of `main` needs `--lower` when an axiom is left
+    (`lemma.lower`), as the module's does.
   - `lemma.<L>`: a module with the module attributes of the input
     (`sea.fp_env` among them), the `sea.func` ops reachable from L's
     regions and from the requires and ensures of the lemmas L applies
@@ -214,7 +238,13 @@ Options:
     (`lemma.L.ensures`) and `sea.halt` at each end. Every assert carries
     `sea.lemma`, and `sea.lemma_engine` / `sea.lemma_z3_params` when L has
     them (section 5). The program carries `sea.lemmas` (section 3) and
-    no other attribute.
+    no other attribute. No axiom is kept: no obligation has an instance of
+    its own (an axiom is applied in a program only,
+    `lemma.axiom-apply-place`; the triggers walk the programs before the
+    lowering builds the branches; nor do the module's instances reach an
+    obligation at all: instances are local, section 3, "Exactness"), and a
+    theorem that mentions an uninterpreted function is refused
+    (`lemma.uf`, under Refusals).
 - `manifest=<file>`: with `which=list` only; `-` is stdout (give sea-opt
   `-o`). A file that cannot be written is `split-lemmas.manifest-out`.
 
@@ -274,7 +304,14 @@ added, and a reader ignores fields it does not know.
   `sea.lemma`; absent when the lemma has none, and the part then runs
   under the driver's solver (D3). `z3_params`: the
   lemma's, when it has them.
-- `lemmas`: the number of lemmas of the module.
+- `lemmas`: the number of lemmas of the module, axioms not counted.
+- `axioms` (only for a module with axioms; UninterpretedFunctions.md,
+  9.6): an axiom has no obligation and so no part; the top-level list has
+  one entry per axiom, `{"check": "none", "lemma": <A>, "role": "axiom"}`
+  (`check`: no check over the real function discharges it yet), and
+  `main` and each of its `programs` get `axioms`, the axioms they apply.
+  `which=lemma.<A>` of an axiom is refused, `split-lemmas.axiom`. The
+  parts' rule for axioms is in section 4 (`main` keeps them).
 
 The manifest has no hashes, paths or command lines: the driver has the
 input and builds the argv from `role`.
@@ -296,6 +333,16 @@ Errors, before any output:
   keeps is named `lemma.<L>`, the part's program.
 - The verifier's `lemma.*` refusals (Lemmas.md, "Refusals") hold before
   the pass runs; `lemma.cycle` is what makes `rests_on` acyclic.
+- `lemma.uf`: a theorem whose regions (or the macros they call) mention
+  an uninterpreted function, sea-vc's check (`sea::firstUfApplication`):
+  a `sea.call` of a `sea.uf` declaration, or a math op without an exact
+  encoding (`sea::isFpMathUf`: exp, log, rsqrt, sqrt / reciprocal with a
+  bound). The pass does not know the run's `--fp-math`; it refuses the
+  math op under either, as sea-vc does: `lemma.uf` under `--fp-math=uf`,
+  `vc.fp-op-unsupported` otherwise (the obligation is in the query). The
+  kind differs from sea-vc's only in the second case.
+- `lemma.axiom-no-uf`, `link.uf-axiom-overridden`: as in sea-lower-lemmas
+  (Lemmas.md, "Axioms").
 
 And one change in `sea-split-asserts`, which a driver composes with this
 split: it refuses a module with `sea.lemma` or `sea.apply`,
@@ -523,7 +570,9 @@ it outside a driver.
   unknown, a timeout, an error, a crash, a sat whose status is not 0, an
   assert of the `--split-asserts` run without one) makes the program
   OPEN, even when another part is sat: never agreement. BAD: a failed
-  part or manifest check. REFUSED: every
+  part or manifest check (with axioms also main's axiom ledger,
+  `assume.uf-axiom:` / `uf.instances:` / `uf.axiom:`, against the one
+  query's for the same program). REFUSED: every
   module run exits 1 before any `result:` line and with no bug kind
   (`*.postcondition`, `smt.z3-internal`; docs/agents/sea-vc/status.md,
   "Which are bugs"), and every part answers or is refused alike (a run
@@ -550,7 +599,15 @@ it outside a driver.
   the program applies (the ledger counts still match), an engine set on
   a lemma without one, a lemma part's program renamed, the parts of two
   valid lemmas swapped (both unsat: no verdict differs), and main's
-  `sea.lemmas` naming another lemma. Limits, what the oracle cannot see
+  `sea.lemmas` naming another lemma; for axioms, the manifest without
+  its axioms and with a part for one (BAD manifest), and main with its
+  axioms lowered by `sea-lower-lemmas` (instances made, the axioms and
+  so their triggers gone: BAD part) and main with one of two
+  applications of an axiom dropped (BAD: the axiom ledger). A probe
+  module, a false axiom next to a false theorem
+  (`test/VC/Inputs/lemma-split-vacuous.mlir`), agrees: the instances do
+  not reach the theorem's obligation branch, so the module is sat as the
+  theorem's part is (lemma-split-oracle.test). Limits, what the oracle cannot see
   in principle:
 
   - Dropping the assume of the ensures of a valid lemma (or the assert of
@@ -584,8 +641,9 @@ it outside a driver.
 
   What it finds on every lemma module of the tests (the gate `just
   lemma-split-gate`, docs/agents/gates.md, "Lemma split oracle"; about 2
-  minutes at `-j 4`: 66 modules, 67 programs, 119 parts; 58 agree, no
-  disagreement, no BAD): three OPEN and 28 REFUSED (26 modules), all
+  minutes at `-j 4`: 117 modules, 123 programs, 156 parts; 98 agree, no
+  disagreement, no BAD): eleven OPEN and 48 REFUSED (46 modules),
+  all
   expected and listed in `test/VC/lemma-split-gate.expected` (`--expect`):
   an OPEN per program with the runs that have no answer and their exact
   verdicts (`asserts.<role>`: one per unanswered assert), a REFUSED per
@@ -604,8 +662,16 @@ it outside a driver.
   and exits 1, so no side has an answer. `lemma-split-order.mlir`'s
   program `hard`: one query and main are sat (the easy assert `after`),
   but the factoring assert's part under `--split-asserts` has no answer
-  within 60 s, so main's disjunction is open. REFUSED (28 outcomes of 26
-  modules):
+  within 60 s, so main's disjunction is open. Eight axiom programs have the
+  same non-answer in every run, the module's and main's (main keeps the
+  axioms and instantiates them as the module's run does, section 4): a
+  sat that rests on the model's exp and that run B does not confirm
+  (status 10, four; one of them `exp-uf-axioms.test`'s glob.mlir, an
+  instance on one branch and the assert after the join), a false axiom whose instance run B finds violated
+  (status 4, two), and a loop without `--unroll` (two). REFUSED (48
+  outcomes of 46 modules), besides the axiom and UF refusals of the
+  verifier, `lemma.uf`, `lemma.axiom-no-uf`, `lemma.trigger-requires`,
+  `lemma.when-theorem` and `uf-instantiate.region`:
   the modules of `test/Dialect/Sea/lemma-invalid.mlir` and
   `lemma-engine-invalid.mlir` that the verifier rejects (the split and
   sea-vc both exit 1), `split-asserts-unroll-ctx.mlir` without

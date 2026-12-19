@@ -134,16 +134,165 @@ def Sea_FpExpOp : Sea_FpOp<"exp", [SameOperandsAndResultType]> {
     the folders compute it with LLVM libc's correctly rounded `expf` / `exp`
     (through `llvm::exp`, APFloat.h); f16 and bf16 through the binary64
     result, rounded once more (checked exhaustively to be correctly
-    rounded). sea-vc does not encode it (`vc.fp-op-unsupported`).
+    rounded). sea-vc does not encode it (`vc.fp-op-unsupported`) unless
+    `--fp-math=uf`: an uninterpreted function of the argument's bits
+    (docs/design/UninterpretedFunctions.md).
+
+    With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+    is a declared error bound, as of a hardware table: one fixed function
+    per (op, type, mode, n) whose value is within n steps of the encoding
+    of the value above, with the same sign, and equal to it on special
+    inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+    its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+    none is given; the op does not fold.
 
     ```mlir
     %y = sea.fp.exp to_nearest_even %x : f32
     ```
   }];
   let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
-                   Sea_Float:$input);
+                   Sea_Float:$input,
+                   OptionalAttr<I64Attr>:$ulp);
   let results = (outs Sea_Float:$result);
-  let assemblyFormat = "$roundingmode $input attr-dict `:` type($result)";
+  let assemblyFormat =
+      "$roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+// sqrt / reciprocal: IEEE-required, correctly rounded in every mode
+// (docs/design/FpMath.md, section 4).
+def Sea_FpSqrtOp : Sea_FpOp<"sqrt", [SameOperandsAndResultType]> {
+  let summary = "Square root, correctly rounded by the op's mode";
+  let description = [{
+    `R(sqrt F(input))`: the exact square root rounded once by the required
+    mode (IEEE 754 squareRoot). `sqrt(+-0) = +-0`, `sqrt(+inf) = +inf`, a
+    negative input (-inf included) or a NaN gives the environment's NaN.
+    sea-run and the folders compute it exactly with integer arithmetic;
+    sea-vc encodes it as SMT-LIB `fp.sqrt` (docs/design/FpMath.md).
+
+    With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+    is a declared error bound, as of a hardware table: one fixed function
+    per (op, type, mode, n) whose value is within n steps of the encoding
+    of the value above, with the same sign, and equal to it on special
+    inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+    its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+    none is given; the op does not fold.
+
+    ```mlir
+    %s = sea.fp.sqrt to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input,
+                   OptionalAttr<I64Attr>:$ulp);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat =
+      "$roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+def Sea_FpReciprocalOp : Sea_FpOp<"reciprocal", [SameOperandsAndResultType]> {
+  let summary = "Reciprocal 1 / x, correctly rounded by the op's mode";
+  let description = [{
+    `R(1 / F(input))`, the value of `sea.fp.div` of 1.0 by the input:
+    `1 / +-0 = +-inf`, `1 / +-inf = +-0`, a NaN gives the environment's NaN.
+    An op of its own so that a bound can be declared on it (hardware
+    reciprocal units are approximate; docs/design/FpMath.md). sea-vc
+    encodes it as `fp.div rm 1.0 x`.
+
+    With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+    is a declared error bound, as of a hardware table: one fixed function
+    per (op, type, mode, n) whose value is within n steps of the encoding
+    of the value above, with the same sign, and equal to it on special
+    inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+    its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+    none is given; the op does not fold.
+
+    ```mlir
+    %r = sea.fp.reciprocal to_nearest_even %x : f16
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input,
+                   OptionalAttr<I64Attr>:$ulp);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat =
+      "$roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+// log / rsqrt: correctly rounded to nearest even only, as exp
+// (docs/design/FpMath.md, M6).
+def Sea_FpLogOp : Sea_FpOp<"log", [SameOperandsAndResultType]> {
+  let summary = "The natural logarithm, correctly rounded";
+  let description = [{
+    `R(ln F(input))`: the exact natural logarithm rounded once to the
+    format, correctly rounded. The rounding mode must be `to_nearest_even`
+    (other modes are a verifier error, `fp.log-rounding-mode`).
+    `log(+-0) = -inf`, `log(+inf) = +inf`, `log(1) = +0`; a negative input
+    (-inf included) or a NaN gives the environment's NaN. sea-run and the
+    folders compute it with LLVM libc's correctly rounded `logf` / `log`
+    (vendored, third_party/llvm-libc); f16 and bf16 through the binary64
+    result, rounded once more. sea-vc does not encode it
+    (`vc.fp-op-unsupported`) unless `--fp-math=uf`: an uninterpreted
+    function of the argument's bits (docs/design/FpMath.md).
+
+    With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+    is a declared error bound, as of a hardware table: one fixed function
+    per (op, type, mode, n) whose value is within n steps of the encoding
+    of the value above, with the same sign, and equal to it on special
+    inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+    its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+    none is given; the op does not fold.
+
+    ```mlir
+    %y = sea.fp.log to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input,
+                   OptionalAttr<I64Attr>:$ulp);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat =
+      "$roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+def Sea_FpRsqrtOp : Sea_FpOp<"rsqrt", [SameOperandsAndResultType]> {
+  let summary = "The reciprocal square root 1 / sqrt(x), correctly rounded";
+  let description = [{
+    `R(1 / sqrt F(input))` rounded once (not `div(1, sqrt(x))`, which
+    rounds twice), correctly rounded (IEEE 754 rSqrt). The rounding mode
+    must be `to_nearest_even` (other modes are a verifier error,
+    `fp.rsqrt-rounding-mode`). `rsqrt(+-0) = +-inf`, `rsqrt(+inf) = +0`; a
+    negative input (-inf included) or a NaN gives the environment's NaN.
+    sea-run and the folders compute it exactly with integer arithmetic.
+    sea-vc does not encode it (`vc.fp-op-unsupported`) unless
+    `--fp-math=uf`: an uninterpreted function of the argument's bits
+    (docs/design/FpMath.md).
+
+    With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+    is a declared error bound, as of a hardware table: one fixed function
+    per (op, type, mode, n) whose value is within n steps of the encoding
+    of the value above, with the same sign, and equal to it on special
+    inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+    its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+    none is given; the op does not fold.
+
+    ```mlir
+    %r = sea.fp.rsqrt to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input,
+                   OptionalAttr<I64Attr>:$ulp);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat =
+      "$roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)";
   let hasVerifier = 1;
   let hasFolder = 1;
 }

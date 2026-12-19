@@ -111,6 +111,7 @@ mlir::LogicalResult checkTopLevelOps(mlir::ModuleOp module);
 /// every tool, docs/design/PureFunctions.md, section 4, "Declarations"):
 /// error `kind` (call.undefined in sea-inline-calls,
 /// interp.call-undefined in sea-run and the interpreter) at the call.
+/// The calls of a `sea.uf` declaration pass (findUndefinedCall).
 mlir::LogicalResult checkUndefinedCalls(mlir::Operation *module,
                                         llvm::StringRef kind);
 

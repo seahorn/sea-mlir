@@ -34,8 +34,17 @@ std::optional<llvm::APInt> numeralToAPInt(expr::Expr num, unsigned width);
 /// is the op's own: the replayed program is loop-free.
 class ModelSource : public NondetSource {
 public:
-  ModelSource(solver::Model &model, SeaOpSem &sem, OpSemContext &ctx)
-      : model(model), sem(sem), ctx(ctx) {}
+  /// \p ufFromModel: under --fp-math=uf (SeaOpSem::fpMathUf), a math op
+  /// the VC abstracts (isFpMathUf) takes the model's value of its
+  /// application at the argument bits (ufValue; run A of
+  /// docs/design/UninterpretedFunctions.md, section 6); false (run B): the
+  /// model's value where the op's declaration allows it (within its `ulp`
+  /// bound of the reference; without one, the reference), else the
+  /// reference (docs/design/FpMath.md, 7.3). A sea.uf call always takes the
+  /// model's value (no implementation in the module, section 7).
+  ModelSource(solver::Model &model, SeaOpSem &sem, OpSemContext &ctx,
+              bool ufFromModel = true)
+      : model(model), sem(sem), ctx(ctx), ufFromModel(ufFromModel) {}
 
   mlir::FailureOr<llvm::APInt> get(NondetOp op, SiteCtx siteCtx,
                                    std::string &origin,
@@ -50,11 +59,27 @@ public:
                                       llvm::StringRef object,
                                       unsigned cellWidth,
                                       std::string &origin) override;
+  /// A math op under --fp-math=uf, a sea.uf call: the model's value of
+  /// FAPP(fn.<name>, args) (origin `model`, or `default` at arguments no
+  /// application of the query has: 0, as the model's table); run B as
+  /// above.
+  mlir::FailureOr<std::optional<llvm::APInt>>
+  ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
+          std::string &origin, std::string &error) override;
+  /// The sea.uf calls answered so far (values of a function with a model
+  /// only: a run that took one holds for the model's table only).
+  unsigned modelOnly() const { return modelOnlyReads; }
+  /// The values answered so far that make a run depend on a table: the
+  /// sea.uf calls, and in run B the bounded math ops' values other than
+  /// the reference (within the bound; FpMath.md, 7.3).
+  unsigned tableDependent() const { return modelOnlyReads + tableReads; }
 
 private:
   solver::Model &model;
   SeaOpSem &sem;
   OpSemContext &ctx;
+  bool ufFromModel;
+  unsigned modelOnlyReads = 0, tableReads = 0;
 };
 
 struct ValueMismatch {
@@ -101,6 +126,9 @@ struct ReplayResult {
   llvm::SmallVector<ValueMismatch> mismatches;
   /// loads whose value was compared and equal to the model's
   llvm::DenseSet<mlir::Value> matchedLoads;
+  /// under --fp-math=uf: the program's blocks the run entered, in order
+  /// (the path; uf-cex: path=same|diverged)
+  std::vector<mlir::Block *> blocks;
 };
 
 /// Runs `program` with nondet values from `model` and, for every value it
@@ -115,6 +143,16 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
                                SeaOpSem &sem, OpSemContext &ctx,
                                bool addr0IsNull = true,
                                bool memhavocNullNoop = true);
+
+/// Run B of a sat under uninterpreted functions
+/// (docs/design/UninterpretedFunctions.md, section 6): `program` on the
+/// model's inputs, each abstracted math op taking the model's value where
+/// its declaration allows it and the reference elsewhere (ModelSource with
+/// ufFromModel false; FpMath.md, 7.3), no validation (replayOriginal's
+/// shape); the path in ReplayResult::blocks.
+ReplayResult replayReal(ProgramOp program, solver::Model &model, SeaOpSem &sem,
+                        OpSemContext &ctx, bool addr0IsNull = true,
+                        bool memhavocNullNoop = true);
 
 /// A run of the original program (the input before the lowering, sea-vc
 /// --replay-original) on the inputs of the model of the lowered one, and

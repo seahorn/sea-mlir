@@ -19,6 +19,7 @@
 
 #include "AgentGuideText.h"
 
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
@@ -51,6 +52,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
 
@@ -87,11 +89,20 @@ static cl::list<std::string> linkFiles(
     cl::desc("Side file of sea.func macros to link (repeatable); default none"),
     cl::value_desc("file"), cl::cat(catRun));
 
+static cl::opt<bool> linkOverrideUf(
+    "link-override-uf",
+    cl::desc("With --link: a definition replaces a sea.uf declaration of its "
+             "name (warning link.uf-overridden); default off: "
+             "link.uf-defined"),
+    cl::cat(catRun));
+
 /// ` --link=<file>` per side file: part of the input a replay names.
 static std::string linkOptions() {
   std::string s;
   for (const std::string &f : linkFiles)
     s += " --link=" + f;
+  if (linkOverrideUf && !linkFiles.empty())
+    s += " --link-override-uf";
   return s;
 }
 
@@ -103,7 +114,7 @@ static cl::list<std::string>
 
 static cl::opt<sea::InputSource::Missing> missing(
     "missing",
-    cl::desc("What a site or cell without an input gets; "
+    cl::desc("What a site, cell or sea.uf call without an input gets; "
              "default error"),
     cl::init(sea::InputSource::Missing::Error),
     cl::values(clEnumValN(sea::InputSource::Missing::Error, "error",
@@ -483,6 +494,49 @@ static void printRun(sea::out::Emitter &out, sea::ProgramOp program,
         rec.add(sea::locateAddressFields(r.objects, cr.addr));
       }
     out.emit(rec);
+  }
+  // the values of sea.uf functions (docs/design/UninterpretedFunctions.md,
+  // section 7) and of bounded math ops other than the reference
+  // (FpMath.md, 6.2): one per function and argument tuple
+  for (sea::out::Record &rec : sea::fnvalRecords(r.ufReads, nullptr,
+                                                 /*calls=*/true,
+                                                 /*math=*/true))
+    out.emit(rec);
+  // per bounded math function executed: its distinct arguments, and how
+  // many values came from input rows and from --missing=random (the rest
+  // are the reference)
+  {
+    struct Table {
+      std::set<std::string> args;
+      unsigned input = 0, random = 0;
+    };
+    std::vector<std::string> order;
+    std::map<std::string, Table> tables;
+    for (const sea::UfRead &u : r.ufReads) {
+      if (!sea::isFpMathUf(u.op) || !sea::fpUlpOf(u.op))
+        continue;
+      std::string fn = sea::ufNameOf(u.op);
+      auto [it, fresh] = tables.try_emplace(fn);
+      if (fresh)
+        order.push_back(fn);
+      if (!it->second.args.insert(sea::ufArgsKey(u.args)).second)
+        continue;
+      it->second.input += u.origin == "input";
+      it->second.random += u.origin == "random";
+    }
+    for (const std::string &fn : order) {
+      const Table &t = tables[fn];
+      sea::out::Record rec("fp.table");
+      rec.str("fn", fn)
+          .num("rows", t.args.size())
+          .num("input", t.input)
+          .num("random", t.random);
+      rec.text = "fp.table: fn=" + fn +
+                 " rows=" + std::to_string(t.args.size()) +
+                 " input=" + std::to_string(t.input) +
+                 " random=" + std::to_string(t.random);
+      out.emit(rec);
+    }
   }
   sea::printPrintRecords(out, r, printMode, printLocs);
   // the covers the run reached with their condition 1, in the order of the
@@ -1050,6 +1104,7 @@ static int runFuzz(sea::ProgramOp program) {
     options.maxSteps = maxSteps;
     options.maxPoisonSets = maxPoisonSets;
     options.deferMemoryErrors = deferMemoryErrors;
+    options.recordUfReads = true;
     options.addr0IsNull = addr0IsNull;
     options.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
     options.prints = printMode != sea::PrintMode::Off;
@@ -1300,7 +1355,8 @@ static LogicalResult parseRequest(StringRef line, sea::ServeRequest &req,
         }
         // a name and a number (or two spellings) of one key: one value
         for (const sea::Assignment &b : req.inputs)
-          if (b.site == a.site && b.ctx == a.ctx && b.cell == a.cell) {
+          if (b.site == a.site && b.ctx == a.ctx && b.cell == a.cell &&
+              b.fn == a.fn) {
             error = "input \"" + k +
                     "\": its site is given twice (by name and number)";
             return failure();
@@ -1607,7 +1663,8 @@ int main(int argc, char **argv) {
       sea::parseInputFile(inputFilename, &context, nullptr, linkFiles.empty());
   if (!module)
     return 1;
-  if (!linkFiles.empty() && failed(sea::linkFiles(*module, linkFiles)))
+  if (!linkFiles.empty() &&
+      failed(sea::linkFiles(*module, linkFiles, linkOverrideUf)))
     return 1;
   // a call of an undefined declaration, anywhere in the module: bad input,
   // once, before any run, fuzz trial or served request (sea-vc refuses
@@ -1647,10 +1704,12 @@ int main(int argc, char **argv) {
   sea::InputSource source(missing, seed);
   // a site (same context, same cell) given twice, in one file or list or
   // between --input-file and --input, is an error, not last-wins
-  using GivenKey = std::tuple<uint64_t, std::string, std::string>;
+  using GivenKey = std::tuple<uint64_t, std::string, std::string, std::string>;
   // key -> {hand-written, from --input-file}
   std::map<GivenKey, std::pair<bool, bool>> given;
   auto keyText = [](const sea::Assignment &a) {
+    if (!a.fn.empty())
+      return "fn." + a.fn + "@" + a.cell;
     std::string k = std::to_string(a.site);
     if (!a.ctx.empty())
       k += "@" + a.ctx;
@@ -1675,7 +1734,12 @@ int main(int argc, char **argv) {
     // a key given twice is an error unless both lines are records of a
     // saved run (last wins there)
     for (const sea::Assignment &a : entries.front().assignments) {
-      GivenKey key{a.site, a.ctx, a.cell};
+      std::string why, kind;
+      if (!a.fn.empty() && failed(sea::ufRowWidth(program, a, why, &kind))) {
+        sea::diag::error(kind, "--input-file: " + why);
+        return 1;
+      }
+      GivenKey key{a.site, a.ctx, a.cell, a.fn};
       auto it = given.find(key);
       if (it != given.end() && (!a.record || it->second.first)) {
         sea::diag::error("interp.input-duplicate",
@@ -1690,9 +1754,11 @@ int main(int argc, char **argv) {
     placedReads = entries.front().placedReads;
   }
   // --input takes a comma-separated list; a comma inside a context
-  // (`7@[3,0]=v`) is not a separator. An unclosed `[` takes the rest of
-  // the list into its entry, which parseAssignment then refuses (no `]`):
-  // an error, never a silently lost entry
+  // (`7@[3,0]=v`) is not a separator, nor one between the arguments of a
+  // sea.uf row (`fn.f@1,2=3`: in an entry starting with `fn.`, before its
+  // `=`). An unclosed `[` takes the rest of the list into its entry, which
+  // parseAssignment then refuses (no `]`): an error, never a silently lost
+  // entry
   for (StringRef list : inputs) {
     SmallVector<StringRef> items;
     unsigned depth = 0;
@@ -1701,6 +1767,10 @@ int main(int argc, char **argv) {
       char c = i < list.size() ? list[i] : ',';
       depth += c == '[';
       depth -= c == ']' && depth;
+      StringRef entry = list.slice(start, i);
+      if (i < list.size() && c == ',' && entry.starts_with("fn.") &&
+          !entry.contains('='))
+        continue;
       // the end closes the last entry, also an unbalanced one (an error
       // of parseAssignment)
       if (i == list.size() || (c == ',' && !depth)) {
@@ -1713,7 +1783,13 @@ int main(int argc, char **argv) {
       std::string expected;
       if (failed(sea::parseAssignment(in, a, expected, &siteNames)))
         return fail("bad --input '" + in + "', " + expected);
-      auto it = given.find({a.site, a.ctx, a.cell});
+      std::string kind;
+      if (!a.fn.empty() &&
+          failed(sea::ufRowWidth(program, a, expected, &kind))) {
+        sea::diag::error(kind, "--input: " + expected);
+        return 1;
+      }
+      auto it = given.find({a.site, a.ctx, a.cell, a.fn});
       if (it != given.end()) {
         sea::diag::error("interp.input-duplicate",
                          it->second.second
@@ -1726,7 +1802,7 @@ int main(int argc, char **argv) {
                                    "and cell)");
         return 1;
       }
-      given[{a.site, a.ctx, a.cell}] = {true, false};
+      given[{a.site, a.ctx, a.cell, a.fn}] = {true, false};
       sea::addAssignments(source, a);
     }
   }
@@ -1741,6 +1817,8 @@ int main(int argc, char **argv) {
   sea::RunOptions options;
   options.maxSteps = maxSteps;
   options.maxPoisonSets = maxPoisonSets;
+  // the sea.uf values the run took (fnval: lines, a saved run replays)
+  options.recordUfReads = true;
   options.prints = printMode != sea::PrintMode::Off;
   options.printLimit = printLimit;
   options.deferMemoryErrors = deferMemoryErrors;

@@ -34,6 +34,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 
 namespace expr {
 class SeaMRewriter;
@@ -148,6 +150,40 @@ public:
   unsigned fpNanOps() const { return numFpNanOps; }
   unsigned fpToIntOps() const { return numFpToIntOps; }
   unsigned fpOps() const { return numFpOps; }
+  /// sea-vc --fp-math=uf (docs/design/UninterpretedFunctions.md, section 5;
+  /// docs/design/FpMath.md, 7.2): a math op without an exact encoding
+  /// (isFpMathUf: exp, log, rsqrt; sqrt / reciprocal with `ulp`) is the
+  /// application FAPP(<its function>, x) of an uninterpreted function
+  /// (bv w) -> (bv w) of its argument bits (the lowering finds the
+  /// applications in the solver-facing query; OpSem keeps no list); off
+  /// (the default): refused, vc.fp-op-unsupported.
+  void setFpMathUf(bool on) { fpMathUfMode = on; }
+  bool fpMathUf() const { return fpMathUfMode; }
+  /// The declaration of the function math op \p op computes, named once
+  /// per (op, type, mode, n) (fpMathFnName: `fn.sea.fp.exp.f32`,
+  /// `fn.sea.fp.exp.f32.rne.ulp2`), so applications of one function share
+  /// its table across the module.
+  expr::Expr fpMathDecl(mlir::Operation *op);
+  /// The program has calls of `sea.uf` declarations
+  /// (docs/design/UninterpretedFunctions.md, section 7): each one is the
+  /// application FAPP(fn.<symbol>, args) of an uninterpreted function of
+  /// its argument bits, always (no switch); set by the caller so the
+  /// lowering, the model's table and the replays treat the query as one
+  /// with uninterpreted functions.
+  void setUfCalls(bool on) { ufCallsMode = on; }
+  bool ufCalls() const { return ufCallsMode; }
+  /// Whether the VC may have uninterpreted functions: --fp-math=uf or
+  /// sea.uf calls.
+  bool ufAny() const { return fpMathUfMode || ufCallsMode; }
+  /// The declaration of the uninterpreted function \p op applies (a
+  /// math op under --fp-math=uf (isFpMathUf), a sea.call of a sea.uf
+  /// declaration;
+  /// fn.<sea::ufNameOf(op)>), null for any other op.
+  expr::Expr ufDecl(mlir::Operation *op);
+  /// The sea.call ops of sea.uf declarations encoded so far, and their
+  /// callees' symbols (assume.uf-function).
+  unsigned ufCallOps() const { return numUfCalls; }
+  const std::set<std::string> &ufCallFunctions() const { return ufCallNames; }
   /// PtrSort S6 (rev 5 2.4): the pointer companion, opaque mode with SeaM
   /// (sea-vc --ptr-companion). Beside each pointer-indexed memory value M
   /// an Expr-only memory M.ptr : array(ptr(w), ptr(w)) holds the pointer of
@@ -372,6 +408,12 @@ public:
   /// Positions in the side conditions of the sea.assume facts (the
   /// --x-reach-plant=skip-assumes test plant).
   const std::vector<size_t> &assumeSidePositions() const { return assumeSides; }
+  /// Positions in the side conditions of the axiom instances (sea.assume
+  /// with kAxiomInstanceAttr, guarded by their blocks as any assume:
+  /// docs/design/UninterpretedFunctions.md, 9.2): the consistency query
+  /// leaves them out to tell a program vacuous under the axioms from a
+  /// vacuous program.
+  const std::vector<size_t> &axiomSidePositions() const { return axiomSides; }
 
 private:
   expr::Expr bvnum(const llvm::APInt &v);
@@ -492,6 +534,7 @@ private:
   void classifyOutOfObject();
   expr::ExprSet inbSeen;
   std::vector<size_t> assumeSides;
+  std::vector<size_t> axiomSides;
   /// sea.ptr.index (docs/design/PtrIndex.md): with
   /// SeaM a PTR_INDEX node, else the arithmetic of the lowering
   expr::Expr ptrIndexTerm(PtrIndexOp p, OpSemContext &ctx);
@@ -528,6 +571,9 @@ private:
   bool addressMode = false;
   unsigned numPtrFromInt = 0;
   unsigned numFpNanOps = 0, numFpToIntOps = 0, numFpOps = 0;
+  bool fpMathUfMode = false, ufCallsMode = false;
+  unsigned numUfCalls = 0;
+  std::set<std::string> ufCallNames;
   /// the term of a sea.fp op over its operands' bits (null for another op)
   expr::Expr fpOpTerm(mlir::Operation &op,
                       const std::function<expr::Expr(unsigned)> &in);

@@ -75,6 +75,7 @@ not recommended defaults. Syntax, lookup and errors are on the
 | `--ptr-mode=address` | admit integer-to-pointer casts |
 
 Other modes (`--seam-wide`, `--seam-words`, `--mem=lambda`, and more) are
-kept for measurement; `sea-vc --help-hidden` lists them. When an alternative
+kept for measurement; the help pages list them (`sea-vc --help-page=seam`,
+`=memory`, ...). When an alternative
 wins on one workload, keep both as selectable modes and compare them by
 their counters on the others.

@@ -17,6 +17,10 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace sea {
 
 /// On every assert of a lemma's obligation branch: the lemma's name.
@@ -30,21 +34,33 @@ inline constexpr llvm::StringLiteral kLemmaZ3ParamsAttr = "sea.lemma_z3_params";
 /// the assert with (docs/design/LemmaJobs.md, section 5).
 inline constexpr llvm::StringLiteral kLemmaEngineAttr = "sea.lemma_engine";
 
-/// On every program of a module with lemmas: the names of the module's
-/// lemmas (an array of strings), so that a job that checks only some
-/// asserts can say which obligations it left unchecked. The obligations
-/// are branches of the program (LemmaLowering::Obligations) or nowhere
-/// (AssumeImplication: none checked). On a part of sea-split-lemmas: the
-/// lemmas the program applies directly (and, on `lemma.<L>`, L first);
-/// only L's obligation is in the part.
+/// On every program of a module with lemmas other than axioms: the names of
+/// the module's lemmas, axioms excluded (an array of strings), so that a job
+/// that checks only some asserts can say which obligations it left unchecked.
+/// The obligations are branches of the program (LemmaLowering::Obligations) or
+/// nowhere (AssumeImplication: none checked). On a part of sea-split-lemmas:
+/// the lemmas the program applies directly (and, on `lemma.<L>`, L first); only
+/// L's obligation is in the part.
 inline constexpr llvm::StringLiteral kLemmasAttr = "sea.lemmas";
 
-/// What lowerLemmas did: the lemmas of the module, the applications in its
-/// programs (not counting those in lemma bodies), and whether any lemma has
-/// z3_params.
+/// On the i1 `sea.nondet "lemma.<L>"` of the dispatch that
+/// LemmaLowering::Obligations puts at a program's new entry (true: L's
+/// obligation branch): a unit attribute. sea-vc's consistency query of the
+/// axiom instances sets every selector false, so it asks about the
+/// program's own branch, the one with the instances
+/// (docs/design/UninterpretedFunctions.md, "As implemented (axioms)").
+/// A selector a later pass rebuilt without it leaves that query
+/// unrestricted (weaker: an obligation branch may make it sat).
+inline constexpr llvm::StringLiteral kLemmaSelectorAttr = "sea.lemma_selector";
+
+/// What lowerLemmas did: the lemmas of the module (axioms included), the
+/// applications in its programs (not counting those in lemma bodies),
+/// whether any lemma has z3_params, and the axioms and their applications
+/// (instances; docs/design/UninterpretedFunctions.md, section 9).
 struct LemmaCounts {
   uint64_t lemmas = 0, applies = 0;
   bool z3Params = false;
+  uint64_t axioms = 0, instances = 0;
 };
 
 /// How sea-lower-lemmas lowers (docs/design/Lemmas.md, "Lowering").
@@ -77,6 +93,41 @@ std::unique_ptr<mlir::Pass> createLowerLemmasPass();
 /// (L's obligation as a program of its own); `which=list manifest=<file>`
 /// writes the JSON manifest of the parts and leaves the module unchanged.
 std::unique_ptr<mlir::Pass> createSplitLemmasPass();
+
+/// sea-instantiate-axioms (docs/design/UninterpretedFunctions.md, 9.4):
+/// the tripwires, untuned values (0: never).
+struct AxiomInstantiateOptions {
+  /// warn uf.instances-large above this many instances in all
+  uint64_t maxInstances = 1000;
+  /// warn uf.instance-size-large for an instantiated axiom with more ops
+  /// in requires / when / ensures
+  uint64_t maxSize = 64;
+};
+
+/// What instantiateAxioms inserted: per axiom with `trigger` (module order)
+/// its instances, and their total.
+struct AxiomInstanceCounts {
+  std::vector<std::pair<std::string, uint64_t>> perAxiom;
+  uint64_t total = 0;
+};
+
+/// A `sea.apply @A(args)` after each application of the trigger function of
+/// every axiom A with `trigger`, in every program (one round). Failure
+/// (with an error) on an application outside a program block or a call
+/// that reaches one (uf-instantiate.region / .call).
+mlir::FailureOr<AxiomInstanceCounts>
+instantiateAxioms(mlir::ModuleOp module,
+                  const AxiomInstantiateOptions &options = {});
+
+/// Error link.uf-axiom-overridden for an axiom of \p module over a function
+/// --link-override-uf replaced by a definition (sea::overriddenAxiom):
+/// failure. The VC has no proof of an axiom about a body (no obligation is
+/// built); sea-run checks such axioms on the body.
+mlir::LogicalResult refuseOverriddenAxioms(mlir::ModuleOp module);
+
+/// The pass sea-instantiate-axioms (options max-instances, max-size);
+/// prints `uf.instances: lemma=<A> n=<n>` per trigger axiom on stderr.
+std::unique_ptr<mlir::Pass> createInstantiateAxiomsPass();
 
 } // namespace sea
 

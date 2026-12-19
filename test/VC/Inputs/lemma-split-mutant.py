@@ -14,11 +14,19 @@
 #   engine-set:A:E: the manifest gives part A the engine E;
 #   rename-part:A: part A's program renamed @renamed;
 #   swap:A:B: which=A writes part B and which=B part A;
-#   lemmas-attr:L: every `sea.lemmas` of main is ["L"].
+#   lemmas-attr:L: every `sea.lemmas` of main is ["L"];
+#   axioms-drop: the manifest lists no axiom (which=list: the top-level
+#     `axioms` and those of main and its programs removed);
+#   axioms-part: the manifest gives the axiom A a part (which=list);
+#   lower-axioms-main: main's axioms lowered by sea-lower-lemmas (instances
+#     made, the axioms erased: their triggers lost);
+#   drop-axiom-apply-main:A: main's second application of the axiom A
+#     removed (one instance fewer; the axioms each program applies stay).
 # The asserts and assumes are found by the names of their locations
 # (`apply.<L>.<k>.requires` / `.ensures`), which the split prints with
 # --mlir-print-debuginfo.
 import json
+import os
 import re
 import subprocess
 import sys
@@ -64,6 +72,47 @@ elif mode == "drop-last-part" and which == "list":
     m["parts"] = m["parts"][:-1]
     with open(manifest.group(1), "w") as f:
         json.dump(m, f)
+elif mode == "axioms-drop" and which == "list":
+    with open(manifest.group(1)) as f:
+        m = json.load(f)
+    m.pop("axioms", None)
+    for p in [m["parts"][0]] + m["parts"][0]["programs"]:
+        p.pop("axioms", None)
+    with open(manifest.group(1), "w") as f:
+        json.dump(m, f)
+elif mode == "axioms-part" and which == "list":
+    with open(manifest.group(1)) as f:
+        m = json.load(f)
+    m["parts"].append(
+        {
+            "lemma": ab[0],
+            "program": f"lemma.{ab[0]}",
+            "rests_on": [],
+            "role": f"lemma.{ab[0]}",
+        }
+    )
+    with open(manifest.group(1), "w") as f:
+        json.dump(m, f)
+elif mode == "lower-axioms-main" and which == "main":
+    code = subprocess.run(
+        [
+            sea_opt,
+            "--mlir-print-debuginfo",
+            "--sea-lower-lemmas",
+            out,
+            "-o",
+            out + ".tmp",
+        ]
+    ).returncode
+    if code == 0:
+        os.replace(out + ".tmp", out)
+elif mode == "drop-axiom-apply-main" and which == "main":
+    with open(out) as f:
+        lines = f.read().split("\n")
+    hits = [i for i, ln in enumerate(lines) if f"sea.apply @{ab[0]}(" in ln]
+    del lines[hits[1]]
+    with open(out, "w") as f:
+        f.write("\n".join(lines))
 elif mode == "crash-list" and which == "list":
     sys.exit(245)
 elif mode in ("rests-swap", "engine-set") and which == "list":

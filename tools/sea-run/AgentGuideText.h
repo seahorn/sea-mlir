@@ -101,6 +101,9 @@ COMBINATIONS (goal -> flags):
 READ:
   nondet: site= [ctx=] callee= width= value= origin=input|zero|random
   memread: site= [ctx=] addr=<a>|<obj>+<off> width= value= origin=
+  fnval: fn= arg=<a>[,<b>] value= origin=   (a sea.uf function's value,
+    or a bounded math op's other than the reference; input row
+    fn.<name>@<args>=<v>, else --missing / the fuzzer)
   assume-blocked: the inputs are infeasible, not a bug
   assert-failed: a bug if the inputs are feasible (assert-at: where the
     condition is computed; assert-path: the last branches)
@@ -122,7 +125,8 @@ FOOT-GUNS:
     it. A to_si / to_ui without `saturating` given a NaN or a value out of
     range saturates: warning interp.fp-to-int-saturated, counted in
     assume.fp-to-int-in-range: uses=<n> (docs/design/FloatingPoint.md).
-    sea.fp.exp is correctly rounded (to_nearest_even only); sea-run only.
+    sea.fp.exp / log / rsqrt are correctly rounded (to_nearest_even only),
+    sqrt / reciprocal in every mode; exp / log / rsqrt are sea-run only.
 
 MORE: docs/agents/sea-run/run.md (inputs, contexts, keys),
 docs/agents/sea-run/memory.md, docs/reference/semantics.md;
@@ -278,7 +282,7 @@ SESSION:
   4. they disagree: reduce (sea-reduce-test --agent) and report
 
 SOURCES (each a corpus file that --input-file reads):
-  sea-vc text output     nondet: / memread: lines, ctx= kept
+  sea-vc text output     nondet: / memread: / fnval: lines, ctx= kept
   sea-vc --split-asserts one model per part that printed one (part=<i>):
                          keep one part's lines (grep 'part=<i>$'); mixed
                          parts merge silently, the later part wins
@@ -424,6 +428,8 @@ LINES (text, stable order -> jsonl kind):
   program: @<name>                                    program
   nondet: / memread:                                  nondet / memread
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>          fp.env
+  fnval: fn= arg= value= origin=                      fnval
+  fp.table: fn= rows= input= random=                  fp.table
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*
   cover: <where> hits=<n>  (a sea.cover reached with 1)  cover
@@ -495,6 +501,7 @@ the fuzzer from Python); sea-run --help (category serve).
      -> read `status:`: assert-failed is a bug if the inputs are feasible,
         assume-blocked an infeasible input, step-limit a cut-off,
         lemma-violated a counterexample to the lemma of the sea.apply
+        (an axiom, also by trigger or a lowered instance: false for this run)
   0  --fuzz: the trials ran
      -> a failure is a fuzz.failure line; none proves nothing (sea-vc)
   0  --fuzz-serve: stdin ended

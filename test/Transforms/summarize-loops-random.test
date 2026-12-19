@@ -19,5 +19,26 @@ after the update, sea.loop.distinct before it) at the first such update.
 RUN: sea-summarize-loops-test | FileCheck %s
 CHECK: failures: 0
 
+With --float=f32|f64 the loop state also carries a float accumulator
+(between the integer accumulator and the memory; docs/design/FloatingPoint.md,
+7.1 item 8), updated by a random sea.fp op under a random rounding mode
+from a float nondet (zeros, infinities, NaNs, extremes, a subnormal, small
+numbers) or the integer nondet converted, sometimes asserted or assumed on,
+sometimes converted into the integer accumulator, passed to both exits and
+printed after the loop; the summary regions read it with sea.fp ops (a
+tautology). Its fresh state and fresh exit values are float nondets at
+[*]: a changed fresh float exit value must be printed. The rules' loops
+carry a float accumulator too, which the footprint declarations take.
+Floats are kept small in check-sea (the first 40 seeds of each oracle);
+the full sweep is a gate (docs/agents/gates.md, "Floating point").
+
+RUN: sea-summarize-loops-test --float=f32 --programs=40 | FileCheck %s --check-prefix=F32
+F32: runs-fresh-float-exit-changed:
+F32: failures: 0
+
+RUN: sea-summarize-loops-test --float=f64 --programs=40 | FileCheck %s --check-prefix=F64
+F64: runs-fresh-float-exit-changed:
+F64: failures: 0
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

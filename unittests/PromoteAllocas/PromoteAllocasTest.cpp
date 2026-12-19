@@ -46,6 +46,10 @@
 // allocated in a loop and read there before a write in a later iteration,
 // slots read before any write (nondet and constant roots), every decoy
 // reason, assert failures and halts. Prints the counts and `failures: N`.
+// --float: some stores of scalar slots write the bits of a float made from
+// the nondet and some loads are printed as floats (FloatingPoint.md, "As
+// implemented (passes)"); runs with a float print must occur.
+// --programs=N: seeds 0 .. N-1 (default 300).
 //
 //===----------------------------------------------------------------------===//
 
@@ -109,9 +113,18 @@ struct Obj {
 /// same as without it.
 class Gen {
 public:
-  explicit Gen(unsigned seed, bool isolate = false, bool symbolic = false)
-      : isolate(isolate), symbolic(symbolic), rng(seed) {}
+  explicit Gen(unsigned seed, bool isolate = false, bool symbolic = false,
+               bool fp = false)
+      : isolate(isolate), symbolic(symbolic), fp(fp), rng(seed),
+        frng(seed * 131 + 3) {}
   const bool isolate, symbolic;
+  /// `--float`: some stores of scalar slots write the bits of a float made
+  /// from the nondet (f32 into an i32 slot, f64 into an i64 one), and some
+  /// loads are also printed as floats (sometimes asserted `uge 1.0`), so
+  /// floats move through the cells the passes rewrite; the float draws
+  /// come from a generator of their own, so the default runs are
+  /// unchanged
+  const bool fp;
 
   std::vector<Obj> objs;
   bool constRoot = false, intToPtr = false;
@@ -120,7 +133,11 @@ public:
     randomCfg();
     constRoot = coin(3);
     intToPtr = coin(8);
-    std::string s = "!m = !sea.mem<!sea.ptr<64>, i8>\nsea.program @p {\n";
+    std::string s = "!m = !sea.mem<!sea.ptr<64>, i8>\n";
+    if (fp)
+      s += "module attributes {sea.fp_env = {nan = \"canonical\", "
+           "denormal = \"ieee\", fp_to_int = \"saturate\"}} {\n";
+    s += "sea.program @p {\n";
     s += "  %f = seaimp.var \"f\" [1] : !seaimp.var<i32>\n";
     if (constRoot) {
       s += "  %ini = sea.const " + std::to_string(rng() % 256) + " : i8\n";
@@ -141,11 +158,18 @@ public:
     makeObjects(s);
     for (unsigned k = 0; k < n; ++k)
       s += block(k);
-    return s + "}\n";
+    return s + (fp ? "}\n}\n" : "}\n");
   }
 
 private:
   std::mt19937 rng;
+  std::mt19937 frng; ///< the float draws only
+  bool fcoin(unsigned m) { return frng() % m == 0; }
+  std::string rounding() {
+    static const char *kModes[] = {"to_nearest_even", "downward", "upward",
+                                   "toward_zero", "to_nearest_away"};
+    return kModes[frng() % std::size(kModes)];
+  }
   unsigned n = 0;
   std::vector<std::vector<unsigned>> succ;
   unsigned sites = 10;
@@ -492,6 +516,16 @@ private:
         s += "  " + w + " = sea.sext " + v + " : i32 to i64\n";
       else
         w = v;
+      if (fp && fcoin(2)) {
+        // the bits of the float v (rounded) instead
+        std::string fty = sl.width == 64 ? "f64" : "f32";
+        std::string ff = fresh(), fb = fresh();
+        s += "  " + ff + " = sea.fp.from_si " + rounding() + " " + v +
+             " : i32 to " + fty + "\n";
+        s += "  " + fb + " = sea.bitcast " + ff + " : " + fty + " to " + ty +
+             "\n";
+        w = fb;
+      }
       s += "  seaimp.store %mem[" + a + "], " + w + " : !seaimp.var<!m>, " +
            ty + "\n";
     } else {
@@ -505,6 +539,23 @@ private:
         s += "  " + k + " = sea.const 3 : " + ty + "\n";
         s += "  " + c + " = sea.icmp ne, " + l + ", " + k + " : " + ty + "\n";
         s += "  sea.assert " + c + "\n";
+      }
+      if (fp && fcoin(2)) {
+        // the loaded bits as a float: printed, sometimes asserted not
+        // below one (fails on most loaded values, never on a NaN)
+        std::string fty = sl.width == 64 ? "f64" : "f32";
+        std::string lf = fresh();
+        s += "  " + lf + " = sea.bitcast " + l + " : " + ty + " to " + fty +
+             "\n";
+        s += "  sea.print \"f" + std::to_string(o.site) + "_" +
+             std::to_string(sl.off) + "\" " + lf + " : " + fty + "\n";
+        if (fcoin(4)) {
+          std::string one = fresh(), c = fresh();
+          s += "  " + one + " = sea.const 1.0 : " + fty + "\n";
+          s += "  " + c + " = sea.fp.cmp uge, " + lf + ", " + one + " : " +
+               fty + "\n";
+          s += "  sea.assert " + c + "\n";
+        }
       }
     }
   }
@@ -686,16 +737,16 @@ LogicalResult lower(MLIRContext &ctx, ModuleOp m) {
 
 /// `--isolate`: sea-isolate-allocas against the interpreter (half the
 /// programs with symbolic-offsets).
-int isolateMain(MLIRContext &ctx) {
-  const unsigned kPrograms = 300, kInputs = 4;
+int isolateMain(MLIRContext &ctx, bool fp, unsigned kPrograms) {
+  const unsigned kInputs = 4;
   unsigned runs = 0, assertFailed = 0, halted = 0, oobRuns = 0, rootReads = 0,
            constRoot = 0, irreducibleIsolated = 0, symbolicIsolated = 0,
-           constIsolated = 0, inloops = 0, oobIsolatedRuns = 0;
+           constIsolated = 0, inloops = 0, oobIsolatedRuns = 0, floatPrints = 0;
   std::map<std::string, uint64_t> kept;
   uint64_t isolated = 0, memories = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
     bool symbolic = seed % 2;
-    Gen g(seed, /*isolate=*/true, symbolic);
+    Gen g(seed, /*isolate=*/true, symbolic, fp);
     std::string text = g.program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(lower(ctx, *orig)) && succeeded(verify(*orig)),
@@ -761,6 +812,10 @@ int isolateMain(MLIRContext &ctx) {
       CHECK(a.status != "step-limit",
             "seed " << seed << " input " << in << ": " << show(a) << ptext);
       assertFailed += a.status == "assert-failed";
+      floatPrints += llvm::any_of(a.prints, [](const std::string &t) {
+        return StringRef(t).contains(" : f32 (") ||
+               StringRef(t).contains(" : f64 (");
+      });
       halted += a.status == "halted";
       oobRuns += StringRef(a.message).contains("out of bounds");
       oobIsolatedRuns +=
@@ -798,6 +853,9 @@ int isolateMain(MLIRContext &ctx) {
   CHECK(oobRuns > 0 && oobIsolatedRuns > 0 && rootReads > 0 && constRoot > 0,
         "coverage of out-of-bounds runs and initial cells");
   CHECK(assertFailed > 0 && halted > 0, "coverage of the outcomes");
+  if (fp)
+    llvm::outs() << "runs-float-prints: " << floatPrints << "\n";
+  CHECK(!fp || floatPrints > 0, "coverage of floats in cells");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }
@@ -809,17 +867,33 @@ int main(int argc, char **argv) {
   ctx.loadDialect<sea::SeaDialect, sea::imp::SeaImpDialect>();
   ctx.printOpOnDiagnostic(true);
   ctx.disableMultithreading();
-  if (argc > 1 && StringRef(argv[1]) == "--isolate")
-    return isolateMain(ctx);
+  bool isolate = false, fp = false;
+  unsigned kPrograms = 300;
+  for (int i = 1; i < argc; ++i) {
+    StringRef a(argv[i]);
+    if (a == "--isolate")
+      isolate = true;
+    else if (a == "--float")
+      fp = true;
+    else if (a.consume_front("--programs=") && !a.getAsInteger(10, kPrograms))
+      continue;
+    else {
+      llvm::errs() << "unknown argument " << argv[i]
+                   << " (--isolate, --float, --programs=N)\n";
+      return 2;
+    }
+  }
+  if (isolate)
+    return isolateMain(ctx, fp, kPrograms);
 
-  const unsigned kPrograms = 300, kInputs = 4;
+  const unsigned kInputs = 4;
   unsigned runs = 0, assertFailed = 0, halted = 0, initRead = 0,
            initReadLoop = 0, constRead = 0, structs = 0, inloops = 0,
-           irreducibleProgs = 0;
+           irreducibleProgs = 0, floatPrints = 0;
   std::map<std::string, uint64_t> kept;
   uint64_t promoted = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
-    Gen g(seed);
+    Gen g(seed, /*isolate=*/false, /*symbolic=*/false, fp);
     std::string text = g.program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(lower(ctx, *orig)) && succeeded(verify(*orig)),
@@ -880,6 +954,10 @@ int main(int argc, char **argv) {
       CHECK(a.status != "step-limit",
             "seed " << seed << " input " << in << ": " << show(a) << ptext);
       assertFailed += a.status == "assert-failed";
+      floatPrints += llvm::any_of(a.prints, [](const std::string &t) {
+        return StringRef(t).contains(" : f32 (") ||
+               StringRef(t).contains(" : f64 (");
+      });
       halted += a.status == "halted";
       initRead += sb.initReads > 0;
       initReadLoop += sb.initInLoop > 0;
@@ -907,6 +985,9 @@ int main(int argc, char **argv) {
   CHECK(initRead > 0 && initReadLoop > 0 && constRead > 0,
         "coverage of initial values");
   CHECK(assertFailed > 0 && halted > 0, "coverage of the outcomes");
+  if (fp)
+    llvm::outs() << "runs-float-prints: " << floatPrints << "\n";
+  CHECK(!fp || floatPrints > 0, "coverage of floats in cells");
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;
 }

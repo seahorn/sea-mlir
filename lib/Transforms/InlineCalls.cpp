@@ -21,12 +21,18 @@
 // at the call's position. The copy has no sites, so names, contexts and
 // replay keys do not change.
 //
+// A call of a `sea.uf` declaration (an uninterpreted function,
+// docs/design/UninterpretedFunctions.md, section 7) stays where it is, in
+// the program or in a copy: the VC encodes it as an application.
+//
 // Contract.
 //   Accepts: any verified module.
-//   Produces: no sea.call in a sea.program. Checked
-//     (sea-inline-calls.postcondition). sea.func bodies keep their calls.
+//   Produces: no sea.call in a sea.program but calls of sea.uf
+//     declarations. Checked (sea-inline-calls.postcondition). sea.func
+//     bodies keep their calls.
 //   Errors: call.undefined, a call anywhere in the module (any program or
-//     macro) of a sea.func declaration that no side file defined
+//     macro) of a sea.func declaration without sea.uf that no side file
+//     defined
 //     (docs/design/PureFunctions.md, "Declarations"); checked once before
 //     anything is inlined, as sea-run and the interpreter check the
 //     module before a run (interp.call-undefined).
@@ -54,6 +60,8 @@ static log::Tag logInlineCalls("lower.inline-calls", 2,
 Operation *findCallOp(ProgramOp program) {
   Operation *found = nullptr;
   program.walk([&](CallOp c) {
+    if (ufCallee(c))
+      return WalkResult::advance();
     found = c;
     return WalkResult::interrupt();
   });
@@ -75,6 +83,8 @@ FailureOr<uint64_t> inlineCalls(ModuleOp module) {
       return (void)postconditionFailed("sea-inline-calls",
                                        "a call names no sea.func", call),
              failure();
+    if (isUfDecl(fn)) // an uninterpreted function: the call stays
+      continue;
     Block &body = fn.getBody().front();
     IRMapping map;
     map.map(body.getArguments(), call.getOperands());
@@ -133,7 +143,7 @@ public:
   void runOnOperation() override {
     if (Operation *call = findCallOp(getOperation())) {
       diag::error("lower.call-op",
-                  "sea.call in the VC lowering: inline it first "
+                  "sea.call of a macro in the VC lowering: inline it first "
                   "(sea-inline-calls; sea-vc does; "
                   "docs/design/PureFunctions.md)",
                   call->getLoc());

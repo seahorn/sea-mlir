@@ -164,6 +164,11 @@ FP marshalling of z3 or Bitwuzla) and before a release.
   host's double. exp: every f16 and bf16 input and 2^16 inputs of f32 and
   of f64 through `sea.fp.exp`, against Python's `decimal` at 60 digits and
   mpmath at 256 bits (the exp batches need mpmath; without it they fail).
+  The math ops of [FpMath.md](../design/FpMath.md): every f16 and bf16
+  input through `sqrt` and `reciprocal` under the five modes (z3's
+  `fp.sqrt` / `fp.div` of 1.0, and the VC's encoding), and through `log`
+  and `rsqrt`, with 2^16 positive f32 and f64 inputs of any exponent
+  (Python's `decimal` at 60 digits): 1,835,008 cases in 28 batches.
 - References: z3's simplification of the IEEE term with the canonical NaN,
   and the design's to-int formulas, written in the script (independent of
   the C++). Checked against them: sea-run (APFloat), the VC's encoding
@@ -213,6 +218,35 @@ for f in f32 f64; do for l in placed abstract; do for o in cfg loop none; do
 
 Each of the 12 lines must end in `failures: 0`.
 
+The loop summary oracle with float state,
+`sea-summarize-loops-test --float=f32|f64` (test/README.md), runs the
+first 40 seeds of each of its two oracles in `check-sea` (about 1 s of
+Debug CPU each). Its sweep, on a change of float values in
+sea-summarize-loops or the loop write rules, and before a release: both
+formats, the default 300 programs:
+
+```bash
+for f in f32 f64; do
+  build-release/test-bin/sea-summarize-loops-test --float=$f | tail -1; done
+```
+
+Each line must be `failures: 0`. Likewise the lift oracle with a float
+variable, `sea-lift-loops-test --float=f32|f64` (40 seeds each in
+`check-sea`, about 3.5 s of Debug CPU each), on a change of
+sea-lift-loops or of the loop forms it takes: both formats, the default
+300 programs (about 30 s of Debug CPU each):
+
+```bash
+for f in f32 f64; do
+  build-release/test-bin/sea-lift-loops-test --float=$f | tail -1; done
+```
+
+And the memory passes with floats in cells, `sea-promote-allocas-test
+--float` (60 seeds each with and without `--isolate` in `check-sea`), on
+a change of sea-promote-allocas or sea-isolate-allocas: the default 300
+programs, `build-release/test-bin/sea-promote-allocas-test --float` and
+`... --isolate --float`, each `failures: 0`.
+
 ## Lemma split oracle
 
 `just lemma-split-gate [build] [args]` runs the lemma split oracle
@@ -225,24 +259,31 @@ of `check-sea`, whose lit tests run a corpus of a few seconds, nor of
 verifier, and of the oracle. It took about 2 minutes (wall) on a Debug
 build at load 2.
 
-A pass ends `disagree=0 open=0 bad=0 ... stale=0 unlisted=0` and exits
-0. Every OPEN and every REFUSED outcome must be listed in
-`test/VC/lemma-split-gate.expected` (`--expect`), each with a reason. An
+A pass ends `disagree=0 open=0 bad=0 ... stale=0 unlisted=0`
+and exits 0. Every OPEN and REFUSED outcome must be
+listed in `test/VC/lemma-split-gate.expected` (`--expect`), each with a
+reason. An
 OPEN entry names a program, the runs that have no answer and their exact
-verdicts; three are listed: the one query of lemma-straddle-64 (no answer
+verdicts; eleven are listed: the one query of lemma-straddle-64 (no answer
 within `--timeout=60`), the bf16 lemma of lemma-engine.test (its engine,
-Bitwuzla, refuses bf16), and the factoring assert of
-lemma-split-order.mlir's program `hard` under `--split-asserts`. A
+Bitwuzla, refuses bf16), the factoring assert of
+lemma-split-order.mlir's program `hard` under `--split-asserts`, and eight
+axiom programs whose every run, the module's and the parts', has the
+same non-answer (an unconfirmed UF counterexample, status 10; a false
+axiom, status 4; a loop without `--unroll`). A
 REFUSED entry names a module (file and member), its refused programs
 (`-` for a module without one) and their refusal kinds: the `[kind]` of
 sea-vc's error, else the `(kind)` of a sea verifier message, else
 `no-kind` (any exit-1 refusal that names none: an MLIR verifier or parse
-error, the lowering's BMC-form error); 26 are listed: the lemma verifier's negative
-tests, a module calling an undefined declaration, and a loop program that
-needs `--unroll`. An entry that no longer occurs exactly as listed fails
-as `STALE`, a REFUSED module without one as `UNLISTED`: update the file
-in the change that caused it, with the reason. DISAGREE and BAD cannot
-be listed, and entries hold no patterns. Skipped files (no `sea.lemma`
+error, the lowering's BMC-form error); 46 are listed: the lemma and
+axiom verifiers' negative tests, a module calling an undefined
+declaration, a loop program that needs `--unroll`, theorems over an
+uninterpreted function (`lemma.uf`), an axiom over none
+(`lemma.axiom-no-uf`), and a trigger function applied in a `sea.loop`
+body (`uf-instantiate.region`). An entry that no longer occurs exactly
+as listed fails as `STALE`, a REFUSED module without one as `UNLISTED`:
+update the file in the change that caused it, with the reason. DISAGREE
+and BAD cannot be listed, and entries hold no patterns. Skipped files (no `sea.lemma`
 op, no program) are counted, not listed.
 
 ## Benchmarks

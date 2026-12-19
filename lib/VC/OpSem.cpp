@@ -6,10 +6,12 @@
 #include "sea/VC/OpSem.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Expr/ArithShape.hh"
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/ExprOverflow.hh"
 #include "sea/Expr/SeaMRules.hh"
+#include "sea/Expr/UfAckermann.hh"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/WidthDomain.h"
 #include "sea/VC/Names.h"
@@ -810,6 +812,26 @@ op::fp::Rm fpRmOf(FpRoundingMode m) {
 /// float result is `ite(FP_IS_NAN r, <canonical NaN>, FP_TO_BITS r)`;
 /// compares and classes are bit-vector logic on the fields. Counts the
 /// ops for the ledger and the `fp.env:` line.
+Expr SeaOpSem::fpMathDecl(Operation *op) {
+  // uf::bvDecl adds the reserved prefix `fn.`
+  std::string name = StringRef(fpMathFnName(op)).drop_front(3).str();
+  return uf::bvDecl(name, op->getResult(0).getType().getIntOrFloatBitWidth(),
+                    ef);
+}
+
+Expr SeaOpSem::ufDecl(Operation *op) {
+  if (isFpMathUf(op))
+    return fpMathDecl(op);
+  FuncOp fn = ufCallee(op);
+  if (!fn)
+    return Expr();
+  SmallVector<unsigned> widths;
+  for (Type t : fn.getArgumentTypes())
+    widths.push_back(t.getIntOrFloatBitWidth());
+  return uf::bvDecl(ufNameOf(op), widths,
+                    fn.getResultTypes()[0].getIntOrFloatBitWidth(), ef);
+}
+
 Expr SeaOpSem::fpOpTerm(Operation &op,
                         const std::function<Expr(unsigned)> &in) {
   namespace fp = op::fp;
@@ -831,6 +853,15 @@ Expr SeaOpSem::fpOpTerm(Operation &op,
           .Case([&](FpDivOp o) {
             return fp::binary<FP_DIV>(fpRmOf(o.getRoundingmode()), in(0), in(1),
                                       fmt(o.getResult()));
+          })
+          // FpMath.md, 7.1: exact, no switch
+          .Case([&](FpSqrtOp o) {
+            return fp::sqrt(fpRmOf(o.getRoundingmode()), in(0),
+                            fmt(o.getResult()));
+          })
+          .Case([&](FpReciprocalOp o) {
+            return fp::reciprocal(fpRmOf(o.getRoundingmode()), in(0),
+                                  fmt(o.getResult()));
           })
           .Case([&](FpMaximumOp o) {
             return fp::minMaxBits(true, false, in(0), in(1),
@@ -883,8 +914,9 @@ Expr SeaOpSem::fpOpTerm(Operation &op,
   if (!r)
     return r;
   ++numFpOps;
-  if (isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpConvertOp, FpMaximumOp,
-          FpMinimumOp, FpMaximumNumOp, FpMinimumNumOp>(op))
+  if (isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpSqrtOp, FpReciprocalOp,
+          FpConvertOp, FpMaximumOp, FpMinimumOp, FpMaximumNumOp,
+          FpMinimumNumOp>(op))
     ++numFpNanOps;
   if (isa<FpToSIOp, FpToUIOp>(op) && !isSaturatingFpToInt(&op))
     ++numFpToIntOps;
@@ -1050,6 +1082,12 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     // Ops whose effect is a fact, not a value.
     if (auto assume = dyn_cast<AssumeOp>(op)) {
       assumeSides.push_back(ctx.side().size());
+      // an axiom's instance is a local assume like any other, guarded by
+      // its block (docs/design/UninterpretedFunctions.md, 9.2); its
+      // position is recorded for the consistency query. A sea.axiom
+      // attribute the lowering did not make is an ordinary assume.
+      if (axiomInstanceOf(assume))
+        axiomSides.push_back(ctx.side().size());
       ctx.addScopedSide(toBool(in(0)));
       continue;
     }
@@ -1204,12 +1242,37 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
       continue;
     }
 
-    // sea.fp.exp: sea-run only (FloatingPoint.md, D24); sea-vc refuses it
-    // before encoding, this is the backstop of the other callers
-    if (isa<FpExpOp>(op)) {
+    // a sea.call of a sea.uf declaration: an uninterpreted function of its
+    // argument bits, always (UninterpretedFunctions.md, section 7); any
+    // other call is inlined before (VCGen refuses one, vc.call-uninlined)
+    if (isa<CallOp>(op))
+      if (Expr decl = ufDecl(&op)) {
+        SmallVector<Expr> args;
+        for (unsigned i = 0; i < op.getNumOperands(); ++i)
+          args.push_back(in(i));
+        ++numUfCalls;
+        ufCallNames.insert(ufNameOf(&op));
+        ctx.write(mkSymbReg(op.getResult(0)), bind::fapp(decl, args));
+        continue;
+      }
+    // a math op without an exact encoding (exp, log, rsqrt; sqrt /
+    // reciprocal with ulp): an uninterpreted function of its argument bits
+    // under --fp-math=uf (UninterpretedFunctions.md, section 5; FpMath.md,
+    // 7.2); else sea-run only: sea-vc refuses it before encoding, this is
+    // the backstop of the other callers
+    if (fpMathUfMode && isFpMathUf(&op)) {
+      Expr app = bind::fapp(fpMathDecl(&op), in(0));
+      ++numFpOps;
+      ctx.write(mkSymbReg(op.getResult(0)), app);
+      continue;
+    }
+    if (isFpMathUf(&op)) {
       diag::error("vc.fp-op-unsupported",
-                  "sea.fp.exp is computed by sea-run only; the VC does not "
-                  "encode it (docs/design/FloatingPoint.md, D24)",
+                  op.getName().getStringRef().str() +
+                      (fpUlpOf(&op) ? " with a declared bound (ulp)" : "") +
+                      " is computed by sea-run only; the VC encodes it only "
+                      "as an uninterpreted function, --fp-math=uf "
+                      "(docs/design/FpMath.md)",
                   op.getLoc());
       return failure();
     }

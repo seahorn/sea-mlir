@@ -59,7 +59,9 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <random>
@@ -83,9 +85,80 @@ int failures = 0;
 
 struct Gen {
   std::mt19937_64 rng;
-  explicit Gen(uint64_t seed) : rng(seed * 7919 + 13) {}
+  /// the float draws only, so the default runs are unchanged (a float
+  /// mode's sites shift later site numbers)
+  std::mt19937_64 frng;
+  /// "" (integer state only) or the float type, "f32" / "f64": a float
+  /// accumulator in the state between the integer accumulator and the
+  /// memory, carried to both exits and printed after the loop
+  std::string fl;
+  explicit Gen(uint64_t seed, std::string fl = "")
+      : rng(seed * 7919 + 13), frng(seed * 6271 + 5), fl(std::move(fl)) {}
   bool coin(unsigned pct) { return rng() % 100 < pct; }
   int pick(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
+  bool fcoin(unsigned n) { return frng() % n == 0; }
+  std::string fpick(std::initializer_list<const char *> xs) {
+    return *(xs.begin() + frng() % xs.size());
+  }
+  std::string rounding() {
+    return fpick({"to_nearest_even", "downward", "upward", "toward_zero",
+                  "to_nearest_away"});
+  }
+  // the float component's text, empty without `fl`
+  /// ", v": in a value list
+  std::string FV(const std::string &v) const {
+    return fl.empty() ? "" : ", " + v;
+  }
+  /// ", <fl>": in a type list
+  std::string FT() const { return fl.empty() ? "" : ", " + fl; }
+  /// ", v: <fl>": in a block's arguments
+  std::string FA(const std::string &v) const {
+    return fl.empty() ? "" : ", " + v + ": " + fl;
+  }
+  /// A summary region's yield of `ok`; with `fl` also of a float
+  /// tautology on `v` (ordered or unordered), so the region reads the
+  /// float with sea.fp ops and stays true of every run.
+  std::string yieldWith(const std::string &v) const {
+    if (fl.empty())
+      return "    sea.yield %ok\n";
+    return "    %fo = sea.fp.cmp ord, " + v + ", " + v + " : " + fl +
+           "\n    %fu = sea.fp.cmp uno, " + v + ", " + v + " : " + fl +
+           "\n    %ft = sea.or %fo, %fu : i1\n"
+           "    %okf = sea.and %ok, %ft : i1\n    sea.yield %okf\n";
+  }
+  /// The float body: the next float state from %f and a float nondet or
+  /// the integer nondet converted, by a random sea.fp op; sometimes an
+  /// assert or assume on it, sometimes it flows into the integer
+  /// accumulator `acc` (a saturating to_si). Returns the new float value.
+  std::string floatStep(std::string &s, std::string &acc) {
+    std::string y = "%fy";
+    if (fcoin(2))
+      s += "    %fy = sea.nondet \"y\" [8] : " + fl + "\n";
+    else
+      s += "    %fy = sea.fp.from_si " + rounding() + " %x : i32 to " + fl +
+           "\n";
+    std::string op =
+        fpick({"add", "sub", "mul", "div", "maximum", "minimumnum"});
+    if (op == "maximum" || op == "minimumnum")
+      s += "    %f1 = sea.fp." + op + " %f, %fy : " + fl + "\n";
+    else
+      s += "    %f1 = sea.fp." + op + " " + rounding() + " %f, %fy : " + fl +
+           "\n";
+    if (fcoin(3)) {
+      s += "    %fc = sea.const " +
+           fpick({"0.0", "1.0", "-1.0", "0.5", "3.0", "100.0"}) + " : " + fl +
+           "\n    %fq = sea.fp.cmp " +
+           fpick({"ord", "olt", "ole", "ogt", "uge", "une"}) +
+           ", %f1, %fc : " + fl + "\n    sea." +
+           (fcoin(2) ? "assert" : "assume") + " %fq\n";
+    }
+    if (fcoin(2)) {
+      s += "    %fk = sea.fp.to_si " + rounding() + " %f1 saturating : " + fl +
+           " to i32\n    %xf = sea.add " + acc + ", %fk : i32\n";
+      acc = "%xf";
+    }
+    return "%f1";
+  }
 
   bool post0 = false, post1 = false, doneAssert = false;
 
@@ -95,30 +168,38 @@ struct Gen {
 
   std::string program() {
     std::string t = std::to_string(pick(1, 3));
-    std::string s = "!m = !sea.mem<!sea.addr<64>, i8>\nsea.program @p {\n"
-                    "  %c = sea.mem.nondet \"c\" [1] : !m\n"
-                    "  %k = sea.nondet \"k\" [2] : i32\n"
-                    "  %a0 = sea.nondet \"a0\" [3] : i32\n"
-                    "  %ms0 = sea.mem.nondet \"ms\" [6]" +
-                    std::string(shadow ? " shadow" : "") +
-                    " : !m\n"
-                    "  %z = sea.const 0 : i32\n"
-                    "  sea.loop iter(%z, %a0, %ms0 : i32, i32, !m) "
-                    "ins(%c, %k : !m, i32) exits [^done, ^brk] {\n"
-                    "  ^h(%i: i32, %a: i32, %sm: !m, %cm: !m, %kk: i32):\n"
-                    "    %t = sea.const " +
-                    t +
-                    " : i32\n"
-                    "    %lt = sea.icmp ult, %i, %t : i32\n"
-                    "    sea.cond_br %lt, ^b, ^o\n"
-                    "  ^b:\n"
-                    "    %x = sea.nondet \"x\" [4] : i32\n"
-                    "    %si64 = sea.zext %i : i32 to i64\n"
-                    "    %s3 = sea.const 3 : i64\n"
-                    "    %sai = sea.and %si64, %s3 : i64\n"
-                    "    %sad = sea.addr.from_int %sai : i64 to !sea.addr<64>\n"
-                    "    %sb = sea.trunc %x : i32 to i8\n"
-                    "    %sm1 = sea.store %sm[%sad], %sb inplace : !m, i8\n";
+    std::string s =
+        "!m = !sea.mem<!sea.addr<64>, i8>\n" + moduleOpen() +
+        "sea.program @p {\n"
+        "  %c = sea.mem.nondet \"c\" [1] : !m\n"
+        "  %k = sea.nondet \"k\" [2] : i32\n"
+        "  %a0 = sea.nondet \"a0\" [3] : i32\n" +
+        (fl.empty() ? std::string()
+                    : "  %f0 = sea.nondet \"f0\" [7] : " + fl + "\n") +
+        "  %ms0 = sea.mem.nondet \"ms\" [6]" +
+        std::string(shadow ? " shadow" : "") +
+        " : !m\n"
+        "  %z = sea.const 0 : i32\n"
+        "  sea.loop iter(%z, %a0" +
+        FV("%f0") + ", %ms0 : i32, i32" + FT() +
+        ", !m) "
+        "ins(%c, %k : !m, i32) exits [^done, ^brk] {\n"
+        "  ^h(%i: i32, %a: i32" +
+        FA("%f") +
+        ", %sm: !m, %cm: !m, %kk: i32):\n"
+        "    %t = sea.const " +
+        t +
+        " : i32\n"
+        "    %lt = sea.icmp ult, %i, %t : i32\n"
+        "    sea.cond_br %lt, ^b, ^o\n"
+        "  ^b:\n"
+        "    %x = sea.nondet \"x\" [4] : i32\n"
+        "    %si64 = sea.zext %i : i32 to i64\n"
+        "    %s3 = sea.const 3 : i64\n"
+        "    %sai = sea.and %si64, %s3 : i64\n"
+        "    %sad = sea.addr.from_int %sai : i64 to !sea.addr<64>\n"
+        "    %sb = sea.trunc %x : i32 to i8\n"
+        "    %sm1 = sea.store %sm[%sad], %sb inplace : !m, i8\n";
     std::string acc = "%x";
     if (coin(50))
       s += "    %ka = sea.const " + std::to_string(pick(0, 7)) +
@@ -138,6 +219,7 @@ struct Gen {
            "    %xc = sea.add %x, %cw : i32\n";
       acc = "%xc";
     }
+    std::string f1 = fl.empty() ? "" : floatStep(s, acc);
     s += "    %a1 = sea.add %a, " + acc + " : i32\n";
     s += "    %a2 = sea.add %a1, %kk : i32\n";
     s += "    %one = sea.const 1 : i32\n"
@@ -146,46 +228,50 @@ struct Gen {
       s += "    %bit = sea.trunc %x : i32 to i1\n"
            "    sea.cond_br %bit, ^x, ^n\n"
            "  ^x:\n"
-           "    sea.loop.exit 1 (%i, %a2, %sm1 : i32, i32, !m)\n"
+           "    sea.loop.exit 1 (%i, %a2" +
+           FV(f1) + ", %sm1 : i32, i32" + FT() +
+           ", !m)\n"
            "  ^n:\n";
     }
-    s += "    sea.loop.next %i1, %a2, %sm1 : i32, i32, !m\n"
+    s += "    sea.loop.next %i1, %a2" + FV(f1) + ", %sm1 : i32, i32" + FT() +
+         ", !m\n"
          "  ^o:\n"
-         "    sea.loop.exit 0 (%i, %a, %sm : i32, i32, !m)\n"
+         "    sea.loop.exit 0 (%i, %a" +
+         FV("%f") + ", %sm : i32, i32" + FT() +
+         ", !m)\n"
          "  } inv {\n"
-         "  ^bb0(%si: i32, %sa: i32, %ssm: !m, %sc: !m, %sk: i32):\n";
+         "  ^bb0(%si: i32, %sa: i32" +
+         FA("%sf") + ", %ssm: !m, %sc: !m, %sk: i32):\n";
     if (coin(50))
       s += "    %ok = sea.const 1 : i1\n";
     else
       s += "    %st = sea.const " + t +
            " : i32\n    %ok = sea.icmp ule, %si, %st : i32\n";
-    s += "    sea.yield %ok\n  }";
+    s += yieldWith("%sf") + "  }";
     post0 = coin(50);
     post1 = coin(50);
+    std::string postArgs = "  ^bb0(%pc: !m, %pk: i32, %pi0: i32, %pa0: i32" +
+                           FA("%pf0") + ", %pm0: !m, %vi: i32, %va: i32" +
+                           FA("%vf") + ", %vm: !m):\n";
     if (post0)
-      s += " post 0 {\n"
-           "  ^bb0(%pc: !m, %pk: i32, %pi0: i32, %pa0: i32, %pm0: !m, "
-           "%vi: i32, %va: i32, %vm: !m):\n"
-           "    %pt = sea.const " +
-           t +
+      s += " post 0 {\n" + postArgs + "    %pt = sea.const " + t +
            " : i32\n"
-           "    %ok = sea.icmp eq, %vi, %pt : i32\n"
-           "    sea.yield %ok\n  }";
+           "    %ok = sea.icmp eq, %vi, %pt : i32\n" +
+           yieldWith("%vf") + "  }";
     if (post1)
-      s += " post 1 {\n"
-           "  ^bb0(%pc: !m, %pk: i32, %pi0: i32, %pa0: i32, %pm0: !m, "
-           "%vi: i32, %va: i32, %vm: !m):\n"
-           "    %pt = sea.const " +
-           t +
+      s += " post 1 {\n" + postArgs + "    %pt = sea.const " + t +
            " : i32\n"
-           "    %ok = sea.icmp ult, %vi, %pt : i32\n"
-           "    sea.yield %ok\n  }";
-    s += "\n^done(%ri: i32, %ra: i32, %rm: !m):\n"
+           "    %ok = sea.icmp ult, %vi, %pt : i32\n" +
+           yieldWith("%vf") + "  }";
+    s += "\n^done(%ri: i32, %ra: i32" + FA("%rf") +
+         ", %rm: !m):\n"
          "  sea.print \"done\" %ra : i32\n"
          "  %d1 = sea.const 1 : i64\n"
          "  %dad = sea.addr.from_int %d1 : i64 to !sea.addr<64>\n"
          "  %dv = sea.load %rm[%dad] : !m -> i8\n"
          "  sea.print \"cell\" %dv : i8\n";
+    if (!fl.empty())
+      s += "  sea.print \"fdone\" %rf : " + fl + "\n";
     doneAssert = coin(50);
     if (doneAssert)
       s += "  %y = sea.nondet \"y\" [5] : i32\n"
@@ -195,15 +281,26 @@ struct Gen {
            " : i32\n  %nd = sea.icmp ne, %ry, %kd : i32\n"
            "  sea.assert %nd\n";
     s += "  sea.halt\n"
-         "^brk(%bi: i32, %ba: i32, %bm: !m):\n"
+         "^brk(%bi: i32, %ba: i32" +
+         FA("%bf") +
+         ", %bm: !m):\n"
          "  sea.print \"brk\" %ba : i32\n"
          "  %b2 = sea.const 2 : i64\n"
          "  %bad = sea.addr.from_int %b2 : i64 to !sea.addr<64>\n"
          "  %bv = sea.load %bm[%bad] : !m -> i8\n"
-         "  sea.print \"bcell\" %bv : i8\n"
-         "  sea.halt\n}\n";
+         "  sea.print \"bcell\" %bv : i8\n";
+    if (!fl.empty())
+      s += "  sea.print \"fbrk\" %bf : " + fl + "\n";
+    s += "  sea.halt\n}\n" + moduleClose();
     return s;
   }
+  /// The module around the program: with `fl`, one with the sea.fp_env the
+  /// sea.fp ops need.
+  std::string moduleOpen() const { return fl.empty() ? "" : kFpModule; }
+  std::string moduleClose() const { return fl.empty() ? "" : "}\n"; }
+  static constexpr const char *kFpModule =
+      "module attributes {sea.fp_env = {nan = \"canonical\", denormal = "
+      "\"ieee\", fp_to_int = \"saturate\"}} {\n";
 };
 
 uint64_t hashOf(uint64_t seed, uint64_t site, sea::SiteCtx ctx, uint64_t addr) {
@@ -254,7 +351,36 @@ public:
       if (e == sea::kSummaryCtxEntry)
         e = n;
     uint64_t h = hashOf(seed, op.getSite(), c, 0);
+    if (auto ft = dyn_cast<FloatType>(op.getType()))
+      return floatValue(ft.getFloatSemantics(), h);
     return llvm::APInt(w, w == 1 ? h & 1 : h % 8);
+  }
+  /// A float nondet's bits: a special value (signed zeros, infinities,
+  /// NaNs, extremes, a subnormal) or a small number, from `h`.
+  static llvm::APInt floatValue(const llvm::fltSemantics &sem, uint64_t h) {
+    using llvm::APFloat;
+    bool neg = (h >> 8) & 1;
+    switch (h % 12) {
+    case 0:
+      return APFloat::getZero(sem, neg).bitcastToAPInt();
+    case 1:
+      return APFloat::getInf(sem, neg).bitcastToAPInt();
+    case 2:
+      return APFloat::getQNaN(sem, neg).bitcastToAPInt();
+    case 3:
+      return APFloat::getLargest(sem, neg).bitcastToAPInt();
+    case 4:
+      return APFloat::getSmallest(sem, neg).bitcastToAPInt();
+    default: {
+      APFloat f(sem, (h >> 9) % 16);
+      APFloat half(sem, "0.5");
+      if ((h >> 13) & 1)
+        f.add(half, APFloat::rmNearestTiesToEven);
+      if (neg)
+        f.changeSign();
+      return f.bitcastToAPInt();
+    }
+    }
   }
   FailureOr<llvm::APInt> getCell(Operation *siteOp, sea::SiteCtx ctx,
                                  const llvm::APInt &addr, StringRef,
@@ -303,6 +429,10 @@ private:
   }
 };
 
+/// The number of state components the oracle records per visit: the
+/// counter, the accumulator, and with `--float` the float accumulator.
+unsigned recordedState = 2;
+
 std::string locText(Operation *op) {
   if (!op)
     return "<none>";
@@ -348,13 +478,13 @@ Run run(sea::ProgramOp p, Source &src, Block *head,
       auto arg = dyn_cast<BlockArgument>(v);
       if (!arg)
         return;
-      if (arg.getOwner() == head && arg.getArgNumber() < 2) {
+      if (arg.getOwner() == head && arg.getArgNumber() < recordedState) {
         if (arg.getArgNumber() == 0)
           visits->emplace_back();
         visits->back().push_back(val);
       } else if (!isa<sea::LoopOp>(arg.getOwner()->getParentOp()) &&
                  arg.getOwner() != &p.getBody().front() &&
-                 isa<IntegerType>(arg.getType())) {
+                 isa<IntegerType, FloatType>(arg.getType())) {
         exitVals->push_back(val);
       }
     };
@@ -399,7 +529,18 @@ sea::ProgramOp programOf(ModuleOp m) {
 /// which the oracle computes from the offsets and lengths of P's updates.
 struct RulesGen {
   std::mt19937_64 rng;
-  explicit RulesGen(uint64_t seed) : rng(seed * 104729 + 7) {}
+  /// "" or the float type: a float accumulator in the state next to the
+  /// memory, which the footprint declarations take (after the counter)
+  std::string fl;
+  explicit RulesGen(uint64_t seed, std::string fl = "")
+      : rng(seed * 104729 + 7), fl(std::move(fl)) {}
+  std::string FV(const std::string &v) const {
+    return fl.empty() ? "" : ", " + v;
+  }
+  std::string FT() const { return fl.empty() ? "" : ", " + fl; }
+  std::string FA(const std::string &v) const {
+    return fl.empty() ? "" : ", " + v + ": " + fl;
+  }
   int pick(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
 
   struct Update {
@@ -418,23 +559,33 @@ struct RulesGen {
     fpD = pick(0, 2);
     fpLen = pick(4, 12);
     unsigned k = unsigned(pick(1, 4));
-    std::string s = "!m = !sea.mem<!sea.ptr<64>, i8>\nsea.program @r {\n"
-                    "  %sz = sea.const 64 : i64\n"
-                    "  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>\n"
-                    "  %m0 = sea.mem.nondet \"m\" [2] : !m\n"
-                    "  %z = sea.const 0 : i32\n"
-                    "  sea.loop iter(%z, %m0 : i32, !m) ins(%a : !sea.ptr<64>) "
-                    "exits [^done] {\n"
-                    "  ^h(%i: i32, %m: !m, %b: !sea.ptr<64>):\n"
-                    "    %t = sea.const " +
-                    std::to_string(trips) +
-                    " : i32\n"
-                    "    %lt = sea.icmp ult, %i, %t : i32\n"
-                    "    sea.cond_br %lt, ^body, ^o\n"
-                    "  ^body:\n"
-                    "    %one = sea.const 1 : i8\n"
-                    "    %v16 = sea.const 257 : i16\n";
-    unsigned line = 14; // the line of the last op so far (1-based)
+    // with fl the program text has two lines more before the body's
+    // updates (the module and %fz), and one more after them (%f1)
+    std::string s =
+        "!m = !sea.mem<!sea.ptr<64>, i8>\n" +
+        std::string(fl.empty() ? "" : Gen::kFpModule) +
+        "sea.program @r {\n"
+        "  %sz = sea.const 64 : i64\n"
+        "  %a = sea.alloca %sz align 1 [1] : i64 -> !sea.ptr<64>\n"
+        "  %m0 = sea.mem.nondet \"m\" [2] : !m\n"
+        "  %z = sea.const 0 : i32\n" +
+        (fl.empty() ? std::string() : "  %fz = sea.const 0.0 : " + fl + "\n") +
+        "  sea.loop iter(%z" + FV("%fz") + ", %m0 : i32" + FT() +
+        ", !m) ins(%a : !sea.ptr<64>) "
+        "exits [^done] {\n"
+        "  ^h(%i: i32" +
+        FA("%f") +
+        ", %m: !m, %b: !sea.ptr<64>):\n"
+        "    %t = sea.const " +
+        std::to_string(trips) +
+        " : i32\n"
+        "    %lt = sea.icmp ult, %i, %t : i32\n"
+        "    sea.cond_br %lt, ^body, ^o\n"
+        "  ^body:\n"
+        "    %one = sea.const 1 : i8\n"
+        "    %v16 = sea.const 257 : i16\n";
+    // the line of the last op so far (1-based)
+    unsigned line = fl.empty() ? 14 : 16;
     std::string mem = "%m";
     updates.clear();
     for (unsigned j = 0; j < k; ++j) {
@@ -462,15 +613,20 @@ struct RulesGen {
       mem = "%m" + id + "x";
       updates.push_back(u);
     }
+    if (!fl.empty())
+      s += "    %fone = sea.const 1.0 : " + fl +
+           "\n    %f1 = sea.fp.add to_nearest_even %f, %fone : " + fl + "\n";
     s += "    %c1 = sea.const 1 : i32\n"
          "    %i1 = sea.add %i, %c1 : i32\n"
-         "    sea.loop.next %i1, " +
-         mem +
-         " : i32, !m\n"
+         "    sea.loop.next %i1" +
+         FV("%f1") + ", " + mem + " : i32" + FT() +
+         ", !m\n"
          "  ^o:\n"
          "    sea.loop.exit 0 (%m : !m)\n"
          "  } inv {\n"
-         "  ^bb0(%si: i32, %sm: !m, %sb: !sea.ptr<64>):\n"
+         "  ^bb0(%si: i32" +
+         FA("%sf") +
+         ", %sm: !m, %sb: !sea.ptr<64>):\n"
          "    %ok = sea.const 1 : i1\n"
          "    sea.yield %ok\n"
          "  }\n"
@@ -482,13 +638,15 @@ struct RulesGen {
            " = sea.load %rm[%q" + id + "] : !m -> i8\n  sea.print \"c" + id +
            "\" %v" + id + " : i8\n";
     }
-    s += "  sea.halt\n}\n";
+    s += "  sea.halt\n}\n" + std::string(fl.empty() ? "" : "}\n");
     return s;
   }
 
-  /// the definitions of the footprint functions
+  /// the definitions of the footprint functions (with `fl` they take the
+  /// float state after the counter, and ignore it)
   std::string defs() const {
-    return "sea.func @r.loop.1.fp.lo(%i: i32) -> i64 {\n"
+    return "sea.func @r.loop.1.fp.lo(%i: i32" + FA("%f") +
+           ") -> i64 {\n"
            "  %w = sea.sext %i : i32 to i64\n"
            "  %s = sea.const " +
            std::to_string(fpS) +
@@ -499,7 +657,9 @@ struct RulesGen {
            "  %x = sea.mul %w, %s : i64\n"
            "  %y = sea.add %x, %d : i64\n"
            "  sea.return %y : i64\n}\n"
-           "sea.func @r.loop.1.fp.len(%i: i32) -> i64 {\n"
+           "sea.func @r.loop.1.fp.len(%i: i32" +
+           FA("%f") +
+           ") -> i64 {\n"
            "  %l = sea.const " +
            std::to_string(fpLen) + " : i64\n  sea.return %l : i64\n}\n";
   }
@@ -527,10 +687,10 @@ struct RulesGen {
 
 /// The rules oracle; returns the number of programs checked.
 unsigned rulesOracle(MLIRContext &ctx, unsigned &broken, unsigned &clean,
-                     unsigned &brokenDistinct) {
-  const unsigned kPrograms = 300;
+                     unsigned &brokenDistinct, const std::string &fl,
+                     unsigned kPrograms) {
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
-    RulesGen g(seed);
+    RulesGen g(seed, fl);
     std::string text = g.program();
     OwningOpRef<ModuleOp> orig = parseSourceString<ModuleOp>(text, &ctx);
     CHECK(orig && succeeded(verify(*orig)),
@@ -605,17 +765,40 @@ unsigned rulesOracle(MLIRContext &ctx, unsigned &broken, unsigned &clean,
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  llvm::cl::opt<std::string> floatTy(
+      "float", llvm::cl::init("none"),
+      llvm::cl::desc("a float accumulator in the loop state (and in the "
+                     "rules' loops): none (default), f32 or f64"));
+  llvm::cl::opt<unsigned> programs(
+      "programs", llvm::cl::init(300),
+      llvm::cl::desc("generate seeds 0 .. N-1, of each oracle (default "
+                     "300)"));
+  llvm::cl::ParseCommandLineOptions(argc, argv,
+                                    "sea-summarize-loops random oracle\n");
+  if (floatTy != "none" && floatTy != "f32" && floatTy != "f64") {
+    llvm::errs() << "--float: none, f32 or f64\n";
+    return 2;
+  }
+  const std::string fl = floatTy == "none" ? "" : floatTy.getValue();
+  recordedState = fl.empty() ? 2 : 3;
+
   MLIRContext ctx;
   ctx.loadDialect<sea::SeaDialect>();
   ctx.printOpOnDiagnostic(true);
+  Type flType;
+  if (fl == "f32")
+    flType = Float32Type::get(&ctx);
+  else if (fl == "f64")
+    flType = Float64Type::get(&ctx);
 
-  const unsigned kPrograms = 300, kInputs = 8;
+  const unsigned kPrograms = programs, kInputs = 8;
   unsigned runs = 0, assertLater = 0, blocked = 0, haltDone = 0, haltBrk = 0,
            withPost0 = 0, withPost1 = 0, viaPost = 0, perturbed = 0,
-           cellReads = 0, exitCells = 0, shadowPrograms = 0, shadowFresh = 0;
+           cellReads = 0, exitCells = 0, shadowPrograms = 0, shadowFresh = 0,
+           floatPerturbed = 0, floatStateSpecial = 0;
   for (unsigned seed = 0; seed < kPrograms; ++seed) {
-    Gen g(seed);
+    Gen g(seed, fl);
     g.shadow = seed % 3 == 2;
     shadowPrograms += g.shadow;
     std::string text = g.program();
@@ -676,15 +859,31 @@ int main() {
       // only where nothing after the loop branches on it
       std::vector<std::string> want = a.prints;
       if (((done && g.post0 && !g.doneAssert) || (brk && g.post1)) &&
-          exitVals.size() == 2) {
+          exitVals.size() == recordedState) {
         src2.exitVals[1] = exitVals[1] + 1;
         want.front() = withValue(want.front(), src2.exitVals[1]);
         ++perturbed;
+        // the float exit value too: other bits (the low bit flipped),
+        // printed last after the loop
+        if (!fl.empty() && want.size() == 3) {
+          llvm::APInt fb = exitVals[2];
+          fb.flipBit(0);
+          src2.exitVals[2] = fb;
+          want[2] = (done ? "fdone = " : "fbrk = ") +
+                    sea::formatPrintFloat(flType, fb);
+          ++floatPerturbed;
+        }
+      }
+      // the fresh float state: a NaN, an infinity or a zero at iteration n
+      if (!fl.empty() && src2.state.size() == 3) {
+        llvm::APFloat f(cast<FloatType>(flType).getFloatSemantics(),
+                        src2.state[2]);
+        floatStateSpecial += f.isNaN() || f.isInfinity() || f.isZero();
       }
       // the memory an exit with Post leaves with is fresh in S: in every
       // other such run, give the printed cell another value
       bool viaPostExit = (done && g.post0) || (brk && g.post1);
-      if (viaPostExit && want.size() == 2 && in % 2 == 0) {
+      if (viaPostExit && want.size() >= 2 && in % 2 == 0) {
         uint64_t addr = done ? 1 : 2;
         llvm::APInt v(8, (valueOf(want[1]) + 1) % 256);
         src2.exitCell = std::make_pair(addr, v);
@@ -703,7 +902,7 @@ int main() {
       blocked += a.status == "assume-blocked";
       // the cell printed after the loop differs from its root's: the
       // memory state's path (fresh memory at [*] in S) is observable
-      if (a.status == "halted" && a.prints.size() == 2) {
+      if (a.status == "halted" && a.prints.size() >= 2) {
         llvm::APInt init = src.initialCell(llvm::APInt(64, done ? 1 : 2), 8);
         cellReads += valueOf(a.prints[1]) != init.getZExtValue();
       }
@@ -712,6 +911,10 @@ int main() {
       viaPost += (done && g.post0) || (brk && g.post1);
     }
   }
+  if (!fl.empty())
+    llvm::outs() << "float: " << fl
+                 << "\nruns-fresh-float-exit-changed: " << floatPerturbed
+                 << "\nruns-float-state-special: " << floatStateSpecial << "\n";
   llvm::outs() << "programs: " << kPrograms << " (post 0: " << withPost0
                << ", post 1: " << withPost1 << ")\nruns: " << runs
                << "\nassert-failed-iteration>=1: " << assertLater
@@ -727,8 +930,11 @@ int main() {
             viaPost > 0 && perturbed > 0 && cellReads > 0 && exitCells > 0 &&
             shadowFresh > shadowPrograms,
         "coverage");
+  CHECK(fl.empty() || (floatPerturbed > 0 && floatStateSpecial > 0),
+        "float coverage");
   unsigned broken = 0, clean = 0, brokenDistinct = 0;
-  unsigned rulesPrograms = rulesOracle(ctx, broken, clean, brokenDistinct);
+  unsigned rulesPrograms =
+      rulesOracle(ctx, broken, clean, brokenDistinct, fl, kPrograms);
   llvm::outs() << "rules-programs: " << rulesPrograms
                << "\nrules-broken: " << broken
                << " (distinct: " << brokenDistinct

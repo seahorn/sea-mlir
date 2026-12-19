@@ -1,5 +1,308 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- `sea-vc --help` lists only the main options (and the help pages); the
+  others are on `sea-vc --help-page=<page>`. Scripts that look up an
+  option read `--help-hidden` (unchanged: every option) or the pages.
+- New lines and records under `sea-vc --fp-math=uf` only: `vc.ackermann-uf:`
+  (stat), `vc.uf-model:`, `uf-cex:` (record `uf-cex`, and `uf-cex-at` for
+  `uf-cex: assert-at:`), `uf.value:` (record `uf-value`), the `result`
+  reason `uf-unconfirmed` (status 10), and the diagnostic kinds
+  `vc.uf-binder`, `vc.uf-arena`, `vc.uf-inconsistent`, `vc.reserved-name`,
+  `vc.uf-pairs-large` and `lemma.uf`; under `--reach`, the field
+  `uf=real|model` of a reachable `reach:` line (jsonl `uf`) and
+  `uf-model=` at the end of `reach.summary:`, and `run=real` after
+  `replay=memory-error` (jsonl `run`); with
+  `--unroll-check-cuts`, ` uf=model` at the end of an
+  `unroll-bound-reached:` line (jsonl `uf`) and ` uf-model=<n>` at the end
+  of `unroll-cuts:` (jsonl `uf_model`), and the job's relayed two-run
+  records as kinds `unroll-cuts.uf-cex`, `unroll-cuts.uf-cex-at`,
+  `unroll-cuts.uf-value`. Without the option nothing changes.
+  `uf.value:` lines end with ` ulp=<n> [steps=<d>]` for an op with a
+  declared bound; the jsonl `uf-value` field `fn` is the op's short name
+  (`exp`, `log`, `rsqrt`, `sqrt`, `reciprocal`), with `ulp` and `steps`.
+- New with `sea.uf` declarations only (no option): `vc.ackermann-uf:` lines
+  for `fn.<symbol>`, the ledger line `assume.uf-function: funcs=<n>
+  calls=<n> names=<list>`, `vc.uf-model:`, the line `fnval: fn=<f>
+  arg=<a>[,<b>...] value=<v> origin=<o> [floats=...]` (record `fnval`,
+  fields `fn`, `arg`, `value`, `origin`, `floats`: the float components
+  as values) in sea-vc (a sat) and sea-run (every run that took a
+  value), the line `uf-cex: model model-only=<list>` (record `uf-cex`,
+  `value` `model`, field `model_only`), ` model-only=<list>` at the end
+  of `uf-cex: confirmed` and `uf-cex: unconfirmed` (also under
+  `--fp-math=uf`), the `reach:` field `uf=real|model` (also on `via=run`
+  lines: a target a concrete run reached after taking a sea.uf value is
+  `uf=model`) and
+  `uf-model=` on `reach.summary:`, ` uf=model` on
+  `unroll-bound-reached:` and the relayed record `unroll-cuts.fnval`, and
+  the diagnostic kinds `vc.uf-name-clash`, `link.uf-defined`,
+  `link.uf-mismatch`, `link.uf-overridden`, `interp.uf-value`,
+  `interp.input-fn`, `export.uf`; the kinds `lemma.uf` (also from
+  `sea-split-lemmas`), `vc.uf-arena`, `vc.uf-binder` also for sea.uf
+  calls. `--split-asserts` and `--check-inb` part lines end with
+  ` uf=model` (jsonl `uf`) when the part's sat depends on the model's
+  table, also under `--fp-math=uf`, and `--split-asserts` relays a part's
+  `fnval`, `uf-value` and `uf-cex*` records with ` part=<i>`. Inputs
+  (`--input`, `--input-file`, corpus files) take rows
+  `fn.<name>@<arg>[,<arg>...]=<value>` and `fnval:` lines; a comma
+  between a row's arguments does not split `--input`'s list. The message
+  of `lower.call-op` says "of a macro".
+- Axioms (`sea.lemma ... axiom`): the `lemmas:` line (record `lemmas`)
+  gets ` axioms=<a> instances=<i>` (fields `axioms`, `instances`) for a
+  module with axioms; new lines `uf.axiom: <A> instances=<n> check=none`
+  (stat), `assume.uf-axiom: lemmas=<n> instances=<i>` (also on the
+  `--check-inb` / `--split-asserts` job, with `uf-axiom` in `under=`),
+  `uf.axioms-consistency: <answer> time=<s>` (record
+  `uf-axioms-consistency`; `skipped reason=<r>` as a stat line), the
+  `result` reason `uf-axiom-violated` (status 4), and the diagnostic
+  kinds `uf.axiom-violated`, `uf.axioms-vacuous`,
+  `uf.axioms-consistency-unknown`, `lemma.axiom-no-uf`,
+  `lemma.axiom-engine`, `lemma.axiom-apply-place`, `lemma.axiom-forged`,
+  `lemma.trigger`, `lemma.trigger-requires`, `lemma.when-theorem`,
+  `split-lemmas.axiom`. The `sea-split-lemmas` manifest
+  gets the key `axioms` (top level, `main`, each program) for a module
+  with axioms (version unchanged: fields only added); its `lemmas` counts
+  the lemmas with a part. sea-run's `lemma-violated` message for an axiom
+  is `axiom violated: @<A> ...`. Trigger axioms: the stat line
+  `uf.instances: lemma=<A> n=<n>` and the diagnostic kinds
+  `uf.trigger-unused`, `uf.instances-large`, `uf.instance-size-large`,
+  `uf-instantiate.region`, `uf-instantiate.call`.
+- `sea-vc --fp-exp` is removed (it was in no release): `--fp-math=uf`
+  (breaking for scripts that used the unreleased option).
+- New diagnostic kinds of the verifier: `fp.ulp`, `fp.log-rounding-mode`,
+  `fp.rsqrt-rounding-mode`; of sea-run: `interp.fp-bound`,
+  `interp.fp-exact`. sea-run prints `fnval:` lines for bounded math ops
+  (`fn=sea.fp.<op>.<type>.<mode>.ulp<n>`) and the new line `fp.table:`
+  (record `fp.table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
+  `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
+- The warning kind `lift.float-value` and the error kinds
+  `loop-writes.float-value`, `instances.float-value`,
+  `promote.float-value`, `isolate.float-value` and
+  `erase-mem-ssa.float-value` are gone; `sea-test-loop-writes` prints a
+  float constant in a term as its attribute (`2.000000e+00 : f32`).
+- The messages of `summarize.state-type` and
+  `summarize.effect-loops-inputs` name floats; the instance reason
+  `witness-unsupported` now means a pointer or address operand.
+- The error kind `summarize.float-value` is gone; the summary manifest of
+  a program with floats lists float arguments (`"type": "f32"`) in a
+  function's `args`.
+
+### Changes
+
+- `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
+  harnesses cut long output in the middle): the options of the common
+  workflows (`--program`, `--link`, `--solver`, `--timeout`,
+  `--mem-limit`, `--z3-param`, `--lower`, `--print-lowered`, `--unroll`,
+  `--seam`, `--simplify`, `--reach`, `--check-inb`, `--recover-asserts`,
+  `--split-asserts`, `--smt2`, `--vcgen-only`, `--config`, `--format`,
+  `--ackermannize`, `--fp-math`, `--agent`, `--help-page`) and the list of
+  help pages, each with its title. The user-facing options that were in
+  `--help-hidden` only (many to keep the old `--help` within its budget:
+  `--check-shadow-start`, `--box-all-expand`, `--split-asserts-dir`,
+  `--split-asserts-only`, `--lower-disable`, `--place-*`, the `--seam-*`
+  rule switches, ...) are on their pages; test, measurement and internal
+  options stay hidden. `sea-vc --help-page=<category>` prints a category's other
+  options, one entry each; `--help-page` lists the pages, an unknown page
+  is an error that lists them (status 1). Each visible option is on
+  exactly one of `--help` and its page; internal and test options stay in
+  `--help-hidden` only, which lists every option. The new category `uf`
+  (docs/agents/sea-vc/uf.md): `--fp-math` (in `--help`, its full
+  description back), and on its page `--uf-axioms-consistency`,
+  `--uf-instantiate`, `--uf-instances-warn`, `--uf-instance-size-warn`,
+  `--uf-pairs-warn` (from `encode`, hidden before) and
+  `--link-override-uf` (from `solve`, hidden before); their reference
+  text moved from encode.md and solve.md to uf.md. No option changed its
+  name, value or default.
+- `sea-vc --fp-math=uf` (default `refuse`, the error
+  `vc.fp-op-unsupported` as before): each sea.fp math op without an exact
+  encoding (`sea.fp.exp`, `log`, `rsqrt`; `sqrt` and `reciprocal` with a
+  declared bound `ulp n`) is an uninterpreted function of its argument's
+  bits, one per (op, type, mode, n) (`fn.sea.fp.exp.<type>` without
+  `ulp`, `fn.sea.fp.<op>.<type>.<mode>.ulp<n>` with one, mode rne / rtn /
+  rtp / rtz / rna; docs/design/FpMath.md, 7.2;
+  a VC constant with the prefix `fn.` is the error `vc.reserved-name`, with
+  or without the option). Its applications are
+  Ackermann-lowered eagerly for every solver and whatever `--ackermannize`
+  says, with premise-free pair tests only (numerals, offsets, residues,
+  ites leaf by leaf, `--ack-decider` without layout values): counters
+  `vc.ackermann-uf:` per function, warning `vc.uf-pairs-large` above
+  `--uf-pairs-warn` (10000, untuned). An unsat holds for every function
+  that agrees with the reference at the constant arguments the lowering
+  folds (bounded ops never fold), so for the correctly rounded ops and
+  every table within a bound. A sat is replayed twice: run A with the
+  model's tables (validated as any replay, status 2 on a disagreement)
+  and run B, an execution of the declared semantics: the model's value
+  where the op's declaration allows it (within its bound; without `ulp`,
+  the reference) and the reference elsewhere; if run B fails an assert
+  too, `uf-cex: confirmed path=same|diverged`, `result: sat`, status 0;
+  else the `uf.value: <op>(<arg>) = <model> real=<ref> type=<t> [ulp=<n>
+  steps=<d>]` lines (model values the declaration does not allow; jsonl
+  `uf-value` with `fn` the op's short name, `ulp`, `steps`) and `uf-cex:
+  unconfirmed`, `result: unknown`, status 10. Refused: an application
+  under a binder (`vc.uf-binder`), `--terms` / `--rewrite-log` /
+  `--solver=arena` (`vc.uf-arena`), a lemma over an abstracted op
+  (`lemma.uf`). Under `--reach` an unreachable answer holds for every
+  such function: vacuity checks stand; a reachable target is `uf=real`
+  when run B reaches it too, else `uf=model` (reachable for the model's
+  tables only). The
+  cut check of `--unroll-check-cuts` reports a cut reached only with the
+  model's table as reached, marked `uf=model`, status 9. Under `--seam`
+  each run's A-INB check follows its own values; run B leaving an object
+  before a reach target is `replay=memory-error run=real`, status 4. `--split-asserts` and `--check-inb` pass the option
+  to their parts (docs/design/UninterpretedFunctions.md).
+- User-declared uninterpreted functions: the unit attribute `sea.uf` on a
+  body-less private `sea.func` (integer or float arguments, at least one,
+  and one result; a float is the bit-vector of its width, so a function
+  over floats needs no FP term and every solver takes it, Yices too;
+  verifier kinds in the message: `uf.body`, `uf.signature`,
+  `uf.reserved-name` for a symbol starting with `sea.`, `uf.name` for one
+  with characters other than letters, digits, `_ . $ -`, `uf.attr`)
+  declares a function the module does not define, such as an operator a
+  client supplies: each `sea.call` of it stays a call (`sea-inline-calls`
+  keeps it, in the program and in inlined macro bodies) and is the
+  application `fn.<symbol>(args)`, Ackermann-lowered as `sea.fp.exp`
+  under `--fp-math=uf` (no option needed), n-ary with one table entry per
+  argument tuple (`ack.fn.<f>.<k>.arg.<i>` per argument; a pair is
+  dropped when one component is decided apart). The declaration is
+  trusted to be a deterministic, total, stateless function of its
+  argument bits: `assume.uf-function`. The tools take no side on which
+  function is meant: a sat is a counterexample for the model's function,
+  replayed with its table (validated, status 2 on a disagreement), its
+  values printed as `fnval:` lines and the result marked as depending on
+  it, `uf-cex: model model-only=<f>`, `result: sat`, status 0; with
+  math ops under `--fp-math=uf` run B takes their declared values and the
+  sea.uf values from the table. `--reach` marks a target reached after a
+  sea.uf value `uf=model`; the cut check marks such a cut `uf=model`.
+  `sea-run` executes a call: its value comes from a row
+  `fn.<name>@<args>=<value>` of `--input` / `--input-file`, else
+  `--missing` (`error`: `interp.uf-value`; `zero`; `random`), and the
+  fuzzer draws and mutates the values as inputs; one value per argument
+  tuple in a run, printed as `fnval:` lines that `--input-file` reads
+  back, so a sea-vc counterexample or a fuzz finding replays. `sea-link`
+  refuses a definition of a sea.uf name (`link.uf-defined`) unless
+  `--link-override-uf` (sea-vc, sea-run; `sea-link{override-uf=true}`):
+  then the definition replaces the declaration (warning
+  `link.uf-overridden`); a sea.uf and a plain declaration of one name are
+  `link.uf-mismatch`. Refused as for exp: a lemma that mentions one
+  (`lemma.uf`, also in `sea-split-lemmas`), the arena paths
+  (`vc.uf-arena`), an application under a binder (`vc.uf-binder`);
+  `sea-seam-export` refuses a call (`export.uf`); two functions whose
+  fresh constants share a name, `vc.uf-name-clash`. The parts of
+  `--split-asserts` and `--check-inb` and the cut query carry the
+  declarations (docs/design/UninterpretedFunctions.md, section 7).
+- Axioms over uninterpreted functions: `sea.lemma @A axiom requires {...}
+  when {...} ensures {...}`, no body and no obligation, a fact about
+  `sea.fp.exp` or a `sea.uf` function (its regions must mention one,
+  `lemma.axiom-no-uf`; no `engine`, applied in programs only). The fact
+  is `R & G -> E`, G the optional guard `when` (axioms only,
+  `lemma.when-theorem`); requires means what it means for a theorem, the
+  call site's obligation. An application `sea.apply @A(t)` asserts R(t)
+  (`apply.A.k.requires`; none when R is the constant true, none in
+  sea-lower-lemmas' mode `assume-implication`) and then is the instance
+  `R(t) & G(t) -> E(t)`: an assume named `apply.A.k.implication` marked
+  `sea.axiom`, a local assume that sea-vc encodes as any other, guarded
+  by its block; the mark is bookkeeping (ledger, consistency query, run
+  B). Program axioms are never encoded as global VC facts: an instance
+  serves only where its application dominates. `--sink-assumes` leaves the instances in place
+  with their mark. Under
+  `--fp-math=uf` it proves facts congruence alone does not (`exp(x) >= 0`).
+  The answer rests on the axioms: `assume.uf-axiom`, `uf.axiom: <A> ...
+  check=none` (no check job yet). sea-run checks R at an application
+  (`assert-failed`) and evaluates the instance with the values it
+  computes (`lemma-violated`; G false is no failure); run B of
+  a `sat` or a `--reach` model that finds an instance false is
+  error `uf.axiom-violated`, status 4. After an unsat with instances,
+  `--uf-axioms-consistency` (default on) solves the query's facts without
+  the negated property: unsat with the instances and sat without is
+  `vacuous-with-axioms`, warning `uf.axioms-vacuous` (every execution
+  falsifies an instance on its path; the unsat stands, as a vacuity
+  finding). A
+  `sea.axiom` attribute that no lowering of this run or a lowering before
+  (program attribute `sea.axioms`) made is refused,
+  `lemma.axiom-forged`. sea-run checks axioms marked `trigger` at each
+  application of their function, as an implicit `sea.apply`. `--reach`,
+  `--check-inb` and `--split-asserts` keep the instances (a part's cone
+  drops only instances on no path to its assert). A lemma with a body over exp or a `sea.uf` stays
+  refused (`lemma.uf`, sea-vc and sea-split-lemmas; sea-split-lemmas
+  refuses a math op without an exact encoding whatever `--fp-math` the
+  run takes); `sea-split-lemmas` takes axioms over either: `main` keeps
+  the axioms and their applications, so its run instantiates the
+  triggers and lowers the instances as the module's run does. The split
+  is exact: the instances are local to the program's branch. Run
+  B is for exp only; for a `sea.uf`, sea-run checks the axioms with the
+  values a run takes. docs/design/Lemmas.md, "Axioms";
+  docs/design/UninterpretedFunctions.md, section 9.
+- Unary triggers: `sea.lemma @A axiom trigger` (the trigger is the
+  application in requires / when / ensures over the axiom's arguments in
+  order, `lemma.trigger`; its requires must be the constant true,
+  `lemma.trigger-requires`, the condition of the fact is `when`) is
+  instantiated by the new pass
+  `sea-instantiate-axioms`: a `sea.apply @A(args)` after each application
+  of its function in a program, one round. sea-vc runs it after inlining
+  macros and before the lowering of lemmas (`--uf-instantiate=unary`, the
+  default, acting on `trigger` axioms only; `none`: manual instances,
+  warning `uf.trigger-unused`), printing `uf.instances: lemma=<A> n=<n>`;
+  untuned tripwires `uf.instances-large` (`--uf-instances-warn`, 1000)
+  and `uf.instance-size-large` (`--uf-instance-size-warn`, 64 ops). An
+  application in a `sea.loop` body is refused (`uf-instantiate.region`).
+  docs/design/UninterpretedFunctions.md, "As implemented (triggers)".
+- `sea.fp.sqrt` and `sea.fp.reciprocal` (`1 / x`), correctly rounded under
+  the op's rounding mode (all five), f64 / f32 / f16 / bf16: sea-run and
+  the folders compute the square root exactly with integer arithmetic and
+  the reciprocal as APFloat's division; sea-vc encodes them exactly
+  (`fp.sqrt`, `fp.div` of 1.0; z3 and Bitwuzla), counted in
+  `assume.fp-nan-bits` (docs/design/FpMath.md).
+- `sea.fp.log` and `sea.fp.rsqrt` (`1 / sqrt(x)`, one rounding),
+  correctly rounded to nearest even (other modes: verifier errors
+  `fp.log-rounding-mode`, `fp.rsqrt-rounding-mode`), f64 / f32 / f16 /
+  bf16, in sea-run and the folders: log through LLVM libc's correctly
+  rounded `log` / `logf`, vendored as header-only sources in
+  `third_party/llvm-libc` (`utils/vendor-llvm-libc.py`; f16 and bf16
+  through the binary64 result), rsqrt exactly with integer arithmetic.
+  sea-vc refuses both (`vc.fp-op-unsupported`) unless `--fp-math=uf`.
+- A declared error bound on the sea.fp math ops: `sea.fp.exp` / `log` /
+  `sqrt` / `rsqrt` / `reciprocal ... ulp n` (1 <= n < 2^31, else
+  `fp.ulp`) is one fixed function per (op, type, mode, n) within n steps
+  of the correctly rounded value, same sign, exact on special inputs, as
+  a hardware table (docs/design/FpMath.md, section 5). Bounded ops do not
+  fold. sea-run takes the correctly rounded value (one valid table), or
+  the op's table from rows `fn.sea.fp.<op>.<type>.<mode>.ulp<n>@<x>=<v>`
+  of `--input` / `--input-file` (the row syntax of `sea.uf` functions;
+  errors `interp.fp-bound`, a value outside the bound, with the reference
+  and the distance, and `interp.fp-exact`, a row of an op without `ulp`),
+  or under `--missing=random` and in the fuzzer a value drawn within the
+  bound; values other than the reference print as `fnval:` lines, and
+  `fp.table: fn= rows= input= random=` counts each function's values.
+  sea-vc refuses a bounded op (`vc.fp-op-unsupported`) unless
+  `--fp-math=uf`; a confirmed sat whose run B took values other than the
+  reference prints them as `fnval:` lines (sea-run replays them) and ends
+  its `uf-cex:` line with ` table=<f,...>`: the counterexample depends on
+  that table (as `model-only=` for sea.uf functions; the cut check and
+  the job parts mark it `uf=model`). Under `--reach`, a target run B
+  reaches after such a value is `uf=model`.
+- Floats are scalars in `sea-summarize-loops` (also `sea-vc --lower
+  --summarize-loops`): a loop whose state, inputs or exit values are
+  floats is summarized (fresh float values at `[*]`, float values in the
+  replay prints), `generate=inv|inv-post` passes the float components to
+  the generated declarations, and the loop write rules' declarations take
+  the float state, inputs and exit values too. Before, a program with a
+  float value was refused (`summarize.float-value`).
+  docs/design/FloatingPoint.md, "As implemented (passes)".
+- `sea-lift-loops` lifts CFG loops that carry floats (before: warning
+  `lift.float-value`, the loop stayed a CFG loop), and
+  `sea-test-loop-writes` (`sea::loopWrites`) takes programs with floats.
+- `sea-instantiate-assumes` takes programs with floats: a precondition's
+  witness function takes the floats its claim uses, with the integers
+  (`witness-unsupported` is left for pointer and address operands).
+- `sea-promote-allocas`, `sea-isolate-allocas` and `sea-erase-mem-ssa`
+  take programs with floats (a float reaches memory only as the integer
+  of a `sea.bitcast`). No pass refuses floats any more.
+
 ## 0.12.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

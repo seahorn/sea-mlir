@@ -1,0 +1,159 @@
+// Axioms over a user-declared uninterpreted function (a sea.uf
+// declaration, n-ary; docs/design/UninterpretedFunctions.md, sections 7
+// and 9): an instance R(a, b) -> E(a, b) proves what congruence alone does
+// not. The function may be one the client supplies: without the instance
+// the sat is a counterexample for the model's function (uf-cex: model,
+// fnval: lines), with it the answer rests on the axiom (assume.uf-axiom).
+// No run with a real function: a sea.uf has none.
+RUN: rm -rf %t && split-file %s %t
+
+// manual: g(x, y) >= x by the applied axiom, every solver
+RUN: sea-vc --lower --uf-instantiate=none --program=manual %t/g.mlir 2>/dev/null | FileCheck %s --check-prefix=MANUAL
+RUN: %if yices %{ sea-vc --lower --uf-instantiate=none --solver=yices --program=manual %t/g.mlir 2>/dev/null | FileCheck %s --check-prefix=MANUAL %}
+RUN: %if bitwuzla %{ sea-vc --lower --uf-instantiate=none --solver=bitwuzla --program=manual %t/g.mlir 2>/dev/null | FileCheck %s --check-prefix=MANUAL %}
+MANUAL: uf.axiom: g_ge instances=1 check=none
+MANUAL: assume.uf-axiom: lemmas=1 instances=1
+MANUAL: assume.uf-function: funcs=1 calls=1 names=g
+MANUAL: uf.axioms-consistency: consistent
+MANUAL: result: unsat
+
+// without the instance: a counterexample for the model's g, marked
+// UF-dependent (status 0, no sides)
+RUN: sea-vc --lower --uf-instantiate=none --program=bare %t/g.mlir 2>/dev/null | FileCheck %s --check-prefix=BARE
+BARE-NOT: assume.uf-axiom
+BARE: fnval: fn=g arg={{[0-9]+}},{{[0-9]+}} value={{[0-9]+}} origin=model
+BARE: uf-cex: model model-only=g
+BARE: result: sat
+
+// trigger: g(x, y) <= y, instantiated at each call of g (n-ary: the call
+// whose operands are the axiom's arguments in order), every solver
+RUN: sea-vc --lower --program=trig %t/g.mlir | FileCheck %s --check-prefix=TRIG
+RUN: %if yices %{ sea-vc --lower --solver=yices --program=trig %t/g.mlir | FileCheck %s --check-prefix=TRIG %}
+RUN: %if bitwuzla %{ sea-vc --lower --solver=bitwuzla --program=trig %t/g.mlir | FileCheck %s --check-prefix=TRIG %}
+// the instantiation is of the module, before --program picks one: n
+// counts the call of @g in each of manual, bare and trig
+TRIG: uf.instances: lemma=g_le n=3
+TRIG: uf.axiom: g_le instances=1 check=none
+TRIG: result: unsat
+// sea-split-lemmas: main keeps the axioms and their applications, so the
+// part's run instantiates the trigger and answers as the module's does
+RUN: sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=main %t/g.mlir -o %t/g.main.mlir
+RUN: sea-vc --lower --program=trig %t/g.main.mlir | FileCheck %s --check-prefix=TRIG
+RUN: sea-vc --lower --uf-instantiate=none --program=manual %t/g.main.mlir 2>/dev/null | FileCheck %s --check-prefix=MANUAL
+RUN: sea-vc --lower --uf-instantiate=none --program=trig %t/g.main.mlir 2>/dev/null | FileCheck %s --check-prefix=TRIGNONE
+RUN: sea-vc --lower --uf-instantiate=none --program=trig %t/g.mlir 2>/dev/null | FileCheck %s --check-prefix=TRIGNONE
+TRIGNONE: uf-cex: model model-only=g
+TRIGNONE: result: sat
+RUN: sea-opt --sea-instantiate-axioms %t/g.mlir 2>/dev/null | FileCheck %s --check-prefix=PASS
+PASS-LABEL: sea.program @trig
+PASS: %[[R:.*]] = sea.call @g(%[[X:.*]], %[[Y:.*]]) : (i32, i32) -> i32
+PASS-NEXT: sea.apply @g_le(%[[X]], %[[Y]] : i32, i32)
+
+// sea-run: a user-supplied value of g that breaks the trigger axiom is
+// lemma-violated at the call; one that keeps it runs on
+RUN: sea-run --program=trig --input=x=5,y=1,fn.g@5,1=3 %t/g.mlir | FileCheck %s --check-prefix=RUNV
+RUNV: fnval: fn=g arg=5,1 value=3 origin=input
+RUNV: status: lemma-violated
+RUNV: message: axiom violated: @g_le (trigger)
+RUN: sea-run --program=trig --input=x=5,y=1,fn.g@5,1=1 %t/g.mlir | FileCheck %s --check-prefix=RUNOK
+RUNOK: status: halted
+
+// --link-override-uf: @g is the body of gdef.mlir, g(a, b) = a. sea-run
+// keeps the axioms and checks them on the body: the trigger axiom
+// g(a, b) <= b fails at x=5, y=1 and holds at x=1, y=5. sea-vc refuses
+// them: the function has a body, a lemma to prove.
+RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=5,y=1 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRV
+OVRV: link.uf-overridden
+OVRV: status: lemma-violated
+OVRV: message: axiom violated: @g_le (trigger)
+RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
+OVROK: status: halted
+RUN: sea-run --program=manual --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
+RUN: not sea-vc --lower --program=trig --link=%t/gdef.mlir --link-override-uf %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRVC
+OVRVC: axiom @g_ge is about @g, a sea.uf declaration a definition replaced{{.*}}[link.uf-axiom-overridden]
+
+// axioms over a sea.uf are allowed by sea-split-lemmas (no part each); a
+// theorem over one stays lemma.uf
+RUN: sea-opt %t/g.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null | FileCheck %s --check-prefix=SPLIT
+SPLIT: "role": "axiom"
+RUN: not sea-opt %t/thm.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null 2>&1 | FileCheck %s --check-prefix=THM
+RUN: not sea-vc --lower %t/thm.mlir 2>&1 | FileCheck %s --check-prefix=THM
+THM: lemma @t mentions @g (a sea.uf declaration{{.*}}only axioms{{.*}}[lemma.uf]
+
+//--- g.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @g_ge axiom requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp uge, %r, %a : i32
+  sea.yield %ok
+}
+sea.lemma @g_le axiom trigger requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ule, %r, %b : i32
+  sea.yield %ok
+}
+sea.program @manual {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  sea.apply @g_ge(%x, %y : i32, i32)
+  %ok = sea.icmp uge, %r, %x : i32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @bare {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  %ok = sea.icmp uge, %r, %x : i32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @trig {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  %ok = sea.icmp ule, %r, %y : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- gdef.mlir
+sea.func @g(%a: i32, %b: i32) -> i32 {
+  sea.return %a : i32
+}
+
+//--- thm.mlir
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+sea.lemma @t requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%a: i32, %b: i32):
+  sea.lemma.end
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp uge, %r, %a : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %ok = sea.const 1 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

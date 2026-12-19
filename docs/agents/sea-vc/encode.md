@@ -1,6 +1,6 @@
 # sea-vc: Shape of the VC
 
-The details behind the `sea-vc --help` category `encode` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `encode` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Commands
 
@@ -98,6 +98,8 @@ The details behind the `sea-vc --help` category `encode` and the workflow topics
                                  #   negation conjoined into later pairs)
 ```
 
+User-declared uninterpreted functions (`sea.uf`), `--fp-math` and axioms over uninterpreted functions: [Uninterpreted functions, axioms, FP math ops](uf.md) (`sea-vc --help-page=uf`).
+
 ## Output lines
 
 The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):
@@ -112,7 +114,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--vc-join=<value>`: How joins define block arguments
     - `=ite`: ite over the incoming edges (default)

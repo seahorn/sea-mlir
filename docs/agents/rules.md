@@ -56,6 +56,11 @@ Verify under named assumptions; never drop one silently.
   program of sea-summarize-loops assumes asserts of its iteration
   program, `program=<p> asserts=<n>`; discharged by `<p>`'s own run;
   the jobs list it in `under=`; docs/design/LoopWriteRules.md, 6),
+  `assume.uf-axiom` (`--fp-math=uf` or `sea.uf` calls: the axioms whose instances the query
+  has hold for the function; `uf.axiom: <A> ... check=none`, no check
+  job discharges one yet; sea-run and the run with the real function
+  report a false instance, `uf.axiom-violated`; the jobs list it in
+  `under=`; docs/design/UninterpretedFunctions.md, 9.6),
   `seam.ptrint`, and any `seam.premises: off (fallback ...)` or
   `seam.premises: off (lowering: ...)`.
 - Front-end annotations (`align`, and the `inbounds`, `nusw` and `nuw`

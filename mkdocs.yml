@@ -129,6 +129,7 @@ nav:
           - "Output formats": agents/sea-vc/output.md
           - "Slow runs and blowups": agents/sea-vc/slow.md
           - "Config files": agents/sea-vc/config.md
+          - "Uninterpreted functions, axioms, FP math ops": agents/sea-vc/uf.md
           - "Exit status codes": agents/sea-vc/status.md
       - sea-run reference:
           - agents/sea-run/index.md

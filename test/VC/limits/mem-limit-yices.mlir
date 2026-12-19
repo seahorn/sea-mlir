@@ -17,6 +17,21 @@
 // ERR: Error: memory limit (--mem-limit) hit [vc.mem-limit]
 // ERR-NOT: Out of memory
 
+// A fault inside the report (there: a stack that cannot grow) enters it
+// again through the fault handler: every line once, the status stays 3.
+// RUN: sh -c 'sea-vc "$0" --lower --mem-limit=64 --mem-limit-plant=1 --mem-limit-plant-yices --mem-limit-plant-hit-fault 2>&1; echo "status=$?"' %s | FileCheck %s --check-prefix=AGAIN
+// AGAIN: result: unknown
+// AGAIN-NEXT: mem-limit: hit
+// AGAIN-NEXT: mem-limit-phase: encode run=1{{$}}
+// AGAIN-NEXT: mem-limit-op: sea.const ops=1
+// AGAIN-NEXT: mem-limit-fault: SIGSEGV{{$}}
+// AGAIN-NEXT: mem-limit-solver: yices{{$}}
+// AGAIN-NEXT: Error: memory limit (--mem-limit) hit [vc.mem-limit]
+// AGAIN-NEXT: status=3{{$}}
+// The plant needs --mem-limit-plant-yices (the report outside the handler).
+// RUN: not sea-vc %s --lower --mem-limit=64 --mem-limit-plant=1 --mem-limit-plant-fault --mem-limit-plant-hit-fault 2>&1 | FileCheck %s --check-prefix=NEED
+// NEED: --mem-limit-plant-hit-fault needs --mem-limit and --mem-limit-plant-yices
+
 // jsonl: the record of the line.
 // RUN: not sea-vc %s --lower --mem-limit=64 --mem-limit-plant=1 --mem-limit-plant-yices --format=jsonl | FileCheck %s --check-prefix=JSONL
 // JSONL: {"kind":"stat","key":"mem-limit-solver","value":"yices","text":"mem-limit-solver: yices"}

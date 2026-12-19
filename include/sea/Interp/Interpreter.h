@@ -92,7 +92,25 @@ public:
   virtual std::optional<llvm::APInt>
   peekCell(mlir::Operation *siteOp, SiteCtx ctx, const llvm::APInt &addr,
            llvm::StringRef object, unsigned cellWidth, std::string &origin);
+
+  /// The value of an op the VC abstracts as an uninterpreted function
+  /// (a math op, isFpMathUf, under sea-vc --fp-math=uf; a sea.call of a
+  /// sea.uf declaration; docs/design/UninterpretedFunctions.md, sections 6
+  /// and 7)
+  /// at operand values \p args, keyed by those values (a model's table): a
+  /// value (and \p origin) to take instead of computing the op,
+  /// std::nullopt to compute it (the default: every source but a replay of
+  /// an abstraction). A sea.uf call has nothing to compute: std::nullopt is
+  /// the run's error (interp.uf-value); InputSource gives its input row or
+  /// the missing-input policy's value. The interpreter asks once per
+  /// function and argument tuple in a run (the run's table) and reuses the
+  /// value at every later call.
+  virtual mlir::FailureOr<std::optional<llvm::APInt>>
+  ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
+          std::string &origin, std::string &error);
 };
+
+struct UfRead;
 
 /// Values given per nondet site, with a policy for sites that have none.
 /// A value given for a (site, context) wins over one given for the site,
@@ -141,6 +159,27 @@ public:
                                       unsigned cellWidth,
                                       std::string &origin) override;
 
+  /// The value of the sea.uf function \p name at the arguments \p args
+  /// (ufArgsKey: unsigned decimal bits, comma-separated): the input row
+  /// `fn.<name>@<args>=<text>` (docs/reference/fuzzing.md, "Inputs"),
+  /// \p text checked against the result's width when the call reads it.
+  void setUf(std::string name, std::string args, std::string text) {
+    ufRows[{std::move(name), std::move(args)}] = std::move(text);
+  }
+
+  /// sea-vc --fp-math=uf or sea.uf calls: take the value of each abstracted
+  /// op (isFpMathUf, a sea.uf call) from \p reads (a replay of a model: its
+  /// tables), keyed by the function (sea::ufNameOf) and the argument bits,
+  /// so a run of another copy of the
+  /// program (sea-vc's abstract program) follows the same function; an
+  /// argument \p reads do not have gets 0 (the model's default where it
+  /// has no row; the abstract run sees run A's arguments up to any
+  /// divergence) (docs/design/UninterpretedFunctions.md, section 6).
+  void useUfTable(llvm::ArrayRef<UfRead> reads);
+  mlir::FailureOr<std::optional<llvm::APInt>>
+  ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
+          std::string &origin, std::string &error) override;
+
 private:
   /// \p floatType: the type of a float nondet (its input is the bits).
   mlir::FailureOr<llvm::APInt> bySite(uint64_t site, SiteCtx ctx,
@@ -159,7 +198,24 @@ private:
   std::map<std::tuple<uint64_t, std::string, std::string>, std::string> cells;
   Missing missing;
   std::mt19937_64 rng;
+  bool ufTable = false;
+  std::map<std::pair<std::string, std::string>, llvm::APInt> ufValues;
+  /// setUf: (function, ufArgsKey) -> the value's text
+  std::map<std::pair<std::string, std::string>, std::string> ufRows;
 };
+
+/// The key of a sea.uf call's arguments in the input rows and the run's
+/// table: each argument's bits in unsigned decimal, comma-separated
+/// (`1,2`).
+std::string ufArgsKey(llvm::ArrayRef<llvm::APInt> args);
+
+/// A row `\p row` giving value \p y to bounded math op \p op at argument
+/// \p x (FpMath.md, 6.2): fails with \p error (the reference and the
+/// distance) when the op's declaration does not allow \p y
+/// (checkFpBound), the error interp.fp-bound.
+mlir::LogicalResult checkFpMathRow(mlir::Operation *op, const llvm::APInt &x,
+                                   const llvm::APInt &y, llvm::StringRef row,
+                                   std::string &error);
 
 /// Parses `text` as a value of `width` bits: unsigned in [0, 2^w) or negative
 /// in [-2^(w-1), 0). Fails if the text is malformed or does not fit.
@@ -216,6 +272,18 @@ struct NondetRead {
   std::string origin;
   /// the context the site executed in (SiteCtx; empty outside loops)
   llvm::SmallVector<int64_t, 4> ctx = {};
+};
+
+/// An execution of an op the VC may abstract as an uninterpreted function
+/// (isFpMathUf; NondetSource::ufValue): its operand values, its value and
+/// where that came from (`real`: computed; else the source's origin).
+/// (sea.fp.exp; a sea.call of a sea.uf declaration, whose value always
+/// comes from the source)
+struct UfRead {
+  mlir::Operation *op;
+  llvm::SmallVector<llvm::APInt, 1> args;
+  llvm::APInt value;
+  std::string origin;
 };
 
 /// The site of a sea.mem.nondet or sea.memhavoc.
@@ -282,6 +350,10 @@ struct RunResult {
   std::string message;
   llvm::SmallVector<NondetRead> reads;
   llvm::SmallVector<CellRead> cellReads;
+  /// The executions of the abstracted math ops and sea.uf calls, in order
+  /// (UfRead), with
+  /// RunOptions::recordUfReads.
+  llvm::SmallVector<UfRead> ufReads;
   /// The FP environment the run computed under (FpEnv::text), set when it
   /// executed an op whose value depends on it (FpEnvDependent;
   /// docs/design/FloatingPoint.md, section 6): the `fp.env:` line.
@@ -584,6 +656,10 @@ struct RunOptions {
   /// once. null + k (k != 0) and a non-null range outside its object stay
   /// errors; a placed program havocs address 0 as the VC does.
   bool memhavocNullNoop = true;
+  /// Record each execution of a math op the VC abstracts (isFpMathUf) and
+  /// of a sea.uf call in RunResult::ufReads (sea-vc --fp-math=uf or sea.uf
+  /// calls, the replay with the model's tables). Off: nothing kept.
+  bool recordUfReads = false;
 };
 
 //===- Counterexample printing (docs/design/Print.md) ---------------------===//
@@ -651,6 +727,21 @@ enum class PrintMode { Lines, Tree, Off };
 /// print.object, print.note, print.truncated).
 void printPrintRecords(out::Emitter &out, const RunResult &result,
                        PrintMode mode, bool locs);
+
+/// The values of sea.uf functions in \p reads (RunResult::ufReads; the
+/// reads of other ops are skipped), one record per function and argument
+/// tuple in the order of first use: `fnval: fn=<name> arg=<a>[,<b>...]
+/// value=<v> origin=<o> [floats=<f>(<x>,...)=<y>]` (bits in unsigned
+/// decimal; `floats` when an argument or the result is a float: the same
+/// with the float components as values, as a print shows them). An input
+/// file takes the lines back (`fn.<name>@<arg>=<value>`), so a run
+/// replays. \p names (optional): the functions, comma-separated, in the
+/// order of first use. \p calls: the sea.uf calls; \p math: the bounded
+/// math ops whose value is not the reference (FpMath.md, 6.2; a row of
+/// the op's function, `fn=sea.fp.<op>.<type>.<mode>.ulp<n>`).
+std::vector<out::Record> fnvalRecords(llvm::ArrayRef<UfRead> reads,
+                                      std::string *names = nullptr,
+                                      bool calls = true, bool math = false);
 
 RunResult interpret(ProgramOp program, NondetSource &nondets,
                     const RunOptions &options = {});

@@ -433,7 +433,11 @@ operands (an assertion failure here when it does not hold), then its
 ensures is assumed (docs/design/Lemmas.md). In a block of a
 `sea.program` or of a lemma's body; operand types are the lemma's
 argument types. The interpreter evaluates both: ensures false stops
-the run with status `lemma-violated`.
+the run with status `lemma-violated`. An application of an `axiom`
+(in a program only) asserts R(t) (unless R is the constant true) and
+is then the instance `R(t) & G(t) -> E(t)` of its guard G (`when`): G
+true and E false stops the run with status `lemma-violated` (the axiom
+is false).
 
 ```mlir
 sea.apply @shift3(%tau, %c4 : i16, i16)
@@ -1283,7 +1287,7 @@ _The exponential function e^x, correctly rounded_
 Syntax:
 
 ```
-operation ::= `sea.fp.exp` $roundingmode $input attr-dict `:` type($result)
+operation ::= `sea.fp.exp` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
 ```
 
 `R(e^F(input))`: the exact exponential rounded once to the format,
@@ -1294,7 +1298,17 @@ must be `to_nearest_even` (other modes are a verifier error,
 the folders compute it with LLVM libc's correctly rounded `expf` / `exp`
 (through `llvm::exp`, APFloat.h); f16 and bf16 through the binary64
 result, rounded once more (checked exhaustively to be correctly
-rounded). sea-vc does not encode it (`vc.fp-op-unsupported`).
+rounded). sea-vc does not encode it (`vc.fp-op-unsupported`) unless
+`--fp-math=uf`: an uninterpreted function of the argument's bits
+(docs/design/UninterpretedFunctions.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
 
 ```mlir
 %y = sea.fp.exp to_nearest_even %x : f32
@@ -1311,6 +1325,7 @@ Effects: `MemoryEffects::Effect{}`
 <table>
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
 </table>
 
 #### Operands:
@@ -1465,6 +1480,67 @@ Effects: `MemoryEffects::Effect{}`
 | Operand | Description |
 | :-----: | ----------- |
 | `input` | signless integer |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.log` (::sea::FpLogOp)
+
+_The natural logarithm, correctly rounded_
+
+Syntax:
+
+```
+operation ::= `sea.fp.log` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
+```
+
+`R(ln F(input))`: the exact natural logarithm rounded once to the
+format, correctly rounded. The rounding mode must be `to_nearest_even`
+(other modes are a verifier error, `fp.log-rounding-mode`).
+`log(+-0) = -inf`, `log(+inf) = +inf`, `log(1) = +0`; a negative input
+(-inf included) or a NaN gives the environment's NaN. sea-run and the
+folders compute it with LLVM libc's correctly rounded `logf` / `log`
+(vendored, third_party/llvm-libc); f16 and bf16 through the binary64
+result, rounded once more. sea-vc does not encode it
+(`vc.fp-op-unsupported`) unless `--fp-math=uf`: an uninterpreted
+function of the argument's bits (docs/design/FpMath.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
+
+```mlir
+%y = sea.fp.log to_nearest_even %x : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
@@ -1693,6 +1769,178 @@ Effects: `MemoryEffects::Effect{}`
 | :-----: | ----------- |
 | `lhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 | `rhs` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.reciprocal` (::sea::FpReciprocalOp)
+
+_Reciprocal 1 / x, correctly rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.reciprocal` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
+```
+
+`R(1 / F(input))`, the value of `sea.fp.div` of 1.0 by the input:
+`1 / +-0 = +-inf`, `1 / +-inf = +-0`, a NaN gives the environment's NaN.
+An op of its own so that a bound can be declared on it (hardware
+reciprocal units are approximate; docs/design/FpMath.md). sea-vc
+encodes it as `fp.div rm 1.0 x`.
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
+
+```mlir
+%r = sea.fp.reciprocal to_nearest_even %x : f16
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.rsqrt` (::sea::FpRsqrtOp)
+
+_The reciprocal square root 1 / sqrt(x), correctly rounded_
+
+Syntax:
+
+```
+operation ::= `sea.fp.rsqrt` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
+```
+
+`R(1 / sqrt F(input))` rounded once (not `div(1, sqrt(x))`, which
+rounds twice), correctly rounded (IEEE 754 rSqrt). The rounding mode
+must be `to_nearest_even` (other modes are a verifier error,
+`fp.rsqrt-rounding-mode`). `rsqrt(+-0) = +-inf`, `rsqrt(+inf) = +0`; a
+negative input (-inf included) or a NaN gives the environment's NaN.
+sea-run and the folders compute it exactly with integer arithmetic.
+sea-vc does not encode it (`vc.fp-op-unsupported`) unless
+`--fp-math=uf`: an uninterpreted function of the argument's bits
+(docs/design/FpMath.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
+
+```mlir
+%r = sea.fp.rsqrt to_nearest_even %x : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.sqrt` (::sea::FpSqrtOp)
+
+_Square root, correctly rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.sqrt` $roundingmode $input (`ulp` $ulp^)? attr-dict `:` type($result)
+```
+
+`R(sqrt F(input))`: the exact square root rounded once by the required
+mode (IEEE 754 squareRoot). `sqrt(+-0) = +-0`, `sqrt(+inf) = +inf`, a
+negative input (-inf included) or a NaN gives the environment's NaN.
+sea-run and the folders compute it exactly with integer arithmetic;
+sea-vc encodes it as SMT-LIB `fp.sqrt` (docs/design/FpMath.md).
+
+With `ulp n` (1 <= n < 2^31, else verifier error `fp.ulp`) the op
+is a declared error bound, as of a hardware table: one fixed function
+per (op, type, mode, n) whose value is within n steps of the encoding
+of the value above, with the same sign, and equal to it on special
+inputs (docs/design/FpMath.md, section 5). sea-run takes the rows of
+its table as inputs (`fn.<name>@<arg>=<value>`), the value above where
+none is given; the op does not fold.
+
+```mlir
+%s = sea.fp.sqrt to_nearest_even %x : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+<tr><td><code>ulp</code></td><td>::mlir::IntegerAttr</td><td>64-bit signless integer attribute</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
 
 #### Results:
 
@@ -1993,6 +2241,23 @@ public (`sea.func private @f(i32) -> i1`). A call of a declaration that
 is still undefined when the program runs or is inlined is an error
 (`interp.call-undefined`, `call.undefined`).
 
+A declaration with the unit attribute `sea.uf` is an uninterpreted
+function (docs/design/UninterpretedFunctions.md, section 7): a function
+the module does not define (an external operator, a function a client
+supplies), trusted to be deterministic and total in its argument bits.
+Its calls stay calls: sea-vc applies `fn.<symbol>` to the arguments and
+a counterexample takes its values from the model's table; sea-run takes
+them from its inputs (rows `fn.<name>@<args>=<v>`, `--missing`, the
+fuzzer). `sea-link` refuses a definition of it (`link.uf-defined`)
+unless `--link-override-uf`. It needs at least one argument and exactly
+one result, and its symbol is letters, digits, `_ . $ -`, not starting
+with `sea.` (verifier kinds `uf.body`, `uf.signature`,
+`uf.reserved-name`, `uf.name`).
+
+```mlir
+sea.func private @kernel(f32, i32) -> f32 attributes {sea.uf}
+```
+
 Traits: `IsolatedFromAbove`, `SymbolName`, `SymbolVisibility`
 
 Interfaces: `ArgAndResultAttrsOpInterface`, `CallableOpInterface`, `FunctionOpInterface`, `Symbol`
@@ -2145,9 +2410,10 @@ _A lemma: a fact over integer or float arguments and its proof_
 Syntax:
 
 ```
-operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`engine` $engine^)?
+operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`axiom` $axiom^)? (`trigger` $trigger^)?
+              (`engine` $engine^)?
               (`z3_params` $z3_params^)? attr-dict-with-keyword
-              `requires` $pre `body` $body
+              `requires` $pre (`when` $guard^)? (`body` $body^)?
               `ensures` $post
 ```
 
@@ -2167,6 +2433,38 @@ graph must be acyclic (`lemma.cycle`). `engine` (`z3`, `yices` or
 the run's solver (docs/design/LemmaJobs.md, section 5). `z3_params`
 (`key=value` strings) are z3 parameters for the parts of the obligation
 under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
+
+`axiom` (docs/design/UninterpretedFunctions.md, section 9): a fact
+about uninterpreted functions (the math ops under `sea-vc
+--fp-math=uf`, `sea.uf` calls) with no body and no obligation in the VC:
+requires, an optional guard `when` (G; absent: true) and ensures, which
+must mention one. The fact is `R(x) & G(x) -> E(x)` for every x. An
+application of an axiom, in a program only, means `assert R(t); assume
+(R(t) & G(t) -> E(t))`: requires is the call site's obligation, as for
+a theorem; the instance holds for any t. `when` is for axioms only
+(`lemma.when-theorem`). `trigger` (axioms only): the axiom is
+instantiated at every application of its trigger, the one
+uninterpreted function application in its regions whose operands are
+the axiom's arguments in order (`sea-instantiate-axioms`); its
+requires must be the constant true (`lemma.trigger-requires`).
+
+```mlir
+sea.lemma @exp_nonneg axiom trigger requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%x: f32):
+  %ok = sea.fp.cmp ord, %x, %x : f32
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+```
 
 ```mlir
 sea.lemma @rem_lt z3_params ["smt.bv.solver=2"] requires {
@@ -2195,6 +2493,8 @@ Interfaces: `Symbol`
 <tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
 <tr><td><code>sym_name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>sym_visibility</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>axiom</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
+<tr><td><code>trigger</code></td><td>::mlir::UnitAttr</td><td>unit attribute</td></tr>
 <tr><td><code>engine</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
 <tr><td><code>z3_params</code></td><td>::mlir::ArrayAttr</td><td>string array attribute</td></tr>
 </table>

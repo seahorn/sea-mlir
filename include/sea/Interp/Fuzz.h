@@ -59,6 +59,11 @@ struct Assignment {
   /// corpus file it came from (0: not from a file).
   std::string callee = {};
   unsigned line = 0;
+  /// A row of a sea.uf function (`fn.<name>@<args>=<value>`,
+  /// docs/design/UninterpretedFunctions.md, section 7): the function's
+  /// name; `cell` then holds the arguments (ufArgsKey: unsigned decimal
+  /// bits, comma-separated) and `site` and `ctx` are unused.
+  std::string fn = {};
 };
 
 /// The input sites of a program by name: a value site by its callee
@@ -90,8 +95,11 @@ struct SiteNames {
 /// `<site>@[3,0]@<addr>=<value>` (docs/design/Unroll.md; `[]` is the empty
 /// context). With `names`, the site may also be a name (SiteNames::resolve;
 /// a cell key names a memory site); a site of decimal digits is a site
-/// number, never a name. On failure, `error` is the expected syntax or why
-/// the name does not resolve.
+/// number, never a name. A row of a sea.uf function is
+/// `fn.<name>@<arg>[,<arg>...]=<value>`: the arguments' bits, unsigned
+/// decimal or 0x hex (no sign: bits, as in fnval: lines), the value as a
+/// site's (Assignment::fn). On failure, `error` is the expected syntax or
+/// why the name does not resolve.
 mlir::LogicalResult parseAssignment(llvm::StringRef text, Assignment &out,
                                     std::string &error,
                                     const SiteNames *names = nullptr);
@@ -460,6 +468,9 @@ struct ReachHit {
   /// FP over-definitions (fp-nan-bits, fp-to-int-in-range)
   uint64_t addr0IsNullUses = 0, memhavocNullNoopUses = 0;
   uint64_t fpNanBitsUses = 0, fpToIntInRangeUses = 0;
+  /// the run took a value of a sea.uf function before it reached the
+  /// target: the hit depends on those values (sea-vc --reach: uf=model)
+  bool ufDependent = false;
 };
 
 /// The trials that failed at one op (a failing assert, a reached memory-safety
@@ -595,8 +606,21 @@ mlir::FailureOr<FuzzReport> fuzz(ProgramOp program,
                                  const FuzzOptions &options,
                                  std::string &error);
 
-/// The --input-syntax text of an assignment: `<site>=<value>` or
-/// `<site>@<cell>=<value>`.
+/// Checks a row of a sea.uf function (Assignment::fn) against the module
+/// of \p program: a sea.uf declaration of that name, one argument per
+/// parameter, each fitting its width; or a function of a bounded math op
+/// of the module (FpMath.md, 6.2: fpMathFnName without `fn.`), one
+/// argument, its value within the op's bound (checkFpMathRow). Returns the
+/// result's width, or fails with \p error and \p kind (when given):
+/// `interp.fp-exact` for a row of a math op without `ulp` (its only value
+/// is the reference), `interp.fp-bound` for a value outside the bound,
+/// else `interp.input-fn`.
+mlir::FailureOr<unsigned> ufRowWidth(ProgramOp program, const Assignment &a,
+                                     std::string &error,
+                                     std::string *kind = nullptr);
+
+/// The --input-syntax text of an assignment: `<site>=<value>`,
+/// `<site>@<cell>=<value>` or `fn.<name>@<args>=<value>`.
 std::string formatAssignment(const Assignment &a);
 
 /// Writes a corpus file: `header` (its lines are written as `# ` comments),

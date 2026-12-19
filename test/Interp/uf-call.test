@@ -1,0 +1,121 @@
+// sea-run executes a call of a sea.uf declaration (docs/design/
+// UninterpretedFunctions.md, section 7): its value is an input keyed by
+// the function and the argument bits, one per tuple in a run (equal
+// arguments, equal values). Sources: rows `fn.<name>@<args>=<v>` of
+// --input / --input-file, else --missing (error, zero, random); the fuzzer
+// draws and mutates them as nondets. The run prints each value it took
+// (fnval:), which --input-file reads back.
+RUN: rm -rf %t && split-file %s %t
+
+// a user's model: rows of f, n-ary (a comma between the arguments of a row
+// is no separator of --input's list)
+RUN: sea-run --program=model --input=x=5,fn.f@5,3=7 %t/uf.mlir | FileCheck %s --check-prefix=USER
+USER: nondet: site=0 callee=x width=32 value=5 origin=input
+USER: fnval: fn=f arg=5,3 value=7 origin=input
+USER: status: assert-failed
+RUN: printf '0=5\nfn.f@0x5,0x3=8\n' > %t/in.txt
+RUN: sea-run --program=model --input-file=%t/in.txt %t/uf.mlir | FileCheck %s --check-prefix=FILE
+FILE: fnval: fn=f arg=5,3 value=8 origin=input
+FILE: status: halted
+
+// no row: the missing-input policy; one value per tuple (the second call
+// at equal arguments takes the first's: congruence holds in every run)
+RUN: not sea-run --program=model --input=x=5 %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=MISS
+MISS: no input for fn.f@5,3 {{.*}}give fn.f@5,3=<value>, or --missing=zero|random) (interp.uf-value)
+RUN: sea-run --program=congr --input=x=1,y=1,b=2 --missing=random --seed=4 %t/uf.mlir | FileCheck %s --check-prefix=RAND
+RAND: fnval: fn=f arg=1,2 value={{[0-9]+}} origin=random
+RAND-NOT: fnval:
+RAND: status: halted
+RUN: sea-run --program=congr --input=x=1,y=2,b=2 --missing=zero %t/uf.mlir | FileCheck %s --check-prefix=ZERO
+ZERO: fnval: fn=f arg=1,2 value=0 origin=zero
+ZERO: fnval: fn=f arg=2,2 value=0 origin=zero
+
+// a saved run replays: its fnval: lines are rows
+RUN: sea-run --program=congr --input=x=1,y=1,b=2 --missing=random --seed=4 %t/uf.mlir > %t/run.txt
+RUN: sea-run --program=congr --input-file=%t/run.txt %t/uf.mlir | FileCheck %s --check-prefix=SAVED
+SAVED: fnval: fn=f arg=1,2 value={{[0-9]+}} origin=input
+SAVED: status: halted
+RUN: sea-run --program=congr --input=x=1,y=1,b=2 --missing=random --seed=4 --format=jsonl %t/uf.mlir > %t/run.jsonl
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/run.txt --jsonl %t/run.jsonl
+RUN: FileCheck %s --check-prefix=JSONL < %t/run.jsonl
+JSONL: "kind":"fnval"{{.*}}"fn":"f"{{.*}}"arg":"1,2"{{.*}}"origin":"random"
+
+// the fuzzer draws f's values as inputs (the dictionary has 7): it finds
+// the failure, and its file replays with f's row
+RUN: sea-run --program=model --fuzz=2000 --seed=1 --fuzz-out=%t/fz %t/uf.mlir | FileCheck %s --check-prefix=FUZZ
+FUZZ: fnval: fn=f arg={{[0-9]+}},3 value=7 origin=input
+FUZZ: fuzz.failure: 1
+RUN: cat %t/fz/failure-*.txt | FileCheck %s --check-prefix=FUZZFILE
+FUZZFILE: fn.f@{{[0-9]+}},3=7
+
+// a float function: its row is bits; the line shows the values too
+RUN: sea-run --program=fl --input=fn.h@0x3C00=0x40000000 %t/fl.mlir | FileCheck %s --check-prefix=FLOAT
+FLOAT: fnval: fn=h arg=15360 value=1073741824 origin=input floats=h(1)=2
+FLOAT: status: assert-failed
+
+// rows that name no sea.uf function, or do not fit it, are errors
+RUN: not sea-run --program=model --input=x=5,fn.g@5=1 %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=BADFN
+BADFN: the module has no sea.uf declaration @g {{.*}}[interp.input-fn]
+RUN: not sea-run --program=model --input=x=5,fn.f@5=1 %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=ARITY
+ARITY: @f takes 2 argument(s), not 1 {{.*}}[interp.input-fn]
+RUN: not sea-run --program=model --input=x=5,fn.f@5,256=1 %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=WIDE
+WIDE: argument 256 does not fit its type's 8 bits {{.*}}[interp.input-fn]
+RUN: not sea-run --program=model --input=x=5,fn.f@-1,3=1 %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=NEG
+NEG: expected fn.<name>@<arg>[,<arg>...]=<value>
+
+// sea-seam-export has no function application
+RUN: not sea-seam-export %t/one.mlir 2>&1 | FileCheck %s --check-prefix=EXPORT
+EXPORT: @f, a sea.uf declaration {{.*}}[export.uf]
+
+//--- uf.mlir
+sea.func private @f(i32, i8) -> i32 attributes {sea.uf}
+sea.program @congr {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %b = sea.nondet "b" [2] : i8
+  %r1 = sea.call @f(%x, %b) : (i32, i8) -> i32
+  %r2 = sea.call @f(%y, %b) : (i32, i8) -> i32
+  %eqa = sea.icmp eq, %x, %y : i32
+  %eqr = sea.icmp eq, %r1, %r2 : i32
+  %true = sea.const true
+  %na = sea.xor %eqa, %true : i1
+  %ok = sea.or %na, %eqr : i1
+  sea.assert %ok
+  sea.halt
+}
+sea.program @model {
+  %x = sea.nondet "x" [0] : i32
+  %b = sea.const 3 : i8
+  %r1 = sea.call @f(%x, %b) : (i32, i8) -> i32
+  %c = sea.const 7 : i32
+  %ok = sea.icmp ne, %r1, %c : i32
+  sea.assert %ok
+  sea.halt
+}
+
+//--- fl.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @h(f16) -> f32 attributes {sea.uf}
+sea.program @fl {
+  %x = sea.const 1.0 : f16
+  %r = sea.call @h(%x) : (f16) -> f32
+  %two = sea.const 2.0 : f32
+  %lt = sea.fp.cmp olt, %r, %two : f32
+  sea.assert %lt
+  sea.halt
+}
+}
+
+//--- one.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.call @f(%x) : (i32) -> i32
+  %ok = sea.icmp ne, %y, %x : i32
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

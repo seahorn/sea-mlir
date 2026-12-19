@@ -1,0 +1,2 @@
+LLVM libc headers from llvm-project 3ef8b8cd3ba3ccb7c1bf051f2a241bef3910d3e2 (LLVM_REVISION), copied by
+utils/vendor-llvm-libc.py: 203 headers for shared/math/log.h, shared/math/logf.h.

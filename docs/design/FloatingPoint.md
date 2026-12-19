@@ -11,7 +11,7 @@ variables, float arguments and values in `sea.func` / `sea.call`,
 `sea.lemma` / `sea.apply` and the `sea.box.*` bodies, `sea-link`
 environments, the `lib/Transforms` audit and the
 `<pass>.float-value` refusal of the passes not audited; `sea.loop` state
-stays refused; deviations in 10.1); S4 implemented (sea-vc encodes every
+was refused until the passes stage; deviations in 10.1); S4 implemented (sea-vc encodes every
 `sea.fp` op with z3's FP theory, the compares and classes over bits for
 every solver; refusals and deviations in 7.3, "As implemented"); S5
 implemented (sea-vc with Bitwuzla on f32 and f16 FP terms, bf16 refused;
@@ -22,9 +22,12 @@ fp-exhaustive`; the agent guides and output docs; 9, "As implemented
 the rewriter; `--check-inb` parts with FP terms run with z3 when Yices is
 the parts' default; 7.3, "As implemented (O17)"); runtime numerics implemented (float `sea.loop` state, f64, `sea.fp.div`,
 the IEEE 754-2019 max / min, a correctly rounded `sea.fp.exp` in sea-run;
-"As implemented (numerics)"); O13 done in sea-bed; O19 done (an engine
+"As implemented (numerics)"); passes implemented (every pass outside the
+VC lowering audited for floats, the `<pass>.float-value` refusals gone;
+"As implemented (passes)"); O13 done in sea-bed; O19 done (an engine
 per lemma, docs/design/LemmaJobs.md);
-S7 dropped (10). An experiment: the first stages aim at a usable sea-run
+S7 dropped (10); done: `sea.fp.log` / `sqrt` / `rsqrt` / `reciprocal`
+and a declared error bound per math op (docs/design/FpMath.md). An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
 or rests on a named assumption whose discharge job is designed later.
@@ -383,7 +386,11 @@ every NaN replaced by the environment's pattern.
 | `sea.fp.div` | `R(F(a) / F(b))` | `x / 0` is an infinity of the sign of the quotient, `0 / 0` and `inf / inf` NaN |
 | `sea.fp.maximum` / `minimum` | the larger / smaller of `F(a)`, `F(b)`, -0 below +0; NaN if either is NaN | exact: an operand's bits or the canonical NaN (D23) |
 | `sea.fp.maximumnum` / `minimumnum` | the same, but a NaN operand loses to a number; NaN if both are NaN | exact (D23) |
-| `sea.fp.exp` | `R(e^F(a))`, `to_nearest_even` only | correctly rounded; `exp(+-0) = 1`, `exp(-inf) = +0`, `exp(+inf) = +inf`; not in the VC (D24) |
+| `sea.fp.sqrt` | `R(sqrt F(a))` | `sqrt(+-0) = +-0`, a negative input or NaN gives NaN (FpMath.md) |
+| `sea.fp.reciprocal` | `R(1 / F(a))` | the value of `div` of 1.0 (FpMath.md) |
+| `sea.fp.log` | `R(ln F(a))`, `to_nearest_even` only | `log(+-0) = -inf`, a negative input gives NaN; sea-run only (FpMath.md) |
+| `sea.fp.rsqrt` | `R(1 / sqrt F(a))`, `to_nearest_even` only | one rounding; `rsqrt(+-0) = +-inf`; sea-run only (FpMath.md) |
+| `sea.fp.exp` | `R(e^F(a))`, `to_nearest_even` only | correctly rounded; `exp(+-0) = 1`, `exp(-inf) = +0`, `exp(+inf) = +inf`; not in the VC (D24) unless `sea-vc --fp-math=uf` (an uninterpreted function) |
 | `sea.fp.fma` | `R(F(a) * F(b) + F(c))` | one rounding |
 | `sea.fp.cmp p` | 1 if the outcome of comparing `F(a)` with `F(b)` (less, equal, greater, unordered) is in `p`'s set | +0 equals -0; any NaN gives unordered. `o*` predicates are false on unordered, `u*` true; `false` and `true` are constant |
 | `sea.fp.class [c...]` | 1 if `a`'s class is one of the listed ones | a bit test, independent of the environment (also of a future DAZ, as `llvm.is.fpclass`) |
@@ -414,6 +421,8 @@ unordered): `false` {}, `oeq` {E}, `ogt` {G}, `oge` {G, E}, `olt` {L},
 | `sea.fp.div rm` | `arith.divf` | `fdiv`; `constrained.fdiv` | `fp.div` | `divide` |
 | `sea.fp.maximum` / `minimum` | `arith.maximumf` / `minimumf` | `llvm.maximum` / `minimum` | bit-vector logic (D23) | `maximum` / `minimum` |
 | `sea.fp.maximumnum` / `minimumnum` | none | `llvm.maximumnum` / `minimumnum` | bit-vector logic (D23) | `maximumnum` / `minimumnum` |
+| `sea.fp.sqrt rm` | `math.sqrt` | `llvm.sqrt`; `constrained.sqrt` | `fp.sqrt` | none (exact integer square root, FpMath.md) |
+| `sea.fp.reciprocal rm` | `arith.divf` of 1.0 | `fdiv` of 1.0 | `fp.div rm 1.0 x` | `divide` |
 | `sea.fp.exp to_nearest_even` | `math.exp` | `llvm.exp` | none (refused, D24) | `llvm::exp` |
 | `sea.fp.fma rm` | `math.fma` (optional `roundingmode`) | `llvm.fma`; `constrained.fma` | `fp.fma` | `fusedMultiplyAdd` |
 | `sea.fp.cmp p` | `arith.cmpf p` | `fcmp p` | bit-vector logic on the fields (7.3) | `compare` |
@@ -521,11 +530,12 @@ Typed SSA work items, each with its tests:
    `lemma.float-value`, `box-all.float-value` and `box-set.float-value`
    (`sea.call`, `sea.return` and `sea.apply` take `Sea_Value`).
    `loop.float-value` stayed (lifted in the numerics stage), and
-   sea-lift-loops leaves loops carrying floats as CFG (`lift.float-value`):
+   sea-lift-loops left loops carrying floats as CFG (`lift.float-value`):
    the passes over `sea.loop` (sea-summarize-loops with the loop write
-   rules, sea::loopWrites, sea-instantiate-assumes, sea-lift-loops) are
-   not audited; sea-summarize-loops refuses float values
-   (`summarize.float-value`, item 8). A loop body may hold float values
+   rules, sea::loopWrites, sea-instantiate-assumes, sea-lift-loops) were
+   not audited; sea-summarize-loops refused float values
+   (`summarize.float-value`, item 8). All audited since, "As implemented
+   (passes)". A loop body may hold float values
    that are not state: sea-inline-loops and the interpreter move them as
    any value.
 3. Nondet of float type in sea-run (an `APInt` of the width), in inputs
@@ -542,7 +552,9 @@ Typed SSA work items, each with its tests:
    unaudited pass calls one helper at its start that reports
    `<pass>.float-value` on the first float-typed value, rather than
    asserting in a cast. The audit covers the VC lowering first (S3); the
-   standalone passes stay refused until a use needs them.
+   standalone passes stay refused until a use needs them (they were
+   audited later, "As implemented (passes)": no pass refuses floats
+   now, and the helper is gone).
    S3 outcome (the argument: floats are operands of moves and of the
    `sea.fp` ops only, never of a memory, pointer or integer op, by the
    ODS types; no pass casts a value of a move to `IntegerType`; the
@@ -556,8 +568,11 @@ Typed SSA work items, each with its tests:
    | sea-lower-seaimp, sea-verify-shadow, sea-apply-tracking, sea-lower-box-all, sea-merge-witnesses (floats are no witnesses), sea-normalize-bool, sea-expand-box-set, sea-scalarize-structs, sea-check-shadow-start, sea-lower-shadow, sea-drop-fresh-memhavoc, sea-guard-null-memhavoc, sea-lower-tracking, sea-lower-fat-pointers, sea-place-static, sea-check-align, sea-check-ptr-index, sea-widen-memory, sea-expand-mem-fill, sea-expand-small-memmove, sea-expand-memset, sea-assume-fold, sea-merge-asserts, sea-split-wide-access, sea-expand-intrinsics, sea-range-fold, sea-wrap-flags, sea-canonicalize, sea-prune-edges, sea-split-critical-edges, sea-refuse-loops, sea-refuse-calls (the VC lowering, `Passes.cpp`) | audited |
    | sea-inline-calls, sea-lower-lemmas, sea-link, sea-inline-loops, sea-lcssa, sea-unroll, sea-unroll-cut-query, sea-dump-loops, sea-stamp-block-ids, sea-erase-covers, sea-split-covers, sea-recover-asserts, sea-split-asserts, sea-split-assert-failures, sea-split-at-checks, sea-reach-target, sea-sink-assumes, sea-check-inb, sea-ptr-int-idiom, sea-print-strengthen, sea-print-weaken, sea-lower-ptr-index (the passes sea-vc runs around the lowering, and the GEP lowering) | audited |
    | sea-test-insert-prints (test pass) | audited; prints float values too |
-   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `summarize.float-value`, `instances.float-value`, `loop-writes.float-value` |
-   | sea-lift-loops | its own per-loop refusal, `lift.float-value` (the loop stays CFG) |
+   | sea-summarize-loops (with the loop write rules) | audited ("As implemented (passes)"): fresh float state, float arguments of the generated declarations |
+   | sea-test-loop-writes (sea::loopWrites) | audited ("As implemented (passes)") |
+   | sea-instantiate-assumes | audited ("As implemented (passes)"): float witness arguments |
+   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa | audited ("As implemented (passes)"): floats reach memory only as integers |
+   | sea-lift-loops | audited ("As implemented (passes)"): lifts loops carrying floats |
 
    The sea-vc jobs that move a program into a module of a part of its own
    (`--split-asserts`, `--check-inb`, the cut queries of `--unroll`) copy
@@ -930,10 +945,11 @@ what is easy and refuses the rest visibly.
   --unroll` encodes a float loop like an integer one
   (`test/Transforms/float/loop-state.mlir`: sea-run before and after
   sea-inline-loops, an unrolled lemma proved, a false one with replay).
-  Unchanged: sea-summarize-loops (with the loop write rules) and
-  sea-instantiate-assumes refuse a program with a float value
+  Unchanged then: sea-summarize-loops (with the loop write rules) and
+  sea-instantiate-assumes refused a program with a float value
   (`summarize.float-value`, `instances.float-value`), and sea-lift-loops
-  leaves a CFG loop carrying one as CFG (`lift.float-value`). The
+  left a CFG loop carrying one as CFG (`lift.float-value`); lifted since,
+  "As implemented (passes)". The
   oracle `sea-inline-loops-test --float=f32|f64` draws programs whose
   loops also carry a float accumulator and a float `ins` (sea.fp ops under
   random rounding modes, NaN / infinity / subnormal inputs, the value
@@ -989,9 +1005,15 @@ what is easy and refuses the rest visibly.
   and has no value for other formats or modes. f16 and bf16 go through
   f64: the input is exact in f64, the f64 result is rounded once more.
   The implementation is named here only: correct rounding is a definition,
-  so `sea.fp_env` has no key for it. sea-vc refuses a program whose lowered
-  form keeps an exp (`vc.fp-op-unsupported`, whatever the solver; a
-  constant exp folds away first), and OpSem refuses one as a backstop.
+  so `sea.fp_env` has no key for it. By default sea-vc refuses a program
+  whose lowered form keeps an exp (`vc.fp-op-unsupported`, whatever the
+  solver; a constant exp folds away first), and OpSem refuses one as a
+  backstop. `sea-vc --fp-math=uf` encodes it as an uninterpreted function
+  of the argument's bits instead: an unsat holds for every function that
+  agrees with the reference at the constant arguments the lowering folds
+  (the folders, ops without ulp), so for exp; a sat is confirmed by run
+  B (the values the ops' declarations allow, FpMath.md 7.3) or reported
+  unconfirmed (status 10; docs/design/UninterpretedFunctions.md).
   Validation: check-semantics.py's reference is Python's `decimal` exp at
   60 digits rounded once to the format (an error if the value is within
   1e-40 ulp of a midpoint; never seen), on edge values, the inputs around
@@ -1004,6 +1026,74 @@ what is easy and refuses the rest visibly.
   instead would be one ulp high for `0x1F79` and `0x25CF` (both in the
   default cases and `test/Interp/float/exp.mlir`); through f64 no f16 or
   bf16 input is affected.
+
+### As implemented (passes)
+
+Goal: floats are scalars in the passes outside the VC lowering too, so a
+float program goes through the same workflows as an integer one. The S3
+argument (7.1 item 8) carries over: a float is an operand of moves and of
+the `sea.fp` ops only, never of a memory, pointer or integer op (ODS
+types), and reaches memory only as the integer of a `sea.bitcast`. Each
+pass below was audited for its `IntegerType` assumptions; the blanket
+`<pass>.float-value` refusal is gone from it.
+
+- sea-summarize-loops: a float state component, and a float value of an
+  exit with Post, gets a fresh float `sea.nondet` at `[*]`, as an integer
+  does (`summarize.state-type` now refuses pointers and structs only); the
+  summary regions read floats with `sea.fp` ops (the `sea.func` body rule,
+  10.1); the replay prints show float values in the `loop.<head>.*`
+  scopes. `generate=inv|inv-post` passes the float components to the
+  declarations with the integers, in order (`sea.func` takes floats, S3);
+  only memories, pointers, addresses and structs are `omitted`. The D8
+  test of pointer pieces reads a store of an address or pointer value
+  (exact: `sea.store` takes an integer, address or pointer, ODS). The
+  loop write rules' declarations (`fp.lo` / `fp.len`, `effect.value` /
+  `count` / `mask` / `gap`, `rank`, `tile.*`, `trips`) take the float
+  state, inputs and exit values the same way (`isDeclArgType`,
+  `lib/Transforms/PassUtils.h`); a written value is still an integer
+  store or a memset. Tests: `test/Transforms/float/summarize.mlir`
+  (proofs with z3 and Bitwuzla on f32 and f64, a step, a body and a Post
+  counterexample replayed with the fresh float state),
+  `summarize-generate.test`, `loop-rules.test` (an effect over a loop that
+  stores a float's bits and carries a float accumulator); the oracle
+  `sea-summarize-loops-test --float=f32|f64` (test/README.md).
+- sea-lift-loops: a CFG loop carrying floats (a float head argument, a
+  struct with a float leaf, float values in the body) is lifted like an
+  integer one; the pass moves values with their types (state = head
+  arguments, `ins` = values from outside, constants rematerialized, float
+  ones included). The per-loop warning `lift.float-value` is gone. Tests:
+  `test/Transforms/float/lift-loops.mlir` (sea-run on the CFG loop, the
+  sea.loop and the sea.loop inlined back), the oracle
+  `sea-lift-loops-test --float=f32|f64` (a float variable updated by a
+  random sea.fp op in every block).
+- sea::loopWrites (the loop write rules' analysis) and its test pass
+  sea-test-loop-writes: the analysis follows memory chains and the
+  sources of offsets and lengths, whatever their types (a float reaches
+  an offset only through a conversion such as `sea.fp.to_si`); the test
+  pass prints a float constant in a term as its attribute
+  (`2.000000e+00 : f32`). The refusal `loop-writes.float-value` is gone.
+  Test: `test/Transforms/float/loop-writes.mlir`.
+- sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa: they
+  rewrite loads, stores and allocations of memory chains, whose values
+  are integers, addresses or pointers (ODS); a float reaches a cell only
+  as the integer of a `sea.bitcast`, so a promoted slot is an integer
+  variable and the float ops around it stay as they are. The refusals
+  `promote.float-value`, `isolate.float-value` and
+  `erase-mem-ssa.float-value` are gone, and with them the helper
+  `refuseFloatValues` (no pass refuses floats now). Tests:
+  `test/Transforms/float/memory-passes.mlir` (each pass's output proved
+  and refuted as its input, a struct with a float leaf alongside); the
+  oracle `sea-promote-allocas-test --float` (and `--isolate --float`):
+  stores of a float's bits into scalar slots and loads printed as floats.
+- sea-instantiate-assumes: the instances read memory, which holds
+  integers (a body may read an entry as a float through `sea.bitcast`);
+  the values the claim uses besides the entry may be floats, and the
+  witness function takes them with the integers, in order of first use
+  (`witness-unsupported` now means a pointer or address operand). The
+  refusal `instances.float-value` is gone. Test:
+  `test/Transforms/float/instantiate-assumes.mlir` (a float bound on
+  entries read as floats: proved with z3 and Bitwuzla, a weaker claim
+  replayed, both labelled complete with a float witness argument).
 
 ## 8. Every hard case
 
@@ -1041,14 +1131,15 @@ this design does with each.
 | `llvm.maximum` / `minimum` / `maximumnum` / `minimumnum` | `sea.fp.maximum` / `minimum` / `maximumnum` / `minimumnum` (D23) | exact |
 | `llvm.maxnum` / `minnum` (IEEE 754-2008) | no op (D23) | refuse |
 | division | `sea.fp.div` | exact |
-| sqrt, remainder, rounding to integral | no op (O2) | refuse |
+| sqrt | `sea.fp.sqrt` (FpMath.md) | exact |
+| remainder, rounding to integral | no op (O2) | refuse |
 | exp in sea-run | correctly rounded, `to_nearest_even` only (D24) | exact |
 | exp under another rounding mode | `fp.exp-rounding-mode` | refuse |
-| exp in sea-vc | `vc.fp-op-unsupported` | refuse |
+| exp in sea-vc | `vc.fp-op-unsupported`; `--fp-math=uf`: an uninterpreted function (UninterpretedFunctions.md) | refuse; abstract |
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
-| a pass not audited for float types | `<pass>.float-value` (S3: sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes; sea-lift-loops per loop) | refuse |
+| a pass not audited for float types | none: every pass is audited ("As implemented (passes)"; S3 had `<pass>.float-value`) | exact |
 | an op whose verifier is not audited for float types | `<op>.float-value` (none since the numerics stage: `sea.loop` takes floats) | refuse |
 
 ## 9. Validation
@@ -1088,7 +1179,8 @@ this design does with each.
 - Interpreter and roundtrip tests per op (`test/Dialect/Sea/`,
   `test/Interp/`), verifier errors (`*-invalid.mlir`), `fp.env-*` errors,
   `link.fp-env-mismatch`, a float constant with a NaN payload through
-  print and parse, and the `<pass>.float-value` refusal.
+  print and parse, and the `<pass>.float-value` refusal (gone since "As
+  implemented (passes)", whose tests replace it).
 - VC: one small lemma per op (`unsat` for a true IEEE fact, such as
   `x + y == y + x` for non-NaN x, y; `sat` with replay for a false one,
   such as `(x + y) + z == x + (y + z)`), the replay of a NaN-producing
@@ -1184,14 +1276,15 @@ does; sea-mlir has no exporter of its own for them.
   work and the `sea.fp` ops are the VC's `vc.unsupported-op` until S4.
   Lemma arguments may be floats as well: O19 assumed they stay
   bit-vectors; a float argument is a float nondet in the obligation.
-- `loop.float-value` (lifted later, "As implemented (numerics)") and `lift.float-value` stayed: the `sea.loop` passes
-  are not audited (7.1 item 2). The summary regions of a `sea.loop` (`inv`,
-  `post`) follow the `sea.func` body rule (`sea::macroBodyRefusal`), so
-  they admit float values computed from the integer state; sea-run ignores
-  them, as every summary, and sea-summarize-loops refuses the program
-  (`summarize.float-value`). A struct with a float leaf counts as a float
-  value in these refusals (`containsSeaFloat`): sea-run, sea-lift-loops and
-  the `sea.loop` verifier refuse it as they refuse a float.
+- `loop.float-value` (lifted in "As implemented (numerics)") and
+  `lift.float-value` (lifted in "As implemented (passes)") were kept in
+  S3: the `sea.loop` passes were not audited then (7.1 item 2). The
+  summary regions of a `sea.loop` (`inv`, `post`) follow the `sea.func`
+  body rule (`sea::macroBodyRefusal`), so they admit float values
+  computed from the state; sea-run ignores them, as every summary, and
+  sea-summarize-loops refused the program then (`summarize.float-value`,
+  lifted in "As implemented (passes)"). A struct with a float leaf
+  counted as a float value in these refusals (`containsSeaFloat`).
 - `link.fp-env-mismatch` is read strictly (section 6): a side file with
   an environment the main module lacks is refused even without FP ops, and
   a side file with FP ops must state the main module's environment.
@@ -1212,7 +1305,10 @@ does; sea-mlir has no exporter of its own for them.
   `maxnum` / `minnum` / `maximum` / `minimum`), round to integral. div and
   the four IEEE 754-2019 min / max done (D23, "As implemented
   (numerics)"); sqrt, rem, round to integral and the 2008 maxNum / minNum
-  stay open. exp done for runs (D24).
+  stay open. exp done for runs (D24); in the VC as an uninterpreted
+  function (`--fp-math=uf`). sqrt, log, rsqrt, reciprocal and a declared
+  error bound (`ulp`) per math op: implemented except sea-run table rows
+  (docs/design/FpMath.md).
 - O3 `fp-nan-propagate`: `nan = x86` / `propagate`. Expressible over bits
   in the VC (the inputs are bits); needs per-engine rules and a reference
   (APFloat implements one rule; Berkeley SoftFloat's specialization

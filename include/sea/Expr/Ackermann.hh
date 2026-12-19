@@ -1083,6 +1083,8 @@ public:
   }
 
 private:
+  // the UF lowering (UfAckermann.hh) shares the residue test
+  friend class UfAckermann;
   /// Merge the own object of index term \p idx into \p r (\p first: r's
   /// first index term): null when idx has none or another one.
   void noteOwn(Read &r, ENode *idx, bool first) {

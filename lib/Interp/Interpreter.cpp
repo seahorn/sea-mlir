@@ -4,9 +4,11 @@
 //===- Interpreter.cpp - concrete interpreter for sea programs --*- C++ -*-===//
 
 #include "sea/Interp/Interpreter.h"
+#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
@@ -30,6 +32,131 @@ std::optional<APInt> NondetSource::peekCell(Operation *, SiteCtx, const APInt &,
                                             StringRef, unsigned,
                                             std::string &) {
   return std::nullopt;
+}
+
+FailureOr<std::optional<APInt>> NondetSource::ufValue(Operation *,
+                                                      ArrayRef<APInt>,
+                                                      std::string &,
+                                                      std::string &) {
+  return std::optional<APInt>();
+}
+
+std::string ufArgsKey(ArrayRef<APInt> args) {
+  std::string k;
+  for (const APInt &a : args)
+    k += (k.empty() ? "" : ",") + llvm::toString(a, 10, /*Signed=*/false);
+  return k;
+}
+
+LogicalResult checkFpMathRow(Operation *op, const APInt &x, const APInt &y,
+                             StringRef row, std::string &error) {
+  FpBoundCheck c = checkFpBound(op, x, y);
+  if (c.within)
+    return success();
+  Type t = op->getResult(0).getType();
+  auto hex = [](const APInt &v) {
+    return "0x" + llvm::toString(v, 16, /*Signed=*/false);
+  };
+  std::string why;
+  if (isFpMathSpecialInput(op, x))
+    why = "its argument " + floatValueText(t, x) +
+          " is a special input, whose value is the reference";
+  else if (c.steps)
+    why = "it is " + std::to_string(*c.steps) + " steps from the reference";
+  else
+    why = "it is a NaN or of the other sign than the reference";
+  error = "input '" + row.str() + "' is outside the declared bound of " +
+          op->getName().getStringRef().str() + " (ulp " +
+          std::to_string(*fpUlpOf(op)) + "): " + why + " " + hex(c.ref) + " (" +
+          floatValueText(t, c.ref) + ")";
+  return failure();
+}
+
+namespace {
+/// The function (sea::ufNameOf, one per function) and the argument bits.
+std::pair<std::string, std::string> ufKey(Operation *op, ArrayRef<APInt> args) {
+  return {ufNameOf(op), ufArgsKey(args)};
+}
+} // namespace
+
+void InputSource::useUfTable(ArrayRef<UfRead> reads) {
+  ufTable = true;
+  for (const UfRead &u : reads)
+    ufValues.emplace(ufKey(u.op, u.args), u.value);
+}
+
+FailureOr<std::optional<APInt>> InputSource::ufValue(Operation *op,
+                                                     ArrayRef<APInt> args,
+                                                     std::string &origin,
+                                                     std::string &error) {
+  if (!ufTable && isFpMathUf(op)) {
+    // sea-run, a math op the VC abstracts (FpMath.md, 6.2): an op without
+    // ulp is computed (its only value is the reference; sea-run refuses a
+    // row of it, interp.fp-exact); a bounded op takes its input row,
+    // checked against the bound, else under --missing=random a value drawn
+    // within the bound, else the reference (computed)
+    if (!fpUlpOf(op) || args.size() != 1)
+      return std::optional<APInt>();
+    auto key = ufKey(op, args);
+    if (auto it = ufRows.find(key); it != ufRows.end()) {
+      unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
+      FailureOr<APInt> v = parseBitVector(it->second, width);
+      std::string bad;
+      if (failed(v) ||
+          failed(checkFpMathRow(
+              op, args[0], *v,
+              "fn." + key.first + "@" + key.second + "=" + it->second, bad))) {
+        error = failed(v) ? "input 'fn." + key.first + "@" + key.second + "=" +
+                                it->second + "' is not an i" +
+                                std::to_string(width) + " value"
+                          : bad + " (interp.fp-bound)";
+        return failure();
+      }
+      origin = "input";
+      return std::optional<APInt>(*v);
+    }
+    if (missing != Missing::Random || isFpMathSpecialInput(op, args[0]))
+      return std::optional<APInt>();
+    origin = "random";
+    return std::optional<APInt>(fpMathDrawWithin(op, args[0], rng()));
+  }
+  if (!ufTable) {
+    // sea-run: a sea.uf call takes its input row, else the missing-input
+    // policy's value; another op is computed
+    if (!ufCallee(op))
+      return std::optional<APInt>();
+    unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
+    auto key = ufKey(op, args);
+    std::string what = "fn." + key.first + "@" + key.second;
+    if (auto it = ufRows.find(key); it != ufRows.end()) {
+      FailureOr<APInt> v = parseBitVector(it->second, width);
+      if (failed(v)) {
+        error = "input '" + what + "=" + it->second + "' is not an i" +
+                std::to_string(width) + " value";
+        return failure();
+      }
+      origin = "input";
+      return std::optional<APInt>(*v);
+    }
+    FailureOr<APInt> v = missingValue(width, what, origin, error);
+    if (failed(v)) {
+      error += " (the value of the sea.uf function @" + key.first +
+               " at these arguments: give " + what +
+               "=<value>, or --missing=zero|random)";
+      return failure();
+    }
+    return std::optional<APInt>(*v);
+  }
+  if (ufNameOf(op).empty() || args.empty())
+    return std::optional<APInt>();
+  auto it = ufValues.find(ufKey(op, args));
+  if (it == ufValues.end()) {
+    origin = "default";
+    return std::optional<APInt>(
+        APInt::getZero(op->getResult(0).getType().getIntOrFloatBitWidth()));
+  }
+  origin = "model";
+  return std::optional<APInt>(it->second);
 }
 
 /// The key of a cell in InputSource's map: the address in unsigned
@@ -920,6 +1047,13 @@ private:
   /// conversion without `saturating`) and the warning
   /// interp.fp-to-int-saturated.
   std::optional<APInt> evalValue(Operation &op, ArrayRef<APInt> operands);
+  /// The value of a pure op of a program or body: for a math op the VC may
+  /// abstract (isFpMathUf) the source's value when it gives one
+  /// (NondetSource::ufValue), else evalValue's; each such op recorded
+  /// (RunResult::ufReads). Fails (with
+  /// \p error) when the source fails; none when evalValue has none.
+  FailureOr<std::optional<APInt>>
+  valueOf(Operation &op, ArrayRef<APInt> operands, std::string &error);
   /// One op of a region body (sea.box.all, sea.box.set, sea.func): a
   /// sea.call, or execBodyOp. On failure as execBoxAll.
   LogicalResult execNestedOp(Operation &op, std::string &error, Operation *&at,
@@ -932,12 +1066,40 @@ private:
                          RunStatus &status);
   /// The body of each called sea.func, by call op (a symbol lookup once).
   llvm::DenseMap<Operation *, Block *> calleeBodies;
+  /// the calls of sea.uf declarations met so far (no body to cache)
+  llvm::DenseSet<Operation *> ufCalls;
+  /// the run's table of sea.uf values: (function, ufArgsKey) -> value and
+  /// origin; the source is asked once per key, so every call of one
+  /// function at equal arguments gets one value (cleared per run)
+  std::map<std::pair<std::string, std::string>, std::pair<APInt, std::string>>
+      ufTableOfRun;
+  /// A call of a sea.uf declaration: its value from the source
+  /// (NondetSource::ufValue; none: an error, the function has a model
+  /// only), recorded as a UfRead.
+  LogicalResult execUfCall(CallOp call, std::string &error, Operation *&at,
+                           RunStatus &status);
   /// Evaluates a sea.apply (docs/design/Lemmas.md, "sea-run"): the
   /// lemma's requires on the operands (0: status AssertFailed at the
   /// apply), then its ensures (0: status LemmaViolated). The body is not
   /// run. On failure as execBoxAll.
   LogicalResult execApply(ApplyOp apply, std::string &error, Operation *&at,
                           RunStatus &status);
+  /// execApply's check of \p lemma on \p args at \p site (an apply, or
+  /// the application that triggers an axiom).
+  LogicalResult checkLemmaAt(LemmaOp lemma, ValueRange args, Operation *site,
+                             std::string &error, Operation *&at,
+                             RunStatus &status);
+  /// After an application of an uninterpreted function outside a lemma's
+  /// formulas: each axiom marked `trigger` on that function checked at it,
+  /// as an implicit sea.apply (docs/design/UninterpretedFunctions.md, 9.4;
+  /// one round: not inside the formulas themselves).
+  LogicalResult checkTriggers(Operation &op, std::string &error, Operation *&at,
+                              RunStatus &status);
+  /// The trigger axioms of the module by function (built at the first
+  /// application).
+  std::optional<llvm::StringMap<SmallVector<LemmaOp, 1>>> triggerAxioms;
+  /// >0 while a lemma's requires / ensures is evaluated.
+  unsigned formulaDepth = 0;
   /// The value of a lemma's requires / ensures region on \p operands.
   FailureOr<APInt> evalLemmaFormula(Region &r, ValueRange operands,
                                     std::string &error, Operation *&at,
@@ -2456,7 +2618,10 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
     return success();
   }
   SmallVector<APInt> operands = valuesOf(op.getOperands());
-  std::optional<APInt> v = evalValue(op, operands);
+  FailureOr<std::optional<APInt>> fv = valueOf(op, operands, error);
+  if (failed(fv))
+    return failure();
+  std::optional<APInt> v = *fv;
   if (std::optional<StringRef> broken = brokenWrapPromise(&op, operands))
     diag::warn("interp.wrap-promise",
                op.getName().getStringRef() + " " + *broken +
@@ -2473,6 +2638,40 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
     propagateProv(op, operands);
   propagatePoison(op);
   return success();
+}
+
+FailureOr<std::optional<APInt>> Interpreter::valueOf(Operation &op,
+                                                     ArrayRef<APInt> operands,
+                                                     std::string &error) {
+  if (!isFpMathUf(&op))
+    return evalValue(op, operands);
+  // a value the source gives is kept in the run's table, so every
+  // execution at one argument takes it (one function per run, FpMath.md
+  // 5.2); the reference is computed each time (its counters)
+  auto key = std::make_pair(ufNameOf(&op), ufArgsKey(operands));
+  std::string origin;
+  std::optional<APInt> v;
+  if (auto it = ufTableOfRun.find(key); it != ufTableOfRun.end()) {
+    v = it->second.first;
+    origin = it->second.second;
+  } else {
+    FailureOr<std::optional<APInt>> u =
+        nondets.ufValue(&op, operands, origin, error);
+    if (failed(u))
+      return failure();
+    v = *u;
+    if (v)
+      ufTableOfRun.try_emplace(key, *v, origin);
+  }
+  if (!v) {
+    v = evalValue(op, operands);
+    origin = "real";
+  }
+  if (v && options.recordUfReads)
+    result.ufReads.push_back(
+        {&op, SmallVector<APInt, 1>(operands.begin(), operands.end()), *v,
+         origin});
+  return v;
 }
 
 std::optional<APInt> Interpreter::evalValue(Operation &op,
@@ -2520,14 +2719,52 @@ LogicalResult Interpreter::execNestedOp(Operation &op, std::string &error,
   if (auto call = dyn_cast<CallOp>(op))
     return execCall(call, error, at, status);
   if (succeeded(execBodyOp(op, error)))
-    return success();
+    return checkTriggers(op, error, at, status);
   at = &op;
   status = RunStatus::Error;
   return failure();
 }
 
+LogicalResult Interpreter::execUfCall(CallOp call, std::string &error,
+                                      Operation *&at, RunStatus &status) {
+  SmallVector<APInt> operands = valuesOf(call.getOperands());
+  auto key = std::make_pair(ufNameOf(call), ufArgsKey(operands));
+  auto it = ufTableOfRun.find(key);
+  if (it == ufTableOfRun.end()) {
+    std::string origin;
+    FailureOr<std::optional<APInt>> u =
+        nondets.ufValue(call, operands, origin, error);
+    if (succeeded(u) && !*u)
+      error = "sea.call of @" + call.getCallee().str() +
+              ", a sea.uf declaration: this run's source has no value for "
+              "it";
+    if (failed(u) || !*u) {
+      error += " (interp.uf-value)";
+      at = call;
+      status = RunStatus::Error;
+      return failure();
+    }
+    it = ufTableOfRun.try_emplace(key, **u, origin).first;
+  }
+  const APInt &value = it->second.first;
+  if (options.recordUfReads)
+    result.ufReads.push_back(
+        {call, SmallVector<APInt, 1>(operands.begin(), operands.end()), value,
+         it->second.second});
+  Value r = call.getResult(0);
+  define(r, value);
+  propagatePoison(*call);
+  afterValue(r);
+  return success();
+}
+
 LogicalResult Interpreter::execCall(CallOp call, std::string &error,
                                     Operation *&at, RunStatus &status) {
+  if (ufCalls.contains(call)) {
+    if (failed(execUfCall(call, error, at, status)))
+      return failure();
+    return checkTriggers(*call, error, at, status);
+  }
   Block *&body = calleeBodies[call];
   if (!body) {
     auto fn = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
@@ -2537,6 +2774,15 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
       status = RunStatus::Error;
       error = "sea.call: no sea.func named " + call.getCallee().str();
       return failure();
+    }
+    if (isUfDecl(fn)) {
+      calleeBodies.erase(call);
+      ufCalls.insert(call);
+      if (failed(execUfCall(call, error, at, status)))
+        return failure();
+      // the axioms marked `trigger` on it, at its value from the run's
+      // table (docs/design/UninterpretedFunctions.md, 9.4)
+      return checkTriggers(*call, error, at, status);
     }
     if (fn.isExternal()) { // run() refuses it first
       at = call;
@@ -2573,7 +2819,10 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
     setPoison(r, poisonOf(v));
     afterValue(r);
   }
-  return success();
+  // a definition that replaced a sea.uf declaration: the axioms over it,
+  // checked on its body's value (docs/design/UninterpretedFunctions.md,
+  // section 9, "As implemented (axioms)")
+  return checkTriggers(*call, error, at, status);
 }
 
 FailureOr<APInt> Interpreter::evalLemmaFormula(Region &r, ValueRange operands,
@@ -2607,24 +2856,80 @@ LogicalResult Interpreter::execApply(ApplyOp apply, std::string &error,
     error = "sea.apply: no sea.lemma named " + apply.getLemma().str();
     return failure();
   }
+  return checkLemmaAt(lemma, apply.getArgs(), apply, error, at, status);
+}
+
+LogicalResult Interpreter::checkTriggers(Operation &op, std::string &error,
+                                         Operation *&at, RunStatus &status) {
+  if (formulaDepth)
+    return success();
+  std::optional<UfApplication> app = ufApplication(&op);
+  if (!app)
+    return success();
+  if (!triggerAxioms) {
+    triggerAxioms.emplace();
+    if (auto m = program->getParentOfType<ModuleOp>())
+      for (LemmaOp l : m.getOps<LemmaOp>())
+        if (l.getTrigger())
+          if (std::optional<UfApplication> t = triggerOf(l))
+            (*triggerAxioms)[t->fn].push_back(l);
+  }
+  auto it = triggerAxioms->find(app->fn);
+  if (it == triggerAxioms->end())
+    return success();
+  for (LemmaOp l : it->second)
+    if (failed(checkLemmaAt(l, op.getOperands(), &op, error, at, status)))
+      return failure();
+  return success();
+}
+
+LogicalResult Interpreter::checkLemmaAt(LemmaOp lemma, ValueRange args,
+                                        Operation *site, std::string &error,
+                                        Operation *&at, RunStatus &status) {
+  at = site;
+  struct Depth {
+    unsigned &d;
+    explicit Depth(unsigned &d) : d(d) { ++d; }
+    ~Depth() { --d; }
+  } depth(formulaDepth);
+  // requires: the call site's obligation, for a theorem and an axiom alike
+  // (a trigger axiom's is the constant true: the verifier)
   FailureOr<APInt> pre =
-      evalLemmaFormula(lemma.getPre(), apply.getArgs(), error, at, status);
+      evalLemmaFormula(lemma.getPre(), args, error, at, status);
   if (failed(pre))
     return failure();
   if (pre->isZero()) {
-    at = apply;
+    at = site;
     status = RunStatus::AssertFailed;
     return failure();
   }
+  // an axiom's instance is R & G -> E, G its guard (`when`); R holds here,
+  // so G false makes it true (docs/design/UninterpretedFunctions.md, 9.2)
+  if (!lemma.getGuard().empty()) {
+    FailureOr<APInt> guard =
+        evalLemmaFormula(lemma.getGuard(), args, error, at, status);
+    if (failed(guard))
+      return failure();
+    if (guard->isZero())
+      return success();
+  }
   FailureOr<APInt> post =
-      evalLemmaFormula(lemma.getPost(), apply.getArgs(), error, at, status);
+      evalLemmaFormula(lemma.getPost(), args, error, at, status);
   if (failed(post))
     return failure();
   if (post->isZero()) {
-    at = apply;
+    at = site;
     status = RunStatus::LemmaViolated;
-    error = "lemma ensures violated: @" + apply.getLemma().str() +
-            " (its requires holds on these values, its ensures does not)";
+    const std::string name = lemma.getSymName().str();
+    error = lemma.isAxiom()
+                ? "axiom violated: @" + name +
+                      (isa<ApplyOp>(site) ? "" : " (trigger)") +
+                      " (its ensures is false on these values, which meet "
+                      "its guard: the axiom is false for the function this "
+                      "run computes)"
+                : "lemma ensures violated: @" + name +
+                      " (its requires holds on these values, its ensures "
+                      "does not)";
     return failure();
   }
   return success();
@@ -2822,6 +3127,7 @@ RunResult Interpreter::run() {
                   "a sea.call of an undefined declaration "
                   "(interp.call-undefined)");
   runCtx.clear();
+  ufTableOfRun.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);
   Block *from = nullptr;
@@ -2902,6 +3208,15 @@ RunResult Interpreter::run() {
         break;
       }
       if (auto assume = dyn_cast<AssumeOp>(op)) {
+        // an axiom's instance (sea-lower-lemmas) false: the axiom is false
+        // for the function this run computes, not a blocked path
+        // (docs/design/UninterpretedFunctions.md, 9.6)
+        if (StringAttr axiom = axiomInstanceOf(assume);
+            axiom && env.lookup(assume.getCond()).isZero())
+          return finish(RunStatus::LemmaViolated, &op,
+                        "axiom violated: @" + axiom.getValue().str() +
+                            " (its instance here is false: the axiom is "
+                            "false for the function this run computes)");
         if (env.lookup(assume.getCond()).isZero())
           return finish(RunStatus::AssumeBlocked, &op);
         if (options.onAssume)
@@ -3050,7 +3365,10 @@ RunResult Interpreter::run() {
         else if (auto cmp = dyn_cast<AddrCmpOp>(op))
           options.onCmp(op, cmp.getPredicate(), operands[0], operands[1]);
       }
-      std::optional<APInt> v = evalValue(op, operands);
+      FailureOr<std::optional<APInt>> fv = valueOf(op, operands, error);
+      if (failed(fv))
+        return finish(RunStatus::Error, &op, error);
+      std::optional<APInt> v = *fv;
       if (std::optional<StringRef> broken = brokenWrapPromise(&op, operands))
         diag::warn("interp.wrap-promise",
                    op.getName().getStringRef() + " " + *broken +
@@ -3065,6 +3383,12 @@ RunResult Interpreter::run() {
       if (trackProv)
         propagateProv(op, operands);
       propagatePoison(op);
+      {
+        Operation *at = &op;
+        RunStatus status = RunStatus::Error;
+        if (failed(checkTriggers(op, error, at, status)))
+          return finish(status, at, error);
+      }
     }
     if (!next)
       return finish(RunStatus::Error, block->empty() ? nullptr : &block->back(),

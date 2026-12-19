@@ -812,11 +812,11 @@ special forms, until a use needs more.
   the copy's sites cannot carry c·[*] as attributes; a sea.loop body's
   sites carry no ctx at all), `inner-loop` (a sea.loop in the body: its
   sites would need c·[*]·[m]), `state-type` (a fresh value that is not an
-  integer or a memory: `sea.ptr.nondet` makes an object, against the
+  integer, a float or a memory: `sea.ptr.nondet` makes an object, against the
   frame of section 1, and `sea.struct.nondet` makes null pointer
   leaves), and D8's `mem-pointer-pieces` / `mem-tracked`: some memory is
   havocked (a memory state, or a memory value of an exit with Post) and
-  the program has a `sea.store` of a non-integer value (pointer pieces
+  the program has a `sea.store` of an address or pointer value (pointer pieces
   can enter a memory only that way, a memmove copies what is there) or
   a tracked update or tracking marker. A fresh memory has neither, so it
   would not cover such a state. The check is program-wide, not per
@@ -896,7 +896,10 @@ special forms, until a use needs more.
   generated summaries hold on every run (Inv `true` or `i <= T`; Post
   `v_i == T` / `v_i < T`), not necessarily inductively: the oracle
   checks the construction of the summarized program, not the
-  obligations, which the VC tests cover.
+  obligations, which the VC tests cover. `--float=f32|f64` adds a float
+  accumulator to the state (fresh float values at [*], a changed fresh
+  float exit value expected in the prints) and to the rules' loops
+  (docs/design/FloatingPoint.md, "As implemented (passes)").
 
 Follow-ups of the summaries (open, none started):
 - loads in Inv / Post, so an invariant can speak of memory contents (the
@@ -1155,12 +1158,13 @@ client defines.
   with one head id, a sea.func of that name, or another program's
   declaration under the same prefix) is error
   `summarize.generate-name-clash`. The generated name is the only key.
-- Signatures: `sea.func` takes integers only (PureFunctions.md, D4), so
-  the arguments are the integer components, in order: inv (state...,
-  ins...) -> i1; post j (ins..., s0..., v_j...) -> i1. Memory and
-  pointer components are left out (a summary region cannot use them: no
-  loads); the manifest lists them per function (`omitted`), and the log
-  event `lower.summarize-loops` counts them (`omitted-args=`).
+- Signatures: `sea.func` takes integers and floats (PureFunctions.md, D4;
+  floats since FloatingPoint.md S3), so the arguments are the integer and
+  float components, in order: inv (state..., ins...) -> i1; post j
+  (ins..., s0..., v_j...) -> i1. Memory, pointer and struct components are
+  left out (a summary region cannot use them: no loads); the manifest
+  lists them per function (`omitted`), and the log event
+  `lower.summarize-loops` counts them (`omitted-args=`).
 - Declarations: the pass adds one `sea.func private @f(<types>) -> i1`
   without a body per function, at the end of the module, tagged
   `sea.summary.generated = {program, head, role, exit}` (`head`: the

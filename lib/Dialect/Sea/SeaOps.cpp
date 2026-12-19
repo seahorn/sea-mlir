@@ -7,6 +7,7 @@
 #include "sea/Dialect/Sea/BlockOrder.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 
@@ -33,6 +34,26 @@ parseLoopSummary(OpAsmParser &parser, Region &inv,
 static void printLoopSummary(OpAsmPrinter &p, Operation *op, Region &inv,
                              MutableArrayRef<Region> posts,
                              SuccessorRange exits);
+
+// custom<LemmaGuard> of sea.lemma: an optional `when` region, never empty
+// (an empty region is the absent guard)
+static ParseResult parseLemmaGuard(OpAsmParser &parser, Region &guard) {
+  if (failed(parser.parseOptionalKeyword("when")))
+    return success();
+  SMLoc at = parser.getCurrentLocation();
+  if (parser.parseRegion(guard))
+    return failure();
+  if (guard.empty())
+    return parser.emitError(at, "an empty `when` region: write the guard's "
+                                "block, or leave `when` out (lemma.region)");
+  return success();
+}
+static void printLemmaGuard(OpAsmPrinter &p, Operation *, Region &guard) {
+  if (guard.empty())
+    return;
+  p << " when ";
+  p.printRegion(guard, /*printEntryBlockArgs=*/true);
+}
 
 #define GET_OP_CLASSES
 #include "sea/Dialect/Sea/SeaOps.cpp.inc"
@@ -1278,7 +1299,9 @@ OpFoldResult BitcastOp::fold(FoldAdaptor a) {
 /// fold that would break an nsw promise is refused. No identity folders
 /// (O12).
 static OpFoldResult foldFpByEval(Operation *op, ArrayRef<Attribute> operands) {
-  if (!fpEnvOf(op))
+  // a declared bound: the value is a table's, not the reference
+  // (docs/design/FpMath.md, M9)
+  if (!fpEnvOf(op) || fpUlpOf(op))
     return {};
   SmallVector<APInt> vals;
   for (Attribute a : operands) {
@@ -1305,6 +1328,18 @@ OpFoldResult FpMulOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
 OpFoldResult FpExpOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpSqrtOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpLogOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpRsqrtOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpReciprocalOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
 OpFoldResult FpDivOp::fold(FoldAdaptor a) {
@@ -2810,9 +2845,8 @@ LogicalResult LoopOp::verifyRegions() {
 
 LogicalResult LoopOp::verify() {
   // float state, inputs and results are moves (docs/design/FloatingPoint.md,
-  // "As implemented (numerics)"): the interpreter and sea-inline-loops carry
-  // them as any value; the passes over sea.loop that are not audited for
-  // floats refuse them at their start (<pass>.float-value)
+  // "As implemented (numerics)", "As implemented (passes)"): the
+  // interpreter and the passes over sea.loop carry them as any value
   // one memory version is not both state and input (in place, the input
   // would see the state's updates)
   llvm::SmallPtrSet<Value, 4> state;
@@ -3472,7 +3506,39 @@ Value LemmaOp::getPostValue() {
   return cast<YieldOp>(getPost().front().getTerminator()).getValue();
 }
 
+Value LemmaOp::getGuardValue() {
+  if (getGuard().empty())
+    return Value();
+  return cast<YieldOp>(getGuard().front().getTerminator()).getValue();
+}
+
+bool LemmaOp::requiresIsTrue() {
+  auto y = dyn_cast<YieldOp>(getPre().front().getTerminator());
+  return y && matchPattern(y.getValue(), m_One());
+}
+
+SmallVector<Region *, 3> LemmaOp::getFormulaRegions() {
+  SmallVector<Region *, 3> rs{&getPre()};
+  if (!getGuard().empty())
+    rs.push_back(&getGuard());
+  rs.push_back(&getPost());
+  return rs;
+}
+
 LogicalResult LemmaOp::verify() {
+  // an axiom has no obligation, so nothing for an engine to prove
+  // (docs/design/UninterpretedFunctions.md, 9.1); a trigger is an axiom's
+  if (getAxiom() && (getEngine() || getZ3Params()))
+    return emitOpError("an axiom has no obligation: engine and z3_params "
+                       "are for a lemma's proof (lemma.axiom-engine)");
+  if (getTrigger() && !getAxiom())
+    return emitOpError("trigger on a lemma that is no axiom: only axioms are "
+                       "instantiated (lemma.trigger)");
+  // the guard of a fact; a theorem's guard is its requires (no use of a
+  // second one yet: docs/design/Lemmas.md, "Axioms")
+  if (!getGuard().empty() && !getAxiom())
+    return emitOpError("`when` on a lemma that is no axiom: a theorem's "
+                       "condition is its requires (lemma.when-theorem)");
   // the solvers sea-vc runs (docs/design/LemmaJobs.md, section 5)
   std::optional<StringRef> engine = getEngine();
   if (engine && !llvm::is_contained({"z3", "yices", "bitwuzla"}, *engine))
@@ -3496,7 +3562,7 @@ LogicalResult LemmaOp::verify() {
   return success();
 }
 
-/// requires / ensures: one block of pure integer ops ending in sea.yield
+/// requires / when / ensures: one block of pure integer ops ending in sea.yield
 /// of an i1 (the rule of a sea.func body).
 static LogicalResult verifyLemmaFormula(LemmaOp lemma, Region &r,
                                         StringRef what) {
@@ -3535,13 +3601,44 @@ LogicalResult LemmaOp::verifyRegions() {
         "f32, f16, bf16) (a lemma is a fact over values; memory, "
         "pointers and structs are not supported) "
         "(lemma.signature)");
-  if (getBody().front().getArgumentTypes() != args ||
-      getPost().front().getArgumentTypes() != args)
-    return emitOpError("requires, body and ensures must have the same "
+  // an axiom has no body (docs/design/UninterpretedFunctions.md, 9.1);
+  // every other lemma has one
+  if (getAxiom() != getBody().empty())
+    return emitOpError(getAxiom()
+                           ? "an axiom has no body: it is not proved "
+                             "(lemma.region)"
+                           : "a lemma has a body (a lemma without one is "
+                             "an axiom: mark it `axiom`) (lemma.region)");
+  if (!getGuard().empty() && !getGuard().hasOneBlock())
+    return emitOpError("when must be one block ending in sea.yield of an "
+                       "i1 (lemma.region)");
+  if ((!getAxiom() && getBody().front().getArgumentTypes() != args) ||
+      getPost().front().getArgumentTypes() != args ||
+      (!getGuard().empty() && getGuard().front().getArgumentTypes() != args))
+    return emitOpError("requires, when, body and ensures must have the same "
                        "arguments (lemma.signature)");
   if (failed(verifyLemmaFormula(*this, getPre(), "requires")) ||
+      (!getGuard().empty() &&
+       failed(verifyLemmaFormula(*this, getGuard(), "when"))) ||
       failed(verifyLemmaFormula(*this, getPost(), "ensures")))
     return failure();
+  if (getTrigger() && !triggerOf(*this))
+    return emitOpError(
+        "trigger: requires / when / ensures must have an application of "
+        "exactly one uninterpreted function whose operands are the axiom's "
+        "arguments in order (the unary trigger; "
+        "docs/design/UninterpretedFunctions.md, 9.4) (lemma.trigger)");
+  // a trigger instantiates the axiom at every application of its function,
+  // where no one established a requires: the condition of the fact
+  // belongs in `when` (docs/design/Lemmas.md, "Axioms")
+  if (getTrigger() && !requiresIsTrue())
+    return emitOpError(
+        "trigger on an axiom whose requires is not the constant true: a "
+        "trigger instance is made at every application of its function, "
+        "where nothing establishes the requires; state the condition of "
+        "the fact as its guard, `when` (lemma.trigger-requires)");
+  if (getAxiom())
+    return success();
   for (Block &b : getBody()) {
     if (!isa<BrOp, CondBrOp, LemmaEndOp>(b.getTerminator()))
       return b.getTerminator()->emitOpError(
@@ -3632,6 +3729,16 @@ LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   if (TypeRange(getArgs().getTypes()) != l.getArgumentTypes())
     return emitOpError("operand types must be the argument types of ")
            << getLemmaAttr() << " (lemma.apply-types)";
+  // an axiom's instance is a fact of the program's query; a lemma's
+  // obligation resting on one is not supported yet
+  if (l.isAxiom() && !isa<ProgramOp>((*this)->getParentOp()))
+    return emitOpError("application of axiom ")
+           << getLemmaAttr()
+           << (isa<LemmaOp>((*this)->getParentOp())
+                   ? " in a lemma body"
+                   : " outside a block of a sea.program")
+           << ": an axiom is applied in a program block only "
+              "(lemma.axiom-apply-place)";
   // the apply graph is acyclic (assume-guarantee needs it): an
   // application in a lemma's body whose lemma reaches that lemma again
   if (auto self = (*this)->getParentOfType<LemmaOp>()) {
@@ -3645,6 +3752,51 @@ LogicalResult ApplyOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return success();
 }
 
+bool sea::isUfDecl(FuncOp fn) {
+  return fn && fn.isExternal() && fn->hasAttr(kUfAttrName);
+}
+
+FuncOp sea::ufCallee(Operation *op) {
+  auto call = dyn_cast_or_null<CallOp>(op);
+  if (!call)
+    return FuncOp();
+  auto fn =
+      SymbolTable::lookupNearestSymbolFrom<FuncOp>(call, call.getCalleeAttr());
+  return isUfDecl(fn) ? fn : FuncOp();
+}
+
+FuncOp sea::ufOverriddenCallee(Operation *op) {
+  auto call = dyn_cast_or_null<CallOp>(op);
+  if (!call)
+    return FuncOp();
+  auto fn =
+      SymbolTable::lookupNearestSymbolFrom<FuncOp>(call, call.getCalleeAttr());
+  return fn && !fn.isExternal() && fn->hasAttr(kUfOverriddenAttrName)
+             ? fn
+             : FuncOp();
+}
+
+std::string sea::ufNameOf(Operation *op) {
+  // fpMathFnName without the reserved prefix `fn.`
+  if (isFpMathUf(op))
+    return StringRef(fpMathFnName(op)).drop_front(3).str();
+  if (FuncOp fn = ufCallee(op))
+    return fn.getSymName().str();
+  return "";
+}
+
+void sea::copyUfDecls(Operation *from, ModuleOp to) {
+  auto module = dyn_cast<ModuleOp>(from);
+  if (!module)
+    module = from->getParentOfType<ModuleOp>();
+  if (!module || module == to)
+    return;
+  OpBuilder b = OpBuilder::atBlockBegin(to.getBody());
+  for (FuncOp fn : module.getOps<FuncOp>())
+    if (isUfDecl(fn) && !SymbolTable::lookupSymbolIn(to, fn.getSymNameAttr()))
+      b.clone(*fn);
+}
+
 CallOp sea::findUndefinedCall(Operation *root) {
   CallOp found;
   llvm::SmallPtrSet<Operation *, 8> seen;
@@ -3653,6 +3805,8 @@ CallOp sea::findUndefinedCall(Operation *root) {
       auto fn =
           SymbolTable::lookupNearestSymbolFrom<FuncOp>(c, c.getCalleeAttr());
       if (!fn) // the verifier's
+        return WalkResult::advance();
+      if (isUfDecl(fn))
         return WalkResult::advance();
       if (fn.isExternal()) {
         found = c;

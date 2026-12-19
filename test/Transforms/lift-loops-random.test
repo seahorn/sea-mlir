@@ -17,5 +17,23 @@ lifted, and every refusal is counted by its reason.
 RUN: sea-lift-loops-test | FileCheck %s
 CHECK: failures: 0
 
+With --float=f32|f64 a float seaimp variable, first read as a float nondet,
+is updated in every block by a random sea.fp op under a random rounding
+mode from a float nondet (zeros, infinities, NaNs, extremes, a subnormal,
+small numbers) or the block's integer nondet converted, printed, sometimes
+asserted or assumed on and converted (saturating) into the integer
+variable: loops carry it as state (docs/design/FloatingPoint.md, "As
+implemented (passes)"). The same checks, and lifted loops with float state
+must occur. Floats are kept small in check-sea (the first 40 seeds); the
+full sweep is a gate (docs/agents/gates.md, "Floating point").
+
+RUN: sea-lift-loops-test --float=f32 --programs=40 | FileCheck %s --check-prefix=F32
+F32: sea-loops-float-state:
+F32: failures: 0
+
+RUN: sea-lift-loops-test --float=f64 --programs=40 | FileCheck %s --check-prefix=F64
+F64: sea-loops-float-state:
+F64: failures: 0
+
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

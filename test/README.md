@@ -161,7 +161,17 @@ An oracle checks meaning against an independent reference. Today:
   random declared footprint, the instrumented program runs as the
   original unless an update breaks a rule, and then fails that rule's
   assert at the first such update, computed from the updates' offsets
-  and lengths
+  and lengths. `--float=f32|f64` (the first 40 seeds of each in
+  check-sea; the sweep is a gate, docs/agents/gates.md, "Floating
+  point"): the state also carries a float accumulator, updated by a
+  random sea.fp op from float nondets (NaNs, infinities, subnormals) or
+  the integer nondet converted, asserted or assumed on, flowing into the
+  integer accumulator, passed to both exits and printed after the loop;
+  its fresh values are float nondets at `[*]`, a changed fresh float exit
+  value expected in the prints; the rules' loops carry one too, which the
+  footprint declarations take. The default runs are unchanged (the float draws come from a generator
+  of their own); a float mode's sites shift later site numbers, so its
+  programs are not the default ones with floats added.
 
 - `Transforms/loop-effect-random.test` + `unittests/LoopEffect`: Lemma E
   of the loop write rule effect (docs/design/LoopWriteRules.md, section
@@ -236,7 +246,15 @@ An oracle checks meaning against an independent reference. Today:
   again reach the same status with the same prints and reads; sea-unroll
   of the program and of the inlined lift make the same cuts and runs; at
   least 80% of the loops of reducible programs are lifted
-  (docs/design/PureLoops.md).
+  (docs/design/PureLoops.md). `--float=f32|f64` (the first 40 seeds in
+  check-sea; the sweep is a gate, docs/agents/gates.md, "Floating
+  point"): a float variable updated in every block by a random sea.fp op
+  from float nondets (NaNs, infinities, subnormals) or the integer nondet
+  converted, printed, asserted or assumed on and converted into the
+  integer variable, so loops carry float state (lifted ones must occur);
+  the default runs are unchanged (the float draws come from a generator
+  of their own); a float mode's sites shift later site numbers, so its
+  programs are not the default ones with floats added.
 
 - `Transforms/promote-allocas-random.test` + `unittests/PromoteAllocas`:
   sea-promote-allocas on random seaimp programs over random CFGs with
@@ -246,7 +264,12 @@ An oracle checks meaning against an independent reference. Today:
   promoted slot's initial nondet is the cells the original reads) the
   program and its promoted form reach the same status with the same
   prints, and every object gets the verdict its kind expects
-  (docs/design/PromoteAllocas.md).
+  (docs/design/PromoteAllocas.md). `--float` (the first 60 seeds in
+  check-sea, also with `--isolate`; the full runs are a gate): some
+  stores of scalar slots write a float's bits and some loads are printed
+  as floats; the default runs are unchanged (the float draws come from a generator
+  of their own); a float mode's sites shift later site numbers, so its
+  programs are not the default ones with floats added.
 
 - `Transforms/isolate-allocas-random.test` + `unittests/PromoteAllocas`
   (`--isolate`): sea-isolate-allocas on the same kind of programs plus

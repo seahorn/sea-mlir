@@ -299,10 +299,10 @@ memory that has been written.
   roles of its asserts (`init`, `step`, `exit`, `body`) and of the
   iteration's sites. `generate=inv|inv-post` writes summary regions that
   call body-less `sea.func` declarations `@<program>.loop.<head>.inv` /
-  `.post.<j>` over the integer components, defined by a `--link` side file
-  ([PureFunctions.md](PureFunctions.md), section 4).
-- Summary regions and `sea.func` macros take integers only: no loads, no
-  pointers ([PureFunctions.md](PureFunctions.md), section 5).
+  `.post.<j>` over the integer and float components, defined by a `--link`
+  side file ([PureFunctions.md](PureFunctions.md), section 4).
+- Summary regions and `sea.func` macros take integers and floats only: no
+  loads, no pointers ([PureFunctions.md](PureFunctions.md), section 5).
 - `sea.box.set` ([BoxSet.md](BoxSet.md)): cell `p + stride * t := f(t)` for
   `t < n`, f a pure integer body; data memories of the exact layout take
   stride 1 only; the SeaM term `mgen` keeps a symbolic count for data
@@ -340,7 +340,11 @@ projections `ints : S → Ŝ` and `mem : S → Mem`, and for an exit, `emem : E
 memory components are loop state, part of `S` that no rule looks at
 (below, "The claimed memory"). The declared
 functions take `ints s` and the integer inputs; below they are written
-`lo x s` for `lo (xints x) (ints s)`.
+`lo x s` for `lo (xints x) (ints s)`. In the implementation the "integer"
+components of the state, the inputs and the exits that a declaration takes
+are its scalars, integers and floats in order (`isDeclArgType`;
+[FloatingPoint.md](FloatingPoint.md), "As implemented (passes)"): a float
+is a bit-vector of its width to the rules, as an integer is.
 
 A **cell** of `m` is a pair `(o, k) : ObjId × BitVec 64`. A `Ptr` is
 `⟨obj, off⟩`; `Ptr.add p k = ⟨p.obj, p.off + k⟩` (modulo 2^64).
@@ -711,7 +715,7 @@ Implemented, with distinct: `include/sea/Transforms/LoopRules.h`,
 summarizes. What the code fixes beyond the text above:
 
 - the calls of `fp.lo` and `fp.len` are made once, at the top of the head
-  block, over the head's integer arguments (state, then inputs); the
+  block, over the head's integer and float arguments (state, then inputs); the
   manifest lists the left-out components per function (`omitted`), as
   for `generate=`;
 - the offset `o_k` is built from the analysis' terms (`sea.sext` to i64,
@@ -1726,7 +1730,7 @@ with `status: refused`.
 | `summarize.pair-cfg` | pair, distinct | pair (one loop): an update outside the one block that dominates every `loop.next`, or an update on a path to `loop.exit`; pair (two loops): L1's updates in more than one block, or a `loop.next` / `loop.exit` of L1 reached from that block without it dominating; with `instrument-only` also L2's write-once threading (section 4.3) and a loop in two pairs; distinct: updates in more than one block (until general threading, Q11) |
 | `summarize.effect-loops-chain` | effect (several loops) | Lj+1's initial memory is not Lj's exit memory (the argument of Lj's exit block, reached by Lj only), or that exit memory has another use; a loop with more than one exit; L2's exit block reached by another block |
 | `summarize.effect-loops-base` | effect (several loops) | the loops' bases (`writes.base`) are not one SSA value defined before L1 |
-| `summarize.effect-loops-inputs` | effect (several loops) | the loops' integer inputs are not the same SSA values in the same order |
+| `summarize.effect-loops-inputs` | effect (several loops) | the loops' integer and float inputs are not the same SSA values in the same order |
 | `summarize.effect-loops-count` | effect (several loops) | more than two loops (no k-loop theorem yet) |
 | `summarize.effect-mask-loops` | effect-mask | `effect-mask=<h1>+<h2>`: the masked effect is proved for one loop |
 
@@ -2337,7 +2341,7 @@ source once the `witness` and `domain` asserts are proved: manifest
 | `read-not-dominated` | a load that the assumption does not dominate and that does not dominate it |
 | `other-read` | another op uses a version of the chain |
 | `no-witness` | no witness function in the module |
-| `witness-unsupported` | the body uses a value that is not an integer, so no witness signature exists |
+| `witness-unsupported` | the body uses a value that is neither an integer nor a float (a pointer, an address), so no witness signature exists |
 | `straddle-unchecked` | byte entries: a load of more than 16 bytes, or entries of more than 8 bytes, outside the table whose straddle fact is checked |
 
 The free-memory premise of I-c (`hfree`), in sea-bed: one-byte cells of `Mem`
@@ -2367,7 +2371,8 @@ Witness. The pass looks for `@<program>.pre.<tag>.witness` in the module
 (`<tag>`: the box's `NameLoc` name, else `b<n>`, its position among the
 program's box ops), a `sea.func` defined there or declared and defined
 by a `--link` side file. Its signature: the values the body's claim uses
-besides the entry and constants, in order of first use (integers), then
+besides the entry and constants, in order of first use (integers and
+floats; [FloatingPoint.md](FloatingPoint.md), "As implemented (passes)"), then
 the index `k: i64`, returning the entry's type (`i<8w>` for byte
 entries, the cell type otherwise). Another signature is error
 `instances.witness-signature`. The pass asserts at a fresh index k (site

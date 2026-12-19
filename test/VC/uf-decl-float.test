@@ -1,0 +1,69 @@
+// Float arguments and results of sea.uf declarations (docs/design/
+// UninterpretedFunctions.md, section 7): a float is the bit-vector of its
+// width, so a UF over floats is plain bit-vectors (no FP term): every
+// solver takes it, Yices included. The replay prints the table's values
+// as bits and, for the float components, as values (`floats=`).
+RUN: rm -rf %t && split-file %s %t
+
+// congr: g(x, b) = g(y, b) when x and y have equal bits (f32, bf16 -> f64)
+RUN: sea-vc --program=congr %t/fl.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR
+RUN: sea-vc --program=congr --lower --seam %t/fl.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR
+RUN: %if yices %{ sea-vc --program=congr --solver=yices %t/fl.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR %}
+RUN: %if bitwuzla %{ sea-vc --program=congr --solver=bitwuzla %t/fl.mlir | FileCheck %s --check-prefixes=UNSAT,PAIR %}
+PAIR: vc.ackermann-uf: fn.g apps=2 pairs=1 {{.*}}constraints=1
+UNSAT: result: unsat
+RUN: sea-vc --program=congr --smt2 %t/fl.mlir 2>/dev/null | FileCheck %s --check-prefix=SMT2
+SMT2: (declare-fun ack.fn.g.0.arg.0 () (_ BitVec 32))
+SMT2: (declare-fun ack.fn.g.0.arg.1 () (_ BitVec 16))
+SMT2-NOT: fp.
+
+// model: h(1.0) (f16 -> f32) must be below 2.0; the table's value is not:
+// a sat for the model's h (model-only=h), the value printed as bits and as
+// a float
+RUN: sea-vc --program=model %t/fl.mlir > %t/model.txt
+RUN: FileCheck %s --check-prefix=MODEL < %t/model.txt
+RUN: %if yices %{ sea-vc --program=model --solver=yices %t/fl.mlir | FileCheck %s --check-prefix=MODEL %}
+RUN: %if bitwuzla %{ sea-vc --program=model --solver=bitwuzla %t/fl.mlir | FileCheck %s --check-prefix=MODEL %}
+MODEL: replay: assert-failed
+MODEL: validate: {{.*}}mismatches=0
+MODEL: fnval: fn=h arg=15360 value={{[0-9]+}} origin=model floats=h(1)={{[^ ]+}}
+MODEL: uf-cex: model model-only=h
+MODEL: result: sat
+RUN: sea-vc --program=model --format=jsonl %t/fl.mlir > %t/model.jsonl
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/model.txt --jsonl %t/model.jsonl
+RUN: FileCheck %s --check-prefix=MODELJ < %t/model.jsonl
+MODELJ: "kind":"fnval"{{.*}}"floats":"h(1)=
+
+//--- fl.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @g(f32, bf16) -> f64 attributes {sea.uf}
+sea.func private @h(f16) -> f32 attributes {sea.uf}
+sea.program @congr {
+  %x = sea.nondet "x" [0] : f32
+  %y = sea.nondet "y" [1] : f32
+  %b = sea.nondet "b" [2] : bf16
+  %xb = sea.bitcast %x : f32 to i32
+  %yb = sea.bitcast %y : f32 to i32
+  %eq = sea.icmp eq, %xb, %yb : i32
+  sea.assume %eq
+  %r1 = sea.call @g(%x, %b) : (f32, bf16) -> f64
+  %r2 = sea.call @g(%y, %b) : (f32, bf16) -> f64
+  %i1 = sea.bitcast %r1 : f64 to i64
+  %i2 = sea.bitcast %r2 : f64 to i64
+  %ok = sea.icmp eq, %i1, %i2 : i64
+  sea.assert %ok
+  sea.halt
+}
+sea.program @model {
+  %x = sea.const 1.0 : f16
+  %r = sea.call @h(%x) : (f16) -> f32
+  %two = sea.const 2.0 : f32
+  %lt = sea.fp.cmp olt, %r, %two : f32
+  sea.assert %lt
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

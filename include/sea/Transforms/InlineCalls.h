@@ -20,18 +20,23 @@
 namespace sea {
 
 /// Inlines every sea.call of every sea.program of `module` (calls in the
-/// copies included). Returns the number of calls inlined, or failure (with
-/// an error) on a postcondition violation (sea-inline-calls.postcondition).
+/// copies included) but those of `sea.uf` declarations, which stay. Returns the
+/// number of calls inlined, or failure (with an error) on a postcondition
+/// violation (sea-inline-calls.postcondition).
 mlir::FailureOr<uint64_t> inlineCalls(mlir::ModuleOp module);
 
 /// The pass (on a module: it reads the callees, siblings of the programs).
 std::unique_ptr<mlir::Pass> createInlineCallsPass();
 
-/// The first op of `program` that is a sea.call, or null.
+/// The first op of `program` that is a sea.call of a macro (not of a
+/// `sea.uf` declaration, an uninterpreted function whose calls stay), or
+/// null.
 mlir::Operation *findCallOp(ProgramOp program);
 
-/// Refuses a program with a sea.call (error lower.call-op): a pass of the
-/// VC lowering, whose passes take programs without calls.
+/// Refuses a program with a sea.call of a macro (error lower.call-op): a
+/// pass of the VC lowering, whose passes take programs without calls but
+/// those of `sea.uf` declarations (docs/design/UninterpretedFunctions.md,
+/// section 7).
 std::unique_ptr<mlir::Pass> createRefuseCallsPass();
 
 } // namespace sea

@@ -245,6 +245,12 @@ struct JobOptions {
   /// manifest's discharge.under), since its parts drop the program's
   /// sea.lemmas
   uint64_t lemmaObligations = 0;
+  /// the axiom instances of the program (sea-vc's assume.uf-axiom: axioms
+  /// applied, instances; 0: none): every part keeps them (the parts are the
+  /// lowered program, cone-pruned under --split-asserts), so the job prints
+  /// the line and lists `uf-axiom` in under=
+  /// (docs/design/UninterpretedFunctions.md, 9.6, 9.7)
+  uint64_t ufAxiomLemmas = 0, ufAxiomInstances = 0;
   /// a pair program of sea-summarize-loops (sea-vc's
   /// assume.pair-iteration): the iteration program and the number of its
   /// asserts the pair program assumes (0: none, not a pair program); the
@@ -326,16 +332,24 @@ struct PartRun {
   std::string premiseText;
   std::vector<std::pair<std::string, std::string>> premiseFields;
   /// its model, as it printed it after a sat answer: its `nondet`,
-  /// `memread` and `print*` records, in order (isModelRecord)
+  /// `memread`, `print*` and `uf-*` records, in order (isModelRecord)
   std::vector<out::Record> model;
+  /// its sat holds for the model's table of an uninterpreted function only
+  /// (`uf-cex` unconfirmed, or model-only= of sea.uf functions): ` uf=model`
+  /// on its part line
+  bool ufModel = false;
 };
 
 /// A record of a part's model: what sea-vc prints of a sat answer's
 /// counterexample (the nondet values, the memory reads, the program's
-/// prints), not the replay's verdict (`replay`, `validate`).
+/// prints, the tables of uninterpreted functions and what the answer rests
+/// on: `fnval` (sea.uf values), `uf-value`, `uf-cex*`, e.g. `model-only=`
+/// of sea.uf functions), not
+/// the replay's verdict (`replay`, `validate`).
 inline bool isModelRecord(llvm::StringRef kind) {
   return kind == "nondet" || kind == "memread" || kind == "print" ||
-         kind.starts_with("print.");
+         kind.starts_with("print.") || kind == "fnval" || kind == "uf-value" ||
+         kind.starts_with("uf-cex");
 }
 
 inline std::string locText(mlir::Location loc) {
@@ -507,6 +521,11 @@ inline void readPartOutput(llvm::StringRef path, PartRun &r) {
           m.set(k, std::move(raw));
       if (auto t = o->getString("text"))
         m.text = t->str();
+      if (*kind == "uf-cex")
+        if (auto v = o->getString("value"); (v && *v == "unconfirmed") ||
+                                            o->getString("model_only") ||
+                                            o->getString("table"))
+          r.ufModel = true;
       r.model.push_back(std::move(m));
     } else if (std::optional<diag::ReadRecord> d = diag::readRecord(*o)) {
       // the kind is the record's tag, also for a multi-line error (whose
@@ -613,12 +632,12 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "split-asserts-dir", "split-asserts-max-time", "split-asserts-log",
       "split-asserts-only", "recover-asserts", "abstract-in",
       "recover-asserts-markers", "program", "format", "vcgen-only", "config",
-      "link", "lower", "lower-opt", "lower-disable", "range-fold",
-      "expand-memmove", "box-all-expand", "merge-witnesses", "place-in",
-      "place-out", "symbolic-size", "max-symbolic-size", "place-slots",
-      "place-redzone", "ptr-meta-addr", "ptr-meta-root", "widen-memory",
-      "widen-memory-report", "widen-memory-per-class", "ptr-mode",
-      "ptr-int-idiom",
+      "link", "link-override-uf", "lower", "lower-opt", "lower-disable",
+      "range-fold", "expand-memmove", "box-all-expand", "merge-witnesses",
+      "place-in", "place-out", "symbolic-size", "max-symbolic-size",
+      "place-slots", "place-redzone", "ptr-meta-addr", "ptr-meta-root",
+      "widen-memory", "widen-memory-report", "widen-memory-per-class",
+      "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
@@ -1407,6 +1426,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     mlir::OwningOpRef<mlir::ModuleOp> partModule =
         mlir::ModuleOp::create(mlir::UnknownLoc::get(ctx));
     sea::copyFpEnv(program, *partModule);
+    sea::copyUfDecls(program, *partModule);
     mlir::OpBuilder pb = mlir::OpBuilder::atBlockEnd(partModule->getBody());
     ProgramOp part = makeSplitAssertsPart(program, i, nParts, pb);
     if (!part)
@@ -1537,6 +1557,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       mlir::OwningOpRef<mlir::ModuleOp> copy =
           mlir::ModuleOp::create(part.getLoc());
       sea::copyFpEnv(*partModule, *copy);
+      sea::copyUfDecls(*partModule, *copy);
       copy->push_back(part->clone());
       if (o.printRefs != PrintRefs::AsIs || o.sinkAssumes) {
         mlir::PassManager pm(ctx);
@@ -1846,6 +1867,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
   // --split-asserts)
   if (o.lemmaObligations)
     jobUnder.insert("lemma-obligations");
+  // the axioms of the program's instances, trusted
+  if (o.ufAxiomInstances)
+    jobUnder.insert("uf-axiom");
   // a pair program: the iteration program's asserts, assumed
   if (o.pairIterationAsserts)
     jobUnder.insert("pair-iteration");
@@ -2488,6 +2512,10 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       rec.str("solve_time", llvm::formatv("{0:f3}", r.solveSeconds).str());
       text += llvm::formatv(" solve-time={0:f3}", r.solveSeconds).str();
     }
+    if (r.ufModel) {
+      rec.str("uf", "model");
+      text += " uf=model";
+    }
     if (!r.failAt.empty()) {
       rec.str("fail_at", r.failAt);
       text += " fail-at=" + r.failAt;
@@ -2749,6 +2777,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
     if (o.lemmaObligations)
       out.lines() << "assume.lemma-obligations: lemmas=" << o.lemmaObligations
                   << "\n";
+    if (o.ufAxiomInstances)
+      out.lines() << "assume.uf-axiom: lemmas=" << o.ufAxiomLemmas
+                  << " instances=" << o.ufAxiomInstances << "\n";
     if (o.pairIterationAsserts)
       out.lines() << "assume.pair-iteration: program=" << o.pairIterationProgram
                   << " asserts=" << o.pairIterationAsserts << "\n";

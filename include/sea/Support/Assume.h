@@ -50,6 +50,14 @@
 //                                the module's lemmas; discharged by the
 //                                program's own run, sea-vc --lower, which
 //                                checks every obligation)
+//            uf-axiom            the axioms of the program's axiom
+//                                instances hold for the functions
+//                                (VC; lemmas= the axioms applied,
+//                                instances= their applications, counted
+//                                before any pass; checked by no job yet:
+//                                runs report a false instance,
+//                                docs/design/UninterpretedFunctions.md,
+//                                9.6)
 //            pair-iteration      the asserts of the iteration program a
 //                                pair program of sea-summarize-loops
 //                                (pair=) assumes hold (VC; program= the
@@ -67,6 +75,15 @@
 //                                value the environment over-defines by
 //                                saturation (runs: the saturated
 //                                conversions; FloatingPoint.md, D10, O6)
+//            uf-function         every sea.uf declaration the VC applies is
+//                                a deterministic, total, stateless function
+//                                of its argument bits: the functional-
+//                                consistency pairs of its applications (VC;
+//                                funcs= the declarations, calls= the
+//                                encoded sea.call ops, names= the symbols;
+//                                trusted, as the front end's flags;
+//                                docs/design/UninterpretedFunctions.md,
+//                                section 4)
 //  Ledger  what one run / one VC / one report relied on:
 //            use(name, n)          n steps of a run rested on it (summed;
 //                                  a call with n > 0 counts one run)
@@ -130,11 +147,13 @@ enum class Name : unsigned {
   PtrIntCopyInb,
   UnrollBound,
   LemmaObligations,
+  UfAxiom,
   PairIteration,
   FpNanBits,
   FpToIntInRange,
+  UfFunction,
 };
-constexpr unsigned kNames = 16;
+constexpr unsigned kNames = 18;
 
 /// `memset-bound`, `a-sep`, ...
 llvm::StringRef nameOf(Name a);

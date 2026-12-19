@@ -30,7 +30,13 @@
 //     link.module-attr-mismatch (the module attribute rule above),
 //     link.symbol-clash (a symbol defined twice), link.signature-mismatch
 //     (a declaration and a definition, or two declarations, of one name
-//     with different signatures); parse and verifier
+//     with different signatures), link.uf-defined (a definition of a name
+//     declared `sea.uf`, an uninterpreted function, or a
+//     sea.uf declaration of a defined name; docs/design/
+//     UninterpretedFunctions.md, section 7; with overrideUf the definition
+//     replaces the declaration instead, warning link.uf-overridden),
+//     link.uf-mismatch (two
+//     declarations of one name, one with sea.uf); parse and verifier
 //     errors as MLIR reports them (call.recursive across files among
 //     them).
 //
@@ -55,7 +61,7 @@ static StringAttr symbolNameOf(Operation &op) {
   return op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
 }
 
-FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
+FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file, bool overrideUf) {
   OwningOpRef<ModuleOp> side =
       parseInputFile(file, dst.getContext(), nullptr, /*verify=*/false);
   if (!side)
@@ -171,6 +177,47 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
         ok = false;
         continue;
       }
+      // an uninterpreted function (sea.uf): a definition replaces it only
+      // with overrideUf, and a declaration of one name is one or the other
+      // (docs/design/UninterpretedFunctions.md, section 7)
+      if (isUfDecl(prev) || isUfDecl(cur)) {
+        const bool bothDecls = prev.isExternal() && cur.isExternal();
+        if (!bothDecls && overrideUf) {
+          // the definition replaces the sea.uf declaration (the same
+          // signature, checked above): the attribute goes with it
+          FuncOp def = prev.isExternal() ? cur : prev;
+          FuncOp decl = prev.isExternal() ? prev : cur;
+          // the axioms over the declaration keep their function
+          // (kUfOverriddenAttrName: sea-run checks them on the body)
+          def->setAttr(kUfOverriddenAttrName, UnitAttr::get(def.getContext()));
+          diag::warn("link.uf-overridden",
+                     "@" + name.getValue() + ": the definition at " +
+                         formatLoc(def.getLoc()) +
+                         " replaces the sea.uf declaration at " +
+                         formatLoc(decl.getLoc()) +
+                         " (--link-override-uf): the run computes it by "
+                         "its body",
+                     def.getLoc());
+        } else if (!bothDecls || isUfDecl(prev) != isUfDecl(cur)) {
+          diag::error(bothDecls ? "link.uf-mismatch" : "link.uf-defined",
+                      "@" + name.getValue() + " of side file '" + file + "' " +
+                          (bothDecls
+                               ? std::string("is declared with and without "
+                                             "sea.uf (here and at ") +
+                                     formatLoc(prev.getLoc()) + ")"
+                               : std::string("and the ") +
+                                     (prev.isExternal() ? "declaration"
+                                                        : "definition") +
+                                     " at " + formatLoc(prev.getLoc()) +
+                                     ": a definition replaces a sea.uf "
+                                     "declaration only with "
+                                     "--link-override-uf") +
+                          " (docs/design/UninterpretedFunctions.md, section 7)",
+                      op.getLoc());
+          ok = false;
+          continue;
+        }
+      }
       if (cur.isExternal()) {
         resolved.push_back(cur);
       } else {
@@ -201,10 +248,11 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file) {
   return n;
 }
 
-FailureOr<unsigned> linkFiles(ModuleOp dst, ArrayRef<std::string> files) {
+FailureOr<unsigned> linkFiles(ModuleOp dst, ArrayRef<std::string> files,
+                              bool overrideUf) {
   unsigned n = 0;
   for (const std::string &f : files) {
-    FailureOr<unsigned> k = linkFile(dst, f);
+    FailureOr<unsigned> k = linkFile(dst, f, overrideUf);
     if (failed(k))
       return failure();
     n += *k;
@@ -231,9 +279,15 @@ public:
   ListOption<std::string> files{
       *this, "files",
       llvm::cl::desc("the side files, linked in order (sea.func ops only)")};
+  Option<bool> overrideUf{
+      *this, "override-uf",
+      llvm::cl::desc("a definition replaces a sea.uf declaration of its name "
+                     "(the attribute dropped); default false: "
+                     "link.uf-defined"),
+      llvm::cl::init(false)};
 
   void runOnOperation() override {
-    if (failed(linkFiles(getOperation(), files)))
+    if (failed(linkFiles(getOperation(), files, overrideUf)))
       signalPassFailure();
   }
 };

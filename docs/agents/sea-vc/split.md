@@ -1,6 +1,6 @@
 # sea-vc: Case splitting
 
-The details behind the `sea-vc --help` category `split` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` shows one line each). [sea-vc reference](index.md) lists the pages.
+The details behind the `sea-vc --help` category `split` and the workflow topics of `sea-vc --agent`, which point here. Sections: the reference text of the area, its commands with their notes, its output lines and jsonl records, and every option of the category with its full description (`--help` or the help page shows one line each). [sea-vc reference](index.md) lists the pages.
 
 ## Reference
 
@@ -140,7 +140,7 @@ The records of this area (`--format=jsonl`): `split-part-start`, `split-part`, `
 
 ## Options
 
-The full descriptions; `sea-vc --help` shows one line each.
+The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<category>` shows one line each.
 
 - `--split=<selector>`: Split the VC on a Boolean: an i1 value or a block guard of the encoded program, by VC name (%x, nd.\<site\>, ^bb3) or @\<file\>:\<line\> (the one i1 op result there). Two parts: the value fixed to 1 / 0 (the guard to true / false) before SeaM rewrites its uses, each with its condition. Repeatable (nested splits)
 - `--split-leaves=<selector>`: Split the VC on an address or integer (iN, N \> 1) value whose term is an ite tree (an address: or ptr-from-bits of one): one part per distinct leaf, the value fixed to the leaf, with the disjunction of the leaf's path conditions. Selector as for `--split`; `@<file>:<line>[:<col>]` prefers address op results, then address block arguments, then integer op results, then integer block arguments (`--split`: i1 op results, then block arguments); only the first non-empty class may be ambiguous, `:<col>` picks within it

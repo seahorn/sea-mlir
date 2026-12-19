@@ -18,7 +18,9 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include <memory>
 
@@ -405,8 +407,64 @@ mlir::Location withoutNames(mlir::Location loc);
 /// The first sea.call in `root`, or in a macro it calls (transitively),
 /// whose callee is a declaration (a sea.func without a body; null if
 /// none): sea-inline-calls (call.undefined) and the interpreter
-/// (interp.call-undefined) refuse such a program.
+/// (interp.call-undefined) refuse such a program. A declaration marked
+/// `sea.uf` (an uninterpreted function) counts as defined:
+/// sea-inline-calls keeps its calls, the interpreter takes its values
+/// from the run's source.
 CallOp findUndefinedCall(mlir::Operation *root);
+
+/// `sea.uf`, a unit attribute on a body-less private sea.func: an
+/// uninterpreted function (docs/design/UninterpretedFunctions.md, section
+/// 7). Trusted: a deterministic, total, stateless function of its
+/// argument bits (assume.uf-function). Each sea.call of it stays a call
+/// (sea-inline-calls keeps it) and is an application `fn.<symbol>(args)` in
+/// the VC; the module does not define it (sea-link refuses a definition,
+/// link.uf-defined, unless override-uf), and sea-run takes its values from
+/// its inputs. The verifier (SeaDialect::verifyOperationAttribute):
+/// on a sea.func declaration only (uf.body), at least one argument and one
+/// result (uf.signature; integers or floats, as every sea.func), its
+/// symbol not starting with `sea.` (uf.reserved-name: the names of the
+/// built-in functions, fn.sea.fp.exp.<type>) and of letters, digits,
+/// `_ . $ -` only (uf.name, isUfSymbol).
+inline constexpr llvm::StringLiteral kUfAttrName = "sea.uf";
+/// Whether \p name may be the symbol of a sea.uf declaration: non-empty,
+/// letters, digits, `_`, `.`, `$` and `-` only, so it goes into key=value
+/// output, input rows `fn.<name>@<args>=<v>` and SMT-LIB symbols as is.
+inline bool isUfSymbol(llvm::StringRef name) {
+  return !name.empty() && llvm::all_of(name, [](char c) {
+    return llvm::isAlnum(c) || c == '_' || c == '.' || c == '$' || c == '-';
+  });
+}
+/// `sea.uf_overridden`, a unit attribute sea-link puts on a definition
+/// that replaced a sea.uf declaration (--link-override-uf): the function the
+/// axioms over that declaration are about, now computed by its body. Not an
+/// uninterpreted function (ufCallee is null: inlined, no fn.<f> in the VC);
+/// an application for the axioms (sea::ufApplication): sea-run checks them
+/// on the body, sea-vc refuses them (link.uf-axiom-overridden;
+/// docs/design/UninterpretedFunctions.md, section 9, "As implemented
+/// (axioms)").
+inline constexpr llvm::StringLiteral kUfOverriddenAttrName =
+    "sea.uf_overridden";
+/// Whether \p fn is a sea.uf declaration.
+bool isUfDecl(FuncOp fn);
+/// The callee of \p op if it is a sea.call of a definition that replaced a
+/// sea.uf declaration (kUfOverriddenAttrName), else null.
+FuncOp ufOverriddenCallee(mlir::Operation *op);
+/// The callee of \p op if it is a sea.call of a sea.uf declaration, else
+/// null.
+FuncOp ufCallee(mlir::Operation *op);
+/// The name of the uninterpreted function \p op may apply, without the VC
+/// prefix `fn.`: fpMathFnName's for a math op the VC may abstract
+/// (isFpMathUf: `sea.fp.exp.<type>`, `sea.fp.sqrt.<type>.<mode>.ulp<n>`),
+/// the callee's symbol
+/// for a sea.call of a sea.uf declaration, empty otherwise. One name per
+/// function: the VC's declaration, the replays' tables and the output.
+std::string ufNameOf(mlir::Operation *op);
+/// Clones the sea.uf declarations of \p from (a module, or the module of
+/// an op in one) into \p to, but those \p to has: a module made for a
+/// program (a part, a cut query) has the functions its calls name, as
+/// copyFpEnv gives it the environment.
+void copyUfDecls(mlir::Operation *from, mlir::ModuleOp to);
 
 } // namespace sea
 

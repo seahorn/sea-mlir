@@ -3,6 +3,7 @@
 
 add_mlir_library(SeaSupport
   AgentGuide.cpp
+  HelpPages.cpp
   Assume.cpp
   BoostException.cpp
   Diag.cpp

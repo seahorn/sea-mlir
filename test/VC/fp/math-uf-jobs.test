@@ -1,0 +1,138 @@
+// A counterexample that depends on a bounded op's table (docs/design/
+// FpMath.md, 7.3): run B takes the model's value of sqrt(4.0) ulp 1, one
+// step from 2.0 (the declaration allows it), and confirms the sat; the
+// answer holds for that table, marked UF-dependent (table=, uf=model) in
+// every job that reports it, no side taken. Each program assumes the value
+// within one step of 2.0, so that the model's value is one the bound allows.
+RUN: rm -rf %t && split-file %s %t
+
+// --reach: run B reaches the assert's failure only after the
+// non-reference value: uf=model; the assume before it, uf=real
+RUN: sea-vc --fp-math=uf --reach=all %t/one.mlir | FileCheck %s --check-prefix=REACH
+REACH-DAG: reach: {{.*}} reachable op=sea.assume {{.*}}uf=real
+REACH-DAG: reach: {{.*}}#4.fail reachable op=sea.print {{.*}}uf=model
+REACH: reach.summary: {{.*}}uf-model=
+
+// --split-asserts: the part's sat is table-dependent: uf=model, its row
+// relayed
+RUN: sea-vc --fp-math=uf --lower --split-asserts %t/one.mlir | FileCheck %s --check-prefix=SPLIT
+SPLIT: split-asserts.part: 0 {{.*}}result=sat status=0 {{.*}}uf=model
+SPLIT: fnval: fn=sea.fp.sqrt.f32.rtp.ulp1 {{.*}}part=0
+SPLIT: uf-cex: confirmed path=same table=sea.fp.sqrt.f32.rtp.ulp1 part=0
+
+// --check-inb: the index is out of bounds only after the non-reference
+// value: the part's violation holds for that table, uf=model
+RUN: sea-vc --fp-math=uf --lower --seam --ackermannize=off --check-inb %t/inb.mlir | FileCheck %s --check-prefix=INB
+INB: check-inb.part: 0 {{.*}}result=sat status=0 {{.*}}uf=model
+
+// the cut check: the loop reaches its cut only when sqrt(4.0) is not 2.0;
+// the cut query's sat is confirmed with that table: the cut reached,
+// uf=model, status 9 (also under --reach, the cut a target)
+RUN: bash -c 'sea-vc --fp-math=uf --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.txt 2>&1; test $? -eq 9'
+RUN: FileCheck %s --check-prefix=CUT < %t/cut.txt
+CUT-NOT: unroll.cut-check
+CUT: unroll-cuts.uf-cex: confirmed path=same table=sea.fp.sqrt.f32.rtp.ulp1
+CUT: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUT: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+RUN: bash -c 'sea-vc --fp-math=uf --lower --unroll=6 --unroll-check-cuts --reach %t/cut.mlir > %t/cutr.txt 2>&1; test $? -eq 9'
+RUN: FileCheck %s --check-prefix=CUTR < %t/cutr.txt
+CUTR: reach: {{.*}} reachable op=sea.unreachable {{.*}}uf=model
+CUTR: unroll-bound-reached: head=1 ctx=[6] uf=model
+CUTR: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+
+//--- one.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @one {
+  %x = sea.nondet "x" [0] : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %four = sea.const 1082130432 : i32
+  %is4 = sea.icmp eq, %xb, %four : i32
+  sea.assume %is4
+  %s = sea.fp.sqrt upward %x ulp 1 : f32
+  %sb = sea.bitcast %s : f32 to i32
+  %lo = sea.const 1073741823 : i32
+  %d = sea.sub %sb, %lo : i32
+  %c2 = sea.const 2 : i32
+  %near = sea.icmp ule, %d, %c2 : i32
+  sea.assume %near
+  %two = sea.const 1073741824 : i32
+  %eq = sea.icmp eq, %sb, %two : i32
+  sea.assert %eq
+  sea.halt
+}
+}
+
+//--- inb.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z8 = sea.const 0 : i8
+  %m0 = sea.mem.const %z8 : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %four = sea.const 1082130432 : i32
+  %is4 = sea.icmp eq, %xb, %four : i32
+  sea.assume %is4
+  %s = sea.fp.sqrt upward %x ulp 1 : f32
+  %sb = sea.bitcast %s : f32 to i32
+  %lo = sea.const 1073741823 : i32
+  %d = sea.sub %sb, %lo : i32
+  %c2 = sea.const 2 : i32
+  %near = sea.icmp ule, %d, %c2 : i32
+  sea.assume %near
+  %two = sea.const 1073741824 : i32
+  %ne = sea.icmp ne, %sb, %two : i32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %ne, %c9, %c1 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  %t = sea.const 1 : i1
+  sea.assert %t
+  sea.halt
+}
+}
+
+//--- cut.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @cut {
+  %z = sea.const 0 : i32
+  %one = sea.const 1 : i32
+  %x = sea.nondet "x" [0] : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %four = sea.const 1082130432 : i32
+  %is4 = sea.icmp eq, %xb, %four : i32
+  sea.assume %is4
+  %s = sea.fp.sqrt upward %x ulp 1 : f32
+  %sb = sea.bitcast %s : f32 to i32
+  %lo = sea.const 1073741823 : i32
+  %d = sea.sub %sb, %lo : i32
+  %c2 = sea.const 2 : i32
+  %near = sea.icmp ule, %d, %c2 : i32
+  sea.assume %near
+  %two = sea.const 1073741824 : i32
+  %big = sea.icmp ne, %sb, %two : i32
+  sea.br ^h(%z : i32)
+^h(%i: i32):
+  %n = sea.const 3 : i32
+  %lt = sea.icmp ult, %i, %n : i32
+  %c = sea.or %lt, %big : i1
+  sea.cond_br %c, ^b, ^end
+^b:
+  %i1 = sea.add %i, %one : i32
+  sea.br ^h(%i1 : i32)
+^end:
+  %t = sea.const true
+  sea.assert %t
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

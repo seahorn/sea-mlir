@@ -75,9 +75,9 @@
 // Witness (I-c condition 3). For a one-dimension precondition, a sea.func
 // @<program>.pre.<tag>.witness in the module, of the signature
 //   (x_1, ..., x_m, k: i64) -> <entry type>
-// with x_i the integers the body uses besides the entry and constants, in
-// order of first use. The pass asserts, at one arbitrary k (a fresh
-// site), (k ult N) implies phi(k, witness(.., k)), named
+// with x_i the integers and floats (isDeclArgType) the body uses besides
+// the entry and constants, in order of first use. The pass asserts, at one
+// arbitrary k (a fresh site), (k ult N) implies phi(k, witness(.., k)), named
 // sea.instances.witness. <tag> is the box's NameLoc name, else b<n>, its
 // position among the program's box ops (as sea-lower-box-all).
 //
@@ -189,6 +189,7 @@ struct Pre {
   std::set<std::string> reasons;
   SmallVector<Term> terms;
   SmallVector<Value> thetaFree;
+  /// every value of thetaFree is an integer or a float (a witness argument)
   bool thetaFreeInts = true;
   std::string witnessName;
   FuncOp witness;
@@ -519,7 +520,7 @@ void thetaFreeValues(Pre &p) {
       free.insert(o);
   p.thetaFree.assign(free.begin(), free.end());
   p.thetaFreeInts = llvm::all_of(
-      p.thetaFree, [](Value v) { return isa<IntegerType>(v.getType()); });
+      p.thetaFree, [](Value v) { return isDeclArgType(v.getType()); });
 }
 
 /// The table of (entry bytes w, load bytes L) whose straddle fact is
@@ -1174,9 +1175,6 @@ public:
       llvm::cl::init("")};
 
   void runOnOperation() override {
-    if (failed(refuseFloatValues(getOperation(), "instances",
-                                 "sea-instantiate-assumes")))
-      return signalPassFailure();
     if (manifest.empty()) {
       diag::error("instances.manifest-missing",
                   "sea-instantiate-assumes: needs manifest=<file> (the "

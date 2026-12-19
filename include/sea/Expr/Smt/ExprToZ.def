@@ -383,6 +383,8 @@ inline Z3_ast mk_fpop_core(z3::context &ctx, const expr::Operator &op,
                             Z3_get_bv_sort_size(ctx, sortArg(2)));
   case FpOpKind::FP_RTI:
     return Z3_mk_fpa_round_to_integral(ctx, zargs[0], zargs[1]);
+  case FpOpKind::FP_SQRT:
+    return Z3_mk_fpa_sqrt(ctx, zargs[0], zargs[1]);
   }
   return nullptr;
 }

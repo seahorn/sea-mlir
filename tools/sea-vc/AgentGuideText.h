@@ -8,12 +8,13 @@
 // (include/sea/Support/AgentGuide.h). A topic is a workflow: the intent, a
 // short session, the flags that combine for a goal, how to read the
 // result, foot-guns, and the docs page to read next. Option mechanics are
-// in --help (one line each) and docs/agents/sea-vc/<category>.md.
+// in --help (one line each), the help pages (--help-page=<category>: also
+// the options --help leaves out) and docs/agents/sea-vc/<category>.md.
 // Budgets (test/Tools/agent-guide.test, Inputs/agent-budget.py): the
 // router <= 3 KB without its DOCS lines, a topic <= 6 KB, as printed. Every
 // option a DECIDE, SESSION or COMBINATIONS section names is in the visible
-// --help (Inputs/agent-recommended.py). Every command a topic shows runs on
-// a small input in test/Tools/agent-examples.test.
+// --help or on a help page (Inputs/agent-recommended.py). Every command a topic
+// shows runs on a small input in test/Tools/agent-examples.test.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_TOOLS_SEA_VC_AGENTGUIDETEXT_H
@@ -57,8 +58,8 @@ STATUS (exit code; full list: --agent=status):
   5 a SeaM rewrite invalid or premise-false: do not trust the verdict
   6-10 job-specific (--agent=status)
 
-OPTIONS: sea-vc --help (--help-hidden: all).
-DOCS PAGES: docs/agents/sea-vc/index.md (per --help category),
+OPTIONS: sea-vc --help, --help-page (more), --help-hidden (all).
+DOCS PAGES: docs/agents/sea-vc/index.md (per category),
 docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
 sea-seam-export --agent, sea-reduce-test --agent (minimize a job).
@@ -99,7 +100,30 @@ INPUT FORM (checked; anything else is an error, never approximated):
   sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
   conversions need z3 or --solver=bitwuzla (not bf16): Yices and --terms
   refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
-  sea.fp.exp is refused (vc.fp-op-unsupported: sea-run only).
+  sqrt / reciprocal are exact. exp, log, rsqrt and ops with `ulp n` are
+  refused (vc.fp-op-unsupported: sea-run only) unless --fp-math=uf: an
+  uninterpreted function per (op, type, mode, n), Ackermann-lowered; a
+  sat is replayed with the model's values and with run B, the model's
+  value where the op's bound allows it, else the reference (uf-cex:
+  confirmed path=same|diverged, a run of the program, status 0, ending
+  [table=<f,...>] when run B took in-bound values other than the
+  reference: printed as fnval: rows sea-run --input-file replays, the
+  answer marked as depending on those tables, no side taken;
+  unconfirmed: the uf.value: lines, status 10). A call of a `sea.uf`
+  declaration (a function the module does not define, e.g. one the
+  client supplies) is an uninterpreted function, always: a sat is a
+  counterexample for the model's function, marked UF-dependent, no sides
+  (fnval: lines, which sea-run --input-file replays; uf-cex: model
+  model-only=<f>, status 0); assume.uf-function counts the trust
+  (docs/design/UninterpretedFunctions.md, section 7). Axioms (sea.lemma
+  axiom, no body) state facts of a math op or a sea.uf: each sea.apply
+  asserts its requires R (the call site's obligation) and is an instance
+  R & G -> E (G its guard `when`), a local assume at the application
+  (assume.uf-axiom); run B finding one false is uf.axiom-violated (status
+  4); every execution falsifying an instance on its path is warning
+  uf.axioms-vacuous. `axiom trigger` (requires true, the condition in
+  `when`): an instance after each application (--uf-instantiate=unary,
+  uf.instances:). These options: sea-vc --help-page=uf.
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -138,7 +162,7 @@ without --unroll or --summarize-loops; --mem=lambda is z3 only.
 
 MORE: docs/agents/running.md, docs/guide/output.md,
 docs/agents/sea-vc/solve.md, docs/agents/sea-vc/lower.md, docs/agents/profiles.md;
-sea-vc --help (categories solve, lower, config).
+sea-vc --help-page=solve and =lower.
 )"},
     {"replay", "read a counterexample; a replay that does not confirm it",
      R"(INTENT: read a counterexample, run it again, and tell a program bug from a
@@ -210,7 +234,7 @@ FOOT-GUNS:
 
 MORE: docs/guide/counterexamples.md, docs/reference/print.md,
 docs/agents/sea-vc/replay.md (every replay line), docs/design/Print.md,
-docs/agents/minimizing.md; sea-vc --help (category replay).
+docs/agents/minimizing.md; sea-vc --help-page=replay.
 )"},
     {"slow", "slow, timeout, out of memory: size or search, census",
      R"(INTENT: a job is slow, times out or runs out of memory: find whether the
@@ -292,7 +316,7 @@ MORE: docs/agents/slow-vc.md (steps 0-8), docs/agents/blowups.md (census,
 growth, switches), docs/agents/sea-vc/slow.md (every stats and budget line),
 docs/agents/sea-vc/ackermann.md, docs/agents/sea-vc/encode.md,
 docs/agents/sea-vc/solve.md (--solver=arena);
-sea-vc --help (categories slow, ackermann, encode, solve).
+sea-vc --help-page=slow, =ackermann, =encode, =solve, =seam, =lower.
 )"},
     {"split", "case-split a hard query; what to split on",
      R"(INTENT: a query times out and you suspect one path-merged value (an address
@@ -351,7 +375,7 @@ FOOT-GUNS:
   - Rankings are cheap counts, not a measure of hardness.
 
 MORE: docs/design/Split.md, docs/agents/sea-vc/split.md (every split line
-and field); sea-vc --help (category split).
+and field); sea-vc --help-page=split.
 )"},
     {"seam", "pointers and objects with SeaM; the premises it assumes",
      R"(INTENT: verify programs with pointers and objects efficiently. --seam
@@ -415,7 +439,7 @@ FOOT-GUNS:
 MORE: docs/reference/seam.md (background), docs/design/SeaM.md,
 docs/design/SeaM-memops.md, docs/agents/sea-vc/seam.md (every flag, rule
 counter and line), docs/agents/sea-vc/memory.md (memory model);
-sea-vc --help (categories seam, memory).
+sea-vc --help-page=seam, =memory, =ackermann and =lower.
 )"},
     {"checks", "named assumptions and the jobs that discharge them",
      R"(INTENT: an answer that rests on a named assumption is only as good as the
@@ -431,6 +455,7 @@ LEDGER (lines an answer rests on; read them after every unsat):
   assume.lemma-obligations: lemmas=<n>   obligations unchecked: --reach /
     R_T / a sea-split-lemmas part (ensures assumed), --check-inb /
     --check-align / --check-ptr-index (requires => ensures assumed)
+  assume.uf-axiom: lemmas=<n> instances=<i>   axioms over exp / sea.uf
   assume.pair-iteration: program=<p> asserts=<n>   a pair program assumes
     n asserts of iteration program <p>: unsat needs <p> unsat too
   assume.memset-bound: count=<n> bound=<K> symbolic lengths <= K (no --seam)
@@ -518,7 +543,7 @@ FOOT-GUNS:
 
 MORE: docs/design/CheckInb.md, docs/agents/sea-vc/checks.md (every ledger
 and job line), docs/reference/output-formats.md ("The A-INB discharge
-job"), docs/design/PtrIndex.md; sea-vc --help (category checks).
+job"), docs/design/PtrIndex.md; sea-vc --help-page=checks.
 )"},
     {"lemma", "a fact proved once, applied often: sea.lemma",
      R"(INTENT: prove a hard arithmetic fact once, in small guided queries, and
@@ -635,7 +660,8 @@ COMBINATIONS:
 READ (text -> jsonl kind: fields):
   unroll: bound=<k> copies=<n> cuts=<m> loops=<l> [at=...]          stat
   assume.unroll-bound: cuts=<m> bound=<k>                            stat
-  unroll-bound-reached: head=<id> ctx=[i,j]   unroll-bound-reached: head, ctx
+  unroll-bound-reached: head=<id> ctx=[i,j] [uf=model]
+                                    unroll-bound-reached: head, ctx, [uf]
   unroll-cuts: unreachable|reached|unknown|error cuts=<m> reached=<r>
                                               unroll-cuts: status, ...
   summary-cex: unconfirmed loops=<n>          summary-cex: value, loops
@@ -660,7 +686,7 @@ FOOT-GUNS:
 
 MORE: docs/design/Unroll.md, docs/design/PureLoops.md (sea.loop and
 summaries), docs/reference/loops-file.md, docs/agents/sea-vc/unroll.md
-(every rule and line); sea-vc --help (category unroll).
+(every rule and line); sea-vc --help-page=unroll and =replay.
 )"},
     {"loop-rules", "loop writes: footprint, effect, pair",
      R"(INTENT: prove what a sea.loop writes for every trip count, without
@@ -805,13 +831,19 @@ FOOT-GUNS:
     (an assume of true, code after an assume of false) is not listed.
   - Not with --smt2, --vcgen-only, --sink-assumes, --ptr-companion=assume|check.
   - --reach-programs exits without a query; run sea-vc on each R_T.
+  - --fp-math=uf: unreachable holds for every function that agrees with
+    the reference at the constant arguments the lowering folds (ops
+    without ulp), so for the declared semantics (vacuity stands);
+    reachable uf=model holds only for the model's tables; run=real on a
+    memory-error: run B broke A-INB.
+    sea.uf calls: a target reached after a sea.uf value is uf=model.
   - Lemmas: unreachable answers rest on the obligations
     (assume.lemma-obligations); a vacuous lemma is every
     name=lemma.<L>.ensures unreachable (docs/design/Lemmas.md).
 
 MORE: docs/guide/proof-controls.md, docs/reference/output-formats.md
 ("Reach"), docs/agents/sea-vc/reach.md (every rule and line);
-sea-vc --help (category reach).
+sea-vc --help-page=reach.
 )"},
     {"smt2", "the query as SMT-LIB; compare the queries of two builds",
      R"(INTENT: get the query out of the tool: to run a solver by hand, to measure
@@ -870,7 +902,8 @@ FOOT-GUNS:
     rewrite: compare queries made with the same flags.
 
 MORE: docs/agents/sea-vc/smt2.md, docs/agents/slow-vc.md section 1,
-docs/agents/gates.md; sea-vc --help (categories smt2, encode).
+docs/agents/gates.md; sea-vc --help-page=smt2, =encode, =ackermann and
+=split.
 )"},
     {"output", "jsonl and jq, BRUNCH stats, logs",
      R"(INTENT: drive sea-vc from a script: one JSON object per stdout line, a
@@ -935,8 +968,7 @@ FOOT-GUNS:
 
 MORE: docs/reference/output-formats.md, docs/reference/logging.md,
 docs/agents/sea-vc/output.md (the guide's full kind table and BRUNCH keys),
-docs/agents/running.md ("Machine-readable output"); sea-vc --help
-(category output).
+docs/agents/running.md ("Machine-readable output"); sea-vc --help-page=output.
 )"},
     {"status", "every exit status and what to do with it",
      R"(INTENT: act on the exit status of a run. The code says what kind of
@@ -951,13 +983,15 @@ STATUS (code: condition -> meaning -> next step):
      -> read result:; sat: --agent=replay; unsat: --agent=reach (vacuity)
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
-        floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
-        <pass>.float-value)
+        floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported;
+        --fp-math=uf, sea.uf: vc.uf-binder,
+        vc.uf-arena, lemma.uf, vc.uf-name-clash, link.uf-defined)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit
   2  sat, but the replay disagrees with the model (a value differs, no
-     failure: vc.replay-no-failure; vc.ackermann-inconsistent)
+     failure: vc.replay-no-failure; vc.ackermann-inconsistent,
+     vc.uf-inconsistent)
      -> a bug in the VC or the interpreter, or a load of a clobbered
         earlier memory version
      -> reduce on the status (sea-reduce-test --agent) and report
@@ -1001,6 +1035,10 @@ STATUS (code: condition -> meaning -> next step):
      -> inconclusive; print: loop.<head>.* lines show the values the
         failed obligation read (state, next, exit.<j>)
      -> unroll those loops instead (--unroll) for a concrete run
+     (--fp-math=uf) sat with the model's values, run B (the values the
+     ops' declarations allow) does not fail the assert (uf-cex:
+     unconfirmed; uf.value: lines)
+     -> inconclusive: the ops are abstract; the property may hold
   Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
   4, 5 or 6 stops the split with it.
 
@@ -1011,7 +1049,7 @@ FOOT-GUNS:
   - 3, 8, 9 and 10 print result: unknown: no verdict either way.
 
 MORE: docs/agents/sea-vc/status.md (every condition, --reach, split,
-which codes are bugs).
+which codes are bugs); sea-vc --help-page=seam.
 )"},
 };
 

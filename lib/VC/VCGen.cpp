@@ -6,6 +6,7 @@
 #include "sea/VC/VCGen.h"
 
 #include "sea/Expr/ExprAPInt.hh"
+#include "sea/Expr/UfAckermann.hh"
 #include "sea/Support/Diag.h"
 
 #include "mlir/IR/RegionGraphTraits.h"
@@ -53,8 +54,11 @@ LogicalResult verifyBmcForm(ProgramOp program) {
   if (box.wasInterrupted())
     return failure();
 
-  // a macro call is encoded only through its inlined body
+  // a macro call is encoded only through its inlined body; a call of a
+  // sea.uf declaration is an application (OpSem)
   WalkResult call = program.walk([&](CallOp op) {
+    if (ufCallee(op))
+      return WalkResult::advance();
     diag::error("vc.call-uninlined",
                 "sea.call needs inlining (sea-vc does it first; sea-opt "
                 "--sea-inline-calls; docs/design/PureFunctions.md)",
@@ -417,16 +421,37 @@ const char *goalConstantCause(const OpSemContext &ctx) {
   return nullptr;
 }
 
-LogicalResult verifyUniqueNames(Expr e, std::string &clash) {
+LogicalResult verifyUniqueNames(Expr e, std::string &clash, bool *reserved) {
+  if (reserved)
+    *reserved = false;
   ExprSet consts;
   filter(e, bind::IsConst(), std::inserter(consts, consts.begin()));
   llvm::StringMap<Expr> byName;
   for (Expr c : consts) {
     std::ostringstream os;
     os << *bind::fname(bind::fname(c));
+    if (llvm::StringRef(os.str()).starts_with(uf::kPrefix)) {
+      clash = os.str();
+      if (reserved)
+        *reserved = true;
+      return failure();
+    }
     auto [it, inserted] = byName.try_emplace(os.str(), c);
     if (!inserted && it->second != c) {
       clash = os.str();
+      return failure();
+    }
+  }
+  // the uninterpreted functions: one declaration per name
+  ExprSet apps;
+  filter(
+      e, [](Expr x) { return uf::isApp(x.get()); },
+      std::inserter(apps, apps.begin()));
+  for (Expr a : apps) {
+    Expr d(a->first());
+    auto [it, inserted] = byName.try_emplace(uf::declName(d.get()), d);
+    if (!inserted && it->second != d) {
+      clash = uf::declName(d.get());
       return failure();
     }
   }

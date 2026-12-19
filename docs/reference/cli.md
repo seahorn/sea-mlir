@@ -27,10 +27,12 @@ sea-vc <file.mlir> [options]
 ```
 
 The input is a module with a `sea.program` in BMC form, or a program that
-`--lower` brings into that form. `sea-vc --help` lists every option in one
-line, grouped in categories; `sea-vc --agent` prints the workflows. Each
-category has a page with the full description of its options, the lines
-they print and the commands that use them:
+`--lower` brings into that form. `sea-vc --help` lists the main options in
+one line each, grouped in categories, and names the help pages;
+`sea-vc --help-page=<category>` prints the category's other options (each
+option is on one of the two; `--help-hidden` lists all); `sea-vc --agent`
+prints the workflows. Each category has a page with the full description of its
+options, the lines they print and the commands that use them:
 
 | category | page | options |
 |---|---|---|
@@ -49,6 +51,7 @@ they print and the commands that use them:
 | `output` | [Output formats](../agents/sea-vc/output.md) | `--format`, `--brunch-stats`, `--log`, `--log-file` |
 | `slow` | [Slow runs and blowups](../agents/sea-vc/slow.md) | `--dag-stats`, `--arith-stats`, `--ite-stats`, `--max-nodes`, `--max-rss`, `--mem-trace`, `--progress`, `--mlir-timing` |
 | `config` | [Config files](../agents/sea-vc/config.md) | `--config` |
+| `uf` | [Uninterpreted functions, axioms, FP math ops](../agents/sea-vc/uf.md) | `--fp-math`, `--uf-*`, `--link-override-uf` |
 
 The exit status codes are on [Exit status codes](../agents/sea-vc/status.md);
 the output lines and jsonl records on
@@ -119,7 +122,8 @@ nondet sites, cast widths, terminators.
 | `sea-opt p.mlir --sccp` | fold constants |
 | `sea-opt p.mlir --sea-place-static` | place abstract objects at addresses (`--sea-place-static="place-out=<file>"` writes the placement, `place-in=<file>` takes it from a file) |
 | `sea-opt p.mlir --sea-reach-target="id=<id>"` | R_T of a reach target (an id of `sea-vc --reach`; `kind=` the run's kinds, e.g. `blocks` for a block target, `covers` for a `sea.cover`, whose R_T fails where the cover is reached with its condition 1): every assert dropped, an `assert(false)` at the top of the target, every other `sea.halt` a `sea.unreachable` |
-| `sea-opt p.mlir --sea-split-lemmas='which=list manifest=<file>'`, `--mlir-print-debuginfo --sea-split-lemmas=which=main\|lemma.<L>` | a module with lemmas as separate programs: `main` (each application `assert requires; assume ensures`, no obligation) and one `lemma.<L>` per lemma (its obligation); `which=list` writes the JSON manifest of the parts (role, lemma, engine, `z3_params`, `rests_on`). A part printed as text needs `--mlir-print-debuginfo` (or `--emit-bytecode`): its assert names are locations ([LemmaJobs.md](../design/LemmaJobs.md#4-the-pass-sea-split-lemmas); a walk-through in [Lemmas](../guide/lemmas.md#lemmas-as-separate-jobs-sea-split-lemmas)) |
+| `sea-opt p.mlir --sea-split-lemmas='which=list manifest=<file>'`, `--mlir-print-debuginfo --sea-split-lemmas=which=main\|lemma.<L>` | a module with lemmas as separate programs: `main` (each application of a theorem `assert requires; assume ensures`, no obligation; the axioms and their applications kept for its run to instantiate) and one `lemma.<L>` per lemma (its obligation); `which=list` writes the JSON manifest of the parts (role, lemma, engine, `z3_params`, `rests_on`). A part printed as text needs `--mlir-print-debuginfo` (or `--emit-bytecode`): its assert names are locations ([LemmaJobs.md](../design/LemmaJobs.md#4-the-pass-sea-split-lemmas); a walk-through in [Lemmas](../guide/lemmas.md#lemmas-as-separate-jobs-sea-split-lemmas)) |
+| `sea-opt p.mlir --sea-instantiate-axioms[='max-instances=<n> max-size=<n>']` | a `sea.apply @A(args)` of every axiom marked `trigger` after each application of its function in a program, one round; `uf.instances: lemma=<A> n=<n>` on stderr; inline macros first (`--sea-inline-calls`). sea-vc runs it by default (`--uf-instantiate=unary`) ([UninterpretedFunctions.md](../design/UninterpretedFunctions.md#as-implemented-triggers)) |
 | `sea-opt p.mlir --mlir-print-debuginfo` | keep locations, and with them print names, between tools |
 | `sea-opt --help` | every pass and option |
 
