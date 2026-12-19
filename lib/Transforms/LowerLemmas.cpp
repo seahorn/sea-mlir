@@ -419,11 +419,12 @@ static LogicalResult refuseOverriddenAxiomsInSplit(ModuleOp module) {
     return success();
   return diag::error(
              "split-lemmas.axiom-overridden",
-             "sea-split-lemmas: axiom @" + l.getSymName().str() +
-                 " is about @" + ufApplication(app)->fn +
+             "sea-split-lemmas: run sea-vc on the module instead (or drop "
+             "--link-override-uf): axiom @" +
+                 l.getSymName().str() + " is about @" + ufApplication(app)->fn +
                  ", whose sea.uf declaration a definition replaced "
-                 "(--link-override-uf): sea-vc proves it as a lemma on the "
-                 "body, the split does not; run sea-vc on the module "
+                 "(--link-override-uf), so sea-vc proves it as a lemma on "
+                 "the body and the split does not "
                  "(docs/design/UninterpretedFunctions.md, section 9, "
                  "\"Override\")",
              l.getLoc()),
@@ -440,14 +441,14 @@ FailureOr<unsigned> proveOverriddenAxioms(ModuleOp module) {
                         : "@" + ufNameOf(e) + " (a sea.uf declaration)";
       return diag::error(
                  "link.uf-axiom-mixed",
-                 "axiom @" + l.getSymName().str() +
-                     " is about a function marked sea.uf_overridden (a "
-                     "body --link-override-uf linked), so it is proved as a "
-                     "lemma on that body; it also mentions " +
-                     what +
-                     " (in its regions or a macro they call, the body "
-                     "included), an uninterpreted function, which the "
-                     "obligation cannot prove anything about "
+                 "split axiom @" + l.getSymName().str() +
+                     ": put what it says about " + what +
+                     " into an axiom of its own. This one is about a "
+                     "function marked sea.uf_overridden (a body "
+                     "--link-override-uf linked), so sea-vc proves it as a "
+                     "lemma on that body, and a proof cannot use an "
+                     "uninterpreted function (it appears in the axiom's "
+                     "regions or a macro they call, the body included) "
                      "(docs/design/UninterpretedFunctions.md, section 9, "
                      "\"Override\")",
                  e->getLoc()),
@@ -456,13 +457,14 @@ FailureOr<unsigned> proveOverriddenAxioms(ModuleOp module) {
   }
   for (LemmaOp l : axioms) {
     diag::warn("link.uf-axiom-proved",
-               "axiom @" + l.getSymName().str() +
-                   " is about a function marked sea.uf_overridden (a body "
-                   "--link-override-uf linked): proved as a lemma on the "
-                   "body (obligation lemma." +
+               "to assume axiom @" + l.getSymName().str() +
+                   " instead, drop --link-override-uf for its function. It "
+                   "is about a function marked sea.uf_overridden (a body "
+                   "--link-override-uf linked), so sea-vc proves it as a "
+                   "lemma on the body (obligation lemma." +
                    l.getSymName().str() +
-                   "), its applications rest on it; not an axiom of this "
-                   "run",
+                   "); its applications rest on that proof and it is not "
+                   "an axiom of this run",
                l.getLoc());
     // R & G -> E as the theorem requires R, ensures !G | E: the obligation
     // `assume R; assert !G | E` fails exactly where `assume R & G; assert

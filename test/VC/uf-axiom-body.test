@@ -31,7 +31,7 @@ VIOL: result: sat
 // the same values in sea-run, which checks the axiom on the body
 RUN: sea-run --link=%t/id.mlir --link-override-uf --input=x=5,y=1 %t/le.mlir 2>&1 | FileCheck %s --check-prefix=RUNV
 RUNV: status: lemma-violated
-RUNV: message: axiom violated: @g_le (trigger)
+RUNV: message: axiom violated: @g_le. Fix the axiom or drop it
 // --reach: its answers rest on the obligation too
 RUN: sea-vc --lower --reach --link=%t/id.mlir --link-override-uf %t/le.mlir 2>&1 | FileCheck %s --check-prefix=REACH
 REACH: assume.lemma-obligations: lemmas=1
@@ -124,14 +124,14 @@ INBOWN: result: sat
 // refused: an overridden axiom that also mentions a function still
 // uninterpreted (here through the body), which no obligation proves
 RUN: not sea-vc --lower --link=%t/callk.mlir --link-override-uf %t/mixed.mlir 2>&1 | FileCheck %s --check-prefix=MIXED
-MIXED: axiom @g_ge is about a function marked sea.uf_overridden{{.*}}also mentions @k (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
+MIXED: split axiom @g_ge: put what it says about @k (a sea.uf declaration) into an axiom of its own{{.*}}[link.uf-axiom-mixed]
 // and when @g is a trigger function too (its call kept): the u in its body
 // is in the regions of g's axiom
 RUN: not sea-vc --lower --link=%t/gu.mlir --link-override-uf %t/other2.mlir 2>&1 | FileCheck %s --check-prefix=MIXED3
-MIXED3: axiom @g_small is about a function marked sea.uf_overridden{{.*}}also mentions @u (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
+MIXED3: split axiom @g_small: put what it says about @u (a sea.uf declaration) into an axiom of its own{{.*}}[link.uf-axiom-mixed]
 // and in the axiom's own regions
 RUN: not sea-vc --lower --link=%t/id.mlir --link-override-uf %t/mixed2.mlir 2>&1 | FileCheck %s --check-prefix=MIXED2
-MIXED2: axiom @g_k is about a function marked sea.uf_overridden{{.*}}also mentions @k (a sea.uf declaration){{.*}}[link.uf-axiom-mixed]
+MIXED2: split axiom @g_k: put what it says about @k (a sea.uf declaration) into an axiom of its own{{.*}}[link.uf-axiom-mixed]
 // a call of @f1, no trigger function, whose linked body calls the
 // trigger function f2: @f1 is inlined first, f2's call gets its instance
 RUN: sea-vc --lower --link=%t/nest.mlir --link-override-uf %t/nested.mlir 2>&1 | FileCheck %s --check-prefix=NESTOK
@@ -144,11 +144,11 @@ NESTPASS: a call of @f1, which applies f2, a trigger function: inline calls firs
 // refused: @f1 a trigger function too, its call kept for its own
 // instance; f2's call inside its body would get none
 RUN: not sea-vc --lower --link=%t/nest.mlir --link-override-uf %t/nested2.mlir 2>&1 | FileCheck %s --check-prefix=NEST
-NEST: a call of @f1, whose body (linked by --link-override-uf) applies f2, a trigger function{{.*}}[uf-instantiate.call]
+NEST: a call of @f1, whose body (linked by --link-override-uf) applies f2, a trigger function: no instance is made inside a linked body. Pass --uf-instantiate=none{{.*}}[uf-instantiate.call]
 // refused by sea-split-lemmas, whose parts know such a lemma as an axiom
 RUN: sea-opt '--sea-link=files=%t/id.mlir override-uf=true' %t/ge.mlir -o %t/ge.linked.mlir
 RUN: not sea-opt %t/ge.linked.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null 2>&1 | FileCheck %s --check-prefix=SPLIT
-SPLIT: axiom @g_ge is about @g, whose sea.uf declaration a definition replaced{{.*}}[split-lemmas.axiom-overridden]
+SPLIT: run sea-vc on the module instead{{.*}}axiom @g_ge is about @g, whose sea.uf declaration a definition replaced{{.*}}[split-lemmas.axiom-overridden]
 
 //--- ge.mlir
 sea.func private @g(i32, i32) -> i32 attributes {sea.uf}

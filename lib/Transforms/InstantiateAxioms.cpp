@@ -125,7 +125,9 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
                    ", whose body (linked by --link-override-uf) applies " +
                    ufApplication(a)->fn +
                    ", a trigger function: no instance is made inside a "
-                   "linked body";
+                   "linked body. Pass --uf-instantiate=none and write the "
+                   "sea.apply instances by hand outside the body, or drop "
+                   "the `trigger` of one of the two axioms";
           return WalkResult::interrupt();
         }
       std::optional<UfApplication> a = app;
