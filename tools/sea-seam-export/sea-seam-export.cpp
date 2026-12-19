@@ -327,8 +327,9 @@ static std::string printed(Expr e) {
   s << *e;
   return s.str();
 }
-[[noreturn]] static void fail(const std::string &message) {
-  sea::diag::error("validation.export", message);
+[[noreturn]] static void fail(const std::string &message,
+                              const char *kind = "validation.export") {
+  sea::diag::error(kind, message);
   std::exit(1);
 }
 static std::string numeral(Expr e) { return printed(e->arg(0)); }
@@ -622,6 +623,15 @@ int main(int argc, char **argv) {
   // section 3)
   if (failed(sea::inlineCalls(*m)))
     return 1;
+  // calls of sea.uf declarations (docs/design/UninterpretedFunctions.md,
+  // section 7) stay calls: the export's schema has no function application
+  m->walk([](Operation *op) {
+    if (sea::ufCallee(op))
+      fail("sea.call of @" + sea::ufNameOf(op) +
+               ", a sea.uf declaration (an uninterpreted function): the "
+               "export's schema has no function application (export.uf)",
+           "export.uf");
+  });
   auto programs = m->getOps<sea::ProgramOp>();
   if (std::distance(programs.begin(), programs.end()) != 1)
     fail("exactly one program required");

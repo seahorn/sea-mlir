@@ -1035,8 +1035,15 @@ of an unrolled copy and `nd.7.3.0` in a query; `[]` is the empty context).
 It wins over the value without a context, which holds in every context
 (the empty one too); `7@[]=5` holds in the empty context only. A site given
 twice (same context, same cell) in `--input`, in one `--input-file`, or in
-both is an error (`interp.input-duplicate`).
-The `nondet:` and `memread:` lines of a
+both is an error (`interp.input-duplicate`). A row
+`fn.<name>@<arg>[,<arg>...]=<value>` is the value of the `sea.uf` function
+`<name>` at those argument bits (unsigned decimal or `0x` hex, no sign;
+[uninterpreted functions](../design/UninterpretedFunctions.md), section 7):
+the fuzzer draws, mutates and keeps these values as it does a site's (one
+per function and argument tuple in a trial), and writes them in its files;
+a `fnval: fn=<name> arg=<a,...> value=<v>` line of a saved run is the same
+row.
+The `nondet:`, `memread:` and `fnval:` lines of a
 `sea-run` or `sea-vc` output are read too, and the other `key: value` lines
 of such an output are skipped, so a saved run is a seed. A `memread:` line
 of a placed run (`sea-vc --lower`) for a memory the program keeps abstract

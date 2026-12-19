@@ -1997,14 +1997,16 @@ is still undefined when the program runs or is inlined is an error
 
 A declaration with the unit attribute `sea.uf` is an uninterpreted
 function (docs/design/UninterpretedFunctions.md, section 7): a function
-with a model only, never defined (`sea-link` refuses a definition,
-`link.uf-defined`), trusted to be deterministic and total in its
-argument bits. Its calls stay calls: sea-vc applies `fn.<symbol>` to
-the arguments, a counterexample takes its values from the model's
-table, and sea-run refuses a call (`interp.call-undefined`). It needs
-at least one argument and exactly one result, and its symbol must not
-start with `sea.` nor hold `|` or `\` (verifier kinds `uf.body`,
-`uf.signature`, `uf.reserved-name`, `uf.name`).
+the module does not define (an external operator, a function a client
+supplies), trusted to be deterministic and total in its argument bits.
+Its calls stay calls: sea-vc applies `fn.<symbol>` to the arguments and
+a counterexample takes its values from the model's table; sea-run takes
+them from its inputs (rows `fn.<name>@<args>=<v>`, `--missing`, the
+fuzzer). `sea-link` refuses a definition of it (`link.uf-defined`)
+unless `--link-override-uf`. It needs at least one argument and exactly
+one result, and its symbol is letters, digits, `_ . $ -`, not starting
+with `sea.` (verifier kinds `uf.body`, `uf.signature`,
+`uf.reserved-name`, `uf.name`).
 
 ```mlir
 sea.func private @kernel(f32, i32) -> f32 attributes {sea.uf}

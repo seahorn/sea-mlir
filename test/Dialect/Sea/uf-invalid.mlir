@@ -2,8 +2,8 @@
 
 // The verifier of `sea.uf` (docs/design/UninterpretedFunctions.md,
 // section 7): a unit attribute on a body-less sea.func with at least one
-// argument and one result, its symbol not starting with `sea.` and
-// without `|` or `\` (an SMT-LIB quoted symbol holds any other character). The
+// argument and one result, its symbol not starting with `sea.` and of
+// letters, digits, `_ . $ -` only (it goes into key=value output). The
 // signature's types are the sea.func verifier's (integers and floats).
 
 // expected-error@+1 {{an uninterpreted function is a declaration (no body)}}
@@ -28,8 +28,23 @@ sea.func private @sea.fp.exp.f32(f32) -> f32 attributes {sea.uf}
 
 // -----
 
-// expected-error@+1 {{which no SMT-LIB name can hold}}
+// expected-error@+1 {{letters, digits, '_', '.', '$' and '-' only}}
 sea.func private @"a|b"(i32) -> i32 attributes {sea.uf}
+
+// -----
+
+// expected-error@+1 {{; uf.name)}}
+sea.func private @"a b"(i32) -> i32 attributes {sea.uf}
+
+// -----
+
+// expected-error@+1 {{; uf.name)}}
+sea.func private @"f@x"(i32) -> i32 attributes {sea.uf}
+
+// -----
+
+// expected-error@+1 {{; uf.name)}}
+sea.func private @"f,g"(i32) -> i32 attributes {sea.uf}
 
 // -----
 

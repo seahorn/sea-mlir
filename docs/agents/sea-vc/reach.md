@@ -38,10 +38,13 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
   undetermined check adds inb=undetermined), or a concrete run (via=run)
   reached it; else uf=model: reachable for the model's table of exp only
   (the real exp may or may not reach it); uf-model= counts those.
-  sea.uf calls (functions with a model only): a target a run reaches
-  after taking a sea.uf value from the model's table is uf=model, one
-  reached before any uf=real (without --fp-exp=uf the model's run is
-  that run); a concrete run stops at a sea.uf call (fuzz.limit). Run
+  sea.uf calls (functions the module does not define): uf=model marks a
+  UF-dependent answer, a real one for that function. A target a run
+  reaches after taking a sea.uf value from the model's table is
+  uf=model, one reached before any uf=real (without --fp-exp=uf the
+  model's run is that run); a concrete run (via=run) that took sea.uf
+  values from its table (rows, fresh values) marks its targets uf=model.
+  Run
   B's check finding it leaving an object before the target is A-INB
   broken by a run of the program: replay=memory-error run=real (no inb=
   on that line: inb= is about the model's run), warning
@@ -55,9 +58,10 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
 
 ```text
   reach: <id> reachable op=<op> via=run by=seed:<file>|trial:<n>
-         [uf=real] [inb=undetermined] [witness=<file>] time=0.000 at=<loc>
-         [site=<k>]               (uf=real under --fp-exp=uf: a concrete
-                                  run computes the real exp)
+         [uf=real|model] [inb=undetermined] [witness=<file>] time=0.000
+         at=<loc> [site=<k>]      (uf=real under --fp-exp=uf: a concrete
+                                  run computes the real exp; uf=model: it
+                                  took values of sea.uf functions)
                                   (no query; by: the first run that reached
                                   it; witness: that corpus file, or with
                                   --reach-witness the trial's inputs)

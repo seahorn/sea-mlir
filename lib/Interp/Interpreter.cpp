@@ -39,13 +39,17 @@ FailureOr<std::optional<APInt>> NondetSource::ufValue(Operation *,
   return std::optional<APInt>();
 }
 
+std::string ufArgsKey(ArrayRef<APInt> args) {
+  std::string k;
+  for (const APInt &a : args)
+    k += (k.empty() ? "" : ",") + llvm::toString(a, 10, /*Signed=*/false);
+  return k;
+}
+
 namespace {
 /// The function (sea::ufNameOf, one per function) and the argument bits.
 std::pair<std::string, std::string> ufKey(Operation *op, ArrayRef<APInt> args) {
-  std::string k;
-  for (const APInt &a : args)
-    k += llvm::toString(a, 16, /*Signed=*/false) + ",";
-  return {ufNameOf(op), k};
+  return {ufNameOf(op), ufArgsKey(args)};
 }
 } // namespace
 
@@ -59,7 +63,34 @@ FailureOr<std::optional<APInt>> InputSource::ufValue(Operation *op,
                                                      ArrayRef<APInt> args,
                                                      std::string &origin,
                                                      std::string &error) {
-  if (!ufTable || ufNameOf(op).empty() || args.empty())
+  if (!ufTable) {
+    // sea-run: a sea.uf call takes its input row, else the missing-input
+    // policy's value; sea.fp.exp is computed
+    if (!ufCallee(op))
+      return std::optional<APInt>();
+    unsigned width = op->getResult(0).getType().getIntOrFloatBitWidth();
+    auto key = ufKey(op, args);
+    std::string what = "fn." + key.first + "@" + key.second;
+    if (auto it = ufRows.find(key); it != ufRows.end()) {
+      FailureOr<APInt> v = parseBitVector(it->second, width);
+      if (failed(v)) {
+        error = "input '" + what + "=" + it->second + "' is not an i" +
+                std::to_string(width) + " value";
+        return failure();
+      }
+      origin = "input";
+      return std::optional<APInt>(*v);
+    }
+    FailureOr<APInt> v = missingValue(width, what, origin, error);
+    if (failed(v)) {
+      error += " (the value of the sea.uf function @" + key.first +
+               " at these arguments: give " + what +
+               "=<value>, or --missing=zero|random)";
+      return failure();
+    }
+    return std::optional<APInt>(*v);
+  }
+  if (ufNameOf(op).empty() || args.empty())
     return std::optional<APInt>();
   auto it = ufValues.find(ufKey(op, args));
   if (it == ufValues.end()) {
@@ -979,6 +1010,11 @@ private:
   llvm::DenseMap<Operation *, Block *> calleeBodies;
   /// the calls of sea.uf declarations met so far (no body to cache)
   llvm::DenseSet<Operation *> ufCalls;
+  /// the run's table of sea.uf values: (function, ufArgsKey) -> value and
+  /// origin; the source is asked once per key, so every call of one
+  /// function at equal arguments gets one value (cleared per run)
+  std::map<std::pair<std::string, std::string>, std::pair<APInt, std::string>>
+      ufTableOfRun;
   /// A call of a sea.uf declaration: its value from the source
   /// (NondetSource::ufValue; none: an error, the function has a model
   /// only), recorded as a UfRead.
@@ -2606,25 +2642,31 @@ LogicalResult Interpreter::execNestedOp(Operation &op, std::string &error,
 LogicalResult Interpreter::execUfCall(CallOp call, std::string &error,
                                       Operation *&at, RunStatus &status) {
   SmallVector<APInt> operands = valuesOf(call.getOperands());
-  std::string origin;
-  FailureOr<std::optional<APInt>> u =
-      nondets.ufValue(call, operands, origin, error);
-  if (succeeded(u) && !*u)
-    error = "sea.call of @" + call.getCallee().str() +
-            ", a sea.uf declaration: an uninterpreted function with a model "
-            "only, which this run has no value of (sea-vc replays it with "
-            "the model's table; interp.call-undefined)";
-  if (failed(u) || !*u) {
-    at = call;
-    status = RunStatus::Error;
-    return failure();
+  auto key = std::make_pair(ufNameOf(call), ufArgsKey(operands));
+  auto it = ufTableOfRun.find(key);
+  if (it == ufTableOfRun.end()) {
+    std::string origin;
+    FailureOr<std::optional<APInt>> u =
+        nondets.ufValue(call, operands, origin, error);
+    if (succeeded(u) && !*u)
+      error = "sea.call of @" + call.getCallee().str() +
+              ", a sea.uf declaration: this run's source has no value for "
+              "it";
+    if (failed(u) || !*u) {
+      error += " (interp.uf-value)";
+      at = call;
+      status = RunStatus::Error;
+      return failure();
+    }
+    it = ufTableOfRun.try_emplace(key, **u, origin).first;
   }
+  const APInt &value = it->second.first;
   if (options.recordUfReads)
     result.ufReads.push_back(
-        {call, SmallVector<APInt, 1>(operands.begin(), operands.end()), **u,
-         origin});
+        {call, SmallVector<APInt, 1>(operands.begin(), operands.end()), value,
+         it->second.second});
   Value r = call.getResult(0);
-  define(r, **u);
+  define(r, value);
   propagatePoison(*call);
   afterValue(r);
   return success();
@@ -2928,11 +2970,12 @@ RunResult Interpreter::run() {
   // rule for both (sea-run checks once, before its runs)
   Operation *top = program->getParentOfType<ModuleOp>();
   if (failed(checkUndefinedCalls(top ? top : program.getOperation(),
-                                 "interp.call-undefined", /*ufDefined=*/true)))
+                                 "interp.call-undefined")))
     return finish(RunStatus::Error, &block->front(),
                   "a sea.call of an undefined declaration "
                   "(interp.call-undefined)");
   runCtx.clear();
+  ufTableOfRun.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);
   Block *from = nullptr;

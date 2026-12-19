@@ -38,7 +38,7 @@ public:
   /// takes the model's value of its application at the argument bits
   /// (ufValue; run A of docs/design/UninterpretedFunctions.md, section 6);
   /// false: computed (run B). A sea.uf call always takes the model's value
-  /// (a function with a model only, section 7).
+  /// (no implementation in the module, section 7).
   ModelSource(solver::Model &model, SeaOpSem &sem, OpSemContext &ctx,
               bool ufFromModel = true)
       : model(model), sem(sem), ctx(ctx), ufFromModel(ufFromModel) {}

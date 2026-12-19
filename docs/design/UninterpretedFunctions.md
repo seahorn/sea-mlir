@@ -10,11 +10,16 @@ section 11 (D4 revised there).
 ## 1. Goal
 
 Model, in the VC, operators and external functions that sea-vc cannot
-encode, such as `exp`. The VC abstracts each one as an uninterpreted
-function (UF) of its arguments. An unsat answer then holds for every
-function with that signature, and so for the real one. A sat answer is a
-counterexample of the abstraction; it is one of the program only once a
-run with the real function confirms it.
+encode, such as `exp`, or that a client leaves open, such as a function
+it supplies. The VC treats each one as an uninterpreted function (UF) of
+its arguments. An unsat answer then holds for every function with that
+signature. A sat answer is a counterexample for the function the model
+gives: a real one for a program whose function is that one. The tools do
+not take sides between the functions: a UF-dependent answer is marked
+(`uf=model`, `model-only=`), not discounted. For a function with an
+implementation sea-run can compute (exp), a second run with it says
+whether the counterexample also holds for that implementation (section
+6), as extra information.
 
 Uses, in the order proposed:
 
@@ -75,13 +80,14 @@ path, once there is a use.
 - **Floats as bits.** `sea.fp.exp` is a function of its argument bits:
   its rounding mode is fixed (`to_nearest_even`), NaN results are
   canonical, the module's `sea.fp_env` fixes the rest. `exp(-0)` and
-  `exp(+0)` may get different UF values: more abstraction, still sound.
+  `exp(+0)` may get different UF values: more functions are allowed, the
+  unsat answer still holds for exp.
 - **A body-less `sea.uf` declaration** (later): the front end claims a
   deterministic, total, stateless function of the argument bits (no
   rounding-mode or errno state). Trusted, as the LLVM flags are, and
   counted: `assume.uf-function: funcs=<n> calls=<n>`.
 - **A macro with `sea.uf`** (later): bodies are total and pure
-  (PureFunctions.md, the body rules), so the abstraction rests on no
+  (PureFunctions.md, the body rules), so treating it as a UF rests on no
   assumption.
 
 ## 5. The VC (first version: `sea.fp.exp`)
@@ -131,12 +137,12 @@ path, once there is a use.
 
 ## 6. Counterexamples: two runs
 
-- **Run A, the abstraction.** Replay as today. At `sea.fp.exp` the
+- **Run A, the model's function.** Replay as today. At `sea.fp.exp` the
   interpreter takes the value from the model's table at the argument
   bits, as a nondet keyed by argument values (a new `ModelSource` entry
   next to `get` / `getCell`), and every computed value is validated
   against the model. A disagreement is exit 2, a bug, as always. A
-  failing assert confirms the sat for the abstraction.
+  failing assert confirms the sat for the model's function.
 - **Run B, the real function.** Same nondet inputs, the real `exp`, no
   validation (`replayOriginal`'s shape). Its assert fails: exit 1, a
   counterexample of the program, with a line saying whether it took the
@@ -145,13 +151,14 @@ path, once there is a use.
   differ from the real ones (`uf.value: exp(<x>) = <model> real=<v>`).
 - **Premise outcomes** (exit 4, e.g. a broken stride promise) are judged
   on run B, the program's own run.
-- **Functions with a model only.** Run B exists only for a function with
-  a real implementation the interpreter can run (exp). Many functions
-  will have none: a front end's operator known only by its signature, or
-  a model that is not an abstraction of a deterministic function. For
-  them the answer under the model's table (`uf=model`, or a sat run A
-  confirms) is the final one, a first-class answer and not a failure to
-  confirm: no run B, no exit 10.
+- **Functions known by their signature.** Run B exists only for a
+  function with an implementation the interpreter can run (exp). Many
+  functions have none in the module: a front end's operator known only
+  by its signature, or a function the user supplies (a model, a table, a
+  linked body). For them the answer for the model's table (`uf=model`, or
+  a sat run A confirms) is the answer, marked UF-dependent: a user can
+  define a function that fails the program, and the tools take no side
+  on which function is meant. No run B, no exit 10.
 
 As implemented (first version):
 
@@ -202,8 +209,8 @@ As implemented (first version):
   describes run A), status 4, as run A's would. Run B leaving an object
   only after it reached the target keeps `replay=reached uf=real`, the
   rule of run A: the reachable answer rests on A-INB only for the prefix
-  up to the target, which is a real execution. With a model-only
-  function there is no run B and no such check. The mark is fixed when
+  up to the target, which is a real execution. With a function known
+  by its signature only (a `sea.uf` declaration) there is no run B and no such check. The mark is fixed when
   the target's record is made: a later run B that reaches it does not
   change it.
 - The cut check of `--unroll-check-cuts`, with or without `--reach`: a
@@ -212,9 +219,9 @@ As implemented (first version):
   status 9 (Unroll.md, "Composition with a job").
 - Run B is the only place that computes the real function: the
   interpreter's `NondetSource::ufValue` default (compute it) and
-  `evalPureOp` in the list of differing values. A function with no
-  implementation would need run B skipped there and its sat reported as
-  the model's (section 6); exp always has one, so v1 has no such switch.
+  `evalPureOp` in the list of differing values. A function without an
+  implementation (a `sea.uf` declaration, section 7) skips run B and its
+  sat is the model's.
 - Refused: `vc.uf-binder`, `vc.uf-arena` (`--terms`, `--rewrite-log`,
   `--solver=arena`), `lemma.uf` (a lemma that mentions `sea.fp.exp`, only
   under `--fp-exp=uf`; without it the module is refused as before).
@@ -231,10 +238,10 @@ As implemented (first version):
 - **sea-link.** A definition replacing a `sea.uf` declaration keeps the
   attribute (the VC still abstracts; run B gets the body). Linking a
   reference body is how a counterexample of an external function is
-  confirmed. Without a body the function has a model only (section 6):
-  a sat confirmed by run A is the answer for the model's table (no run
-  B, no exit 10), with the table printed; sea-run alone refuses the call
-  as today (**D4**).
+  confirmed. Without a body the function is known by its signature
+  (section 6): a sat confirmed by run A is the answer for the model's
+  table (no run B, no exit 10), with the table printed (**D4**; revised
+  in "As implemented").
 - **n-ary.** A tuple-shaped `Read` / `Constraint` in a small lowering
   class that reuses `LinearForms` and the deciders, rather than threading
   tuples through `Ackermannizer` or concatenating the arguments into one
@@ -262,10 +269,12 @@ As implemented (user declarations):
   work), at least one argument and exactly one result (`uf.signature`;
   a 0-ary function would be a constant), integers or floats (the
   `sea.func` verifier), the symbol not starting with `sea.`
-  (`uf.reserved-name`: `fn.sea.fp.exp.<type>` is a built-in name) and
-  without `|` or `\` (`uf.name`: an SMT-LIB quoted symbol holds any other
-  character; the VC names quote the rest). The kinds are in the
-  verifier's message.
+  (`uf.reserved-name`: `fn.sea.fp.exp.<type>` is a built-in name) and of
+  letters, digits, `_`, `.`, `$` and `-` only (`uf.name`,
+  `sea::isUfSymbol`: the name goes into `key=value` output, `names=`,
+  `model-only=`, `fnval: fn=`, BRUNCH_STAT keys, and the input rows
+  `fn.<name>@<args>=<v>`, as is). The kinds are in the verifier's
+  message.
 - **One name per function.** `sea::ufNameOf(op)`: `sea.fp.exp.<type>` or
   the callee's symbol; the VC declaration is `fn.<name>`, the replays'
   tables and the output use the same name.
@@ -277,9 +286,10 @@ As implemented (user declarations):
   sea-unroll copies it per context, sea-split-asserts and sea-check-inb
   keep it in their parts, whose modules (`--split-asserts`, `--check-inb`,
   the cut query of `--unroll-check-cuts`) get the declarations
-  (`sea::copyUfDecls`). sea-lower-lemmas never sees one: sea-vc refuses a
-  lemma that mentions one first (`lemma.uf`, with or without
-  `--fp-exp=uf`). The declarations sea-summarize-loops `generate=` makes
+  (`sea::copyUfDecls`). sea-lower-lemmas never sees one: sea-vc and
+  sea-split-lemmas refuse a lemma that mentions one first (`lemma.uf`,
+  `sea::firstUfOp`, with or without `--fp-exp=uf`). sea-seam-export
+  refuses a call (`export.uf`: its schema has no function application). The declarations sea-summarize-loops `generate=` makes
   have no `sea.uf`: left undefined they stay `call.undefined`.
 - **The VC.** OpSem encodes the call as `FAPP(fn.<symbol>, args)`, each
   argument and the result a bit-vector of its type's width (i1 a bv1;
@@ -311,34 +321,61 @@ As implemented (user declarations):
   declarations the VC applies and the encoded calls (trusted, section 4).
   sea.fp.exp under `--fp-exp=uf` adds nothing to it (exp is a function by
   its semantics).
-- **Model only** (D4 revised). A sea.uf declaration has no
-  implementation, so the model's table is the final answer: run A takes
-  its values from the table (`ModelSource::ufValue`, validated as every
-  replay), prints them (`uf.value: <f>(<args>) = <v> model-only`, one line
-  per function and argument tuple run A applied it to; float components
-  also as values, `floats=<f>(1.5)=-0`), and the sat is
+- **No sides** (D4 revised). A sea.uf declaration stands for a function
+  the module does not define: an external operator, or a function the
+  user supplies. The tools do not prefer one function over another: a sat
+  is a counterexample for the model's function, a real one for a program
+  with that function, and marked as depending on it. Run A takes the
+  values from the table (`ModelSource::ufValue`, validated as every
+  replay) and prints them as sea-run does (`fnval: fn=<f> arg=<a>[,<b>...]
+  value=<v> origin=model|default`, one line per function and argument
+  tuple; float components also as values, `floats=<f>(1.5)=-0`; sea-run
+  replays the counterexample from these lines), and the sat is
   `uf-cex: model model-only=<f,...>`, `result: sat`, status 0: no run B,
   no status 10. With sea.fp.exp under `--fp-exp=uf` too, run B runs for
   exp and takes the sea.uf values from the table; its `uf-cex:` line ends
-  with `model-only=`. The replay of the original program (summaries) takes
-  them from the table too.
-- **Reach and cut check.** A target a run reaches after taking a sea.uf
-  value is `uf=model`; one reached before any is `uf=real` (without
-  `--fp-exp=uf` run A is that run). A cut job whose sat is model-only
-  marks the cut `uf=model` (status 9 as before).
+  with `model-only=`. The replay of the original program (summaries,
+  `--replay-original`) takes them from the table too.
+- **The mark `uf=model`** means UF-dependent: the answer holds for the
+  values the run took for the uninterpreted functions (the model's table,
+  or a concrete run's), not for every function. A target a run reaches
+  after taking a sea.uf value is `uf=model`; one reached before any is
+  `uf=real` (without `--fp-exp=uf` run A is that run); a concrete run of
+  `--reach-corpus` / `--reach-fuzz` that took a sea.uf value marks its
+  targets `uf=model` (any value of its table, not only the ones before
+  the target). A cut job whose sat depends on the table marks the cut
+  `uf=model`: the cut is reached for that function (status 9 as before).
 - **Parts.** A `--split-asserts` / `--check-inb` part line ends with
-  `uf=model` when the part's sat holds for the model's table only
-  (model-only, or unconfirmed under `--fp-exp=uf`); `--split-asserts`
-  relays the part's `uf-value` and `uf-cex` records with `part=`.
-- **sea-run.** A call of a sea.uf declaration is refused before the run
-  (`interp.call-undefined`, its own message). The interpreter itself asks
-  its value source (`NondetSource::ufValue`) at the call and fails the
-  run without a value; a concrete run of `--reach-corpus` / fuzzing stops
-  there (`fuzz.limit`). There are no inputs for the values yet (D4).
+  `uf=model` when the part's sat depends on the table (`model-only=`, or
+  unconfirmed under `--fp-exp=uf`); `--split-asserts` relays the part's
+  `fnval`, `uf-value` and `uf-cex` records with `part=`. A `--check-inb`
+  part sat with `uf=model` is a bounds violation for the model's
+  function, a real violation of a program with that function: the job
+  is sat, as for any part, with the dependence marked.
+- **sea-run** executes a call: its value is an input keyed by the
+  function and the argument bits (`InputSource::ufValue`,
+  `FuzzSource::ufValue`), one per argument tuple in a run (the
+  interpreter's table of the run: the source is asked once per tuple, so
+  equal arguments give equal values, as the VC's congruence). Sources:
+  rows `fn.<name>@<arg>[,<arg>...]=<value>` of `--input` / `--input-file`
+  (argument bits unsigned decimal or 0x hex, no sign; a comma between the
+  arguments of a row does not split `--input`'s list), else the
+  missing-input policy (`--missing=error` stops the run,
+  `interp.uf-value`; `zero`; `random`, seeded); the fuzzer draws, mutates
+  and keeps them as it does nondet values (its dictionary, its corpus
+  files). A row naming no sea.uf declaration, of another arity, or with
+  an argument wider than its type is `interp.input-fn`. The run prints
+  `fnval:` per function and tuple (origin `input`, `zero`, `random`,
+  `fuzz`), and `--input-file` reads the lines back, so a run, a fuzz
+  finding or a sea-vc counterexample replays.
 - **sea-link** refuses a definition of a sea.uf name (`link.uf-defined`)
-  and a sea.uf and a plain declaration of one name (`link.uf-mismatch`),
-  instead of the text's "keeps the attribute" (restrict first: a linked
-  reference body as run B is open).
+  and a sea.uf and a plain declaration of one name (`link.uf-mismatch`).
+  With `--link-override-uf` (sea-vc, sea-run; `sea-link{override-uf=true}`)
+  a definition of the same signature replaces the declaration and the
+  attribute goes with it (warning `link.uf-overridden` per function): the
+  function is its body from then on, inlined by sea-vc and run by
+  sea-run, so a user swaps a function for an implementation. The text's
+  "keeps the attribute" (the body as run B) is not implemented.
 
 ## 8. Not in the first version
 
@@ -388,8 +425,8 @@ abstract: it then says "for every function f", which is false for
   tag. The choice is per call site, not per function.
 
 The unexpected effect this avoids: without the tag, the obligation lands
-in the program's query with f abstract, and a true lemma about f fails
-with a spurious counterexample.
+in the program's query with f uninterpreted, and a true lemma about the
+body's f fails with a counterexample for another function.
 
 ### 9.2 What an instance is
 
@@ -574,9 +611,12 @@ An unsat has no run, so it rests on the axioms of its instances:
   is exit 10. Accepted.
 - **D4.** No `--uf-value` inputs: a body-less `sea.uf` is replay-only;
   a reference body comes through `--link`. Accepted. Revised for the
-  implementation: a body-less `sea.uf` function has a model only and its
-  sat is final (`uf-cex: model`, status 0), not unconfirmed; sea-link
-  refuses a definition for now (section 7, "As implemented").
+  implementation: no sides between functions; a body-less `sea.uf`
+  function's sat is a counterexample for the model's function
+  (`uf-cex: model`, status 0), marked UF-dependent; sea-run executes the
+  calls with input rows, the missing-input policy or the fuzzer's
+  values; `--link-override-uf` swaps in a body (section 7, "As
+  implemented").
 - **D5.** Point refinement out of the first version. Accepted.
 - **D6.** The prefix `fn.` (free today; `uf.` is taken by
   `--ro-arrays=uf`), reserved in the unique-name check. Accepted.

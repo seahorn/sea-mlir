@@ -118,8 +118,8 @@ ModelSource::peekCell(Operation *siteOp, SiteCtx siteCtx,
 FailureOr<std::optional<llvm::APInt>>
 ModelSource::ufValue(Operation *op, ArrayRef<llvm::APInt> args,
                      std::string &origin, std::string &error) {
-  // a sea.uf call has a model only: the table in every run; sea.fp.exp
-  // the table in run A only
+  // a sea.uf call (no implementation in the module): the table in every
+  // run; sea.fp.exp the table in run A only
   const bool modelOnly = isa<CallOp>(op) && ufCallee(op);
   if (!modelOnly && (!ufFromModel || !sem.fpExpUf() || !isa<FpExpOp>(op)))
     return std::optional<llvm::APInt>();
@@ -394,7 +394,8 @@ public:
   }
 
   /// A sea.uf call: the model's table, as in the lowered program's replay
-  /// (the function has a model only); sea.fp.exp: computed (the real exp).
+  /// (no implementation in the module); sea.fp.exp: computed (the real
+  /// exp).
   FailureOr<std::optional<llvm::APInt>> ufValue(Operation *op,
                                                 ArrayRef<llvm::APInt> args,
                                                 std::string &origin,

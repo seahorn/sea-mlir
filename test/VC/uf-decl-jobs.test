@@ -5,12 +5,13 @@
 RUN: rm -rf %t && split-file %s %t
 
 // unroll: the call in the loop is copied per iteration; the cut is
-// reached only with f's table: the cut job's sat is model-only, the cut
-// uf=model, status 9 (also under --reach, the cut a target)
+// reached only with f's table: the cut job's sat holds for the model's f,
+// the cut uf=model (UF-dependent), status 9 (also under --reach, the cut a
+// target)
 RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts %t/cut.mlir > %t/cut.txt 2>&1; test $? -eq 9'
 RUN: FileCheck %s --check-prefix=CUT < %t/cut.txt
 CUT: vc.ackermann-uf: fn.f apps={{[0-9]+}} pairs={{[0-9]+}} numeral-pairs={{[0-9]+}}
-CUT: unroll-cuts.uf.value: f({{[0-9]+}}) = {{[0-9]+}} model-only
+CUT: unroll-cuts.fnval: fn=f arg={{[0-9]+}} value={{[0-9]+}} origin=model
 CUT: unroll-cuts.uf-cex: model model-only=f
 CUT: unroll-bound-reached: head=1 ctx=[6] uf=model
 CUT: unroll-cuts: reached cuts=1 reached=1 uf-model=1
@@ -21,27 +22,57 @@ CUTR: unroll-bound-reached: head=1 ctx=[6] uf=model
 CUTR: unroll-cuts: reached cuts=1 reached=1 uf-model=1
 
 // --split-asserts: each part carries the declaration; the first part is
-// unsat by congruence, the second a model-only sat (its part line
+// unsat by congruence, the second a sat for the model's f (its part line
 // uf=model, its table relayed with part=)
 RUN: sea-vc --lower --split-asserts %t/split.mlir | FileCheck %s --check-prefix=SPLIT
 RUN: %if yices %{ sea-vc --lower --split-asserts --solver=yices %t/split.mlir | FileCheck %s --check-prefix=SPLIT %}
 SPLIT: split-asserts.part: 0 {{.*}}result=unsat status=0
 SPLIT: split-asserts.part: 1 {{.*}}result=sat status=0 {{.*}}uf=model
-SPLIT: uf.value: f({{[0-9]+}}) = 5 model-only part=1
+SPLIT: fnval: fn=f arg={{[0-9]+}} value=5 origin=model part=1
 SPLIT: uf-cex: model model-only=f part=1
 SPLIT: split-asserts.under: {{.*}}uf-function
 SPLIT: result: sat
 
 // --check-inb: the part carries the declaration; the offset is f's value,
-// so the bounds check fails for the model's table
+// so the bounds check fails: a violation for the model's f (uf=model)
 RUN: sea-vc --lower --seam --ackermannize=off --check-inb %t/inb.mlir | FileCheck %s --check-prefix=INB
 INB: check-inb.part: 0 {{.*}}result=sat status=0 {{.*}}uf=model
 INB: check-inb.discharges: none under={{.*}}uf-function
 
 // a lemma that mentions a sea.uf function: its obligation would be proved
-// with the function abstract (9.8)
+// with the function uninterpreted (9.8); sea-split-lemmas refuses it too
 RUN: not sea-vc --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=LEMMA
 LEMMA: Error: lemma @pos mentions @f (a sea.uf declaration) {{.*}}[lemma.uf]
+RUN: not sea-opt --mlir-print-debuginfo '--sea-split-lemmas=which=main' %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=SPLITLEM
+SPLITLEM: lemma @pos mentions @f {{.*}}[lemma.uf]
+
+// --summarize-loops: the invariant applies f; the summarized program's sat
+// is f's model table (model-only=f) and no run of the original
+// (summary-cex: unconfirmed, status 10)
+RUN: bash -c 'sea-vc --program=steps --lower --summarize-loops %t/sum.mlir > %t/sum.txt; test $? -eq 10'
+RUN: FileCheck %s --check-prefix=SUM < %t/sum.txt
+SUM: fnval: fn=f arg=0 value={{[0-9]+}} origin=model
+SUM: uf-cex: model model-only=f
+SUM: summary-cex: unconfirmed loops=1
+SUM: result: unknown
+
+// --replay-original and --recover-asserts: the original program and the
+// recovered asserts take f's values from the table too
+RUN: sea-vc --lower --replay-original %t/rec.mlir | FileCheck %s --check-prefix=ORIG
+ORIG: uf-cex: model model-only=f
+ORIG: replay.original: status=assert-failed {{.*}}match=yes
+ORIG: result: sat
+RUN: sea-vc --lower --recover-asserts --split-asserts %t/rec.mlir | FileCheck %s --check-prefix=REC
+REC: split-asserts.part: 0 at=r.c:36:5 {{.*}}result=unsat
+REC: split-asserts.part: 1 at=r.c:40:5 {{.*}}result=sat status=0 {{.*}}uf=model
+REC: fnval: fn=f arg={{[0-9]+}} value=5 origin=model part=1
+
+// --ro-arrays=uf (read-only memories as functions too): the sea.uf table
+// still replays
+RUN: sea-vc --lower --ro-arrays=uf %t/split.mlir | FileCheck %s --check-prefix=RO
+RO: fnval: fn=f arg={{[0-9]+}} value=5 origin=model
+RO: uf-cex: model model-only=f
+RO: result: sat
 
 // an application under a binder; the arena paths
 RUN: not sea-vc --lower --mem=lambda --lambda-simplify=none %t/lam.mlir 2>&1 | FileCheck %s --check-prefix=BINDER
@@ -54,10 +85,27 @@ TERMS: which --terms does not take {{.*}}[vc.uf-arena]
 RUN: not sea-vc %t/clash.mlir 2>&1 | FileCheck %s --check-prefix=CLASH
 CLASH: named 'ack.fn.f.0.arg.0' {{.*}}[vc.uf-name-clash]
 
-// sea-link: a definition does not replace a sea.uf declaration (a model
-// only), nor does a sea.uf declaration meet a plain one
+// sea-link: a definition replaces a sea.uf declaration only with
+// --link-override-uf (then the function is its body: f(x) = x, so f(x) is
+// 5 at x = 5, a run of the program, no table); nor does a sea.uf
+// declaration meet a plain one
 RUN: not sea-vc --link=%t/def.mlir %t/split.mlir 2>&1 | FileCheck %s --check-prefix=LINKDEF
-LINKDEF: a sea.uf declaration has a model only, a definition does not replace it {{.*}}[link.uf-defined]
+LINKDEF: a definition replaces a sea.uf declaration only with --link-override-uf {{.*}}[link.uf-defined]
+RUN: sea-vc --lower --link=%t/def.mlir --link-override-uf %t/split.mlir 2>&1 | FileCheck %s --check-prefix=OVR
+OVR: Warning: @f: the definition at {{.*}}def.mlir:1:1 replaces the sea.uf declaration {{.*}}[link.uf-overridden]
+OVR-NOT: assume.uf-function
+OVR-NOT: fnval:
+OVR: nondet: site=0 callee=x width=32 value=5
+OVR-NOT: uf-cex
+OVR: result: sat
+RUN: sea-run --link=%t/def.mlir --link-override-uf --input=x=5,y=1 %t/split.mlir 2>&1 | FileCheck %s --check-prefix=OVSR
+OVSR: [link.uf-overridden]
+OVSR-NOT: fnval:
+OVSR: status: assert-failed
+RUN: sea-opt '--sea-link=files=%t/def.mlir override-uf=true' %t/split.mlir 2>&1 | FileCheck %s --check-prefix=OVROPT
+OVROPT: [link.uf-overridden]
+OVROPT: sea.func @f(%{{.*}}: i32) -> i32 {
+OVROPT-NOT: sea.uf
 RUN: not sea-vc --link=%t/plain.mlir %t/split.mlir 2>&1 | FileCheck %s --check-prefix=LINKDECL
 LINKDECL: is declared with and without sea.uf {{.*}}[link.uf-mismatch]
 
@@ -177,6 +225,59 @@ sea.program @main {
   %b = sea.call @"f.0.arg"(%x) : (i32) -> i32
   %ok = sea.icmp eq, %a, %b : i32
   sea.assert %ok
+  sea.halt
+}
+
+//--- sum.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.program @steps {
+  %n = sea.const 10 : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %fi = sea.call @f(%i) : (i32) -> i32
+    %i1 = sea.add %i, %fi : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0 (%i : i32)
+  } inv {
+  ^bb0(%i: i32, %n_: i32):
+    %fi = sea.call @f(%i) : (i32) -> i32
+    %k = sea.const 3 : i32
+    %ok = sea.icmp ult, %fi, %k : i32
+    %le = sea.icmp ule, %i, %n_ : i32
+    %b = sea.and %ok, %le : i1
+    sea.yield %b
+  }
+^done(%r: i32):
+  %c = sea.const 1 : i1
+  sea.assert %c
+  sea.halt
+}
+
+//--- rec.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32 loc("r.c":30:3)
+  %y = sea.nondet "y" [1] : i32 loc("r.c":31:3)
+  %fx = sea.call @f(%x) : (i32) -> i32 loc("r.c":32:3)
+  %fy = sea.call @f(%y) : (i32) -> i32 loc("r.c":33:3)
+  %e = sea.icmp eq, %x, %y : i32 loc("r.c":34:3)
+  %d = sea.icmp ne, %fx, %fy : i32 loc("r.c":35:3)
+  %bad = sea.and %e, %d : i1 loc("r.c":36:3)
+  sea.cond_br %bad, ^err, ^ok loc("r.c":36:5)
+^ok:
+  %k = sea.const 5 : i32
+  %is5 = sea.icmp eq, %fx, %k : i32 loc("r.c":40:3)
+  sea.cond_br %is5, ^err, ^done loc("r.c":40:5)
+^done:
+  sea.unreachable
+^err:
+  %f = sea.const 0 : i1
+  sea.assert %f
   sea.halt
 }
 

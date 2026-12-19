@@ -59,6 +59,16 @@ segment map: stack.<site>, heap.<site>, global.<name>; in a context
 stack.<site>.<i>.<j>), and <site>@[<ctx>]@<addr> for a cell of a memory
 made in one context. Cells are asked
 lazily, only when read; --missing applies to them too.
+fn.<name>@<arg>[,<arg>...]=<value>: the value of the sea.uf function
+<name> (a body-less sea.func marked sea.uf, docs/design/
+UninterpretedFunctions.md, section 7) at those argument bits (unsigned
+decimal or 0x hex, no sign; a float argument is its bits); a comma
+between the arguments of a row does not split --input's list. A call
+asks once per argument tuple in a run (equal arguments, equal values);
+a tuple without a row takes --missing (error: interp.uf-value). A row
+naming no sea.uf declaration, of another arity, or with an argument
+wider than its type is interp.input-fn. The run prints each value as a
+`fnval:` line, which --input-file reads back.
 
 ```
 
@@ -66,7 +76,7 @@ A corpus file (`--input-file`, `--corpus`, the files `--fuzz-out` and `--reach-w
 
 <a id="replay-sources"></a>Replaying the inputs of another tool's run. `sea-run p.mlir --input-file=<file>` reads:
 
-- the text output of `sea-vc` on `sat` (its `nondet:` and `memread:` lines; `ctx=` kept). `sea-vc --split-asserts` prints one model per part that printed one, each line ending in ` part=<i>`: keep one part's lines (`grep 'part=<i>$'`), since the lines of several parts are merged silently, the later part's value winning;
+- the text output of `sea-vc` on `sat` (its `nondet:`, `memread:` and `fnval:` lines; `ctx=` kept). `sea-vc --split-asserts` prints one model per part that printed one, each line ending in ` part=<i>`: keep one part's lines (`grep 'part=<i>$'`), since the lines of several parts are merged silently, the later part's value winning;
 - the `failure-<trial>.txt` and `cov-<trial>.txt` files of `--fuzz-out`;
 - the `reach-<k>.txt` witnesses of `sea-run --reach-witness` and `sea-vc --reach-witness` (their header says on which program, the input or the lowered one);
 - a saved `sea-run` text run.
@@ -104,7 +114,8 @@ The full descriptions; `sea-run --help` shows one line each.
 
 - `--program=<name>`: Program to run (default: the only one); several programs and no `--program` is an error.
 - `--link=<file>`: A side file of sea.func macros (docs/design/PureFunctions.md, section 4), linked into the input before the run; repeatable, in order, text or bytecode. A side file holds sea.func ops only (error `link.side-op`); a symbol defined twice (input and side file, two side files, one file twice) is error `link.symbol-clash`, naming both positions; a side file states the module's `sea.fp_env` or none; with none it has no FP op (error `link.fp-env-mismatch`); any other module attribute of a side file is the module's, same name and value (error `link.module-attr-mismatch`, never carried into the module; the side module's name is not linked). The merged module is verified once: calls may name macros of any file, recursion across files is `call.recursive`. The macros keep their side-file positions. A body-less `sea.func private @f(...) -> i1` in the input is a declaration: a side file's definition of the same signature replaces it (`link.signature-mismatch` otherwise); a call of a declaration left undefined anywhere in the module (any program or macro, selected or not) is error `interp.call-undefined`, exit 1, checked once before any run, fuzz loop or served request (sea-vc: `call.undefined`, the same rule). A `--reach-witness` file's `replays on:` names the `--link` options.
-- `--input=<site[@addr]=value>`: Value of a nondet site (\<site\>=\<value\>) or of a memory cell (\<site\>@\<addr\>=\<value\>); the site may be a callee (memory: a sea.mem.nondet name) that names one site. A comma-separated list; a comma inside a context (`7@[3,0]=v`) is not a separator. Keys and values: [Reference](#inputs).
+- `--link-override-uf`: With `--link`: a definition replaces a `sea.uf` declaration of its name (same signature; the attribute dropped, warning `link.uf-overridden`), so the function is its body; without it such a definition is `link.uf-defined` ([UninterpretedFunctions](../../design/UninterpretedFunctions.md), section 7). Default off
+- `--input=<site[@addr]=value>`: Value of a nondet site (\<site\>=\<value\>) or of a memory cell (\<site\>@\<addr\>=\<value\>); the site may be a callee (memory: a sea.mem.nondet name) that names one site; `fn.<name>@<args>=<value>`: a value of a sea.uf function. A comma-separated list; a comma inside a context (`7@[3,0]=v`) or between a row's arguments (`fn.f@1,2=3`) is not a separator. Keys and values: [Reference](#inputs).
 - `--input-file=<file>`: Read inputs from a corpus file (one --input assignment, or nondet: / memread: line, per line); a directory is an error (give one corpus file).
 - `--input-match=<value>`: How --input-file's nondet: lines name their site; only with `--input-file`
     - `=site`: by site= (default; a callee= that differs from the site's is warned)

@@ -15,6 +15,13 @@ OUTPUT (stdout, one `key: value` per line, stable order):
           [obj=&<o>[<off>]]                (each cell read from a source;
                                            obj: the placed object holding a
                                            concrete address)
+  fnval: fn=<name> arg=<a>[,<b>...] value=<unsigned> origin=input|zero|random|fuzz
+          [floats=<name>(<x>,...)=<y>]     (each value of a sea.uf function
+                                           the run took, once per argument
+                                           tuple; bits unsigned; floats: the
+                                           float components as values; a
+                                           row fn.<name>@<args>=<v> of
+                                           --input-file)
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>  (a run that executed an op
                                            whose value depends on the
                                            module's sea.fp_env;

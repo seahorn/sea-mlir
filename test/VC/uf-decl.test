@@ -30,6 +30,9 @@ SMT2: (declare-fun ack.fn.f.0 () (_ BitVec 32))
 SMT2: (declare-fun ack.fn.f.0.arg.0 () (_ BitVec 32))
 SMT2: (declare-fun ack.fn.f.0.arg.1 () (_ BitVec 8))
 SMT2-NOT: (fn.f
+// the pair's premise is x = y alone (a conjunction with b's equality
+// would print as (not (and ...)))
+SMT2: (or (not (= nd.0_0 nd.1_0)) (= ack.fn.f.0 ack.fn.f.1))
 
 // apart: f(x, 1) and f(y, 2) differ in a numeral component, so the pair
 // is dropped whatever x and y are: the assert (f's values equal) is not
@@ -38,9 +41,10 @@ RUN: sea-vc --program=apart %t/uf.mlir | FileCheck %s --check-prefix=APART
 APART: vc.ackermann-uf: fn.f apps=2 pairs=1 numeral-pairs=1 {{.*}}constraints=0
 APART: result: sat
 
-// model: f has no implementation; the model's table is the answer. The
-// replay takes f's value from the table (validated), prints it, and the
-// sat is final: no run B, status 0, marked model-only.
+// model: f is known by its signature; the sat is a counterexample for the
+// model's f, a real answer for that function, marked UF-dependent
+// (model-only=f). The replay takes f's value from the table (validated)
+// and prints it as sea-run does (fnval:); no run B, status 0.
 RUN: sea-vc --program=model %t/uf.mlir > %t/model.txt
 RUN: FileCheck %s --check-prefix=MODEL < %t/model.txt
 RUN: %if yices %{ sea-vc --program=model --solver=yices %t/uf.mlir | FileCheck %s --check-prefix=MODEL %}
@@ -49,37 +53,38 @@ RUN: sea-vc --program=model --lower --seam %t/uf.mlir | FileCheck %s --check-pre
 MODEL: vc.uf-model: defaulted=0 inconsistent=0
 MODEL: replay: assert-failed
 MODEL: validate: {{.*}}mismatches=0
-MODEL: uf.value: f({{[0-9]+}}, 3) = 7 model-only
+MODEL: fnval: fn=f arg={{[0-9]+}},3 value=7 origin=model
 MODEL: uf-cex: model model-only=f
 MODEL-NOT: uf-cex: unconfirmed
 MODEL: result: sat
 RUN: sea-vc --program=model --format=jsonl %t/uf.mlir > %t/model.jsonl
 RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/model.txt --jsonl %t/model.jsonl
 RUN: FileCheck %s --check-prefix=MODELJ < %t/model.jsonl
-MODELJ: "kind":"uf-value"{{.*}}"fn":"f"{{.*}}"source":"model-only"
+MODELJ: "kind":"fnval"{{.*}}"fn":"f"{{.*}}"origin":"model"
 MODELJ: "kind":"uf-cex"{{.*}}"value":"model"{{.*}}"model_only":"f"
 
-// sea-run on its own has no value of f: refused before the run
-RUN: not sea-run --program=model %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=ALONE
-ALONE: a sea.uf declaration: an uninterpreted function with a model only{{.*}}[interp.call-undefined]
+// sea-run replays the counterexample with its table (the fnval: lines)
+RUN: sea-run --program=model --input-file=%t/model.txt %t/uf.mlir | FileCheck %s --check-prefix=REPLAY
+REPLAY: fnval: fn=f arg={{[0-9]+}},3 value=7 origin=input
+REPLAY: status: assert-failed
 
 // --reach: the assert is reached only with f's table (uf=model); the
 // entry block, reached before any value of f, uf=real. A concrete run
-// stops at the call (no value: a limit, not a finding).
+// takes f's values from its table (fresh values, as for nondets): the
+// target it reaches after one depends on them (uf=model).
 RUN: sea-vc --program=model --reach=all %t/uf.mlir | FileCheck %s --check-prefix=REACH
 REACH: reach: {{.*}}uf.mlir:{{[0-9]+}}:{{[0-9]+}} reachable op=block {{.*}}uf=real
 REACH: reach: {{.*}} reachable op=sea.assert replay=reached uf=model
 REACH: reach.summary: {{.*}} uf-model=
 RUN: printf '0=5\n' > %t/seed.txt
 RUN: sea-vc --program=model --reach --reach-corpus=%t/seed.txt %t/uf.mlir 2>&1 | FileCheck %s --check-prefix=CORPUS
-CORPUS: interp.call-undefined) {{.*}}[fuzz.limit]
-CORPUS: reach: {{.*}} reachable op=sea.assert replay=reached uf=model
+CORPUS: reach: {{.*}} reachable op=sea.assert via=run {{.*}}uf=model
 
 // with sea.fp.exp under --fp-exp=uf: run B computes the real exp and takes
 // g's values from the table; g is named on the uf-cex line
 RUN: bash -c 'sea-vc --fp-exp=uf %t/mix.mlir > %t/mix.txt; test $? -eq 10'
 RUN: FileCheck %s --check-prefix=MIX < %t/mix.txt
-MIX: uf.value: g({{[0-9]+}}) = {{[0-9]+}} model-only
+MIX: fnval: fn=g arg={{[0-9]+}} value={{[0-9]+}} origin=model
 MIX: uf.value: exp(1084227584) = {{[0-9]+}} real=1125411269 type=f32
 MIX: uf-cex: unconfirmed diffs=1 status=halted model-only=g
 

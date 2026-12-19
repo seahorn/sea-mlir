@@ -1225,10 +1225,6 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
       continue;
     }
 
-    // sea.fp.exp: an uninterpreted function of its argument bits under
-    // --fp-exp=uf (UninterpretedFunctions.md, section 5); else sea-run only
-    // (FloatingPoint.md, D24): sea-vc refuses it before encoding, this is
-    // the backstop of the other callers
     // a sea.call of a sea.uf declaration: an uninterpreted function of its
     // argument bits, always (UninterpretedFunctions.md, section 7); any
     // other call is inlined before (VCGen refuses one, vc.call-uninlined)
@@ -1242,6 +1238,10 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
         ctx.write(mkSymbReg(op.getResult(0)), bind::fapp(decl, args));
         continue;
       }
+    // sea.fp.exp: an uninterpreted function of its argument bits under
+    // --fp-exp=uf (UninterpretedFunctions.md, section 5); else sea-run only
+    // (FloatingPoint.md, D24): sea-vc refuses it before encoding, this is
+    // the backstop of the other callers
     if (fpExpUfMode && isa<FpExpOp>(op)) {
       Expr decl = fpExpDecl(op.getResult(0).getType());
       Expr app = bind::fapp(decl, in(0));

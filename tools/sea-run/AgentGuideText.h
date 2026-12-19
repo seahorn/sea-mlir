@@ -101,6 +101,8 @@ COMBINATIONS (goal -> flags):
 READ:
   nondet: site= [ctx=] callee= width= value= origin=input|zero|random
   memread: site= [ctx=] addr=<a>|<obj>+<off> width= value= origin=
+  fnval: fn= arg=<a>[,<b>] value= origin=   (a sea.uf function's value;
+    input row fn.<name>@<args>=<v>, else --missing / the fuzzer)
   assume-blocked: the inputs are infeasible, not a bug
   assert-failed: a bug if the inputs are feasible (assert-at: where the
     condition is computed; assert-path: the last branches)
@@ -278,7 +280,7 @@ SESSION:
   4. they disagree: reduce (sea-reduce-test --agent) and report
 
 SOURCES (each a corpus file that --input-file reads):
-  sea-vc text output     nondet: / memread: lines, ctx= kept
+  sea-vc text output     nondet: / memread: / fnval: lines, ctx= kept
   sea-vc --split-asserts one model per part that printed one (part=<i>):
                          keep one part's lines (grep 'part=<i>$'); mixed
                          parts merge silently, the later part wins
@@ -423,6 +425,7 @@ SESSION:
 LINES (text, stable order -> jsonl kind):
   program: @<name>                                    program
   nondet: / memread:                                  nondet / memread
+  fnval: fn= arg= value= origin=                      fnval
   fp.env: nan=<v> denormal=<v> fp_to_int=<v>          fp.env
   value: <op> <loc> : <type> = <v>  (--trace)         value
   print: / print.object: / print.note: / print.truncated:   print*

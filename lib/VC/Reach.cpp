@@ -61,8 +61,8 @@ struct ReachReplay {
   uint64_t mismatches = 0;
   /// the targets the run reached (indices)
   std::vector<size_t> hit;
-  /// of those, the ones reached after a value of a sea.uf call (a
-  /// function with a model only): reached for the model's table only
+  /// of those, the ones reached after a value of a sea.uf call: reached
+  /// for the model's table (UF-dependent, uf=model)
   llvm::DenseSet<size_t> modelOnlyHit;
 };
 
@@ -337,6 +337,8 @@ std::string replaysOn(const ReachOptions &options) {
   std::string links;
   for (const std::string &f : options.linkFiles)
     links += " --link=" + f;
+  if (options.linkOverrideUf && !options.linkFiles.empty())
+    links += " --link-override-uf";
   if (options.lowered) {
     std::string of = program;
     // the passes sea-vc runs before the lowering: --link, sea-lower-lemmas
@@ -346,7 +348,7 @@ std::string replaysOn(const ReachOptions &options) {
       first = "sea-link{files=";
       for (size_t i = 0; i < options.linkFiles.size(); ++i)
         first += (i ? "," : "") + options.linkFiles[i];
-      first += "}";
+      first += options.linkOverrideUf ? " override-uf=true}" : "}";
     }
     if (options.lemmas)
       first +=
@@ -471,6 +473,8 @@ FailureOr<ReachRuns> runReachRuns(ProgramOp program,
       d.inbUndetermined = c == InbCheck::Undetermined;
     }
     d.reached = true;
+    d.ufDependent = llvm::any_of(
+        h.input, [](const Assignment &a) { return !a.fn.empty(); });
     ++out.decided;
     d.by =
         h.seed.empty() ? "trial:" + std::to_string(h.trial) : "seed:" + h.seed;
@@ -567,10 +571,10 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   // (uf=model) unless a run with the real exp reaches the target too
   // (uf=real); an unreachable one holds for every function that agrees
   // with exp at the constant arguments the lowering folds (FpExpOp::fold).
-  // sea.uf calls (a model only): a target a run reaches after taking a
-  // value of one is reached for the model's table only (uf=model); without
-  // --fp-exp=uf run A is that run (no run B), its targets reached before
-  // any such value uf=real
+  // sea.uf calls: a target a run reaches after taking a value of one is
+  // reached for the model's table (uf=model: UF-dependent, a real answer
+  // for that function); without --fp-exp=uf run A is that run (no run
+  // B), its targets reached before any such value uf=real
   const bool ufMode = sem.ufAny();
   std::vector<bool> realReach(targets.size(), false);
   // run B reached it, its A-INB check undetermined (inb=undetermined)
@@ -640,8 +644,10 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       raw_string_ostream os(rec.text);
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=run by=" << d.by;
-      // a concrete run computes the real exp
-      ufField(rec, os, i, true);
+      // a concrete run computes the real exp; values of sea.uf functions
+      // it took from its table (drawn or given) make the answer depend on
+      // them (uf=model)
+      ufField(rec, os, i, !d.ufDependent);
       if (d.inbUndetermined) {
         rec.str("inb", "undetermined");
         os << " inb=undetermined";

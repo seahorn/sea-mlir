@@ -3670,6 +3670,30 @@ std::string sea::ufNameOf(Operation *op) {
   return "";
 }
 
+Operation *sea::firstUfOp(Operation *root, bool exp) {
+  SmallVector<Operation *> work{root};
+  llvm::DenseSet<Operation *> seen{root};
+  while (!work.empty()) {
+    Operation *op = work.pop_back_val();
+    Operation *found = nullptr;
+    op->walk([&](Operation *o) {
+      if ((exp && isa<FpExpOp>(o)) || ufCallee(o)) {
+        found = o;
+        return WalkResult::interrupt();
+      }
+      if (auto call = dyn_cast<CallOp>(o))
+        if (Operation *f =
+                SymbolTable::lookupNearestSymbolFrom(o, call.getCalleeAttr()))
+          if (seen.insert(f).second)
+            work.push_back(f);
+      return WalkResult::advance();
+    });
+    if (found)
+      return found;
+  }
+  return nullptr;
+}
+
 void sea::copyUfDecls(Operation *from, ModuleOp to) {
   auto module = dyn_cast<ModuleOp>(from);
   if (!module)
@@ -3682,7 +3706,7 @@ void sea::copyUfDecls(Operation *from, ModuleOp to) {
       b.clone(*fn);
 }
 
-CallOp sea::findUndefinedCall(Operation *root, bool ufDefined) {
+CallOp sea::findUndefinedCall(Operation *root) {
   CallOp found;
   llvm::SmallPtrSet<Operation *, 8> seen;
   std::function<bool(Operation *)> visit = [&](Operation *r) {
@@ -3691,7 +3715,7 @@ CallOp sea::findUndefinedCall(Operation *root, bool ufDefined) {
           SymbolTable::lookupNearestSymbolFrom<FuncOp>(c, c.getCalleeAttr());
       if (!fn) // the verifier's
         return WalkResult::advance();
-      if (ufDefined && isUfDecl(fn))
+      if (isUfDecl(fn))
         return WalkResult::advance();
       if (fn.isExternal()) {
         found = c;

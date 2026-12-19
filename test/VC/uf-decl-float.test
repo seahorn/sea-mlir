@@ -18,20 +18,21 @@ SMT2: (declare-fun ack.fn.g.0.arg.1 () (_ BitVec 16))
 SMT2-NOT: fp.
 
 // model: h(1.0) (f16 -> f32) must be below 2.0; the table's value is not:
-// a model-only sat, the value printed as bits and as a float
+// a sat for the model's h (model-only=h), the value printed as bits and as
+// a float
 RUN: sea-vc --program=model %t/fl.mlir > %t/model.txt
 RUN: FileCheck %s --check-prefix=MODEL < %t/model.txt
 RUN: %if yices %{ sea-vc --program=model --solver=yices %t/fl.mlir | FileCheck %s --check-prefix=MODEL %}
 RUN: %if bitwuzla %{ sea-vc --program=model --solver=bitwuzla %t/fl.mlir | FileCheck %s --check-prefix=MODEL %}
 MODEL: replay: assert-failed
 MODEL: validate: {{.*}}mismatches=0
-MODEL: uf.value: h(15360) = {{[0-9]+}} model-only floats=h(1)={{[^ ]+}}
+MODEL: fnval: fn=h arg=15360 value={{[0-9]+}} origin=model floats=h(1)={{[^ ]+}}
 MODEL: uf-cex: model model-only=h
 MODEL: result: sat
 RUN: sea-vc --program=model --format=jsonl %t/fl.mlir > %t/model.jsonl
 RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/model.txt --jsonl %t/model.jsonl
 RUN: FileCheck %s --check-prefix=MODELJ < %t/model.jsonl
-MODELJ: "kind":"uf-value"{{.*}}"floats":"h(1)=
+MODELJ: "kind":"fnval"{{.*}}"floats":"h(1)=
 
 //--- fl.mlir
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",

@@ -100,7 +100,10 @@ public:
   /// value (and \p origin) to take instead of computing the op,
   /// std::nullopt to compute it (the default: every source but a replay of
   /// an abstraction). A sea.uf call has nothing to compute: std::nullopt is
-  /// the run's error (interp.call-undefined).
+  /// the run's error (interp.uf-value); InputSource gives its input row or
+  /// the missing-input policy's value. The interpreter asks once per
+  /// function and argument tuple in a run (the run's table) and reuses the
+  /// value at every later call.
   virtual mlir::FailureOr<std::optional<llvm::APInt>>
   ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
           std::string &origin, std::string &error);
@@ -155,6 +158,14 @@ public:
                                       unsigned cellWidth,
                                       std::string &origin) override;
 
+  /// The value of the sea.uf function \p name at the arguments \p args
+  /// (ufArgsKey: unsigned decimal bits, comma-separated): the input row
+  /// `fn.<name>@<args>=<text>` (docs/reference/fuzzing.md, "Inputs"),
+  /// \p text checked against the result's width when the call reads it.
+  void setUf(std::string name, std::string args, std::string text) {
+    ufRows[{std::move(name), std::move(args)}] = std::move(text);
+  }
+
   /// sea-vc --fp-exp=uf or sea.uf calls: take the value of each abstracted
   /// op (sea.fp.exp, a sea.uf call) from \p reads (a replay of a model: its
   /// table), keyed by the function (sea::ufNameOf) and the argument bits,
@@ -188,7 +199,14 @@ private:
   std::mt19937_64 rng;
   bool ufTable = false;
   std::map<std::pair<std::string, std::string>, llvm::APInt> ufValues;
+  /// setUf: (function, ufArgsKey) -> the value's text
+  std::map<std::pair<std::string, std::string>, std::string> ufRows;
 };
+
+/// The key of a sea.uf call's arguments in the input rows and the run's
+/// table: each argument's bits in unsigned decimal, comma-separated
+/// (`1,2`).
+std::string ufArgsKey(llvm::ArrayRef<llvm::APInt> args);
 
 /// Parses `text` as a value of `width` bits: unsigned in [0, 2^w) or negative
 /// in [-2^(w-1), 0). Fails if the text is malformed or does not fit.
@@ -699,6 +717,18 @@ enum class PrintMode { Lines, Tree, Off };
 /// print.object, print.note, print.truncated).
 void printPrintRecords(out::Emitter &out, const RunResult &result,
                        PrintMode mode, bool locs);
+
+/// The values of sea.uf functions in \p reads (RunResult::ufReads; the
+/// reads of other ops are skipped), one record per function and argument
+/// tuple in the order of first use: `fnval: fn=<name> arg=<a>[,<b>...]
+/// value=<v> origin=<o> [floats=<f>(<x>,...)=<y>]` (bits in unsigned
+/// decimal; `floats` when an argument or the result is a float: the same
+/// with the float components as values, as a print shows them). An input
+/// file takes the lines back (`fn.<name>@<arg>=<value>`), so a run
+/// replays. \p names (optional): the functions, comma-separated, in the
+/// order of first use.
+std::vector<out::Record> fnvalRecords(llvm::ArrayRef<UfRead> reads,
+                                      std::string *names = nullptr);
 
 RunResult interpret(ProgramOp program, NondetSource &nondets,
                     const RunOptions &options = {});

@@ -170,6 +170,13 @@ static cl::list<std::string> linkFiles(
     cl::desc("Side file of sea.func macros to link (repeatable); default none"),
     cl::value_desc("file"), cl::cat(catSolve));
 
+static cl::opt<bool> linkOverrideUf(
+    "link-override-uf",
+    cl::desc("With --link: a definition replaces a sea.uf declaration of its "
+             "name (warning link.uf-overridden); default off: "
+             "link.uf-defined"),
+    cl::Hidden, cl::cat(catSolve));
+
 using sea::solver::Backend;
 static cl::opt<Backend>
     backend("solver", cl::desc("Backend of the verdict; default z3"),
@@ -2783,34 +2790,6 @@ static void printSolverVersions(raw_ostream &os) {
 #endif
 }
 
-/// The first op in \p root's regions or in a sea.func they call
-/// (transitively) that the VC may abstract as an uninterpreted function: a
-/// sea.fp.exp when \p exp, a sea.call of a sea.uf declaration; null if
-/// none.
-static Operation *firstUfOp(Operation *root, bool exp) {
-  SmallVector<Operation *> work{root};
-  llvm::DenseSet<Operation *> seen{root};
-  while (!work.empty()) {
-    Operation *op = work.pop_back_val();
-    Operation *found = nullptr;
-    op->walk([&](Operation *o) {
-      if ((exp && isa<sea::FpExpOp>(o)) || sea::ufCallee(o)) {
-        found = o;
-        return WalkResult::interrupt();
-      }
-      if (auto call = dyn_cast<sea::CallOp>(o))
-        if (Operation *f =
-                SymbolTable::lookupNearestSymbolFrom(o, call.getCalleeAttr()))
-          if (seen.insert(f).second)
-            work.push_back(f);
-      return WalkResult::advance();
-    });
-    if (found)
-      return found;
-  }
-  return nullptr;
-}
-
 static int fail(const Twine &msg) {
   sea::diag::toolError("sea-vc", msg);
   return 1;
@@ -3715,7 +3694,8 @@ int main(int argc, char **argv) {
   // --link: the side files' macros, before the inlining (PureFunctions.md,
   // section 4)
   if (!linkFiles.empty()) {
-    FailureOr<unsigned> funcs = sea::linkFiles(*module, linkFiles);
+    FailureOr<unsigned> funcs =
+        sea::linkFiles(*module, linkFiles, linkOverrideUf);
     if (failed(funcs))
       return 1;
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
@@ -3762,10 +3742,10 @@ int main(int argc, char **argv) {
         checkInb || checkAlign || checkPtrIndex || checkShadowStart;
     // --fp-exp=uf, sea.uf calls: a lemma over an uninterpreted function
     // would have its obligation in the program's query with the function
-    // abstract (UninterpretedFunctions.md, 9.1, 9.8): refused until the
+    // uninterpreted (UninterpretedFunctions.md, 9.1, 9.8): refused until the
     // axiom kind and the call-site tag exist
     for (sea::LemmaOp lemma : module->getOps<sea::LemmaOp>())
-      if (Operation *e = firstUfOp(lemma, fpExp == FpExp::Uf)) {
+      if (Operation *e = sea::firstUfOp(lemma, fpExp == FpExp::Uf)) {
         const std::string what =
             isa<sea::FpExpOp>(e)
                 ? std::string("sea.fp.exp")
@@ -5698,6 +5678,7 @@ int main(int argc, char **argv) {
     ropts.witnessDir = reachWitness;
     ropts.programPath = inputFilename;
     ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
+    ropts.linkOverrideUf = linkOverrideUf;
     ropts.lowered = lower;
     ropts.lemmas = loweredLemmas;
     ropts.addr0IsNull = addr0IsNull;
@@ -9356,6 +9337,7 @@ int main(int argc, char **argv) {
       ropts.witnessDir = reachWitness;
       ropts.programPath = inputFilename;
       ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
+      ropts.linkOverrideUf = linkOverrideUf;
       ropts.lowered = lower;
       ropts.lemmas = loweredLemmas;
       ropts.plantMismatch = reachPlant == "mismatch";
@@ -10477,65 +10459,22 @@ int main(int argc, char **argv) {
     if (ufModel && ufModel->inconsistent())
       return settleSat(2);
     // sea.uf calls (docs/design/UninterpretedFunctions.md, section 7):
-    // functions with a model only, so the model's table is the final
-    // answer for them: run A's values of each (one line per function and
-    // arguments, `uf.value: <f>(<args>) = <v> model-only`), and the sat is
-    // marked with their names (`model-only=`), whatever else follows. No
-    // run B for them: run B (below) runs only for sea.fp.exp, and takes
-    // their values from the table too
+    // functions known by their signature, so the answer is the one for
+    // the model's function: run A's values of each (one `fnval:` line per
+    // function and arguments, as sea-run prints them, so sea-run replays
+    // the counterexample with the table), and the sat is marked with
+    // their names (`model-only=`), whatever else follows. No run B for
+    // them: run B (below) runs only for sea.fp.exp, and takes their
+    // values from the table too
     std::string modelOnlyNames;
     bool runAExp = false;
     if (ufModel) {
-      std::set<std::pair<std::string, std::string>> seenCall;
-      llvm::StringSet<> seenName;
-      for (const sea::UfRead &u : replay.run.ufReads) {
-        if (!isa<sea::CallOp>(u.op)) {
-          runAExp = true;
-          continue;
-        }
-        const std::string fn = sea::ufNameOf(u.op);
-        std::string args;
-        for (const APInt &a : u.args)
-          args += (args.empty() ? "" : ",") +
-                  llvm::toString(a, 10, /*Signed=*/false);
-        if (!seenCall.emplace(fn, args).second)
-          continue;
-        if (seenName.insert(fn).second)
-          modelOnlyNames += (modelOnlyNames.empty() ? "" : ",") + fn;
-        sea::out::Record rec("uf-value");
-        rec.str("fn", fn)
-            .str("args", args)
-            .integer("model", u.value)
-            .str("source", "model-only");
-        raw_string_ostream os(rec.text);
-        os << "uf.value: " << fn << "(";
-        for (size_t i = 0; i < u.args.size(); ++i) {
-          os << (i ? ", " : "");
-          u.args[i].print(os, /*isSigned=*/false);
-        }
-        os << ") = ";
-        u.value.print(os, /*isSigned=*/false);
-        os << " model-only";
-        // float arguments or result (bits above): their values too, as
-        // a print shows them (floatValueText), the integers as above
-        Type resT = u.op->getResult(0).getType();
-        if (sea::isSeaFloat(resT) ||
-            llvm::any_of(u.op->getOperandTypes(),
-                         [](Type t) { return sea::isSeaFloat(t); })) {
-          auto text = [](Type t, const APInt &v) {
-            return sea::isSeaFloat(t) ? sea::floatValueText(t, v)
-                                      : llvm::toString(v, 10, false);
-          };
-          std::string fl = fn + "(";
-          for (size_t i = 0; i < u.args.size(); ++i)
-            fl +=
-                (i ? "," : "") + text(u.op->getOperand(i).getType(), u.args[i]);
-          fl += ")=" + text(resT, u.value);
-          rec.str("floats", fl);
-          os << " floats=" << fl;
-        }
+      runAExp = llvm::any_of(replay.run.ufReads, [](const sea::UfRead &u) {
+        return isa<sea::FpExpOp>(u.op);
+      });
+      for (sea::out::Record &rec :
+           sea::fnvalRecords(replay.run.ufReads, &modelOnlyNames))
         gOut->emit(rec);
-      }
     }
     auto addModelOnly = [&](sea::out::Record &rec) {
       if (modelOnlyNames.empty())
@@ -10553,10 +10492,11 @@ int main(int argc, char **argv) {
     }
     // --fp-exp=uf (docs/design/UninterpretedFunctions.md, section 6): run A
     // (above, the model's exp values, validated) confirms the sat for the
-    // abstraction. Run B: the same inputs, the real exp, no validation. Its
-    // assert fails: a counterexample of the program (uf-cex: confirmed); it
-    // does not: unconfirmed (status 10), with the table values that differ
-    // from the real ones. Premise asserts are judged on run B.
+    // model's table. Run B: the same inputs, the real exp, no validation.
+    // Its assert fails: a counterexample with the real exp too (uf-cex:
+    // confirmed); it does not: unconfirmed for the real exp (status 10),
+    // with the table values that differ from the real ones. Premise asserts are
+    // judged on run B.
     if (ufModel && runAExp) {
       sea::ReplayResult runB =
           sea::replayReal(program, replayModel, sem, ctx, addr0IsNull,

@@ -93,6 +93,8 @@ struct ReachOptions {
   std::string programPath;
   /// the --link side files of the run (the replay command names them)
   std::vector<std::string> linkFiles;
+  /// --link-override-uf (the replay command names it)
+  bool linkOverrideUf = false;
   /// the witnesses replay on the lowered program (sea-vc --lower), else
   /// on the input program
   bool lowered = false;
@@ -150,6 +152,9 @@ struct ReachRunDecision {
   /// under the A-INB check: the input program's run read a nondet memory
   /// cell and decided nothing (as inb=undetermined of a model's run)
   bool inbUndetermined = false;
+  /// the run took values of sea.uf functions (its table, rows of its
+  /// input): the answer depends on them (uf=model)
+  bool ufDependent = false;
 };
 
 struct ReachRuns {

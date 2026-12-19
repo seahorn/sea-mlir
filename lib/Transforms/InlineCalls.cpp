@@ -69,8 +69,7 @@ Operation *findCallOp(ProgramOp program) {
 }
 
 FailureOr<uint64_t> inlineCalls(ModuleOp module) {
-  if (failed(checkUndefinedCalls(module, "call.undefined",
-                                 /*ufDefined=*/true)))
+  if (failed(checkUndefinedCalls(module, "call.undefined")))
     return failure();
   SymbolTable symbols(module);
   SmallVector<CallOp> work;

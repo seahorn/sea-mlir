@@ -610,6 +610,19 @@ public:
                           "): split the module with its lemmas",
                       p.getLoc());
     SmallVector<LemmaOp> lemmas(module.getOps<LemmaOp>());
+    // a lemma over an uninterpreted function: refused as sea-vc does
+    // (docs/design/UninterpretedFunctions.md, 9.8)
+    for (LemmaOp l : lemmas)
+      if (Operation *e = firstUfOp(l, /*exp=*/false))
+        return refuse("lemma.uf",
+                      Twine("lemma @") + l.getSymName() + " mentions @" +
+                          ufNameOf(e) +
+                          " (a sea.uf declaration; in its regions or a "
+                          "macro they call): its obligation would be "
+                          "proved with the function uninterpreted; lemmas "
+                          "over uninterpreted functions are not supported "
+                          "yet",
+                      e->getLoc());
     LemmaOp target;
     if (lemmaPart) {
       StringRef name = StringRef(which).drop_front(strlen("lemma."));

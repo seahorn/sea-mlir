@@ -103,10 +103,11 @@ INPUT FORM (checked; anything else is an error, never approximated):
   --fp-exp=uf: an uninterpreted function, Ackermann-lowered; a sat is
   replayed with the model's exp and with the real one (uf-cex: confirmed
   path=same|diverged, a run of the program, status 0; unconfirmed: the
-  uf.value: lines, status 10). A call of a `sea.uf` declaration (an
-  external function known by its signature only) is an uninterpreted
-  function, always: a sat holds for the model's table, final (uf.value:
-  ... model-only, uf-cex: model model-only=<f>, status 0);
+  uf.value: lines, status 10). A call of a `sea.uf` declaration (a
+  function the module does not define, e.g. one the client supplies) is
+  an uninterpreted function, always: a sat is a counterexample for the
+  model's function, marked UF-dependent, no sides (fnval: lines, which
+  sea-run --input-file replays; uf-cex: model model-only=<f>, status 0);
   assume.uf-function counts the trust (docs/design/
   UninterpretedFunctions.md, section 7).
 
@@ -1020,7 +1021,8 @@ STATUS (code: condition -> meaning -> next step):
      -> unroll those loops instead (--unroll) for a concrete run
      (--fp-exp=uf) sat with the model's exp values, the real exp does
      not fail the assert (uf-cex: unconfirmed; uf.value: lines)
-     -> inconclusive: exp is abstract; the property may hold
+     -> a counterexample for the model's exp table, not for the real
+        exp: the property may hold for exp
   Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
   4, 5 or 6 stops the split with it.
 

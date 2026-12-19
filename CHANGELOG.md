@@ -22,21 +22,29 @@ Each item is described in full in its entry below.
   `unroll-cuts.uf-value`. Without the option nothing changes.
 - New with `sea.uf` declarations only (no option): `vc.ackermann-uf:` lines
   for `fn.<symbol>`, the ledger line `assume.uf-function: funcs=<n>
-  calls=<n> names=<list>`, `vc.uf-model:`, the line `uf.value: <f>(<args>)
-  = <v> model-only [floats=...]` (record `uf-value`, fields `fn`, `args`,
-  `model`, `source`, `floats`: the float components as values), the line `uf-cex: model model-only=<list>` (record `uf-cex`,
-  `value` `model`, field `model_only`), ` model-only=<list>` at the end of
-  `uf-cex: confirmed` and `uf-cex: unconfirmed` (also under
-  `--fp-exp=uf`), the `reach:` field `uf=real|model` and `uf-model=` on
-  `reach.summary:`, ` uf=model` on `unroll-bound-reached:`, and the
-  diagnostic kinds `vc.uf-name-clash`, `link.uf-defined`,
-  `link.uf-mismatch`; the kinds `lemma.uf`, `vc.uf-arena`, `vc.uf-binder`
-  also for sea.uf calls. `--split-asserts` and `--check-inb` part lines
-  end with ` uf=model` (jsonl `uf`) when the part's sat holds for the
-  model's table only, also under `--fp-exp=uf`, and `--split-asserts`
-  relays a part's `uf-value` and `uf-cex*` records with ` part=<i>`. The
-  message of `lower.call-op` says "of a macro"; `interp.call-undefined`
-  on a call of a sea.uf declaration has its own message.
+  calls=<n> names=<list>`, `vc.uf-model:`, the line `fnval: fn=<f>
+  arg=<a>[,<b>...] value=<v> origin=<o> [floats=...]` (record `fnval`,
+  fields `fn`, `arg`, `value`, `origin`, `floats`: the float components
+  as values) in sea-vc (a sat) and sea-run (every run that took a
+  value), the line `uf-cex: model model-only=<list>` (record `uf-cex`,
+  `value` `model`, field `model_only`), ` model-only=<list>` at the end
+  of `uf-cex: confirmed` and `uf-cex: unconfirmed` (also under
+  `--fp-exp=uf`), the `reach:` field `uf=real|model` (also on `via=run`
+  lines: a concrete run that took sea.uf values is `uf=model`) and
+  `uf-model=` on `reach.summary:`, ` uf=model` on
+  `unroll-bound-reached:` and the relayed record `unroll-cuts.fnval`, and
+  the diagnostic kinds `vc.uf-name-clash`, `link.uf-defined`,
+  `link.uf-mismatch`, `link.uf-overridden`, `interp.uf-value`,
+  `interp.input-fn`, `export.uf`; the kinds `lemma.uf` (also from
+  `sea-split-lemmas`), `vc.uf-arena`, `vc.uf-binder` also for sea.uf
+  calls. `--split-asserts` and `--check-inb` part lines end with
+  ` uf=model` (jsonl `uf`) when the part's sat depends on the model's
+  table, also under `--fp-exp=uf`, and `--split-asserts` relays a part's
+  `fnval`, `uf-value` and `uf-cex*` records with ` part=<i>`. Inputs
+  (`--input`, `--input-file`, corpus files) take rows
+  `fn.<name>@<arg>[,<arg>...]=<value>` and `fnval:` lines; a comma
+  between a row's arguments does not split `--input`'s list. The message
+  of `lower.call-op` says "of a macro".
 
 ### Changes
 
@@ -72,30 +80,41 @@ Each item is described in full in its entry below.
 - User-declared uninterpreted functions: the unit attribute `sea.uf` on a
   body-less private `sea.func` (integer or float arguments, at least one,
   and one result; a float is the bit-vector of its width, so a function
-  over floats needs no FP term and every solver takes it, Yices too; verifier kinds in the message: `uf.body`,
-  `uf.signature`, `uf.reserved-name` for a symbol starting with `sea.`,
-  `uf.name` for one with `|` or `\`, `uf.attr`) declares a function the
-  VC abstracts: each `sea.call` of it stays a call (`sea-inline-calls`
+  over floats needs no FP term and every solver takes it, Yices too;
+  verifier kinds in the message: `uf.body`, `uf.signature`,
+  `uf.reserved-name` for a symbol starting with `sea.`, `uf.name` for one
+  with characters other than letters, digits, `_ . $ -`, `uf.attr`)
+  declares a function the module does not define, such as an operator a
+  client supplies: each `sea.call` of it stays a call (`sea-inline-calls`
   keeps it, in the program and in inlined macro bodies) and is the
   application `fn.<symbol>(args)`, Ackermann-lowered as `sea.fp.exp`
   under `--fp-exp=uf` (no option needed), n-ary with one table entry per
   argument tuple (`ack.fn.<f>.<k>.arg.<i>` per argument; a pair is
   dropped when one component is decided apart). The declaration is
   trusted to be a deterministic, total, stateless function of its
-  argument bits: `assume.uf-function`. It has a model only: a sat is
-  replayed with the model's table (validated, status 2 on a
-  disagreement), its values printed (`uf.value: ... model-only`) and the
-  answer is final, `uf-cex: model model-only=<f>`, `result: sat`, status
-  0; with `sea.fp.exp` under `--fp-exp=uf` run B computes exp and takes
-  the sea.uf values from the table. `--reach` marks a target reached
-  after a sea.uf value `uf=model`; the cut check marks such a cut
-  `uf=model`. `sea-run` refuses a call of it (`interp.call-undefined`,
-  no inputs for its values yet); `sea-link` refuses a definition of a
-  sea.uf name (`link.uf-defined`) and a sea.uf and a plain declaration of
-  one name (`link.uf-mismatch`). Refused as for exp: a lemma that
-  mentions one (`lemma.uf`), the arena paths (`vc.uf-arena`), an
-  application under a binder (`vc.uf-binder`); two functions whose fresh
-  constants share a name, `vc.uf-name-clash`. The parts of
+  argument bits: `assume.uf-function`. The tools take no side on which
+  function is meant: a sat is a counterexample for the model's function,
+  replayed with its table (validated, status 2 on a disagreement), its
+  values printed as `fnval:` lines and the result marked as depending on
+  it, `uf-cex: model model-only=<f>`, `result: sat`, status 0; with
+  `sea.fp.exp` under `--fp-exp=uf` run B computes exp and takes the
+  sea.uf values from the table. `--reach` marks a target reached after a
+  sea.uf value `uf=model`; the cut check marks such a cut `uf=model`.
+  `sea-run` executes a call: its value comes from a row
+  `fn.<name>@<args>=<value>` of `--input` / `--input-file`, else
+  `--missing` (`error`: `interp.uf-value`; `zero`; `random`), and the
+  fuzzer draws and mutates the values as inputs; one value per argument
+  tuple in a run, printed as `fnval:` lines that `--input-file` reads
+  back, so a sea-vc counterexample or a fuzz finding replays. `sea-link`
+  refuses a definition of a sea.uf name (`link.uf-defined`) unless
+  `--link-override-uf` (sea-vc, sea-run; `sea-link{override-uf=true}`):
+  then the definition replaces the declaration (warning
+  `link.uf-overridden`); a sea.uf and a plain declaration of one name are
+  `link.uf-mismatch`. Refused as for exp: a lemma that mentions one
+  (`lemma.uf`, also in `sea-split-lemmas`), the arena paths
+  (`vc.uf-arena`), an application under a binder (`vc.uf-binder`);
+  `sea-seam-export` refuses a call (`export.uf`); two functions whose
+  fresh constants share a name, `vc.uf-name-clash`. The parts of
   `--split-asserts` and `--check-inb` and the cut query carry the
   declarations (docs/design/UninterpretedFunctions.md, section 7).
 

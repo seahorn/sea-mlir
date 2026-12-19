@@ -147,12 +147,16 @@ static LogicalResult verifyUfAttr(Operation *op, Attribute value) {
   if (fn.getArgumentTypes().empty() || fn.getResultTypes().size() != 1)
     return op->emitError("sea.uf needs at least one argument and exactly one "
                          "result (uf.signature)");
-  // an SMT-LIB quoted symbol `|...|` takes any character but `|` and `\`
-  if (fn.getSymName().find_first_of("|\\") != StringRef::npos)
+  // a name every output carries as is: `key=value` fields (names=,
+  // model-only=, fn=), the input rows `fn.<name>@<args>=<v>`, BRUNCH_STAT
+  // keys and SMT-LIB symbols
+  if (!isUfSymbol(fn.getSymName()))
     return op->emitError("sea.uf on @")
            << fn.getSymName()
-           << ": the symbol has '|' or '\\', which no SMT-LIB name can "
-              "hold (the VC names the function fn.<symbol>; uf.name)";
+           << ": the symbol of an uninterpreted function is letters, "
+              "digits, '_', '.', '$' and '-' only (its name goes into "
+              "key=value output and the input rows fn.<name>@<args>=<v>; "
+              "uf.name)";
   if (fn.getSymName().starts_with("sea."))
     return op->emitError("sea.uf on @")
            << fn.getSymName()

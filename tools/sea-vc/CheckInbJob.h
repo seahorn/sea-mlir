@@ -337,11 +337,12 @@ struct PartRun {
 /// A record of a part's model: what sea-vc prints of a sat answer's
 /// counterexample (the nondet values, the memory reads, the program's
 /// prints, the tables of uninterpreted functions and what the answer rests
-/// on: `uf-value`, `uf-cex*`, e.g. `model-only=` of sea.uf functions), not
+/// on: `fnval` (sea.uf values), `uf-value`, `uf-cex*`, e.g. `model-only=`
+/// of sea.uf functions), not
 /// the replay's verdict (`replay`, `validate`).
 inline bool isModelRecord(llvm::StringRef kind) {
   return kind == "nondet" || kind == "memread" || kind == "print" ||
-         kind.starts_with("print.") || kind == "uf-value" ||
+         kind.starts_with("print.") || kind == "fnval" || kind == "uf-value" ||
          kind.starts_with("uf-cex");
 }
 
@@ -624,12 +625,12 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "split-asserts-dir", "split-asserts-max-time", "split-asserts-log",
       "split-asserts-only", "recover-asserts", "abstract-in",
       "recover-asserts-markers", "program", "format", "vcgen-only", "config",
-      "link", "lower", "lower-opt", "lower-disable", "range-fold",
-      "expand-memmove", "box-all-expand", "merge-witnesses", "place-in",
-      "place-out", "symbolic-size", "max-symbolic-size", "place-slots",
-      "place-redzone", "ptr-meta-addr", "ptr-meta-root", "widen-memory",
-      "widen-memory-report", "widen-memory-per-class", "ptr-mode",
-      "ptr-int-idiom",
+      "link", "link-override-uf", "lower", "lower-opt", "lower-disable",
+      "range-fold", "expand-memmove", "box-all-expand", "merge-witnesses",
+      "place-in", "place-out", "symbolic-size", "max-symbolic-size",
+      "place-slots", "place-redzone", "ptr-meta-addr", "ptr-meta-root",
+      "widen-memory", "widen-memory-report", "widen-memory-per-class",
+      "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",

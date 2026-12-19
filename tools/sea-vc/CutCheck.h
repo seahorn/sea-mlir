@@ -80,7 +80,7 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       // (docs/design/WitnessMerge.md, "Assumed asserts")
       "merge-witnesses",
       // the query has its macros inlined already
-      "link",
+      "link", "link-override-uf",
       // --solver=arena: the cut query would write the same log files
       "arena-log",
       // --check-inb: the cut query is made of its instrumented program
@@ -145,11 +145,12 @@ struct Job {
 /// erased every cut); the lines that explain a failure status of the
 /// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8); and under
 /// --fp-exp=uf the two runs' answer (`uf-cex*`, `uf.value`, `vc.uf-model`:
-/// a cut reached only with the model's table of exp). The key is the
+/// a cut reached only with the model's table of exp), and the values of
+/// sea.uf functions the cut's run took (`fnval`). The key is the
 /// record's `key`, else its text's.
 inline bool isLedgerKey(llvm::StringRef key) {
   return key.starts_with("assume.") || key == "seam.premises" ||
-         key.starts_with("uf-cex") || key == "uf.value" ||
+         key.starts_with("uf-cex") || key == "uf.value" || key == "fnval" ||
          key == "vc.uf-model" || key == "vc.goal-constant" ||
          key.starts_with("seam.out-of-object") ||
          key.starts_with("seam.ptrint") ||
@@ -251,8 +252,8 @@ inline Round runRound(const Job &job, unsigned n, mlir::ModuleOp query,
           diag::relay(line, *text);
         continue;
       }
-      // reached for the model's table only: unconfirmed by the real exp,
-      // or resting on a sea.uf function (a model only)
+      // reached for the model's table: unconfirmed by the real exp, or
+      // depending on a sea.uf function's values (UF-dependent)
       if (*kind == "uf-cex")
         if (auto s = o->getString("value");
             (s && *s == "unconfirmed") || o->getString("model_only"))

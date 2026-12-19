@@ -341,6 +341,11 @@ void testNary() {
     os << *l;
     CHECK(os.str().find("ack.fn.h.0.arg.1") != std::string::npos,
           "nary: each argument named");
+    // the premise is x = y alone: the second components share a form
+    CHECK(os.str().find("(!(x=y))||(ack.fn.h.0=ack.fn.h.1)") !=
+                  std::string::npos &&
+              os.str().find("w=w") == std::string::npos,
+          "nary: premise x = y only");
   }
   // h(x, w) and h(x + 0, w): one linear form per component, one
   // application; h(x, w) != h(z, w + 1) with z free: sat, the pair kept
