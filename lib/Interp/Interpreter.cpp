@@ -2506,7 +2506,7 @@ FailureOr<std::optional<APInt>> Interpreter::valueOf(Operation &op,
     v = evalValue(op, operands);
     origin = "real";
   }
-  if (v)
+  if (v && options.recordUfReads)
     result.ufReads.push_back(
         {&op, SmallVector<APInt, 1>(operands.begin(), operands.end()), *v,
          origin});

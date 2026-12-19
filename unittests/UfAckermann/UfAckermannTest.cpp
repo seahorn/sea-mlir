@@ -306,9 +306,19 @@ void testNames() {
   Env e;
   std::string clash;
   Expr fn = op::bv::bvConst(mkTerm<std::string>("fn.x", e.efac), 8);
-  CHECK(mlir::failed(sea::verifyUniqueNames(mk<EQ>(fn, e.num(1)), clash)) &&
-            clash == "fn.x",
+  bool reserved = false;
+  CHECK(mlir::failed(
+            sea::verifyUniqueNames(mk<EQ>(fn, e.num(1)), clash, &reserved)) &&
+            clash == "fn.x" && reserved,
         "names: fn. is reserved");
+  // a plain clash is not a reserved name
+  Expr x16 = op::bv::bvConst(mkTerm<std::string>("x", e.efac), 16);
+  CHECK(mlir::failed(sea::verifyUniqueNames(
+            mk<AND>(mk<EQ>(e.var("x"), e.num(1)),
+                    mk<EQ>(x16, op::bv::bvnum(mpz_class(1UL), 16, e.efac))),
+            clash, &reserved)) &&
+            clash == "x" && !reserved,
+        "names: a plain clash");
   CHECK(mlir::succeeded(sea::verifyUniqueNames(
             mk<EQ>(e.app(e.f, e.var("x")), e.num(1)), clash)),
         "names: a UF application passes");

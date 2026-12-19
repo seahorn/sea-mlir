@@ -1218,9 +1218,7 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
     // the backstop of the other callers
     if (fpExpUfMode && isa<FpExpOp>(op)) {
       Expr decl = fpExpDecl(op.getResult(0).getType());
-      Expr x = in(0);
-      Expr app = bind::fapp(decl, x);
-      ufApps.push_back(UfApplication{&op, decl, {x}, app});
+      Expr app = bind::fapp(decl, in(0));
       ++numFpOps;
       ctx.write(mkSymbReg(op.getResult(0)), app);
       continue;

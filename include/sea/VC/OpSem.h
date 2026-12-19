@@ -150,22 +150,14 @@ public:
   unsigned fpOps() const { return numFpOps; }
   /// sea-vc --fp-exp=uf (docs/design/UninterpretedFunctions.md, section 5):
   /// sea.fp.exp on fT is the application FAPP(fn.sea.fp.exp.<fT>, x) of an
-  /// uninterpreted function (bv w) -> (bv w) of its argument bits, recorded
-  /// in ufApplications(); off (the default): refused, vc.fp-op-unsupported.
+  /// uninterpreted function (bv w) -> (bv w) of its argument bits (the
+  /// lowering finds the applications in the solver-facing query; OpSem
+  /// keeps no list); off (the default): refused, vc.fp-op-unsupported.
   void setFpExpUf(bool on) { fpExpUfMode = on; }
   bool fpExpUf() const { return fpExpUfMode; }
   /// The declaration of sea.fp.exp on float type \p t, named once per type
   /// (`fn.sea.fp.exp.<t>`), so a lemma's sea.fp.exp is the program's.
   expr::Expr fpExpDecl(mlir::Type t);
-  /// A UF application OpSem made: the op, the declaration, the argument
-  /// list as OpSem built it (before any rewrite) and the term (9.3).
-  struct UfApplication {
-    mlir::Operation *op;
-    expr::Expr decl;
-    llvm::SmallVector<expr::Expr, 1> args;
-    expr::Expr term;
-  };
-  const std::vector<UfApplication> &ufApplications() const { return ufApps; }
   /// PtrSort S6 (rev 5 2.4): the pointer companion, opaque mode with SeaM
   /// (sea-vc --ptr-companion). Beside each pointer-indexed memory value M
   /// an Expr-only memory M.ptr : array(ptr(w), ptr(w)) holds the pointer of
@@ -547,7 +539,6 @@ private:
   unsigned numPtrFromInt = 0;
   unsigned numFpNanOps = 0, numFpToIntOps = 0, numFpOps = 0;
   bool fpExpUfMode = false;
-  std::vector<UfApplication> ufApps;
   /// the term of a sea.fp op over its operands' bits (null for another op)
   expr::Expr fpOpTerm(mlir::Operation &op,
                       const std::function<expr::Expr(unsigned)> &in);

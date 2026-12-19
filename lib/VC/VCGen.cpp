@@ -418,7 +418,9 @@ const char *goalConstantCause(const OpSemContext &ctx) {
   return nullptr;
 }
 
-LogicalResult verifyUniqueNames(Expr e, std::string &clash) {
+LogicalResult verifyUniqueNames(Expr e, std::string &clash, bool *reserved) {
+  if (reserved)
+    *reserved = false;
   ExprSet consts;
   filter(e, bind::IsConst(), std::inserter(consts, consts.begin()));
   llvm::StringMap<Expr> byName;
@@ -427,6 +429,8 @@ LogicalResult verifyUniqueNames(Expr e, std::string &clash) {
     os << *bind::fname(bind::fname(c));
     if (llvm::StringRef(os.str()).starts_with(uf::kPrefix)) {
       clash = os.str();
+      if (reserved)
+        *reserved = true;
       return failure();
     }
     auto [it, inserted] = byName.try_emplace(os.str(), c);

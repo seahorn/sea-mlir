@@ -52,7 +52,8 @@
 // status 10, the table value that differs from the real one
 // RUN: bash -c 'sea-vc --fp-exp=uf --program=unconfirmed %s > %t.unc; test $? -eq 10'
 // RUN: FileCheck %s --check-prefix=UNC < %t.unc
-// RUN: %if bitwuzla %{ not sea-vc --fp-exp=uf --program=unconfirmed --solver=bitwuzla %s | FileCheck %s --check-prefix=UNC %}
+// RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-exp=uf --program=unconfirmed --solver=bitwuzla %s > %t.uncb; test $? -eq 10' %}
+// RUN: %if bitwuzla %{ FileCheck %s --check-prefix=UNC < %t.uncb %}
 // UNC: replay: assert-failed
 // UNC: validate: {{.*}}mismatches=0
 // UNC: uf.value: exp([[X:[0-9]+]]) = {{[0-9]+}} real={{[0-9]+}} type=f32
@@ -68,11 +69,23 @@
 // value back (with completion a numeral, no FP subterm; Bitwuzla: the
 // argument's constant keeps its bits' constraint in the check), so the
 // table is consistent and the replay validates
-// RUN: not sea-vc --fp-exp=uf --program=fparg %s | FileCheck %s --check-prefix=FPARG
-// RUN: %if bitwuzla %{ not sea-vc --fp-exp=uf --program=fparg --solver=bitwuzla %s | FileCheck %s --check-prefix=FPARG %}
+// RUN: bash -c 'sea-vc --fp-exp=uf --program=fparg %s > %t.fparg; test $? -eq 10'
+// RUN: FileCheck %s --check-prefix=FPARG < %t.fparg
+// RUN: %if bitwuzla %{ bash -c 'sea-vc --fp-exp=uf --program=fparg --solver=bitwuzla %s > %t.fpargb; test $? -eq 10' %}
+// RUN: %if bitwuzla %{ FileCheck %s --check-prefix=FPARG < %t.fpargb %}
 // FPARG: vc.uf-model: defaulted=0 inconsistent=0
 // FPARG: validate: {{.*}}mismatches=0 dontcare=0
 // FPARG: uf-cex:
+//
+// gone: --simplify removes the only application (xor(b, b) = 0), the
+// replay still computes exp: the table's default, counted, and the
+// vc.uf-model line printed all the same
+// RUN: sea-vc --fp-exp=uf --program=gone --simplify %s | FileCheck %s --check-prefix=GONE
+// GONE-NOT: vc.ackermann-uf:
+// GONE: vc.uf-model: defaulted={{[1-9][0-9]*}} inconsistent=0
+// GONE: validate: {{.*}}mismatches=0
+// GONE: uf-cex: confirmed path=same
+// GONE: result: sat
 //
 // stored: exp's value through memory, a store in the query (the arrays
 // are not lowered, the applications are), and its argument loaded back
@@ -174,6 +187,18 @@ sea.program @fparg {
   %two = sea.const 2.0 : f32
   %lt = sea.fp.cmp olt, %e, %two : f32
   sea.assert %lt
+  sea.halt
+}
+sea.program @gone {
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %b = sea.bitcast %e : f32 to i32
+  %d = sea.xor %b, %b : i32
+  %xb = sea.bitcast %x : f32 to i32
+  %s = sea.add %xb, %d : i32
+  %z = sea.const 7 : i32
+  %ok = sea.icmp ne, %s, %z : i32
+  sea.assert %ok
   sea.halt
 }
 sea.program @stored {

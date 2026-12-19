@@ -149,8 +149,9 @@ const char *goalConstantCause(const OpSemContext &ctx);
 /// identify constants by name, so a clash would merge two variables), and
 /// distinct uninterpreted functions too. The prefix `fn.` is reserved for
 /// the functions (docs/design/UninterpretedFunctions.md, D6): a constant
-/// with that prefix is a clash.
-mlir::LogicalResult verifyUniqueNames(expr::Expr e, std::string &clash);
+/// with that prefix is a clash, and sets \p reserved (if given).
+mlir::LogicalResult verifyUniqueNames(expr::Expr e, std::string &clash,
+                                      bool *reserved = nullptr);
 
 } // namespace sea
 

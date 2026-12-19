@@ -423,8 +423,11 @@ public:
     long f = m_uf.functionIndex(decl);
     isDefault = true;
     unsigned w = op::bv::width(op::bind::rangeTy(Expr(decl)));
-    if (f < 0)
+    if (f < 0) {
+      // no application of this function is left in the query
+      ++m_defaulted;
       return op::bv::bvnum(mpz_class(0UL), w, decl->efac());
+    }
     build(size_t(f));
     auto it = m_funcs[f].find(ackermann_detail::reducedValue(arg));
     if (it == m_funcs[f].end()) {

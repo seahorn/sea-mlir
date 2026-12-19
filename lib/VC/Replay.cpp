@@ -321,8 +321,9 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
       ptrInt->onOp(op, valueOf);
     };
   }
-  // under UFs: the path (run A against run B)
+  // under UFs: the path (run A against run B), and run A's exp values
   if (sem.fpExpUf()) {
+    options.recordUfReads = true;
     auto inner = std::move(options.onOp);
     options.onOp = [&, inner](Operation &op, auto valueOf) {
       if (op.getParentRegion() == &program.getBody() &&

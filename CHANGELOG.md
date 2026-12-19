@@ -10,7 +10,7 @@ Each item is described in full in its entry below.
   (stat), `vc.uf-model:`, `uf-cex:` (record `uf-cex`, and `uf-cex-at` for
   `uf-cex: assert-at:`), `uf.value:` (record `uf-value`), the `result`
   reason `uf-unconfirmed` (status 10), and the diagnostic kinds
-  `vc.uf-binder`, `vc.uf-arena`, `vc.uf-inconsistent`,
+  `vc.uf-binder`, `vc.uf-arena`, `vc.uf-inconsistent`, `vc.reserved-name`,
   `vc.uf-pairs-large` and `lemma.uf`; under `--reach`, the field
   `uf=real|model` of a reachable `reach:` line (jsonl `uf`) and
   `uf-model=` at the end of `reach.summary:`. Without the option nothing
@@ -21,7 +21,8 @@ Each item is described in full in its entry below.
 - `sea-vc --fp-exp=uf` (default `refuse`, the error
   `vc.fp-op-unsupported` as before): `sea.fp.exp` is an uninterpreted
   function of its argument's bits, one per type (`fn.sea.fp.exp.<type>`;
-  constants with the prefix `fn.` are a name clash). Its applications are
+  a VC constant with the prefix `fn.` is the error `vc.reserved-name`, with
+  or without the option). Its applications are
   Ackermann-lowered eagerly for every solver and whatever `--ackermannize`
   says, with premise-free pair tests only (numerals, offsets, residues,
   ites leaf by leaf, `--ack-decider` without layout values): counters

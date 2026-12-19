@@ -302,7 +302,8 @@ struct RunResult {
   std::string message;
   llvm::SmallVector<NondetRead> reads;
   llvm::SmallVector<CellRead> cellReads;
-  /// The sea.fp.exp executions, in order (UfRead).
+  /// The sea.fp.exp executions, in order (UfRead), with
+  /// RunOptions::recordUfReads.
   llvm::SmallVector<UfRead> ufReads;
   /// The FP environment the run computed under (FpEnv::text), set when it
   /// executed an op whose value depends on it (FpEnvDependent;
@@ -606,6 +607,9 @@ struct RunOptions {
   /// once. null + k (k != 0) and a non-null range outside its object stay
   /// errors; a placed program havocs address 0 as the VC does.
   bool memhavocNullNoop = true;
+  /// Record each sea.fp.exp execution in RunResult::ufReads (sea-vc
+  /// --fp-exp=uf, the replay with the model's table). Off: nothing kept.
+  bool recordUfReads = false;
 };
 
 //===- Counterexample printing (docs/design/Print.md) ---------------------===//

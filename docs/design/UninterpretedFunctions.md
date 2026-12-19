@@ -157,6 +157,16 @@ As implemented (first version):
   constant `ack.fn.sea.fp.exp.<type>.<k>.arg` equal to it: the model's
   table is read from these, so an argument that is an FP term (which a
   solver's model may not evaluate after the fact) still has its bits.
+- The table is built from the applications of the solver-facing query
+  (after `--simplify` / SeaM and the boundary), not from OpSem: OpSem
+  keeps no list of the applications it made (dropped until a use, such
+  as the instantiation of 9.3, needs one). An application the rewriting
+  removes has no row; run A then reads the default 0 at it (counted in
+  `vc.uf-model: defaulted=`, printed on every sat under `--fp-exp=uf`).
+- `--ack-dump-pairs` lists the array reads and pairs only; the UF
+  applications and pairs are counted in `vc.ackermann-uf` but not dumped.
+- A constant of the VC whose name has the prefix `fn.` is the error
+  `vc.reserved-name`.
 - The pair deciders are the numeral, offset and residue tests, the ite
   leaf-by-leaf test without layout values, and `--ack-decider`'s
   difference decider without layout values (it follows `--ack-decider`).

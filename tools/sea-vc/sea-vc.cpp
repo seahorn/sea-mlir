@@ -6391,6 +6391,17 @@ int main(int argc, char **argv) {
     // constant to a bv(w) constant of the same name, so two distinct constants
     // with one name before erasure could become one term after it
     std::string clash;
+    bool reservedName = false;
+    if (failed(sea::verifyUniqueNames(query, clash, &reservedName)) &&
+        reservedName) {
+      sea::diag::error("vc.reserved-name",
+                       "a VC constant is named '" + clash +
+                           "': the prefix fn. is reserved for uninterpreted "
+                           "functions (docs/design/UninterpretedFunctions.md, "
+                           "D6); the VC makes every constant name, so this is "
+                           "a bug in the naming");
+      return 1;
+    }
     if (failed(sea::verifyUniqueNames(query, clash))) {
       sea::diag::error("vc.ptr-erase-name-clash",
                        "two distinct VC constants are both named '" + clash +
@@ -9239,7 +9250,7 @@ int main(int argc, char **argv) {
             wm ? static_cast<sea::solver::Model &>(*wm) : solved;
         // --fp-exp=uf: exp's table outermost, as for a counterexample
         std::unique_ptr<expr::UfModel> um;
-        if (ufLowered)
+        if (sem.fpExpUf())
           um = std::make_unique<expr::UfModel>(wordsOrSolved, ufAck);
         use(um ? static_cast<sea::solver::Model &>(*um) : wordsOrSolved);
         if (um) {
@@ -9852,7 +9863,9 @@ int main(int argc, char **argv) {
                          "one array at one index with different values: a "
                          "bug in the Ackermann reduction");
     }
-    if (ufModel && ufLowered) {
+    // under --fp-exp=uf always, also when no application is left in the
+    // query (run A's exp values are then all defaults)
+    if (ufModel) {
       for (size_t f = 0; f < ufAck.functions().size(); ++f)
         (void)ufModel->function(f);
       vout() << "vc.uf-model: defaulted=" << ufModel->defaulted()
