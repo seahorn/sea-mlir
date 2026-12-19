@@ -227,7 +227,8 @@ Each item is described in full in its entry below.
   reference prints them as `fnval:` lines (sea-run replays them) and ends
   its `uf-cex:` line with ` table=<f,...>`: the counterexample depends on
   that table (as `model-only=` for sea.uf functions; the cut check and
-  the job parts mark it `uf=model`).
+  the job parts mark it `uf=model`). Under `--reach`, a target run B
+  reaches after such a value is `uf=model`.
 
 ## 0.12.0
 

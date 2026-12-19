@@ -392,7 +392,9 @@ declared semantics.
 - For ops without `ulp` this is exactly today's run B: the only value in
   the bound is the reference.
 - `--reach` and `--unroll-check-cuts`: `uf=real` keeps its name and now
-  means "reached by run B", an execution within the declared bounds.
+  means "reached by run B with the reference values"; a target reached
+  after a value other than the reference is `uf=model` (as implemented,
+  below).
 - A model-only function (a future user UF with no body) has no run B, as
   section 6 of UninterpretedFunctions.md says; nothing here changes that.
 
@@ -404,8 +406,12 @@ the functions whose table the counterexample depends on: no side is
 taken on which table the hardware has, as for `model-only=` of sea.uf
 functions. The cut check and the `--check-inb` / `--split-asserts`
 parts read `table` as `model_only`: the cut or part is `uf=model`.
-`--reach` does not mark run B's non-reference values (open: a reached
-target's `uf=real` is "reached by run B", whatever table it took).
+Under `--reach`, a target run B reaches after the first value of a
+bounded op that is not the reference is `uf=model`, the rule of sea.uf
+values (per target, after the first such value; `ModelSource::
+tableDependent`); a target run B reaches before any such value stays
+`uf=real`. The test is test/VC/fp/math-uf-jobs.test (reach, cut check,
+`--split-asserts` and `--check-inb` parts).
 
 ### 7.4 Folding and the abstraction
 

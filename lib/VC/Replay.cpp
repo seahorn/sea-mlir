@@ -143,8 +143,13 @@ ModelSource::ufValue(Operation *op, ArrayRef<llvm::APInt> args,
   // run B: the model's value of a math op only where its declaration
   // allows it (within the bound of the reference; without ulp: the
   // reference itself), else the reference (FpMath.md, 7.3)
-  if (!modelOnly && !ufFromModel && !checkFpBound(op, args[0], *val).within)
-    return std::optional<llvm::APInt>();
+  if (!modelOnly && !ufFromModel) {
+    FpBoundCheck c = checkFpBound(op, args[0], *val);
+    if (!c.within)
+      return std::optional<llvm::APInt>();
+    if (*val != c.ref)
+      ++tableReads;
+  }
   origin = model.defaultCell(decl, app) ? "default" : "model";
   if (modelOnly)
     ++modelOnlyReads;

@@ -69,13 +69,17 @@ public:
   /// The sea.uf calls answered so far (values of a function with a model
   /// only: a run that took one holds for the model's table only).
   unsigned modelOnly() const { return modelOnlyReads; }
+  /// The values answered so far that make a run depend on a table: the
+  /// sea.uf calls, and in run B the bounded math ops' values other than
+  /// the reference (within the bound; FpMath.md, 7.3).
+  unsigned tableDependent() const { return modelOnlyReads + tableReads; }
 
 private:
   solver::Model &model;
   SeaOpSem &sem;
   OpSemContext &ctx;
   bool ufFromModel;
-  unsigned modelOnlyReads = 0;
+  unsigned modelOnlyReads = 0, tableReads = 0;
 };
 
 struct ValueMismatch {

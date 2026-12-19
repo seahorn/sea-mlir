@@ -45,7 +45,9 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
   uf=model, one reached before any uf=real (without --fp-math=uf the
   model's run is that run); a concrete run (via=run) alike: a target it
   reaches after taking a sea.uf value from its table (rows, fresh
-  values) is uf=model, one before any uf=real.
+  values) is uf=model, one before any uf=real. Bounded math ops (ulp n)
+  alike: a target run B reaches after a value other than the reference
+  (within the bound) is uf=model, one before any uf=real.
   Run
   B's check finding it leaving an object before the target is A-INB
   broken by a run of the program: replay=memory-error run=real (no inb=

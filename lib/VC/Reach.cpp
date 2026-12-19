@@ -62,8 +62,9 @@ struct ReachReplay {
   uint64_t mismatches = 0;
   /// the targets the run reached (indices)
   std::vector<size_t> hit;
-  /// of those, the ones reached after a value of a sea.uf call: reached
-  /// for the model's table (UF-dependent, uf=model)
+  /// of those, the ones reached after a value of a sea.uf call, or (run B)
+  /// a bounded math op's value other than the reference: reached for the
+  /// model's table (UF-dependent, uf=model)
   llvm::DenseSet<size_t> modelOnlyHit;
 };
 
@@ -105,7 +106,7 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
     if (it == index.end() || !isReachedTarget(op, value))
       return;
     r.hit.insert(r.hit.end(), it->second.begin(), it->second.end());
-    if (source.modelOnly())
+    if (source.tableDependent())
       r.modelOnlyHit.insert(it->second.begin(), it->second.end());
     if (&op == target)
       r.reached = true;
@@ -648,9 +649,10 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       raw_string_ostream os(rec.text);
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=run by=" << d.by;
-      // a concrete run computes the ops' reference values; values of sea.uf functions
-      // it took from its table (drawn or given) make the answer depend on
-      // them (uf=model)
+      // a concrete run: the values of sea.uf functions it took from its
+      // table (drawn or given) and the bounded math ops' values other than
+      // the reference (the fuzzer draws them within the bound) make the
+      // answer depend on those tables (uf=model)
       ufField(rec, os, i, !d.ufDependent);
       if (d.inbUndetermined) {
         rec.str("inb", "undetermined");
@@ -752,8 +754,9 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
           // run A (memory-error, run=real; below)
           InbCheck realOwn = InbCheck::None;
           std::string realMessage;
-          // the targets a run with the real functions reaches (\p ab: its
-          // A-INB check), but those it reaches after a sea.uf value
+          // the targets a run with the declared functions reaches (\p ab:
+          // its A-INB check), but those it reaches after a sea.uf value or
+          // a bounded op's value other than the reference
           auto markReal = [&](const ReachReplay &rr,
                               std::optional<AbstractRun> &ab) {
             for (size_t h : rr.hit) {
