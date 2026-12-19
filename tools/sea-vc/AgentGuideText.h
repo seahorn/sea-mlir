@@ -982,8 +982,8 @@ STATUS (code: condition -> meaning -> next step):
      -> read result:; sat: --agent=replay; unsat: --agent=reach (vacuity)
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
-        floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
-        <pass>.float-value; --fp-math=uf, sea.uf: vc.uf-binder,
+        floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported;
+        --fp-math=uf, sea.uf: vc.uf-binder,
         vc.uf-arena, lemma.uf, vc.uf-name-clash, link.uf-defined)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the

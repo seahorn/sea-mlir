@@ -2845,9 +2845,8 @@ LogicalResult LoopOp::verifyRegions() {
 
 LogicalResult LoopOp::verify() {
   // float state, inputs and results are moves (docs/design/FloatingPoint.md,
-  // "As implemented (numerics)"): the interpreter and sea-inline-loops carry
-  // them as any value; the passes over sea.loop that are not audited for
-  // floats refuse them at their start (<pass>.float-value)
+  // "As implemented (numerics)", "As implemented (passes)"): the
+  // interpreter and the passes over sea.loop carry them as any value
   // one memory version is not both state and input (in place, the input
   // would see the state's updates)
   llvm::SmallPtrSet<Value, 4> state;

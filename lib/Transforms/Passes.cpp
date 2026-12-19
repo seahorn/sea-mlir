@@ -160,13 +160,12 @@
 // keep their types; the range analyses see a float as unknown (no
 // InferIntRangeInterface, and an integer op's operands are integers); the
 // folds read IntegerAttr constants only, and the sea.fp folders are the
-// dialect's (FloatingPoint.md, 7.2). The passes outside the lowering that
-// are not audited refuse a float value at their start, refuseFloatValues
-// (PassUtils.h): sea-promote-allocas, sea-isolate-allocas,
-// sea-erase-mem-ssa.
-// sea.loop takes float state, inputs and results: sea-inline-loops and
-// sea-lift-loops move them as any value, sea-summarize-loops gives them
-// fresh float values (FloatingPoint.md, "As implemented (passes)").
+// dialect's (FloatingPoint.md, 7.2). The passes outside the lowering are
+// audited too (FloatingPoint.md, "As implemented (passes)"): the memory
+// passes see floats only as the integers of sea.bitcast; sea.loop takes
+// float state, inputs and results, which sea-inline-loops and
+// sea-lift-loops move as any value and sea-summarize-loops gives fresh
+// float values; generated declarations take floats (isDeclArgType).
 //
 //===----------------------------------------------------------------------===//
 
@@ -452,41 +451,6 @@ LogicalResult postconditionFailed(StringRef pass, const Twine &what,
 }
 
 bool isDeclArgType(Type t) { return isa<IntegerType>(t) || isSeaFloat(t); }
-
-LogicalResult refuseFloatValues(Operation *root, StringRef kind,
-                                StringRef pass) {
-  Operation *at = nullptr;
-  Type found;
-  root->walk<WalkOrder::PreOrder>([&](Operation *op) {
-    auto hit = [&](TypeRange types) {
-      for (Type t : types)
-        if (containsSeaFloat(t)) {
-          found = t;
-          return true;
-        }
-      return false;
-    };
-    bool h = hit(op->getOperandTypes()) || hit(op->getResultTypes());
-    for (Region &r : op->getRegions())
-      for (Block &b : r)
-        h = h || hit(b.getArgumentTypes());
-    if (!h)
-      return WalkResult::advance();
-    at = op;
-    return WalkResult::interrupt();
-  });
-  if (!at)
-    return success();
-  std::string t;
-  llvm::raw_string_ostream os(t);
-  found.print(os);
-  diag::error((kind + ".float-value").str(),
-              pass + " is not audited for floating point: a value of type " +
-                  t + " in '" + at->getName().getStringRef() +
-                  "' (docs/design/FloatingPoint.md, 7.1)",
-              at->getLoc());
-  return failure();
-}
 
 namespace {
 struct VCLowerOptions : public PassPipelineOptions<VCLowerOptions> {

@@ -261,7 +261,10 @@ An oracle checks meaning against an independent reference. Today:
   promoted slot's initial nondet is the cells the original reads) the
   program and its promoted form reach the same status with the same
   prints, and every object gets the verdict its kind expects
-  (docs/design/PromoteAllocas.md).
+  (docs/design/PromoteAllocas.md). `--float` (the first 60 seeds in
+  check-sea, also with `--isolate`; the full runs are a gate): some
+  stores of scalar slots write a float's bits and some loads are printed
+  as floats; the integer draws are those of the default run.
 
 - `Transforms/isolate-allocas-random.test` + `unittests/PromoteAllocas`
   (`--isolate`): sea-isolate-allocas on the same kind of programs plus

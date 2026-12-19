@@ -78,7 +78,9 @@ Each item is described in full in its entry below.
   (record `fp.table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
   `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
 - The warning kind `lift.float-value` and the error kinds
-  `loop-writes.float-value` and `instances.float-value` are gone; `sea-test-loop-writes` prints a
+  `loop-writes.float-value`, `instances.float-value`,
+  `promote.float-value`, `isolate.float-value` and
+  `erase-mem-ssa.float-value` are gone; `sea-test-loop-writes` prints a
   float constant in a term as its attribute (`2.000000e+00 : f32`).
 - The error kind `summarize.float-value` is gone; the summary manifest of
   a program with floats lists float arguments (`"type": "f32"`) in a
@@ -268,6 +270,9 @@ Each item is described in full in its entry below.
 - `sea-instantiate-assumes` takes programs with floats: a precondition's
   witness function takes the floats its claim uses, with the integers
   (`witness-unsupported` is left for pointer and address operands).
+- `sea-promote-allocas`, `sea-isolate-allocas` and `sea-erase-mem-ssa`
+  take programs with floats (a float reaches memory only as the integer
+  of a `sea.bitcast`). No pass refuses floats any more.
 
 ## 0.12.0
 

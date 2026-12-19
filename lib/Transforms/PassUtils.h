@@ -69,15 +69,6 @@ mlir::LogicalResult postconditionFailed(llvm::StringRef pass,
 /// pointers, addresses and structs are left out (the manifest's `omitted`).
 bool isDeclArgType(mlir::Type t);
 
-/// Passes not audited for float-typed values (docs/design/FloatingPoint.md,
-/// 7.1 item 8) call this at their start: the first value of type f64, f32, f16
-/// or bf16 under `root` (an operand, a result or a block argument; nested
-/// regions included) is error `<kind>.float-value`, naming `pass`, and the
-/// result is failure. Success if there is none.
-mlir::LogicalResult refuseFloatValues(mlir::Operation *root,
-                                      llvm::StringRef kind,
-                                      llvm::StringRef pass);
-
 } // namespace sea
 
 #endif // SEA_TRANSFORMS_PASSUTILS_H

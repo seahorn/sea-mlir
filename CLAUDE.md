@@ -377,10 +377,10 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   arguments and bodies and box bodies take them, and so do sea.loop state /
   ins / results (sea-run and sea-inline-loops move them; sea-summarize-loops
   gives them fresh float values and passes them to generated and rule
-  declarations; sea-lift-loops lifts loops carrying them); the VC lowering is audited for them, and the
-  passes outside it that are not refuse them at their start
-  (`<pass>.float-value`, `refuseFloatValues`, lib/Transforms/PassUtils.h;
-  docs/design/FloatingPoint.md, 7.1 item 8); sea-link requires a side
+  declarations; sea-lift-loops lifts loops carrying them); every pass is
+  audited for them (the VC lowering and the passes outside it;
+  docs/design/FloatingPoint.md, 7.1 item 8 and "As implemented (passes)");
+  sea-link requires a side
   file's `sea.fp_env` to be the module's (`link.fp-env-mismatch`).
   `sea.fp.add` / `sub` / `mul` / `div` / `fma` / `cmp` / `class`,
   `sqrt` / `reciprocal` (every mode; sqrt exactly with APInt,

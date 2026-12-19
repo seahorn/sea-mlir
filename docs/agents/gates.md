@@ -241,6 +241,12 @@ for f in f32 f64; do
   build-release/test-bin/sea-lift-loops-test --float=$f | tail -1; done
 ```
 
+And the memory passes with floats in cells, `sea-promote-allocas-test
+--float` (60 seeds each with and without `--isolate` in `check-sea`), on
+a change of sea-promote-allocas or sea-isolate-allocas: the default 300
+programs, `build-release/test-bin/sea-promote-allocas-test --float` and
+`... --isolate --float`, each `failures: 0`.
+
 ## Lemma split oracle
 
 `just lemma-split-gate [build] [args]` runs the lemma split oracle
