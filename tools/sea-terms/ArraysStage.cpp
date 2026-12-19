@@ -3,11 +3,10 @@
 
 //===- ArraysStage.cpp - sea-terms --arrays-stage -------------------------===//
 //
-// Stage 1 of sea-qfabv (ArraysStage.h; docs/design/QfabvDriver.md).
+// Stage 1 of sea-qfabv (ArraysStage.h; docs/design/QfbvDriver.md, "QF_ABV").
 //
 //===----------------------------------------------------------------------===//
 
-// boost hash templates are only forward-declared by Expr.hh
 #include "ArraysStage.h"
 
 #include "sea/Expr/Arena/RewriteLog.hh"
@@ -18,12 +17,18 @@
 #include "sea/Expr/SeaMRules.hh"
 #include "sea/Expr/TypeChecker.hh"
 #include "sea/Support/Timer.h"
+
+// boost hash templates are only forward-declared by Expr.hh; define them in
+// this file too (a Release build does not export the instantiations)
 #include <boost/functional/hash.hpp>
 
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/MemoryBuffer.h"
 
+#include <cctype>
 #include <map>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 using namespace expr;
@@ -102,14 +107,111 @@ bool hasArrayEquation(const Expr &e) {
 
 uint64_t dagNodes(const Expr &e) { return rwbench::opCounts(e).total; }
 
+/// The checker class of a reader-form step at \p n's operator (an n-ary
+/// operator of one argument is that argument; xor of more than two is the
+/// left fold), null when the reader keeps \p n's shape.
+const char *readerFormClass(ENode *n) {
+  if (isOpX<AND>(n))
+    return "ac(and)";
+  if (isOpX<OR>(n))
+    return "ac(or)";
+  if (isOpX<XOR>(n))
+    return "ac(xor)";
+  if (isOpX<op::BADD>(n))
+    return "ac(bvadd)";
+  if (isOpX<op::BMUL>(n))
+    return "ac(bvmul)";
+  if (isOpX<op::BAND>(n))
+    return "ac(bvand)";
+  if (isOpX<op::BOR>(n))
+    return "ac(bvor)";
+  if (isOpX<op::BXOR>(n))
+    return "ac(bvxor)";
+  if (isOpX<op::BCONCAT>(n))
+    return "slice";
+  return nullptr;
+}
+
+/// \p e in the form the term reader gives back (TermsIO.hh, readTerms;
+/// ArenaFormat.md: an and, or, xor, bvadd, bvmul, bvand, bvor, bvxor or
+/// concat of one argument is that argument, an xor of more than two
+/// arguments the left fold of binary xor), each change logged as an e step
+/// of the class that decides it (ac(op), slice for concat); a parent over
+/// changed arguments is related by congruence. With it, the output file
+/// read and written again is the same bytes, which the hash link of stage 2
+/// needs (docs/design/QfbvDriver.md, "QF_ABV").
+Expr readerForm(ExprFactory &efac, arena::RewriteLog *log, const Expr &root,
+                uint64_t &steps) {
+  std::unordered_map<ENode *, Expr> memo;
+  std::vector<std::pair<ENode *, bool>> stack{{root.get(), false}};
+  while (!stack.empty()) {
+    auto [n, expanded] = stack.back();
+    if (memo.count(n)) {
+      stack.pop_back();
+      continue;
+    }
+    // constants (and their declarations), numerals, sorts: kept whole
+    const bool leaf = n->arity() == 0 || isOpX<FAPP>(n) ||
+                      op::bv::is_bvnum(Expr(n)) ||
+                      n->op().getFamilyId() == OpFamilyId::Terminal ||
+                      n->op().getFamilyId() == OpFamilyId::SimpleTypeOp ||
+                      n->op().getFamilyId() == OpFamilyId::TerminalTypeOp;
+    if (leaf) {
+      memo.emplace(n, Expr(n));
+      stack.pop_back();
+      continue;
+    }
+    if (!expanded) {
+      stack.back().second = true;
+      for (size_t i = 0; i < n->arity(); ++i)
+        if (!memo.count(n->arg(i)))
+          stack.push_back({n->arg(i), false});
+      continue;
+    }
+    stack.pop_back();
+    ExprVector kids;
+    bool changed = false;
+    for (size_t i = 0; i < n->arity(); ++i) {
+      kids.push_back(memo.at(n->arg(i)));
+      changed |= kids.back().get() != n->arg(i);
+    }
+    Expr cur =
+        changed ? efac.mkNary(n->op(), kids.begin(), kids.end()) : Expr(n);
+    Expr res = cur;
+    const char *cls = readerFormClass(n);
+    if (cls && kids.size() == 1) {
+      res = kids.front();
+      if (log)
+        log->relate(cur, res, "reader.unary", cls);
+      ++steps;
+    } else if (isOpX<XOR>(n) && kids.size() > 2) {
+      res = kids.front();
+      for (size_t i = 1; i < kids.size(); ++i)
+        res = efac.mkBin(op::XOR(), res, kids[i]);
+      if (log)
+        log->relate(cur, res, "reader.xor-fold", cls);
+      ++steps;
+    }
+    memo.emplace(n, res);
+  }
+  return memo.at(root.get());
+}
+
 } // namespace
 
 bool arraysGate(const std::vector<Expr> &roots, ArraysRefusal &why) {
   TypeChecker tc;
   std::unordered_set<ENode *> seen;
   std::vector<ENode *> stack;
-  for (const Expr &r : roots)
-    stack.push_back(r.get());
+  // the sorts of the reader's form: the type checker refuses an n-ary
+  // operator of one argument (z3's reader conjoins the asserts, one of them
+  // too, and keeps (bvadd x) and the like); the rewrite takes them as given
+  std::vector<Expr> forms;
+  for (const Expr &r : roots) {
+    uint64_t unused = 0;
+    forms.push_back(readerForm(r->efac(), nullptr, r, unused));
+    stack.push_back(forms.back().get());
+  }
   // per reason: what was met (printed), with counts
   std::map<std::string, uint64_t> found[NumReasons];
   auto note = [&](Reason r, const std::string &what) { ++found[r][what]; };
@@ -166,13 +268,6 @@ bool arraysGate(const std::vector<Expr> &roots, ArraysRefusal &why) {
       continue;
     default:
       break;
-    }
-    // z3's reader conjoins the asserts, one of them too: a unary and, which
-    // the type checker refuses (arity); its argument is checked on its own
-    if ((isOpX<AND>(n) || isOpX<OR>(n)) && n->arity() < 2) {
-      for (size_t i = 0; i < n->arity(); ++i)
-        stack.push_back(n->arg(i));
-      continue;
     }
     TypeChecker::Result res = tc.check(e);
     if (!res) {
@@ -251,6 +346,8 @@ bool runArraysStage(ExprFactory &efac, const std::vector<Expr> &roots,
     st.rewriteSeconds = t.seconds();
     rw.stats().listener = nullptr;
   }
+  // the reader's form, before the Ackermann step (the final phase)
+  out = readerForm(efac, &log, out, st.readerSteps);
   sea::Stopwatch t;
   flatarr::AckermannReduction red(efac);
   Expr reduced = red.reduce(out);
@@ -315,6 +412,37 @@ bool runArraysStage(ExprFactory &efac, const std::vector<Expr> &roots,
   if (!log.finish({reduced}, err)) {
     why = {"terms.write", "--arrays-stage: " + err};
     return false;
+  }
+  // the postcondition of the plain output: read and written again, the same
+  // bytes (stage 2's log names the file by hash; a difference here would
+  // only be refused there, as link-mismatch)
+  {
+    auto buf = llvm::MemoryBuffer::getFile(prefix + ".out.terms");
+    if (!buf) {
+      why = {"terms.write",
+             "--arrays-stage: cannot read " + prefix + ".out.terms back"};
+      return false;
+    }
+    ExprFactory back;
+    std::vector<Expr> backRoots;
+    arena::TermsError te;
+    std::string again;
+    llvm::raw_string_ostream os(again);
+    if (!arena::readTerms((*buf)->getBuffer(), prefix + ".out.terms", back,
+                          backRoots, te) ||
+        !arena::writeExprTerms(os, back, backRoots, /*pureBv=*/true, te)) {
+      why = {"terms.plain-form", "--arrays-stage: the output file does not "
+                                 "read back: " +
+                                     te.msg};
+      return false;
+    }
+    os.flush();
+    if (again != (*buf)->getBuffer()) {
+      why = {"terms.plain-form",
+             "--arrays-stage: the output file, read and written again, is "
+             "not the same bytes (a bug of the reader's form)"};
+      return false;
+    }
   }
   st.nodesAfter = dagNodes(reduced);
   st.firings = log.stats().firings;

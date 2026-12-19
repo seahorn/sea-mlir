@@ -5,9 +5,10 @@
 """sea-qfabv: a certified driver for QF_ABV queries (one-dimensional arrays
 of bit-vectors indexed by bit-vectors): the arrays removed by a checked
 rewrite log, then the certified QF_BV path of sea-qfbv.
-docs/design/QfabvDriver.md, "QF_ABV". Run with --agent for the guide."""
+docs/design/QfbvDriver.md, "QF_ABV". Run with --agent for the guide."""
 
 import argparse
+import errno
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -39,7 +40,7 @@ Q = load_qfbv()
 AGENT = """sea-qfabv agent guide (plain, terse)
 
 WHAT: decides one QF_ABV query (SMT-LIB, z3's parser, or a sea-terms term
-file) through verified steps only. Fragment: Booleans, bit-vectors and
+file): every rewrite and the solve are checked by the Lean tools. Fragment: Booleans, bit-vectors and
 one-dimensional arrays (Array (_ BitVec I) (_ BitVec E)). Not an SMT-LIB
 solver: the asserts only, no models. The SMT-LIB -> term file converter is
 not verified (as in sea-qfbv).
@@ -73,11 +74,14 @@ OUTPUT: four lines on stdout:
   A stage that did not run prints its line with the keys it has.
   reason (unknown): quantifier, uf, array-nested, array-bool-elem (Bool
   elements: not supported), array-sort, array-op, not-bv (the fragment
-  check of stage 1, before any work); array-ext (an equation of arrays
-  the rules leave: extensionality is not supported), array-kept;
+  check of stage 1, before any work), sort (an ill-sorted term);
+  array-ext (an equation of arrays the rules leave: extensionality is not
+  supported), array-kept, name-clash (a fresh cell's name is taken),
+  plain-form (stage 1's output does not read back the same: a bug);
   unsupported:<op>, parse-error; rejected:<stage>:<why> (a checker did
   not accept; link-mismatch: stage 2's log names another input);
-  timeout:<stage>; solver-unknown:<why>; error:<stage>:<what>. ok
+  timeout:<stage>; solver-unknown:<why>; error:<stage>:<what>
+  (error:driver:<errno>: a file or tool missing). ok
   otherwise. Exit 0 for any answer, 2 for usage.
 """
 
@@ -94,6 +98,7 @@ GATE_REASONS = (
     "array-ext",
     "array-kept",
     "name-clash",
+    "plain-form",
 )
 
 
@@ -114,15 +119,23 @@ def stage1_failure(st):
     return Q.sea_terms_failure(st).replace("error:rewrite:", "error:stage1:")
 
 
-def claim_kind(claim):
-    """The claim of a checked log: exists-hidden (ack: hidden atoms on both
-    sides, or drop-def), equivalence; None for anything else."""
-    if re.match(r"exists hidden-out \. \S+ is equivalent to exists hidden \. ", claim):
-        return "exists-hidden"
-    if " is equivalent to exists hidden . " in claim:
-        return "exists-hidden"
-    if " is equivalent to " in claim and "exists" not in claim:
-        return "equivalence"
+def claim_kind(claim, out, inp):
+    """The claim of a checked log about the output file out and the input
+    file inp (named as the checker was given them): exists-hidden (ack:
+    hidden atoms on both sides; or drop-def), equivalence (either order:
+    the direct path names the input first); None for any other claim."""
+    forms = (
+        (
+            "exists-hidden",
+            "exists hidden-out . %s is equivalent to exists hidden . %s (" % (out, inp),
+        ),
+        ("exists-hidden", "%s is equivalent to exists hidden . %s (" % (out, inp)),
+        ("equivalence", "%s is equivalent to %s (" % (out, inp)),
+        ("equivalence", "%s is equivalent to %s (" % (inp, out)),
+    )
+    for kind, text in forms:
+        if claim.startswith(text):
+            return kind
     return None
 
 
@@ -183,7 +196,7 @@ class Driver:
             self.left(self.a.check_timeout),
         ).run()
         stats["check"] += st.secs
-        return self.verdict(st)
+        return self.verdict(st, out, inp)
 
     def check_direct(self, log, inp, out, elab, stats):
         """sea-arena-vcheck --arena; exit 5: the elaborated path."""
@@ -198,16 +211,16 @@ class Driver:
             stats["check-path"] = "elab"
             return self.check_elab(log, inp, out, elab, stats)
         stats["check-path"] = "direct"
-        return self.verdict(st)
+        return self.verdict(st, out, inp)
 
-    def verdict(self, st):
+    def verdict(self, st, out, inp):
         if st.timed_out:
             return None, "timeout:check"
         verdict = Q.line_value(st.out, "verdict")
         if st.rc != 0 or verdict != "checked":
             m = re.search(r"^error: \[([\w.-]+)\]", st.out, re.M)
             return None, "%s:%s" % (st.rc, m.group(1) if m else verdict)
-        kind = claim_kind(Q.line_value(st.out, "claim") or "")
+        kind = claim_kind(Q.line_value(st.out, "claim") or "", out, inp)
         if kind is None:
             return None, "claim"
         return kind, None
@@ -377,12 +390,22 @@ def main():
     if not os.path.isfile(a.file):
         ap.error("no file %s" % a.file)
     d = Driver(a)
+
+    def run(work):
+        # a file a stage should have written is missing, a tool cannot
+        # start: unknown with the reason, not a traceback
+        try:
+            return d.run(work)
+        except OSError as e:
+            what = errno.errorcode.get(e.errno, "oserror") if e.errno else "oserror"
+            return d.finish("unknown", "error:driver:" + what)
+
     if a.keep:
         os.makedirs(a.keep, exist_ok=True)
-        return d.run(a.keep)
+        return run(a.keep)
     work = tempfile.mkdtemp(prefix="sea-qfabv-")
     try:
-        return d.run(work)
+        return run(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

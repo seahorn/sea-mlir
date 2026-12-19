@@ -75,8 +75,8 @@ public:
   /// writeExprTerms does (TermsIO.hh: a fresh arena, ids 0, 1, ... in post
   /// order, the arrays layer only when the output has an array): the file a
   /// later stage reads and writes again byte for byte, so that its log can
-  /// name this file by hash (sea-qfabv, docs/design/QfabvDriver.md). The
-  /// checker compares the output file as trees, so the claim is the same.
+  /// name this file by hash (sea-qfabv; docs/design/QfbvDriver.md, "QF_ABV").
+  /// The checker compares the output file as trees, so the claim is the same.
   /// Off (default): the file has the log's own node ids and layers. Call
   /// before finish().
   void setPlainOutput(bool on);

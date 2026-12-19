@@ -432,9 +432,10 @@ sea-mlir side:
   checker and the Lean SAT back end (`--mode=cert`, the default), or
   through z3 (`--mode=z3`, no Lean tools needed).
 - `sea-qfabv q.smt2`: decides a QF_ABV query (one-dimensional arrays of
-  bit-vectors) through verified steps only: the array rules and the
-  Ackermann reduction with a checked log, then the path of `sea-qfbv
-  --mode=cert`.
+  bit-vectors): the array rules and the Ackermann reduction with a log the
+  Lean checker checks, then the path of `sea-qfbv --mode=cert`. Every
+  rewrite and the solve are checked; the SMT-LIB conversion and the
+  driver are not verified.
 
 The Lean checker (`sea-arena-vcheck`, `sea-arena-elab`, and
 `sea-arena-solve` with CaDiCaL), whose soundness theorems are proved in

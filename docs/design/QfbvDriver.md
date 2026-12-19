@@ -216,11 +216,16 @@ rest with a reason of its own:
 | `array-sort` | another index or element sort (Int, Real, ...) |
 | `array-op` | an array operator other than select, store, const-array |
 | `not-bv` | another sort, or an operator the term format has no row for (z3's `bvumul_noovfl`, for one) |
+| `sort` | a term the type checker finds ill-sorted |
 
-After the rules, an array that is not only read is refused:
-`array-ext` when an equation of two arrays is left (extensionality is not
-supported; `const-array(v) = const-array(w)` is removed by `arr.const-eq`),
-`array-kept` otherwise.
+After the rules and the reduction:
+
+| reason | what |
+|---|---|
+| `array-ext` | an equation of two arrays is left (extensionality is not supported; `const-array(v) = const-array(w)` is removed by `arr.const-eq`) |
+| `array-kept` | an array used other than by a read is left |
+| `name-clash` | a fresh cell's name is the name of an input constant |
+| `plain-form` | the output file does not read back to the same bytes (a bug: see "The link") |
 
 ### Stage 1: the arrays
 
@@ -244,7 +249,15 @@ to reduce). `s1.out.terms` is pure Boolean / bit-vector.
 
 `s1.out.terms` is written in the plain form (`RewriteLog::setPlainOutput`,
 the writer of `writeExprTerms`: ids 0, 1, ... in post order): a file that
-sea-terms reads and writes again byte for byte. Stage 2 reads it with
+sea-terms reads and writes again byte for byte. The term reader changes two
+shapes (ArenaFormat.md, "Tools"): an n-ary operator of one argument
+is that argument, an `xor` of more than two arguments the left fold of
+binary `xor`. z3's reader makes the first (a single assert is a unary
+`and`; it keeps `(bvadd x)` and the like), so stage 1 puts the rewriter's
+output in the reader's form before the Ackermann step, each change an `e`
+step of the class that decides it (`ac(op)`, `slice` for `concat`, labels
+`reader.unary` and `reader.xor-fold`). The stage reads its output file
+back and writes it again; another text is the error `terms.plain-form`. Stage 2 reads it with
 `--arena-log-input-ref`, so its log names its input by the file's SHA-256,
 and `sea-arena-vcheck` gets `s1.out.terms` itself as `--input`: the Lean
 checker hashes the file and refuses a log that names another one

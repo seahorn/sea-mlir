@@ -3,8 +3,8 @@
 
 //===- ArraysStage.h - sea-terms --arrays-stage ---------------------------===//
 //
-// Stage 1 of sea-qfabv (docs/design/QfabvDriver.md): the query's arrays
-// removed by logged, checkable steps. The fragment is one-dimensional
+// Stage 1 of sea-qfabv (docs/design/QfbvDriver.md, "QF_ABV"): the query's
+// arrays removed by logged, checkable steps. The fragment is one-dimensional
 // arrays indexed by bit-vectors with bit-vector elements; anything else is
 // refused before any work (arraysGate). Then the rewriter of `sea-vc
 // --simplify --simplify-arrays` (the bit-vector rules and the flat array
@@ -20,8 +20,6 @@
 #define SEA_TOOLS_SEA_TERMS_ARRAYSSTAGE_H
 
 #include "sea/Expr/Expr.hh"
-
-#include "llvm/Support/raw_ostream.h"
 
 #include <string>
 #include <vector>
@@ -48,6 +46,8 @@ bool arraysGate(const std::vector<expr::Expr> &roots, ArraysRefusal &why);
 struct ArraysStageStats {
   uint64_t nodesBefore = 0, nodesAfter = 0;
   uint64_t firings = 0, steps = 0, unclassed = 0;
+  /// e steps of the reader's form (readerForm in ArraysStage.cpp)
+  uint64_t readerSteps = 0;
   uint64_t arrays = 0, cells = 0, selects = 0, pairs = 0, lemmas = 0;
   double rewriteSeconds = 0, ackSeconds = 0;
 };

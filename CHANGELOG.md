@@ -94,6 +94,18 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- `bin/sea-qfabv` (`utils/sea-qfabv`): decides a QF_ABV query
+  (one-dimensional arrays of bit-vectors indexed by bit-vectors) by two
+  certified stages joined by a hash: `sea-terms --arrays-stage=<p>` (new:
+  a fragment check before any work, the array and bit-vector rules of
+  `sea-vc --simplify --simplify-arrays` and the Ackermann reduction, with
+  the rewrite log of the layer arrays, checked by `sea-arena-elab` and
+  `sea-arena-vcheck`), then the path of `sea-qfbv --mode=cert` on its
+  output, whose log names that file by SHA-256. Outside the fragment the
+  answer is `unknown` with a reason (`array-bool-elem`, `array-ext` for an
+  equation of arrays: no extensionality, and others). Needs the Lean tools.
+  The SMT-LIB conversion and the driver are not verified
+  (docs/design/QfbvDriver.md, "QF_ABV").
 - `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
   harnesses cut long output in the middle): the options of the common
   workflows (`--program`, `--link`, `--solver`, `--timeout`,

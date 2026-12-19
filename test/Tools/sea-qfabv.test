@@ -9,7 +9,7 @@ RUN: split-file %s %t/in
 // the fragment check of sea-terms --arrays-stage (no Lean needed): each
 // refusal has its own kind and writes no file
 RUN: not %sea_bin/sea-terms %t/in/boolelem.smt2 --arrays-stage=%t/g 2>&1 | FileCheck %s --check-prefix=BOOLELEM
-BOOLELEM: array-bool-elem: constant a of sort {{.*}}[terms.array-bool-elem]
+BOOLELEM: array-bool-elem: constant a {{.*}}[terms.array-bool-elem]
 RUN: not %sea_bin/sea-terms %t/in/nested.smt2 --arrays-stage=%t/g 2>&1 | FileCheck %s --check-prefix=NESTED
 NESTED: [terms.array-nested]
 RUN: not %sea_bin/sea-terms %t/in/intidx.smt2 --arrays-stage=%t/g 2>&1 | FileCheck %s --check-prefix=INTIDX
@@ -19,7 +19,7 @@ UF: [terms.uf]
 RUN: not %sea_bin/sea-terms %t/in/quant.smt2 --arrays-stage=%t/g 2>&1 | FileCheck %s --check-prefix=QUANT
 QUANT: [terms.quantifier]
 RUN: not %sea_bin/sea-terms %t/in/mulo.smt2 --arrays-stage=%t/g 2>&1 | FileCheck %s --check-prefix=MULO
-MULO: bvumul_noovfl (app) x1 [terms.not-bv]
+MULO: bvumul_noovfl{{.*}}[terms.not-bv]
 // an equation of arrays the rules leave: no extensionality
 RUN: not %sea_bin/sea-terms %t/in/ext.smt2 --arrays-stage=%t/g 2>&1 | FileCheck %s --check-prefix=EXTK
 EXTK: [terms.array-ext]
@@ -33,6 +33,19 @@ RUN: %sea_bin/sea-terms %t/in/lemma.smt2 --arrays-stage=%t/p | FileCheck %s --ch
 STAGE1: arrays-stage: {{.*}}arrays=1 selects=2 cells=2 pairs=1 lemmas=1 {{.*}}
 RUN: %sea_bin/sea-terms %t/p.out.terms --out-terms=%t/p.again.terms
 RUN: cmp %t/p.out.terms %t/p.again.terms
+// the shapes the reader changes, as z3's reader leaves them: a single
+// assert is a unary and; (or x), (bvadd x), (concat x) and the like stay
+// unary. They are put in the reader's form (logged), so the round trip
+// is the identity. (An xor of more than two arguments, the reader's other
+// change, does not come out of z3's reader: it chains (xor a b c).)
+RUN: %sea_bin/sea-terms %t/in/one-sat.smt2 --arrays-stage=%t/o1 | FileCheck %s --check-prefix=READER
+READER: arrays-stage: {{.*}}reader-steps=1
+RUN: %sea_bin/sea-terms %t/o1.out.terms --out-terms=%t/o1.again.terms
+RUN: cmp %t/o1.out.terms %t/o1.again.terms
+RUN: %sea_bin/sea-terms %t/in/shapes.smt2 --arrays-stage=%t/sh | FileCheck %s --check-prefix=SHAPES
+SHAPES: arrays-stage: {{.*}}reader-steps={{[1-9]}}
+RUN: %sea_bin/sea-terms %t/sh.out.terms --out-terms=%t/sh.again.terms
+RUN: cmp %t/sh.out.terms %t/sh.again.terms
 
 // the driver; it needs the Lean tools
 DEFINE: %{qfabv} = %python %sea_src_root/utils/sea-qfabv --bin %sea_bin --timeout 60
@@ -46,6 +59,11 @@ RUN: %if arena-lean %{ %{qfabv} %t/in/constarr.smt2 | FileCheck %s --check-prefi
 RUN: %if arena-lean %{ %{qfabv} %t/in/row.smt2 --bv-rewrite=off | FileCheck %s --check-prefix=UNSAT %}
 UNSAT: {{^unsat$}}
 RUN: %if arena-lean %{ %{qfabv} %t/in/sat.smt2 | FileCheck %s --check-prefix=SAT %}
+// one assert (a unary and from z3's reader), sat and unsat; a --keep
+// path with "exists" in it does not change the claim's reading
+RUN: %if arena-lean %{ %{qfabv} %t/in/one-sat.smt2 --keep %t/exists | FileCheck %s --check-prefix=SAT %}
+RUN: %if arena-lean %{ %{qfabv} %t/in/one-unsat.smt2 | FileCheck %s --check-prefix=UNSAT %}
+RUN: %if arena-lean %{ %{qfabv} %t/in/shapes.smt2 | FileCheck %s --check-prefix=SAT %}
 SAT: {{^sat$}}
 SAT: reason=ok{{$}}
 RUN: %if arena-lean %{ %{qfabv} %t/in/ext.smt2 | FileCheck %s --check-prefix=EXT %}
@@ -73,6 +91,12 @@ RUN: %if arena-lean %{ env QFABV_REAL=%sea_bin/sea-terms QFABV_TAMPER=s1-out %{w
 S1OUT: {{^unknown$}}
 S1OUT: reason=rejected:stage2:1:log.input-hash{{$}}
 
+// a file a stage should have written is missing: unknown, no traceback
+RUN: %if arena-lean %{ env QFABV_REAL=%sea_bin/sea-terms QFABV_TAMPER=no-log %{wrapped} %t/in/lemma.smt2 2>&1 | FileCheck %s --check-prefix=NOLOG %}
+NOLOG: {{^unknown$}}
+NOLOG: reason=error:driver:ENOENT{{$}}
+NOLOG-NOT: Traceback
+
 RUN: not env -u SEA_ARENA_LEAN %{qfabv} %t/in/sat.smt2 2>&1 | FileCheck %s --check-prefix=NOLEAN
 NOLEAN: sea-qfabv needs the Lean tools
 RUN: %python %sea_src_root/utils/sea-qfabv --agent | FileCheck %s --check-prefix=AGENT
@@ -84,6 +108,29 @@ AGENT: sea-qfabv agent guide
 (declare-fun i () (_ BitVec 8))
 (declare-fun j () (_ BitVec 8))
 (assert (= (select (store a i #x01) j) #x02))
+(check-sat)
+//--- one-sat.smt2
+(set-logic QF_ABV)
+(declare-fun a () (Array (_ BitVec 8) (_ BitVec 8)))
+(declare-fun i () (_ BitVec 8))
+(assert (= (select a i) #x01))
+(check-sat)
+//--- one-unsat.smt2
+(set-logic QF_ABV)
+(declare-fun a () (Array (_ BitVec 8) (_ BitVec 8)))
+(declare-fun i () (_ BitVec 8))
+(assert (let ((x (select a i))) (bvult x #x00)))
+(check-sat)
+//--- shapes.smt2
+(set-logic QF_ABV)
+(declare-fun a () (Array (_ BitVec 8) (_ BitVec 8)))
+(declare-fun i () (_ BitVec 8))
+(declare-fun p () Bool)
+(declare-fun q () Bool)
+(declare-fun r () Bool)
+(assert (xor p q r (= (select a i) #x01)))
+(assert (and (or (bvult (bvadd (select a i)) #x09))))
+(assert (= (concat (select a i)) (bvmul (bvand (select a (bvadd i #x01))) (bvor i) (bvxor (select a i)))))
 (check-sat)
 //--- lemma.smt2
 (set-logic QF_ABV)
@@ -149,6 +196,7 @@ AGENT: sea-qfabv agent guide
 #!/usr/bin/env python3
 # stand-in sea-terms: runs the real one ($QFABV_REAL), then changes a file
 # by $QFABV_TAMPER: drop-lemma (stage 1's ack step without its lemmas),
+# no-log (stage 1's log removed),
 # hash (stage 2's log names another input hash), s1-out (stage 1's output
 # changed after stage 2 read it)
 import os, re, subprocess, sys
@@ -163,6 +211,8 @@ for a in sys.argv[1:]:
     if a.startswith("--arrays-stage=") and mode == "drop-lemma":
         edit(a.split("=", 1)[1] + ".log",
              lambda t: re.sub(r'"lemmas":\[\d+\]', '"lemmas":[]', t))
+    if a.startswith("--arrays-stage=") and mode == "no-log":
+        os.remove(a.split("=", 1)[1] + ".log")
     if a.startswith("--arena-log=") and mode == "hash":
         edit(a.split("=", 1)[1] + ".log",
              lambda t: re.sub(r'sha256:[0-9a-f]{64}', "sha256:" + "0" * 64, t))

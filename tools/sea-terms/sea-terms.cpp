@@ -499,7 +499,7 @@ static cl::opt<std::string> arraysStage(
              "and the Ackermann reduction of the base arrays, logged: "
              "<prefix>.log, .in.terms, .out.terms (pure bit-vector, the "
              "plain form a later log can name by hash). Excludes --rewrite, "
-             "--solve and the outputs (docs/design/QfabvDriver.md)"),
+             "--solve and the outputs (docs/design/QfbvDriver.md, \"QF_ABV\")"),
     cl::init(""));
 
 static cl::opt<bool> agent("agent",
@@ -755,6 +755,22 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   solve.rlimit-count: <n>           (z3)
   solve-time: <seconds>
   model: <path> atoms=<n>
+  arrays-stage: nodes-before= nodes-after= firings= steps= unclassed=
+    arrays= selects= cells= pairs= lemmas= reader-steps= rewrite-time=
+    ack-time=                       (--arrays-stage)
+ARRAYS: --arrays-stage=<p> (stage 1 of sea-qfabv; docs/design/QfbvDriver.md,
+  "QF_ABV"): the fragment check before any work (one-dimensional arrays,
+  bit-vector index and element; refusals terms.quantifier, terms.uf,
+  terms.array-nested, terms.array-bool-elem, terms.array-sort,
+  terms.array-op, terms.not-bv, terms.sort), then the Expr rewriter of
+  sea-vc --simplify --simplify-arrays, the reader's form (an n-ary
+  operator of one argument -> its argument, logged), the Ackermann
+  reduction; the rewrite log with the layer arrays: <p>.log, .in.terms,
+  .out.terms (pure bit-vector, the form sea-terms reads and writes again
+  byte for byte). After the rules: terms.array-ext (an equation of arrays
+  left), terms.array-kept, terms.name-clash; terms.plain-form (the output
+  does not read back to the same bytes: a bug). No --rewrite, --solve,
+  --bv-only, --arena-log, --certify, --workload or outputs with it.
 DIAG KINDS: terms.format (malformed term file: <src>:<line>: <what>),
   terms.not-bv (a term outside the Boolean / bit-vector layer), terms.sort,
   terms.input, terms.usage, smt.unsupported (an SMT-LIB operator the
@@ -1228,7 +1244,7 @@ int main(int argc, char **argv) {
           << " steps=" << st.steps << " unclassed=" << st.unclassed
           << " arrays=" << st.arrays << " selects=" << st.selects
           << " cells=" << st.cells << " pairs=" << st.pairs
-          << " lemmas=" << st.lemmas
+          << " lemmas=" << st.lemmas << " reader-steps=" << st.readerSteps
           << " rewrite-time=" << format("%.3f", st.rewriteSeconds)
           << " ack-time=" << format("%.3f", st.ackSeconds) << "\n";
     return 0;
