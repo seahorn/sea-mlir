@@ -7,11 +7,12 @@
 # `style:` commit.
 #
 # Vendored and generated files are excluded everywhere: KaTeX
-# (docs/assets/katex), the license texts. The dialect reference
+# (docs/assets/katex), LLVM libc headers (third_party/llvm-libc), the
+# license texts. The dialect reference
 # (docs/reference/dialect.md, seaimp.md) is mlir-tblgen output: whitespace
 # hooks skip it.
 minimum_pre_commit_version: "3.2.0"
-exclude: ^(docs/assets/katex/|LICENSES/|LICENSE$)
+exclude: ^(docs/assets/katex/|third_party/|LICENSES/|LICENSE$)
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
