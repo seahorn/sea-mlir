@@ -32,6 +32,13 @@ std::optional<APInt> NondetSource::peekCell(Operation *, SiteCtx, const APInt &,
   return std::nullopt;
 }
 
+FailureOr<std::optional<APInt>> NondetSource::ufValue(Operation *,
+                                                      ArrayRef<APInt>,
+                                                      std::string &,
+                                                      std::string &) {
+  return std::optional<APInt>();
+}
+
 /// The key of a cell in InputSource's map: the address in unsigned
 /// decimal, or <object>+<offset>.
 static std::string cellKeyOf(const APInt &addr, StringRef object) {
@@ -920,6 +927,12 @@ private:
   /// conversion without `saturating`) and the warning
   /// interp.fp-to-int-saturated.
   std::optional<APInt> evalValue(Operation &op, ArrayRef<APInt> operands);
+  /// The value of a pure op of a program or body: for sea.fp.exp the
+  /// source's value when it gives one (NondetSource::ufValue), else
+  /// evalValue's; each sea.fp.exp recorded (RunResult::ufReads). Fails (with
+  /// \p error) when the source fails; none when evalValue has none.
+  FailureOr<std::optional<APInt>>
+  valueOf(Operation &op, ArrayRef<APInt> operands, std::string &error);
   /// One op of a region body (sea.box.all, sea.box.set, sea.func): a
   /// sea.call, or execBodyOp. On failure as execBoxAll.
   LogicalResult execNestedOp(Operation &op, std::string &error, Operation *&at,
@@ -2456,7 +2469,10 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
     return success();
   }
   SmallVector<APInt> operands = valuesOf(op.getOperands());
-  std::optional<APInt> v = evalValue(op, operands);
+  FailureOr<std::optional<APInt>> fv = valueOf(op, operands, error);
+  if (failed(fv))
+    return failure();
+  std::optional<APInt> v = *fv;
   if (std::optional<StringRef> broken = brokenWrapPromise(&op, operands))
     diag::warn("interp.wrap-promise",
                op.getName().getStringRef() + " " + *broken +
@@ -2473,6 +2489,28 @@ LogicalResult Interpreter::execBodyOp(Operation &op, std::string &error) {
     propagateProv(op, operands);
   propagatePoison(op);
   return success();
+}
+
+FailureOr<std::optional<APInt>> Interpreter::valueOf(Operation &op,
+                                                     ArrayRef<APInt> operands,
+                                                     std::string &error) {
+  if (!isa<FpExpOp>(op))
+    return evalValue(op, operands);
+  std::string origin;
+  FailureOr<std::optional<APInt>> u =
+      nondets.ufValue(&op, operands, origin, error);
+  if (failed(u))
+    return failure();
+  std::optional<APInt> v = *u;
+  if (!v) {
+    v = evalValue(op, operands);
+    origin = "real";
+  }
+  if (v)
+    result.ufReads.push_back(
+        {&op, SmallVector<APInt, 1>(operands.begin(), operands.end()), *v,
+         origin});
+  return v;
 }
 
 std::optional<APInt> Interpreter::evalValue(Operation &op,
@@ -3050,7 +3088,10 @@ RunResult Interpreter::run() {
         else if (auto cmp = dyn_cast<AddrCmpOp>(op))
           options.onCmp(op, cmp.getPredicate(), operands[0], operands[1]);
       }
-      std::optional<APInt> v = evalValue(op, operands);
+      FailureOr<std::optional<APInt>> fv = valueOf(op, operands, error);
+      if (failed(fv))
+        return finish(RunStatus::Error, &op, error);
+      std::optional<APInt> v = *fv;
       if (std::optional<StringRef> broken = brokenWrapPromise(&op, operands))
         diag::warn("interp.wrap-promise",
                    op.getName().getStringRef() + " " + *broken +

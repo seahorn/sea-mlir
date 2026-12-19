@@ -115,6 +115,26 @@ ModelSource::peekCell(Operation *siteOp, SiteCtx siteCtx,
   return *v;
 }
 
+FailureOr<std::optional<llvm::APInt>>
+ModelSource::ufValue(Operation *op, ArrayRef<llvm::APInt> args,
+                     std::string &origin, std::string &error) {
+  if (!ufFromModel || !sem.fpExpUf() || !isa<FpExpOp>(op))
+    return std::optional<llvm::APInt>();
+  Type t = op->getResult(0).getType();
+  unsigned width = t.getIntOrFloatBitWidth();
+  Expr decl = sem.fpExpDecl(t);
+  Expr app = bind::fapp(decl, sem.numeral(args[0]));
+  Expr v = model.eval(app, /*complete=*/true);
+  std::optional<llvm::APInt> val = numeralToAPInt(v, width);
+  if (!val) {
+    error = "model has no value for " + op->getName().getStringRef().str() +
+            " at its argument";
+    return failure();
+  }
+  origin = model.defaultCell(decl, sem.numeral(args[0])) ? "default" : "model";
+  return std::optional<llvm::APInt>(*val);
+}
+
 RunResult replayPrints(ProgramOp program, solver::Model &model, SeaOpSem &sem,
                        OpSemContext &ctx, const RunOptions &options) {
   ModelSource source(model, sem, ctx);
@@ -301,6 +321,36 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
       ptrInt->onOp(op, valueOf);
     };
   }
+  // under UFs: the path (run A against run B)
+  if (sem.fpExpUf()) {
+    auto inner = std::move(options.onOp);
+    options.onOp = [&, inner](Operation &op, auto valueOf) {
+      if (op.getParentRegion() == &program.getBody() &&
+          (result.blocks.empty() || result.blocks.back() != op.getBlock()))
+        result.blocks.push_back(op.getBlock());
+      if (inner)
+        inner(op, valueOf);
+    };
+  }
+  result.run = interpret(program, source, options);
+  return result;
+}
+
+ReplayResult replayReal(ProgramOp program, solver::Model &model, SeaOpSem &sem,
+                        OpSemContext &ctx, bool addr0IsNull,
+                        bool memhavocNullNoop) {
+  ReplayResult result;
+  ModelSource source(model, sem, ctx, /*ufFromModel=*/false);
+  RunOptions options;
+  options.prints = false;
+  options.addr0IsNull = addr0IsNull;
+  options.memhavocNullNoop = memhavocNullNoop;
+  options.warnEarlierVersion = false;
+  options.onOp = [&](Operation &op, auto) {
+    if (op.getParentRegion() == &program.getBody() &&
+        (result.blocks.empty() || result.blocks.back() != op.getBlock()))
+      result.blocks.push_back(op.getBlock());
+  };
   result.run = interpret(program, source, options);
   return result;
 }

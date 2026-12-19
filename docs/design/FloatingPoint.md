@@ -383,7 +383,7 @@ every NaN replaced by the environment's pattern.
 | `sea.fp.div` | `R(F(a) / F(b))` | `x / 0` is an infinity of the sign of the quotient, `0 / 0` and `inf / inf` NaN |
 | `sea.fp.maximum` / `minimum` | the larger / smaller of `F(a)`, `F(b)`, -0 below +0; NaN if either is NaN | exact: an operand's bits or the canonical NaN (D23) |
 | `sea.fp.maximumnum` / `minimumnum` | the same, but a NaN operand loses to a number; NaN if both are NaN | exact (D23) |
-| `sea.fp.exp` | `R(e^F(a))`, `to_nearest_even` only | correctly rounded; `exp(+-0) = 1`, `exp(-inf) = +0`, `exp(+inf) = +inf`; not in the VC (D24) |
+| `sea.fp.exp` | `R(e^F(a))`, `to_nearest_even` only | correctly rounded; `exp(+-0) = 1`, `exp(-inf) = +0`, `exp(+inf) = +inf`; not in the VC (D24) unless `sea-vc --fp-exp=uf` (an uninterpreted function) |
 | `sea.fp.fma` | `R(F(a) * F(b) + F(c))` | one rounding |
 | `sea.fp.cmp p` | 1 if the outcome of comparing `F(a)` with `F(b)` (less, equal, greater, unordered) is in `p`'s set | +0 equals -0; any NaN gives unordered. `o*` predicates are false on unordered, `u*` true; `false` and `true` are constant |
 | `sea.fp.class [c...]` | 1 if `a`'s class is one of the listed ones | a bit test, independent of the environment (also of a future DAZ, as `llvm.is.fpclass`) |
@@ -989,9 +989,13 @@ what is easy and refuses the rest visibly.
   and has no value for other formats or modes. f16 and bf16 go through
   f64: the input is exact in f64, the f64 result is rounded once more.
   The implementation is named here only: correct rounding is a definition,
-  so `sea.fp_env` has no key for it. sea-vc refuses a program whose lowered
-  form keeps an exp (`vc.fp-op-unsupported`, whatever the solver; a
-  constant exp folds away first), and OpSem refuses one as a backstop.
+  so `sea.fp_env` has no key for it. By default sea-vc refuses a program
+  whose lowered form keeps an exp (`vc.fp-op-unsupported`, whatever the
+  solver; a constant exp folds away first), and OpSem refuses one as a
+  backstop. `sea-vc --fp-exp=uf` encodes it as an uninterpreted function
+  of the argument's bits instead: an unsat holds for every function, a sat
+  is confirmed by a run with the real exp or reported unconfirmed
+  (status 10; docs/design/UninterpretedFunctions.md).
   Validation: check-semantics.py's reference is Python's `decimal` exp at
   60 digits rounded once to the format (an error if the value is within
   1e-40 ulp of a midpoint; never seen), on edge values, the inputs around
@@ -1044,7 +1048,7 @@ this design does with each.
 | sqrt, remainder, rounding to integral | no op (O2) | refuse |
 | exp in sea-run | correctly rounded, `to_nearest_even` only (D24) | exact |
 | exp under another rounding mode | `fp.exp-rounding-mode` | refuse |
-| exp in sea-vc | `vc.fp-op-unsupported` | refuse |
+| exp in sea-vc | `vc.fp-op-unsupported`; `--fp-exp=uf`: an uninterpreted function (UninterpretedFunctions.md) | refuse; abstract |
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
@@ -1212,7 +1216,8 @@ does; sea-mlir has no exporter of its own for them.
   `maxnum` / `minnum` / `maximum` / `minimum`), round to integral. div and
   the four IEEE 754-2019 min / max done (D23, "As implemented
   (numerics)"); sqrt, rem, round to integral and the 2008 maxNum / minNum
-  stay open. exp done for runs (D24).
+  stay open. exp done for runs (D24); in the VC as an uninterpreted
+  function (`--fp-exp=uf`).
 - O3 `fp-nan-propagate`: `nan = x86` / `propagate`. Expressible over bits
   in the VC (the inputs are bits); needs per-engine rules and a reference
   (APFloat implements one rule; Berkeley SoftFloat's specialization

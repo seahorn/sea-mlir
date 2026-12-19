@@ -10,6 +10,7 @@
 #include "sea/Expr/ExprOpBinder.hh"
 #include "sea/Expr/ExprOverflow.hh"
 #include "sea/Expr/SeaMRules.hh"
+#include "sea/Expr/UfAckermann.hh"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/WidthDomain.h"
 #include "sea/VC/Names.h"
@@ -810,6 +811,13 @@ op::fp::Rm fpRmOf(FpRoundingMode m) {
 /// float result is `ite(FP_IS_NAN r, <canonical NaN>, FP_TO_BITS r)`;
 /// compares and classes are bit-vector logic on the fields. Counts the
 /// ops for the ledger and the `fp.env:` line.
+Expr SeaOpSem::fpExpDecl(Type t) {
+  std::string name;
+  llvm::raw_string_ostream os(name);
+  os << "sea.fp.exp." << t;
+  return uf::bvDecl(name, t.getIntOrFloatBitWidth(), ef);
+}
+
 Expr SeaOpSem::fpOpTerm(Operation &op,
                         const std::function<Expr(unsigned)> &in) {
   namespace fp = op::fp;
@@ -1204,8 +1212,19 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
       continue;
     }
 
-    // sea.fp.exp: sea-run only (FloatingPoint.md, D24); sea-vc refuses it
-    // before encoding, this is the backstop of the other callers
+    // sea.fp.exp: an uninterpreted function of its argument bits under
+    // --fp-exp=uf (UninterpretedFunctions.md, section 5); else sea-run only
+    // (FloatingPoint.md, D24): sea-vc refuses it before encoding, this is
+    // the backstop of the other callers
+    if (fpExpUfMode && isa<FpExpOp>(op)) {
+      Expr decl = fpExpDecl(op.getResult(0).getType());
+      Expr x = in(0);
+      Expr app = bind::fapp(decl, x);
+      ufApps.push_back(UfApplication{&op, decl, {x}, app});
+      ++numFpOps;
+      ctx.write(mkSymbReg(op.getResult(0)), app);
+      continue;
+    }
     if (isa<FpExpOp>(op)) {
       diag::error("vc.fp-op-unsupported",
                   "sea.fp.exp is computed by sea-run only; the VC does not "

@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- New lines and records under `sea-vc --fp-exp=uf` only: `vc.ackermann-uf:`
+  (stat), `vc.uf-model:`, `uf-cex:` (record `uf-cex`, and `uf-cex-at` for
+  `uf-cex: assert-at:`), `uf.value:` (record `uf-value`), the `result`
+  reason `uf-unconfirmed` (status 10), and the diagnostic kinds
+  `vc.uf-binder`, `vc.uf-arena`, `vc.uf-job`, `vc.uf-inconsistent`,
+  `vc.uf-pairs-large` and `lemma.uf`. Without the option nothing changes.
+
+### Changes
+
+- `sea-vc --fp-exp=uf` (default `refuse`, the error
+  `vc.fp-op-unsupported` as before): `sea.fp.exp` is an uninterpreted
+  function of its argument's bits, one per type (`fn.sea.fp.exp.<type>`;
+  constants with the prefix `fn.` are a name clash). Its applications are
+  Ackermann-lowered eagerly for every solver and whatever `--ackermannize`
+  says, with premise-free pair tests only (numerals, offsets, residues,
+  ites leaf by leaf, `--ack-decider` without layout values): counters
+  `vc.ackermann-uf:` per function, warning `vc.uf-pairs-large` above
+  `--uf-pairs-warn` (10000, untuned). An unsat holds for every function,
+  so for exp. A sat is replayed twice: with the model's table of exp
+  (validated as any replay, status 2 on a disagreement) and with the real
+  exp; if the real run fails an assert too, `uf-cex: confirmed
+  path=same|diverged`, `result: sat`, status 0; else the `uf.value:` lines
+  (model value against the real one) and `uf-cex: unconfirmed`, `result:
+  unknown`, status 10. Refused: an application under a binder
+  (`vc.uf-binder`), `--terms` / `--rewrite-log` / `--solver=arena`
+  (`vc.uf-arena`), `--reach` (`vc.uf-job`), a lemma over exp
+  (`lemma.uf`). `--split-asserts` and `--check-inb` pass the option to
+  their parts (docs/design/UninterpretedFunctions.md).
+
 ## 0.12.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

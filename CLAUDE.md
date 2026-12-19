@@ -383,8 +383,11 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   `sea.fp.add` / `sub` / `mul` / `div` / `fma` / `cmp` / `class`, the IEEE
   754-2019 `maximum` / `minimum` / `maximumnum` / `minimumnum`, the
   correctly rounded `sea.fp.exp` (`to_nearest_even` only, `llvm::exp`,
-  i.e. LLVM libc; f16 / bf16 through f64; sea-run only, sea-vc refuses it,
-  `vc.fp-op-unsupported`) and the
+  i.e. LLVM libc; f16 / bf16 through f64; sea-vc refuses it,
+  `vc.fp-op-unsupported`, unless `--fp-exp=uf`: an uninterpreted function
+  `fn.sea.fp.exp.<type>` lowered eagerly (include/sea/Expr/UfAckermann.hh),
+  a sat replayed with the model's table and with the real exp, `uf-cex:`;
+  docs/design/UninterpretedFunctions.md) and the
   conversions `sea.fp.convert` / `from_si` / `from_ui` / `to_si` / `to_ui`
   are computed in sea-run and the folders with APFloat
   (`lib/Dialect/Sea/FpSemantics.cpp`); every NaN result is canonical;

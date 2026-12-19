@@ -1,6 +1,9 @@
 # Uninterpreted functions (proposal)
 
-Status: accepted, not implemented. Decisions **D1** to **D8**: section 11.
+Status: accepted. The first version (sections 5 and 6, the refusals of
+9.8) is implemented as `sea-vc --fp-exp=uf`; "As implemented" at the end
+of section 6 lists where it differs from the text. Decisions **D1** to
+**D8**: section 11.
 
 ## 1. Goal
 
@@ -140,6 +143,36 @@ path, once there is a use.
   differ from the real ones (`uf.value: exp(<x>) = <model> real=<v>`).
 - **Premise outcomes** (exit 4, e.g. a broken stride promise) are judged
   on run B, the program's own run.
+
+As implemented (first version):
+
+- A confirmed counterexample is `result: sat`, status 0, as every
+  confirmed sat (sea-vc's status 1 is an error); `path=diverged` adds
+  `uf-cex: assert-at: <loc>`. The path is the sequence of program blocks
+  each run enters.
+- The lowering (include/sea/Expr/UfAckermann.hh) runs before the array
+  Ackermann step, so the arrays, their relaxation and the cells plan see
+  no application, and the array lowering is unchanged. Besides the value
+  constant `ack.fn.sea.fp.exp.<type>.<k>`, each distinct argument gets a
+  constant `ack.fn.sea.fp.exp.<type>.<k>.arg` equal to it: the model's
+  table is read from these, so an argument that is an FP term (which a
+  solver's model may not evaluate after the fact) still has its bits.
+- The pair deciders are the numeral, offset and residue tests, the ite
+  leaf-by-leaf test without layout values, and `--ack-decider`'s
+  difference decider without layout values (it follows `--ack-decider`).
+- A premise assert run B fails is status 4; the replay checks of run A
+  (stride, narrowing, A-INB under `--seam`) stay on run A.
+- Run B under `--ptr-companion=check` never confirms (its runs do not
+  fail the assert of the program); the answer is then unconfirmed.
+- An array read whose execution condition mentions an application counts
+  as executed in the array lowering's model check (the condition is not
+  evaluated on the lowered model).
+- Refused: `vc.uf-binder`, `vc.uf-arena` (`--terms`, `--rewrite-log`,
+  `--solver=arena`), `vc.uf-job` (`--reach`: a reachable target would need
+  run B), `lemma.uf` (a lemma that mentions `sea.fp.exp`, only under
+  `--fp-exp=uf`; without it the module is refused as before).
+- The tripwire `vc.uf-pairs-large` fires above 10000 constraints, a value
+  not set from a measurement (hidden `--uf-pairs-warn`).
 
 ## 7. Later: user declarations and n-ary functions
 

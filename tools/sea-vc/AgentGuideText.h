@@ -99,7 +99,11 @@ INPUT FORM (checked; anything else is an error, never approximated):
   sea.fp_env is encoded (`fp.env:` line). sea.fp arithmetic and
   conversions need z3 or --solver=bitwuzla (not bf16): Yices and --terms
   refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
-  sea.fp.exp is refused (vc.fp-op-unsupported: sea-run only).
+  sea.fp.exp is refused (vc.fp-op-unsupported: sea-run only) unless
+  --fp-exp=uf: an uninterpreted function, Ackermann-lowered; a sat is
+  replayed with the model's exp and with the real one (uf-cex: confirmed
+  path=same|diverged, a run of the program, status 0; unconfirmed: the
+  uf.value: lines, status 10).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -952,12 +956,14 @@ STATUS (code: condition -> meaning -> next step):
   1  error: bad input or flags, unsupported op, replay impossible
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
         floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
-        <pass>.float-value)
+        <pass>.float-value; --fp-exp=uf: vc.uf-binder, vc.uf-arena,
+        vc.uf-job, lemma.uf)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit
   2  sat, but the replay disagrees with the model (a value differs, no
-     failure: vc.replay-no-failure; vc.ackermann-inconsistent)
+     failure: vc.replay-no-failure; vc.ackermann-inconsistent,
+     vc.uf-inconsistent)
      -> a bug in the VC or the interpreter, or a load of a clobbered
         earlier memory version
      -> reduce on the status (sea-reduce-test --agent) and report
@@ -1001,6 +1007,9 @@ STATUS (code: condition -> meaning -> next step):
      -> inconclusive; print: loop.<head>.* lines show the values the
         failed obligation read (state, next, exit.<j>)
      -> unroll those loops instead (--unroll) for a concrete run
+     (--fp-exp=uf) sat with the model's exp values, the real exp does
+     not fail the assert (uf-cex: unconfirmed; uf.value: lines)
+     -> inconclusive: exp is abstract; the property may hold
   Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
   4, 5 or 6 stops the split with it.
 

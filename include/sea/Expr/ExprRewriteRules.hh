@@ -20,11 +20,14 @@ namespace expr {
 
 namespace rules {
 
-/// \brief Terms without operands to rewrite: numerals and declarations (BIND),
-/// constants (a FAPP of a declaration only), objects (PTR_SEGMENT: a name
-/// and a numeral, docs/design/PtrSegment.md), and nodes without kids.
+/// \brief Terms without operands to rewrite: numerals and declarations (BIND,
+/// FDECL), constants (a FAPP of a declaration only), objects (PTR_SEGMENT: a
+/// name and a numeral, docs/design/PtrSegment.md), and nodes without kids. An
+/// application of an uninterpreted function (a FAPP with arguments,
+/// docs/design/UninterpretedFunctions.md) is no leaf: its arguments are
+/// rewritten, the application itself is an atom to the rules.
 inline bool isLeaf(const Expr &e) {
-  return e->arity() == 0 || isOpX<BIND>(e) ||
+  return e->arity() == 0 || isOpX<BIND>(e) || isOpX<FDECL>(e) ||
          (isOpX<FAPP>(e) && e->arity() == 1) || isOpX<PTR_SEGMENT>(e);
 }
 

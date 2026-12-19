@@ -109,6 +109,8 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 - [`vc.defs`](../../reference/output-formats.md#lines-of-encode)
 - [`vc.solver-nary-sums`](../../reference/output-formats.md#lines-of-encode)
 - [`vc.canonical-sums`](../../reference/output-formats.md#lines-of-encode)
+- [`vc.ackermann-uf`](../../reference/output-formats.md#lines-of-ackermann)
+- [`vc.uf-model`, `uf-cex`, `uf.value`](../../reference/output-formats.md#text) (records `uf-cex`, `uf-cex-at`, `uf-value`)
 
 ## Options
 
@@ -152,3 +154,7 @@ The full descriptions; `sea-vc --help` shows one line each.
 - `--vc-canonical-sums-inner=<value>`: With `--vc-canonical-sums`: what a sum inside a sum is ([CanonicalSums](../../design/CanonicalSums.md#shared-inner-sums---vc-canonical-sums-inner))
     - `=flatten`: merged into its parent's form: one flat form per maximal sum (default; not tuned)
     - `=shared-leaf`: a sum used more than once in the query is canonical on its own, one node, and a leaf of its parents
+- `--fp-exp=<value>`: `sea.fp.exp` in the VC ([UninterpretedFunctions](../../design/UninterpretedFunctions.md))
+    - `=refuse`: error `vc.fp-op-unsupported` (default)
+    - `=uf`: an uninterpreted function of its argument's bits, one per type (`fn.sea.fp.exp.<type>`, bit-vector to bit-vector). The Ackermann step lowers its applications eagerly whatever `--ackermannize` says and for every solver: one fresh constant `ack.fn.sea.fp.exp.<type>.<k>` per distinct argument (equal linear forms share one) and one `ack.fn.sea.fp.exp.<type>.<k>.arg` naming the argument, and `not(a_k = a_l) or u_k = u_l` for each pair the premise-free rules do not separate (numerals, offsets, residues, ites leaf by leaf, `--ack-decider`; no layout value, stride, ownership or ARM premise): no function reaches a solver (`vc.ackermann-uf:` per function; warning `vc.uf-pairs-large` above `--uf-pairs-warn`). The rewriting (`--simplify`, `--seam`) takes an application for an atom. A `sat` is replayed twice: run A with the model's table of exp, validated as any replay (status 2 keeps its meaning); run B with the same inputs and the real exp, not validated: its assert fails: `uf-cex: confirmed path=same|diverged`, `result: sat`, status 0; else `uf.value:` lines and `uf-cex: unconfirmed`, `result: unknown`, status 10. A premise assert is judged on run B (status 4). Refused: an application under a binder (`vc.uf-binder`), `--terms` / `--rewrite-log` / `--solver=arena` (`vc.uf-arena`), `--reach` (`vc.uf-job`), a lemma over exp (`lemma.uf`). `--split-asserts` and `--check-inb` pass it to their parts
+- `--uf-pairs-warn=<n>`: With `--fp-exp=uf`: warn `vc.uf-pairs-large` when the functional-consistency constraints of the uninterpreted functions exceed `n`; default 10000, an untuned tripwire (hidden)

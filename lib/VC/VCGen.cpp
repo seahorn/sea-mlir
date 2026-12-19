@@ -6,6 +6,7 @@
 #include "sea/VC/VCGen.h"
 
 #include "sea/Expr/ExprAPInt.hh"
+#include "sea/Expr/UfAckermann.hh"
 #include "sea/Support/Diag.h"
 
 #include "mlir/IR/RegionGraphTraits.h"
@@ -424,9 +425,26 @@ LogicalResult verifyUniqueNames(Expr e, std::string &clash) {
   for (Expr c : consts) {
     std::ostringstream os;
     os << *bind::fname(bind::fname(c));
+    if (llvm::StringRef(os.str()).starts_with(uf::kPrefix)) {
+      clash = os.str();
+      return failure();
+    }
     auto [it, inserted] = byName.try_emplace(os.str(), c);
     if (!inserted && it->second != c) {
       clash = os.str();
+      return failure();
+    }
+  }
+  // the uninterpreted functions: one declaration per name
+  ExprSet apps;
+  filter(
+      e, [](Expr x) { return uf::isApp(x.get()); },
+      std::inserter(apps, apps.begin()));
+  for (Expr a : apps) {
+    Expr d(a->first());
+    auto [it, inserted] = byName.try_emplace(uf::declName(d.get()), d);
+    if (!inserted && it->second != d) {
+      clash = uf::declName(d.get());
       return failure();
     }
   }

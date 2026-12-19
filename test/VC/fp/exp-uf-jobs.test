@@ -1,0 +1,126 @@
+// sea-vc --fp-exp=uf (docs/design/UninterpretedFunctions.md): what the
+// first version refuses, run B's path report, and the jobs that run parts.
+RUN: rm -rf %t && split-file %s %t
+
+// a lemma over sea.fp.exp (here through a macro its ensures calls): its
+// obligation would be proved with exp uninterpreted (9.8). Without
+// --fp-exp=uf sea.fp.exp is refused as before.
+RUN: not sea-vc --fp-exp=uf --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=LEMMA
+LEMMA: Error: lemma @pos mentions sea.fp.exp {{.*}}[lemma.uf]
+RUN: not sea-vc --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=REFUSE
+REFUSE: [vc.fp-op-unsupported]
+
+// an application under a binder: --mem=lambda's memories, unsimplified
+RUN: not sea-vc --fp-exp=uf --lower --mem=lambda --lambda-simplify=none %t/lam.mlir 2>&1 | FileCheck %s --check-prefix=BINDER
+BINDER: [vc.uf-binder]
+BINDER-NOT: result: sat
+BINDER-NOT: result: unsat
+
+// the arena paths, and --reach
+RUN: not sea-vc --fp-exp=uf --terms %t/diverged.mlir 2>&1 | FileCheck %s --check-prefix=TERMS
+TERMS: which --terms does not take {{.*}}[vc.uf-arena]
+RUN: not sea-vc --fp-exp=uf --solver=arena %t/diverged.mlir 2>&1 | FileCheck %s --check-prefix=ARENA
+ARENA: which --solver=arena does not take {{.*}}[vc.uf-arena]
+RUN: not sea-vc --fp-exp=uf --simplify --rewrite-log=%t/rl %t/diverged.mlir 2>&1 | FileCheck %s --check-prefix=RWLOG
+RWLOG: which --rewrite-log does not take {{.*}}[vc.uf-arena]
+RUN: not sea-vc --fp-exp=uf --reach %t/diverged.mlir 2>&1 | FileCheck %s --check-prefix=REACH
+REACH: with --reach: {{.*}}[vc.uf-job]
+
+// run B leaves the model's path: the model takes exp(5) > 1000 to the
+// failing branch ^a (every solver here; the model may also take the real
+// value to ^b, then path=same), the real exp goes to ^b, which fails too
+RUN: sea-vc --fp-exp=uf %t/diverged.mlir | FileCheck %s --check-prefix=DIV
+RUN: %if yices %{ sea-vc --fp-exp=uf --solver=yices %t/diverged.mlir | FileCheck %s --check-prefix=DIV %}
+RUN: %if bitwuzla %{ sea-vc --fp-exp=uf --solver=bitwuzla %t/diverged.mlir | FileCheck %s --check-prefix=DIV %}
+DIV: uf-cex: confirmed path=diverged
+DIV: result: sat
+
+// --split-asserts runs each part with --fp-exp=uf (forwarded)
+RUN: sea-vc --fp-exp=uf --lower --split-asserts %t/diverged.mlir | FileCheck %s --check-prefix=SPLIT
+SPLIT: split-asserts.part: 0 {{.*}}result=sat status=0
+SPLIT: result: sat
+
+//--- lemma.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.func private @e(%x: f32) -> f32 {
+    %e = sea.fp.exp to_nearest_even %x : f32
+    sea.return %e : f32
+  }
+  sea.lemma @pos requires {
+  ^bb0(%x: f32):
+    %ok = sea.const 1 : i1
+    sea.yield %ok
+  } body {
+  ^bb0(%x: f32):
+    sea.lemma.end
+  } ensures {
+  ^bb0(%x: f32):
+    %e = sea.call @e(%x) : (f32) -> f32
+    %z = sea.const 0.0 : f32
+    %ok = sea.fp.cmp uge, %e, %z : f32
+    sea.yield %ok
+  }
+  sea.program @main {
+    %x = sea.nondet "x" [0] : f32
+    sea.apply @pos(%x : f32)
+    %c = sea.const 1 : i1
+    sea.assert %c
+    sea.halt
+  }
+}
+
+//--- lam.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+  sea.program @lam {
+    %m0 = sea.mem.nondet "m" [0] : !sea.mem<!sea.ptr<64>, i8>
+    %n = sea.const 64 : i64
+    %q = sea.alloca %n align 4 [1] : i64 -> !sea.ptr<64>
+    %x = sea.nondet "x" [2] : f32
+    %o = sea.nondet "o" [3] : i64
+    %o2 = sea.nondet "o2" [4] : i64
+    %ex = sea.fp.exp to_nearest_even %x : f32
+    %b = sea.bitcast %ex : f32 to i32
+    %p = sea.ptr.add %q, %o : !sea.ptr<64>, i64
+    %m1 = sea.store %m0[%p], %b inplace : !sea.mem<!sea.ptr<64>, i8>, i32
+    %p2 = sea.ptr.add %q, %o2 : !sea.ptr<64>, i64
+    %w = sea.load %m1[%p2] : !sea.mem<!sea.ptr<64>, i8> -> i32
+    %z = sea.const 0 : i32
+    %ok = sea.icmp ne, %w, %z : i32
+    sea.assert %ok
+    sea.halt
+  }
+}
+
+//--- diverged.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @diverged {
+  %x = sea.nondet "x" [0] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %f = sea.const false
+  %eb = sea.bitcast %e : f32 to i32
+  // exp(5) rounded to f32
+  %real = sea.const 0x431469c5 : i32
+  %ne = sea.icmp ne, %eb, %real : i32
+  sea.cond_br %big, ^a, ^b
+^a:
+  sea.br ^c(%f : i1)
+^b:
+  sea.br ^c(%ne : i1)
+^c(%ok: i1):
+  sea.assert %ok
+  sea.halt
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

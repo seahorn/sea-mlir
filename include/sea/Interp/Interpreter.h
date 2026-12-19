@@ -92,6 +92,16 @@ public:
   virtual std::optional<llvm::APInt>
   peekCell(mlir::Operation *siteOp, SiteCtx ctx, const llvm::APInt &addr,
            llvm::StringRef object, unsigned cellWidth, std::string &origin);
+
+  /// The value of an op the VC abstracts as an uninterpreted function
+  /// (sea.fp.exp under sea-vc --fp-exp=uf,
+  /// docs/design/UninterpretedFunctions.md, section 6) at operand values
+  /// \p args, keyed by those values (a model's table): a value (and
+  /// \p origin) to take instead of computing the op, std::nullopt to
+  /// compute it (the default: every source but a replay of an abstraction).
+  virtual mlir::FailureOr<std::optional<llvm::APInt>>
+  ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
+          std::string &origin, std::string &error);
 };
 
 /// Values given per nondet site, with a policy for sites that have none.
@@ -218,6 +228,16 @@ struct NondetRead {
   llvm::SmallVector<int64_t, 4> ctx = {};
 };
 
+/// An execution of an op the VC may abstract as an uninterpreted function
+/// (sea.fp.exp; NondetSource::ufValue): its operand values, its value and
+/// where that came from (`real`: computed; else the source's origin).
+struct UfRead {
+  mlir::Operation *op;
+  llvm::SmallVector<llvm::APInt, 1> args;
+  llvm::APInt value;
+  std::string origin;
+};
+
 /// The site of a sea.mem.nondet or sea.memhavoc.
 uint64_t memSiteOf(mlir::Operation *siteOp);
 
@@ -282,6 +302,8 @@ struct RunResult {
   std::string message;
   llvm::SmallVector<NondetRead> reads;
   llvm::SmallVector<CellRead> cellReads;
+  /// The sea.fp.exp executions, in order (UfRead).
+  llvm::SmallVector<UfRead> ufReads;
   /// The FP environment the run computed under (FpEnv::text), set when it
   /// executed an op whose value depends on it (FpEnvDependent;
   /// docs/design/FloatingPoint.md, section 6): the `fp.env:` line.

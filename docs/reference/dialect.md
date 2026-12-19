@@ -1294,7 +1294,9 @@ must be `to_nearest_even` (other modes are a verifier error,
 the folders compute it with LLVM libc's correctly rounded `expf` / `exp`
 (through `llvm::exp`, APFloat.h); f16 and bf16 through the binary64
 result, rounded once more (checked exhaustively to be correctly
-rounded). sea-vc does not encode it (`vc.fp-op-unsupported`).
+rounded). sea-vc does not encode it (`vc.fp-op-unsupported`) unless
+`--fp-exp=uf`: an uninterpreted function of the argument's bits
+(docs/design/UninterpretedFunctions.md).
 
 ```mlir
 %y = sea.fp.exp to_nearest_even %x : f32
