@@ -49,11 +49,20 @@
 // LIST-NOT: "role": "lemma.exp_nonneg"
 // LIST: "role": "lemma.small"
 
-// MAIN-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
-// MAIN: {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(
+// main: the theorems' applications lowered, the theorems erased; the
+// axioms and their applications kept (the part's run instantiates and
+// lowers them as the module's run does: LemmaJobs.md, section 4)
+// MAIN-NOT: sea.lemma @small
+// MAIN: sea.lemma @exp_nonneg axiom requires
+// MAIN-NOT: sea.lemma @small
+// MAIN-LABEL: sea.program @main attributes {sea.lemmas = ["small"]} {
+// MAIN: sea.apply @exp_nonneg(
+// MAIN: sea.apply @exp_nonneg(
 // MAIN: loc("apply.small.0.requires"(
-// MAIN-LABEL: sea.program @only_axioms attributes {sea.axioms = ["exp_nonneg"]} {
-// MAIN: {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(
+// MAIN-NOT: sea.axiom
+// MAIN-LABEL: sea.program @only_axioms {
+// MAIN: sea.apply @exp_nonneg(
+// MAIN-NOT: sea.axiom
 
 // NOPART: which=lemma.exp_nonneg: 'exp_nonneg' is an axiom, which has no obligation and so no part {{.*}}[split-lemmas.axiom]
 

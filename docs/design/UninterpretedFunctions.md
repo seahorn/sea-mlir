@@ -594,9 +594,11 @@ An unsat has no run, so it rests on the axioms of its instances:
   `sea::ufNameOf`, the VC's `fn.` name less its prefix;
   `sea::firstUfApplication` finds one in a region or the macros it calls
   (lemma.uf, lemma.axiom-no-uf).
-- **Theorems.** A lemma with a body that mentions `sea.fp.exp` (under
-  `--fp-math=uf`) or a `sea.uf` call stays refused (`lemma.uf`, sea-vc and
-  sea-split-lemmas): the call-site tag of 9.1 is not built. An axiom is applied in a program only
+- **Theorems.** A lemma with a body that mentions a math op without an
+  exact encoding (`sea.fp.exp`; sea-vc under `--fp-math=uf`,
+  sea-split-lemmas always, since sea-vc refuses the op otherwise) or a
+  `sea.uf` call stays refused (`lemma.uf`, sea-vc and sea-split-lemmas):
+  the call-site tag of 9.1 is not built. An axiom is applied in a program only
   (`lemma.axiom-apply-place`): a theorem resting on an axiom has no use yet.
 - **Instances.** sea-lower-lemmas lowers an application of an axiom, in
   both modes, to `sea.assume` of `!R(t) | E(t)` named
@@ -664,7 +666,10 @@ An unsat has no run, so it rests on the axioms of its instances:
   `--split-asserts` keep the instances. `--split-asserts` prunes a part
   to its assert's cone, which may drop an instance outside it: sound,
   less precise. The `sea-split-lemmas` manifest gives axioms the role
-  `axiom` and no part (LemmaJobs.md, "The manifest").
+  `axiom` and no part (LemmaJobs.md, "The manifest"); its `main` keeps
+  the axioms and their applications, which the part's run instantiates
+  and lowers as the module's run does, and a lemma part keeps none (no
+  obligation has an instance; LemmaJobs.md, section 4).
 
 ### As implemented (triggers)
 

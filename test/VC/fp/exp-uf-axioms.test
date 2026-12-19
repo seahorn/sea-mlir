@@ -132,6 +132,9 @@ LOOP: result: unsat
 // be proved with exp uninterpreted
 RUN: not sea-vc --fp-math=uf --lower %t/theorem.mlir 2>&1 | FileCheck %s --check-prefix=THM
 THM: lemma @pos mentions sea.fp.exp {{.*}}only axioms {{.*}}[lemma.uf]
+// sea-split-lemmas refuses it the same way, whatever part is asked for
+RUN: not sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=main %t/theorem.mlir 2>&1 | FileCheck %s --check-prefix=THM
+RUN: not sea-opt --sea-split-lemmas='which=list manifest=-' -o /dev/null %t/theorem.mlir 2>&1 | FileCheck %s --check-prefix=THM
 
 //--- nonneg.mlir
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",

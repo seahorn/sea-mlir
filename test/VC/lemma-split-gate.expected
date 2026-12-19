@@ -19,6 +19,15 @@ Inputs/lemma-straddle-64.mlir program=main OPEN module=unknown:exit3 -- the one 
 lemma-engine.test:bf16.mlir program=main OPEN split-asserts=unknown:exit1 lemma.dbl=error:vc.fp-solver -- the lemma's engine, Bitwuzla, refuses bf16 terms (needs its --fpexp build option)
 lemma-split-order.mlir program=hard OPEN asserts.main=unknown:exit3 -- the factoring assert has no answer within --timeout=60 under --split-asserts; the one query is sat at another assert
 
+# OPEN: axioms (every run, the module's and main's, has the same
+# non-answer; main keeps the axioms and instantiates them as the module)
+../Transforms/instantiate-axioms.mlir program=main OPEN module=unknown:exit10 split-asserts=unknown:exit10 main=unknown:exit10 -- a pass test, no proof: the sat rests on the model's exp and run B does not confirm it (uf-cex: unconfirmed, status 10)
+fp/exp-uf-axioms.test:nonneg.mlir program=bare OPEN module=unknown:exit10 split-asserts=unknown:exit10 main=unknown:exit10 -- no instance applied: the sat rests on the model's exp, unconfirmed by run B (status 10)
+fp/exp-uf-axioms.test:false.mlir program=main OPEN module=unknown:exit4 split-asserts=unknown:exit4 main=unknown:exit4 -- a false axiom: run B finds its instance violated (uf.axiom-violated, status 4)
+fp/exp-uf-trigger.test:false.mlir program=main OPEN module=unknown:exit4 split-asserts=unknown:exit4 main=unknown:exit4 -- a false trigger axiom: run B finds its instance violated (uf.axiom-violated, status 4)
+fp/exp-uf-axioms.test:loop.mlir program=main OPEN module=error:exit1 split-asserts=unknown:exit1 main=error:exit1 -- a loop program: BMC form needs --unroll (the test runs it with --unroll=3); the --split-asserts part fails alike
+fp/exp-uf-trigger.test:loop.mlir program=main OPEN module=error:exit1 split-asserts=unknown:exit1 main=error:exit1 -- a loop program: BMC form needs --unroll (the test runs it with --unroll=3); the --split-asserts part fails alike
+
 # REFUSED: the lemma verifier's negative tests (the split and sea-vc both
 # reject the module; the kind is the verifier's, no-kind where its message
 # names none)
@@ -46,10 +55,27 @@ lemma-split-order.mlir program=hard OPEN asserts.main=unknown:exit3 -- the facto
 ../Dialect/Sea/lemma-invalid.mlir:21 REFUSED lemma.label programs=- -- guide label requires
 ../Dialect/Sea/lemma-invalid.mlir:22 REFUSED lemma.label programs=- -- guide label apply.k.requires
 ../Dialect/Sea/lemma-invalid.mlir:23 REFUSED lemma.label programs=- -- guide label assert0
+../Dialect/Sea/lemma-axiom-invalid.mlir:0 REFUSED lemma.region programs=- -- an axiom with a body
+../Dialect/Sea/lemma-axiom-invalid.mlir:1 REFUSED lemma.region programs=- -- a lemma without a body
+../Dialect/Sea/lemma-axiom-invalid.mlir:2 REFUSED lemma.axiom-engine programs=- -- an axiom with engine / z3_params
+../Dialect/Sea/lemma-axiom-invalid.mlir:3 REFUSED lemma.trigger programs=- -- trigger on a lemma that is no axiom
+../Dialect/Sea/lemma-axiom-invalid.mlir:4 REFUSED lemma.trigger programs=- -- trigger whose application's operand is not the argument
+../Dialect/Sea/lemma-axiom-invalid.mlir:5 REFUSED lemma.trigger programs=- -- trigger with one of two arguments covered
+../Dialect/Sea/lemma-axiom-invalid.mlir:6 REFUSED lemma.axiom-apply-place programs=- -- an axiom applied in a lemma body
 
 # REFUSED: valid modules outside sea-vc's input without options
 ../Transforms/split-lemmas.mlir REFUSED call.undefined programs=main,other -- lemma g calls a declaration with no definition; the split confines it to lemma.g's part, sea-vc refuses the module
 split-asserts-unroll-ctx.mlir REFUSED no-kind programs=fails,main -- a loop program: BMC form needs --unroll (lemma-split-oracle.test runs it with --vc-arg=--unroll=3)
+
+# REFUSED: axioms and uninterpreted functions (the split and sea-vc
+# refuse alike, or main's run refuses as the module's does)
+../Transforms/lower-lemmas-axiom-no-uf.mlir REFUSED lemma.axiom-no-uf programs=main -- an axiom over no uninterpreted function
+../Transforms/instantiate-axioms-invalid.mlir:0 REFUSED uf-instantiate.region programs=loop -- a trigger function applied in a sea.loop body; main keeps the axiom, so its run refuses alike
+fp/exp-uf-trigger.test:sealoop.mlir REFUSED uf-instantiate.region programs=main -- a trigger function applied in a sea.loop body; main keeps the axiom, so its run refuses alike
+fp/exp-uf-axioms.test:theorem.mlir REFUSED lemma.uf programs=main -- a theorem over sea.fp.exp
+fp/exp-uf-jobs.test:lemma.mlir REFUSED lemma.uf programs=main -- a theorem over sea.fp.exp through a macro
+uf-decl-axioms.test:thm.mlir REFUSED lemma.uf programs=main -- a theorem over a sea.uf declaration
+uf-decl-jobs.test:lemma.mlir REFUSED lemma.uf programs=main -- a theorem over a sea.uf declaration
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

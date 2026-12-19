@@ -10,6 +10,10 @@ RUN: not sea-vc --fp-math=uf --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-p
 LEMMA: Error: lemma @pos mentions sea.fp.exp {{.*}}[lemma.uf]
 RUN: not sea-vc --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=REFUSE
 REFUSE: [vc.fp-op-unsupported]
+// sea-split-lemmas refuses the lemma (it does not know the run's
+// --fp-math; sea-vc refuses its obligation under either)
+RUN: not sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=lemma.pos %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=SPLITLEM
+SPLITLEM: sea-split-lemmas: lemma @pos mentions sea.fp.exp {{.*}}[lemma.uf]
 
 // an application under a binder: --mem=lambda's memories, unsimplified
 RUN: not sea-vc --fp-math=uf --lower --mem=lambda --lambda-simplify=none %t/lam.mlir 2>&1 | FileCheck %s --check-prefix=BINDER

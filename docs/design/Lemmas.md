@@ -583,8 +583,10 @@ Verifier errors name their kind:
   terms given. There are no quantifiers; an axiom may have a unary
   trigger (UninterpretedFunctions.md, 9.4).
 - A theorem (a lemma with a body) that mentions an uninterpreted function
-  is refused under `--fp-math=uf` (`lemma.uf`): its obligation would be
-  proved with the function abstract. The call-site tag that keeps it
+  is refused under `--fp-math=uf` (`lemma.uf`; without it sea-vc refuses
+  the math op, `vc.fp-op-unsupported`, and `sea-split-lemmas` refuses
+  `lemma.uf` either way): its obligation would be proved with the
+  function abstract. The call-site tag that keeps it
   concrete there (UninterpretedFunctions.md, 9.1) is not built.
 - `z3_params` apply to split parts, and to a query whose asserts are all
   one lemma's. An `engine` other than the run's solver needs

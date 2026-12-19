@@ -179,8 +179,11 @@ Each item is described in full in its entry below.
   application of their function, as an implicit `sea.apply`. `--reach`,
   `--check-inb` and `--split-asserts` keep the instances (a part's cone
   may drop one: sound). A lemma with a body over exp or a `sea.uf` stays
-  refused (`lemma.uf`, sea-vc and sea-split-lemmas); `sea-split-lemmas`
-  takes axioms over either. Run B is for exp only; for a `sea.uf`, sea-run
+  refused (`lemma.uf`, sea-vc and sea-split-lemmas; sea-split-lemmas
+  refuses a math op without an exact encoding whatever `--fp-math` the
+  run takes); `sea-split-lemmas` takes axioms over either: `main` keeps
+  the axioms and their applications, so its run instantiates the
+  triggers and lowers the instances as the module's run does. Run B is for exp only; for a `sea.uf`, sea-run
   checks the axioms with the values a run takes. docs/design/Lemmas.md, "Axioms";
   docs/design/UninterpretedFunctions.md, section 9.
 - Unary triggers: `sea.lemma @A axiom trigger` (the trigger is the

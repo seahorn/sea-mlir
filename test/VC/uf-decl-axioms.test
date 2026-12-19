@@ -35,6 +35,12 @@ RUN: %if bitwuzla %{ sea-vc --lower --solver=bitwuzla --program=trig %t/g.mlir |
 TRIG: uf.instances: lemma=g_le n=3
 TRIG: uf.axiom: g_le instances=1 check=none
 TRIG: result: unsat
+// sea-split-lemmas: main keeps the axioms and their applications, so the
+// part's run instantiates the trigger and answers as the module's does
+RUN: sea-opt --mlir-print-debuginfo --sea-split-lemmas=which=main %t/g.mlir -o %t/g.main.mlir
+RUN: sea-vc --lower --program=trig %t/g.main.mlir | FileCheck %s --check-prefix=TRIG
+RUN: sea-vc --lower --uf-instantiate=none --program=manual %t/g.main.mlir 2>/dev/null | FileCheck %s --check-prefix=MANUAL
+RUN: sea-vc --lower --uf-instantiate=none --program=trig %t/g.main.mlir 2>/dev/null | FileCheck %s --check-prefix=TRIGNONE
 RUN: sea-vc --lower --uf-instantiate=none --program=trig %t/g.mlir 2>/dev/null | FileCheck %s --check-prefix=TRIGNONE
 TRIGNONE: uf-cex: model model-only=g
 TRIGNONE: result: sat

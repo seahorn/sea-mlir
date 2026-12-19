@@ -62,9 +62,13 @@
 //
 // sea-split-lemmas (docs/design/LemmaJobs.md, section 4): the same pieces,
 // one part of the module per run. `which=main`: every program's
-// applications lowered as in 1 (the program branch of the lowering, no
-// obligation branch), kLemmasAttr the lemmas the program applies directly
-// (none: no attribute), the lemmas erased. `which=lemma.<L>`: one program
+// applications of theorems lowered as in 1 (the program branch of the
+// lowering, no obligation branch), kLemmasAttr the lemmas the program
+// applies directly (none: no attribute), the theorems erased; the axioms
+// and their applications kept, for the part's run to instantiate and lower
+// as the module's run does (no obligation branch has an instance: an axiom
+// is applied in a program only, and the triggers walk the programs before
+// the lowering). `which=lemma.<L>`: one program
 // `lemma.<L>`, L's obligation branch as 2 builds it (sites from 0, no
 // selector), kLemmasAttr L and the lemmas L applies directly, and only the
 // macros its ops reach (through calls, and through the requires / ensures
@@ -77,6 +81,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "PassUtils.h"
+#include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Diag.h"
@@ -587,11 +592,18 @@ json::Value splitManifest(ModuleOp module, ArrayRef<LemmaOp> all) {
   return file;
 }
 
-/// The first sea.apply or sea.lemma.end left in a program, else null.
+/// The first sea.apply of a theorem, or sea.lemma.end, left in a program,
+/// else null. An application of an axiom the module still has is not left
+/// (`main` keeps them).
 Operation *leftApplication(ModuleOp module) {
   Operation *left = nullptr;
   for (ProgramOp p : module.getOps<ProgramOp>()) {
     p.walk([&](Operation *op) {
+      if (auto a = dyn_cast<ApplyOp>(op))
+        if (auto l = SymbolTable::lookupNearestSymbolFrom<LemmaOp>(
+                a, a.getLemmaAttr());
+            l && l.isAxiom())
+          return WalkResult::advance();
       if (isa<ApplyOp, LemmaEndOp>(op)) {
         left = op;
         return WalkResult::interrupt();
@@ -604,21 +616,28 @@ Operation *leftApplication(ModuleOp module) {
   return left;
 }
 
-/// which=main: each program's applications lowered (its branch of the
-/// lowering), the lemmas erased.
+/// which=main: each program's applications of theorems lowered (its branch
+/// of the lowering), the theorems erased. The axioms stay, and so do their
+/// applications: the run of `main` instantiates the triggers and lowers the
+/// applications to instances as the module's run does (LemmaJobs.md,
+/// section 4), with the same names, ledger and options.
 LogicalResult splitMain(ModuleOp module, ArrayRef<LemmaOp> lemmas) {
   SymbolTable symbols(module);
   Lowering low{symbols};
   for (ProgramOp p : module.getOps<ProgramOp>()) {
     SmallVector<LemmaOp> used = appliedIn(p.getBody(), lemmas);
     SmallVector<ApplyOp> work;
-    p.walk([&](ApplyOp a) { work.push_back(a); });
+    p.walk([&](ApplyOp a) {
+      if (!symbols.lookup<LemmaOp>(a.getLemma()).isAxiom())
+        work.push_back(a);
+    });
     low.lowerApplies(work, "", LemmaOp());
     if (!used.empty())
       p->setAttr(kLemmasAttr, namesAttr(p.getContext(), used));
   }
   for (LemmaOp l : lemmas)
-    l.erase();
+    if (!l.isAxiom())
+      l.erase();
   if (Operation *left = leftApplication(module))
     return postconditionFailed("sea-split-lemmas",
                                "a sea.apply or sea.lemma.end is left", left);
@@ -733,20 +752,26 @@ public:
                       p.getLoc());
     SmallVector<LemmaOp> lemmas(module.getOps<LemmaOp>());
     // a theorem over an uninterpreted function: refused as sea-vc does
-    // (docs/design/UninterpretedFunctions.md, 9.8); an axiom has no
-    // obligation (its applications are instances, 9.2)
+    // (docs/design/UninterpretedFunctions.md, 9.8): a sea.uf call, and a
+    // math op without an exact encoding (isFpMathUf), which sea-vc either
+    // abstracts (--fp-math=uf: lemma.uf) or refuses (vc.fp-op-unsupported),
+    // so no obligation that has one is proved; an axiom has no obligation
+    // (its applications are instances, 9.2)
     for (LemmaOp l : lemmas)
-      if (Operation *e =
-              l.isAxiom() ? nullptr : firstUfApplication(l, /*exp=*/false))
+      if (Operation *e = l.isAxiom() ? nullptr : firstUfApplication(l)) {
+        const std::string what =
+            isFpMathUf(e) ? e->getName().getStringRef().str()
+                          : "@" + ufNameOf(e) + " (a sea.uf declaration)";
         return refuse("lemma.uf",
-                      Twine("lemma @") + l.getSymName() + " mentions @" +
-                          ufNameOf(e) +
-                          " (a sea.uf declaration; in its regions or a "
-                          "macro they call): its obligation would be "
-                          "proved with the function uninterpreted; only "
-                          "axioms (`axiom`, no obligation) may mention an "
+                      Twine("lemma @") + l.getSymName() + " mentions " + what +
+                          " (in its regions or a macro they call): its "
+                          "obligation would be proved with the function "
+                          "uninterpreted (sea-vc refuses a math op without "
+                          "an exact encoding otherwise); only axioms "
+                          "(`axiom`, no obligation) may mention an "
                           "uninterpreted function",
                       e->getLoc());
+      }
     if (failed(refuseAxiomsWithoutUf(lemmas)))
       return signalPassFailure();
     LemmaOp target;

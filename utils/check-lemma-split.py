@@ -49,8 +49,11 @@ Checked, per program:
   - axioms (`sea.lemma @A axiom`; LemmaJobs.md, section 3) have no part: the
     manifest's top-level `axioms` lists exactly the module's axioms, and
     `main` and each of its programs list the axioms they apply (the
-    application is an instance, not a `rests_on` entry); main's `sea.axioms`
-    per program is the same list; `lemmas` counts the theorems only. A
+    application is an instance, not a `rests_on` entry); `main` keeps
+    every axiom of the module and each program's applications of axioms
+    (the part's run instantiates and lowers them as the module's run
+    does), no theorem and no `sea.axioms`; a lemma part keeps no axiom
+    (no obligation has an instance); `lemmas` counts the theorems only. A
     module with a sea.fp math op runs sea-vc with `--fp-math=uf` (unless
     --vc-arg sets --fp-math);
   - on every part: a sat answer replays (a `replay: assert-failed` line
@@ -117,13 +120,15 @@ section 7, lists the outcomes):
     --expect test/VC/lemma-split-gate.expected $(git grep -l 'sea.lemma @' -- test)
 
 Its expected OPENs are lemma-straddle-64 (no one-query answer within the
-timeout, the reason to split), bf16.mlir (its engine refuses it) and
+timeout, the reason to split), bf16.mlir (its engine refuses it),
 lemma-split-order.mlir's program hard (its factoring assert has no answer
-under --split-asserts); its expected REFUSED modules are the verifier
-tests, split-lemmas.mlir (call.undefined) and
-split-asserts-unroll-ctx.mlir, which needs --unroll (the lit test runs it
-with --vc-arg=--unroll=3); skipped, among others, install-scripts.test,
-which only prints a lemma.
+under --split-asserts) and six axiom modules whose every run has the same
+non-answer (status 10, status 4, a loop without --unroll); its expected
+REFUSED modules are the verifier tests, split-lemmas.mlir
+(call.undefined), split-asserts-unroll-ctx.mlir, which needs --unroll
+(the lit test runs it with --vc-arg=--unroll=3), and the axiom and UF
+refusals (lemma.uf, lemma.axiom-no-uf, uf-instantiate.region); skipped,
+among others, install-scripts.test, which only prints a lemma.
 
 Usage: check-lemma-split.py --sea-bin build/bin [-j 4] [--solver z3]
          [--timeout 60] [--vc-arg=--unroll=3 ...] [--expect FILE]
@@ -766,7 +771,7 @@ def check_module_1(args, solvers, label, text, d, outcomes):
     union = []
     for pr in main["programs"]:
         exp = facts.programs.get(pr["name"], [])
-        rests_differ(f"main {pr['name']}", pr["rests_on"], exp)
+        rests_differ(f"main program={pr['name']}", pr["rests_on"], exp)
         union += [u for u in exp if u not in union]
     rests_differ("main", main["rests_on"], union)
 
@@ -777,7 +782,7 @@ def check_module_1(args, solvers, label, text, d, outcomes):
     ax_union = []
     for pr in main["programs"]:
         exp = facts.prog_axioms.get(pr["name"], [])
-        axioms_differ(f"main {pr['name']}", pr.get("axioms", []), exp)
+        axioms_differ(f"main program={pr['name']}", pr.get("axioms", []), exp)
         ax_union += [u for u in exp if u not in ax_union]
     axioms_differ("main", main.get("axioms", []), ax_union)
     for p in lemmas:
@@ -842,18 +847,39 @@ def check_module_1(args, solvers, label, text, d, outcomes):
             k: sorted(v) for k, v in exp.items()
         }:
             why.append(f"{role}: sea.lemmas {got}, expected {exp}")
-    # the program attribute `sea.axioms` of main's programs: the axioms
-    # each applies (none on a lemma part)
-    try:
-        got_ax = part_lemmas(paths["main"], AXIOMS_ATTR)
-    except ValueError as e:
-        why.append(f"main: sea.axioms: {e}")
-    else:
-        exp_ax = {n: facts.prog_axioms[n] for n in progs}
-        if {k: sorted(v) for k, v in got_ax.items()} != {
-            k: sorted(v) for k, v in exp_ax.items()
-        }:
-            why.append(f"main: sea.axioms {got_ax}, expected {exp_ax}")
+    # The axioms of each part, read as the module's (Facts): main keeps
+    # every axiom and each program's applications of axioms, which its run
+    # instantiates and lowers as the module's run does, and no theorem
+    # and no application of one; a lemma part keeps no axiom (no
+    # obligation has an instance: an axiom is applied in a program only,
+    # and the triggers walk the programs). No part has `sea.axioms`: the
+    # instances are its run's.
+    for role, path in paths.items():
+        pf = Facts(args, path)
+        if pf.error:
+            why.append(f"{role}: {pf.error}")
+            continue
+        exp_axioms = facts.axioms if role == "main" else []
+        exp_apps = (
+            {n: facts.prog_axioms[n] for n in progs} if role == "main" else {role: []}
+        )
+        if pf.axioms != exp_axioms:
+            why.append(f"{role}: axioms {pf.axioms}, expected {exp_axioms}")
+        if pf.lemmas:
+            why.append(f"{role}: theorems left {sorted(pf.lemmas)}")
+        if {k: v for k, v in pf.programs.items() if v}:
+            why.append(f"{role}: theorem applications left {pf.programs}")
+        if pf.prog_axioms != exp_apps:
+            why.append(
+                f"{role}: applications of axioms {pf.prog_axioms}, expected {exp_apps}"
+            )
+        try:
+            got_ax = part_lemmas(path, AXIOMS_ATTR)
+        except ValueError as e:
+            why.append(f"{role}: sea.axioms: {e}")
+        else:
+            if any(got_ax.values()):
+                why.append(f"{role}: sea.axioms {got_ax}, expected none")
     if why:
         return [f"lemma-split: {label} BAD part: " + "; ".join(why)], {
             "bad": 1,

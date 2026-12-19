@@ -17,11 +17,14 @@
 #   lemmas-attr:L: every `sea.lemmas` of main is ["L"];
 #   axioms-drop: the manifest lists no axiom (which=list: the top-level
 #     `axioms` and those of main and its programs removed);
-#   axioms-part: the manifest gives the axiom A a part (which=list).
+#   axioms-part: the manifest gives the axiom A a part (which=list);
+#   lower-axioms-main: main's axioms lowered by sea-lower-lemmas (instances
+#     made, the axioms erased: their triggers lost).
 # The asserts and assumes are found by the names of their locations
 # (`apply.<L>.<k>.requires` / `.ensures`), which the split prints with
 # --mlir-print-debuginfo.
 import json
+import os
 import re
 import subprocess
 import sys
@@ -88,6 +91,19 @@ elif mode == "axioms-part" and which == "list":
     )
     with open(manifest.group(1), "w") as f:
         json.dump(m, f)
+elif mode == "lower-axioms-main" and which == "main":
+    code = subprocess.run(
+        [
+            sea_opt,
+            "--mlir-print-debuginfo",
+            "--sea-lower-lemmas",
+            out,
+            "-o",
+            out + ".tmp",
+        ]
+    ).returncode
+    if code == 0:
+        os.replace(out + ".tmp", out)
 elif mode == "crash-list" and which == "list":
     sys.exit(245)
 elif mode in ("rests-swap", "engine-set") and which == "list":
