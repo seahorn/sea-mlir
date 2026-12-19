@@ -846,7 +846,7 @@ about floats, and what they refuse:
 | error `interp.fp-exact` | sea-run | a row of a math op without `ulp` (`fn.sea.fp.exp.f32@...`): its only value is the reference |
 | error `export.uf` | sea-seam-export | a call of a `sea.uf` declaration: the export's schema has no function application |
 | verifier error `uf.attr` / `uf.body` / `uf.signature` / `uf.reserved-name` / `uf.name` | every tool | `sea.uf` not a unit attribute or not on a `sea.func`; on a `sea.func` with a body; a signature without arguments or with other than one result; a symbol starting with `sea.`; a symbol of other characters than letters, digits, `_ . $ -` (the kind is in the message) |
-| error `lemma.axiom-no-uf` | sea-vc, sea-opt (`sea-lower-lemmas`, `sea-split-lemmas`) | an axiom whose requires / ensures mention no uninterpreted function ([Lemmas.md](../design/Lemmas.md#axioms)) |
+| error `lemma.axiom-no-uf` | sea-vc, sea-opt (`sea-lower-lemmas`, `sea-split-lemmas`) | an axiom whose requires / when / ensures mention no uninterpreted function ([Lemmas.md](../design/Lemmas.md#axioms)) |
 | error `link.uf-axiom-overridden` | sea-vc, sea-opt (`sea-lower-lemmas`, `sea-split-lemmas`) | an axiom over a `sea.uf` declaration that `--link-override-uf` / `override-uf=true` replaced by a definition: its function has a body (prove it as a lemma or drop the override); sea-run checks it on the body; status 1 |
 | error `uf.axiom-violated` | sea-vc | `--fp-math=uf`: run B (the values the ops' declarations allow, of a `sat` or a `--reach` model) finds an axiom instance false: the axiom is false for the functions that run computes (the math ops only: the module has no implementation of a `sea.uf`); status 4 |
 | warning `uf.axioms-vacuous` | sea-vc | after an `unsat`, the query's facts are unsat with the axiom instances and sat without them (the axioms contradict each other or the program's facts); the unsat stands |
@@ -854,7 +854,7 @@ about floats, and what they refuse:
 | warning `uf.axioms-consistency-unknown` | sea-vc | the consistency query is unknown; the `unsat` stands |
 | warning `uf.trigger-unused` | sea-vc | axioms marked `trigger` under `--uf-instantiate=none` |
 | warning `uf.instances-large` | sea-vc, sea-opt (`sea-instantiate-axioms`) | more triggered instances than `--uf-instances-warn` / `max-instances` (untuned) |
-| warning `uf.instance-size-large` | sea-vc, sea-opt (`sea-instantiate-axioms`) | a triggered axiom with more ops in requires / ensures than `--uf-instance-size-warn` / `max-size` (untuned) |
+| warning `uf.instance-size-large` | sea-vc, sea-opt (`sea-instantiate-axioms`) | a triggered axiom with more ops in requires / when / ensures than `--uf-instance-size-warn` / `max-size` (untuned) |
 | error `uf-instantiate.region` | sea-vc, sea-opt (`sea-instantiate-axioms`) | an application of a trigger function outside a program block (a `sea.loop` body) |
 | error `uf-instantiate.call` | sea-opt (`sea-instantiate-axioms`) | a `sea.call` whose macro applies a trigger function: inline first |
 | error `split-lemmas.axiom` | sea-opt | `sea-split-lemmas which=lemma.<A>` of an axiom (no part) |

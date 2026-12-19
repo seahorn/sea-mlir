@@ -465,9 +465,24 @@ or not its block runs (block arguments are ites over edges or fresh
 constants with edge implications), and an axiom holds for the real
 function at every argument value, so `R(t) & G(t) -> E(t)` is valid whatever t
 denotes. It is not vacuous: it constrains the table constants that the
-pairs connect to the executed applications. A pass that treats an
-instance as an ordinary block assume (sink-assumes, assume-fold, cone
-pruning) only weakens it to the guarded form, which is still sound.
+pairs connect to the executed applications.
+
+The global reading holds only while the instance's terms mean the same
+on every execution. A rewrite valid on some paths only (a use replaced
+by the value a dominating assume, assert or edge fixes, or a range from
+them) is exact for an ordinary assume, which only the executions through
+those paths see, but not for a global one: partly rewritten, the
+instance is no instance of the fact (an assert of R before it folds `!R`
+to false and leaves `E` global). So sea-assume-fold (every kind of fact),
+sea-range-fold and sea-prune-edges (through the assume-fold rewrite)
+rewrite no use whose user is in the operand cone of an instance
+(`sea::axiomInstanceCone`, include/sea/Dialect/Sea/Uf.h; the walk stops at
+block arguments, which the VC guards by their edges). Rewrites valid on
+every execution (sccp, the folders, cse, canonicalize) keep an instance
+an instance, at other terms. A pass that rebuilds the instance without
+the mark (sink-assumes) or drops it (cone pruning in --split-asserts
+parts) only weakens it to the guarded form or to nothing, which is still
+sound. Test: test/VC/uf-axiom-instance-cone.test.
 
 A `sea.apply` needs its operands in scope: an instance over two calls in
 sibling branches has no point both dominate. That limits manual
@@ -619,7 +634,9 @@ An unsat has no run, so it rests on the axioms of its instances:
   `sea.axiom = "<A>"` (`kAxiomInstanceAttr`). OpSem encodes such an assume
   with `addSide` (global), any other with `addScopedSide`. A pass that
   rebuilds the assume without the attribute (sink-assumes) leaves the
-  guarded form: weaker, still sound. The instance's applications are
+  guarded form: weaker, still sound. The path-fact folds (sea-assume-fold,
+  sea-range-fold, sea-prune-edges) skip the instances' operand cone,
+  `sea::axiomInstanceCone` (9.2). The instance's applications are
   terms of the query, so they are in the one table the UF lowering builds
   from the solver-facing query, before the pairs (test: an instance at y
   and an assert at x, x = y assumed, needs the pair).

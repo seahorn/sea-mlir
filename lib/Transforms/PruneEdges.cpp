@@ -25,6 +25,8 @@
 // round with no dead edge (a fixpoint: each round removes at least one
 // edge and the clean-ups add none; checked).
 //
+// The assume-fold rewrite skips the operand cone of an axiom instance, as
+// sea-assume-fold does (sea::axiomInstanceCone).
 // Exact for the safety query. Only executions that reach an assert or a
 // halt are observed (an assert fails or holds; reaching a halt is a
 // successful run); an execution on a dead edge reaches neither: it blocks

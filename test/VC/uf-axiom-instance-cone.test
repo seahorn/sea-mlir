@@ -1,0 +1,209 @@
+// An axiom instance is a global conjunct of the query
+// (docs/design/UninterpretedFunctions.md, 9.2): its terms must hold on
+// every execution, so no pass may rewrite a use in its operand cone with a
+// fact that holds on some paths only (sea::axiomInstanceCone). Each module
+// applies @one, x != 0 -> f(x) == 1 (f a sea.uf), on branch ^a after a
+// path fact, and asserts x != 0 | f(x) == 1 on branch ^b, where x = 0,
+// f(0) = 0 is a counterexample: the answer is sat. Before the cone was
+// protected each was unsat: the fact folded the instance's requires to
+// true and left f(x) == 1 global.
+//   assert.mlir: the apply's own assert of requires (by-assert);
+//   assume.mlir: an assume of x != 0 (by-assume);
+//   arg.mlir: requires is an argument the program assumes;
+//   int.mlir: assume x == 5 fixes x in requires (int-uses), while the
+//     instance's f(x) is the entry block's (cse), which the fact does not
+//     dominate;
+//   range.mlir: x > 5 settles requires x > 3 (sea-range-fold).
+// sea-run agrees on the counterexample.
+RUN: rm -rf %t && split-file %s %t
+RUN: sea-vc --lower %t/assert.mlir | FileCheck %s
+RUN: sea-vc --lower %t/assume.mlir | FileCheck %s
+RUN: sea-vc --lower %t/arg.mlir | FileCheck %s
+RUN: sea-vc --lower %t/int.mlir | FileCheck %s
+RUN: sea-vc --lower --range-fold=on --lower-disable=assume-fold %t/range.mlir | FileCheck %s
+CHECK: replay: assert-failed
+CHECK: result: sat
+RUN: sea-run %t/assert.mlir --input=0=0,1=0,fn.f@0=0 | FileCheck %s --check-prefix=INTERP
+RUN: sea-run %t/assume.mlir --input=0=0,1=0,fn.f@0=0 | FileCheck %s --check-prefix=INTERP
+RUN: sea-run %t/arg.mlir --input=0=0,1=0,2=0,fn.f@0=0 | FileCheck %s --check-prefix=INTERP
+RUN: sea-run %t/int.mlir --input=0=0,1=0,fn.f@0=0 | FileCheck %s --check-prefix=INTERP
+RUN: sea-run %t/range.mlir --input=0=0,1=0,fn.f@0=0 | FileCheck %s --check-prefix=INTERP
+INTERP: status: assert-failed
+// the instance after the path fact still holds where it is applied: x = 6
+// with f(6) = 1 halts on ^a
+RUN: sea-run %t/assert.mlir --input=0=6,1=1,fn.f@6=1 | FileCheck %s --check-prefix=HALT
+HALT: status: halted
+
+//--- assert.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.lemma @one axiom requires {
+^bb0(%a: i32):
+  %z = sea.const 0 : i32
+  %ok = sea.icmp ne, %a, %z : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @f(%a) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %ok = sea.icmp eq, %r, %one : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  %z = sea.const 0 : i32
+  %z5 = sea.const 5 : i32
+  %nz = sea.icmp ugt, %x, %z5 : i32
+  sea.assume %nz
+  sea.apply @one(%x : i32)
+  sea.halt
+^b:
+  %z2 = sea.const 0 : i32
+  %nz2 = sea.icmp ne, %x, %z2 : i32
+  %r = sea.call @f(%x) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %e = sea.icmp eq, %r, %one : i32
+  %ok = sea.or %nz2, %e : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- assume.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.lemma @one axiom requires {
+^bb0(%a: i32):
+  %z = sea.const 0 : i32
+  %ok = sea.icmp ne, %a, %z : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @f(%a) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %ok = sea.icmp eq, %r, %one : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  %z = sea.const 0 : i32
+  %nz = sea.icmp ne, %x, %z : i32
+  sea.assume %nz
+  sea.apply @one(%x : i32)
+  sea.halt
+^b:
+  %z2 = sea.const 0 : i32
+  %nz2 = sea.icmp ne, %x, %z2 : i32
+  %r = sea.call @f(%x) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %e = sea.icmp eq, %r, %one : i32
+  %ok = sea.or %nz2, %e : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- arg.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.lemma @one axiom requires {
+^bb0(%b: i1, %a: i32):
+  sea.yield %b
+} ensures {
+^bb0(%b: i1, %a: i32):
+  %r = sea.call @f(%a) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %ok = sea.icmp eq, %r, %one : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %b = sea.nondet "b" [2] : i1
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  sea.assume %b
+  sea.apply @one(%b, %x : i1, i32)
+  sea.halt
+^b:
+  %r = sea.call @f(%x) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %e = sea.icmp eq, %r, %one : i32
+  sea.assert %e
+  sea.halt
+}
+
+//--- int.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.lemma @one axiom requires {
+^bb0(%a: i32):
+  %z = sea.const 0 : i32
+  %ok = sea.icmp ne, %a, %z : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @f(%a) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %ok = sea.icmp eq, %r, %one : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %r0 = sea.call @f(%x) : (i32) -> i32
+  %one0 = sea.const 1 : i32
+  %e0 = sea.icmp eq, %r0, %one0 : i32
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  %z5 = sea.const 5 : i32
+  %is5 = sea.icmp eq, %x, %z5 : i32
+  sea.assume %is5
+  sea.apply @one(%x : i32)
+  sea.halt
+^b:
+  %z2 = sea.const 0 : i32
+  %nz2 = sea.icmp ne, %x, %z2 : i32
+  %ok = sea.or %nz2, %e0 : i1
+  sea.assert %ok
+  sea.halt
+}
+
+//--- range.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.lemma @one axiom requires {
+^bb0(%a: i32):
+  %z = sea.const 3 : i32
+  %ok = sea.icmp ugt, %a, %z : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @f(%a) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %ok = sea.icmp eq, %r, %one : i32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %c = sea.nondet "c" [1] : i1
+  sea.cond_br %c, ^a, ^b
+^a:
+  %z = sea.const 0 : i32
+  %z5 = sea.const 5 : i32
+  %nz = sea.icmp ugt, %x, %z5 : i32
+  sea.assume %nz
+  sea.apply @one(%x : i32)
+  sea.halt
+^b:
+  %z2 = sea.const 3 : i32
+  %nz2 = sea.icmp ugt, %x, %z2 : i32
+  %r = sea.call @f(%x) : (i32) -> i32
+  %one = sea.const 1 : i32
+  %e = sea.icmp eq, %r, %one : i32
+  %ok = sea.or %nz2, %e : i1
+  sea.assert %ok
+  sea.halt
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

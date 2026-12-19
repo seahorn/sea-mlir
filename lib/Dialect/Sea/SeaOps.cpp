@@ -35,6 +35,26 @@ static void printLoopSummary(OpAsmPrinter &p, Operation *op, Region &inv,
                              MutableArrayRef<Region> posts,
                              SuccessorRange exits);
 
+// custom<LemmaGuard> of sea.lemma: an optional `when` region, never empty
+// (an empty region is the absent guard)
+static ParseResult parseLemmaGuard(OpAsmParser &parser, Region &guard) {
+  if (failed(parser.parseOptionalKeyword("when")))
+    return success();
+  SMLoc at = parser.getCurrentLocation();
+  if (parser.parseRegion(guard))
+    return failure();
+  if (guard.empty())
+    return parser.emitError(at, "an empty `when` region: write the guard's "
+                                "block, or leave `when` out (lemma.region)");
+  return success();
+}
+static void printLemmaGuard(OpAsmPrinter &p, Operation *, Region &guard) {
+  if (guard.empty())
+    return;
+  p << " when ";
+  p.printRegion(guard, /*printEntryBlockArgs=*/true);
+}
+
 #define GET_OP_CLASSES
 #include "sea/Dialect/Sea/SeaOps.cpp.inc"
 

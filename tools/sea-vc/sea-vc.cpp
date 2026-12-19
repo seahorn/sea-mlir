@@ -989,7 +989,8 @@ static cl::opt<uint64_t> ufInstancesWarn(
 static cl::opt<uint64_t> ufInstanceSizeWarn(
     "uf-instance-size-warn",
     cl::desc("Warn uf.instance-size-large for a triggered axiom with more "
-             "ops in requires / ensures; 0: never; default 64 (untuned)"),
+             "ops in requires / when / ensures; 0: never; default 64 "
+             "(untuned)"),
     cl::init(64), cl::Hidden, cl::cat(catEncode));
 
 enum class RoArrays { Array, Uf };

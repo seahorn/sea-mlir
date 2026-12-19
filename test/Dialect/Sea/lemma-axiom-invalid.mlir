@@ -227,5 +227,22 @@ sea.lemma @when_yield axiom requires {
 }
 }
 
+// -----
+
+// an empty `when` region: refused, not read as no guard
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @when_empty axiom requires {
+^bb0(%x: i16):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+// expected-error@+1 {{an empty `when` region: write the guard's block, or leave `when` out (lemma.region)}}
+} when {} ensures {
+^bb0(%x: i16):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

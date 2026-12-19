@@ -146,9 +146,20 @@ sea.lemma @exp_pos axiom requires {
   the assert of R guards only its own path, while the assume holds on
   every path, so `!G | E` alone at an argument where R is false would be
   no instance of the fact and could cut executions elsewhere. On the path
-  of the application, after the assert, the two forms agree. A pass that
-  treats the instance as a block assume (cone pruning, sink-assumes) only
-  weakens it.
+  of the application, after the assert, the two forms agree. The terms
+  of a global instance must mean the same on every execution: no pass may
+  rewrite a use in its operand cone with a fact that holds on some paths
+  only (a dominating assume or assert, an edge, a range from them:
+  sea-assume-fold, sea-range-fold, sea-prune-edges skip the cone,
+  `sea::axiomInstanceCone`). Such a rewrite leaves a term that is no
+  instance: the assert of R folds `!R` to false in the instance, and
+  `E` alone is then global (test/VC/uf-axiom-instance-cone.test). Rewrites
+  valid on every execution (sccp, the folders, cse, canonicalize) make
+  the instance one at other terms, still sound; a block argument is
+  guarded by its edges, so the walk stops there. A pass that rebuilds the
+  instance as an ordinary block assume without the mark (sink-assumes) or
+  drops it (cone pruning) only weakens it: a guarded assume may be
+  rewritten with path facts.
 - Axioms get no obligation branch and are not in `sea.lemmas`, so not in
   `assume.lemma-obligations`; the answers rest on them instead:
   `assume.uf-axiom: lemmas=<n> instances=<n>` and one `uf.axiom: <A>

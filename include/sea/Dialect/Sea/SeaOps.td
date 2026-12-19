@@ -1843,7 +1843,7 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     ($sym_visibility^)? $sym_name (`axiom` $axiom^)? (`trigger` $trigger^)?
     (`engine` $engine^)?
     (`z3_params` $z3_params^)? attr-dict-with-keyword
-    `requires` $pre (`when` $guard^)? (`body` $body^)?
+    `requires` $pre `` custom<LemmaGuard>($guard) (`body` $body^)?
     `ensures` $post
   }];
   let hasVerifier = 1;

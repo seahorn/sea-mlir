@@ -653,9 +653,9 @@ it outside a driver.
 
   What it finds on every lemma module of the tests (the gate `just
   lemma-split-gate`, docs/agents/gates.md, "Lemma split oracle"; about 2
-  minutes at `-j 4`: 108 modules, 115 programs, 147 parts; 90 agree, no
+  minutes at `-j 4`: 114 modules, 120 programs, 152 parts; 95 agree, no
   disagreement, no BAD): ten OPEN, one VACUOUS-AXIOMS (the probe
-  `test/VC/Inputs/lemma-split-vacuous.mlir`) and 47 REFUSED (45 modules),
+  `test/VC/Inputs/lemma-split-vacuous.mlir`) and 48 REFUSED (46 modules),
   all
   expected and listed in `test/VC/lemma-split-gate.expected` (`--expect`):
   an OPEN per program with the runs that have no answer and their exact

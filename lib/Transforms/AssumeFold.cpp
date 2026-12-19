@@ -44,8 +44,12 @@
 //     sea.const of the fixed value (unknown location, at the start of the
 //     entry block). Nothing is erased; branches and asserts stay.
 //     Likewise every such use of an integer x a fact x == K fixes reads a
-//     sea.const K. Checked, on the facts (checks and edges, their integer
-//     equalities) collected again after the rewrite: no such use left.
+//     sea.const K. Except a use whose owner is in the operand cone of an
+//     axiom instance (sea::axiomInstanceCone): an instance is a global
+//     conjunct of the query, whose terms a fact of some paths may not
+//     rewrite (docs/design/UninterpretedFunctions.md, 9.2). Checked, on the
+//     facts (checks and edges, their integer equalities) collected again
+//     after the rewrite: no such use left.
 //   Reports: the counters (kAssumeFoldStatsAttr on the program, only when
 //     a use was folded; the lower.assume-fold log): uses (operands
 //     replaced) and of them by-assume / by-assert / by-edge (the fact that
@@ -61,6 +65,7 @@
 
 #include "sea/Transforms/AssumeFold.h"
 #include "PassUtils.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Log.h"
 #include "sea/Transforms/Passes.h"
 
@@ -462,9 +467,13 @@ FailureOr<AssumeFoldCounts> foldAssumedUses(ProgramOp program) {
   llvm::DenseSet<Value> intValues;
   llvm::SmallPtrSet<Operation *, 16> branchOps, selectOps, assertOps[2];
   llvm::DenseSet<Value> values;
-  auto folds = [](DominanceInfo &d, const AssumedValue &f, OpOperand &u) {
+  // the operand cone of the axiom instances: global facts, which a path
+  // fact may not rewrite (sea::axiomInstanceCone)
+  llvm::SmallPtrSet<Operation *, 16> cone;
+  axiomInstanceCone(program, cone);
+  auto folds = [&cone](DominanceInfo &d, const AssumedValue &f, OpOperand &u) {
     Operation *user = u.getOwner();
-    if (!d.isReachableFromEntry(user->getBlock()))
+    if (!d.isReachableFromEntry(user->getBlock()) || cone.contains(user))
       return false;
     return f.block ? d.dominates(f.block, user->getBlock())
                    : d.properlyDominates(f.source, user);

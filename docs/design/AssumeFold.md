@@ -136,6 +136,15 @@ assume, or after the join of a sibling that assumes the value (such a fold
 can give a wrong unsat; `test/VC/assume-fold.mlir` @sibling stays sat and
 replays).
 
+The argument holds for terms that the VC places on the paths through U.
+An axiom instance is not one: it is a global conjunct of the query, read
+on every execution (UninterpretedFunctions.md, 9.2), so a fact of some
+paths may not rewrite its terms. A use whose user is in the operand cone
+of an instance (`sea::axiomInstanceCone`) is never folded
+(`test/VC/uf-axiom-instance-cone.test`: before, an assert of the axiom's
+requires folded `!R` to false in the instance, leaving `E` global, a
+wrong unsat).
+
 ## Where it lives, and why there
 
 A pass of its own, not an extension of `sea-range-fold`:

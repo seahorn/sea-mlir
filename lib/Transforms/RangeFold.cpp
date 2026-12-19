@@ -50,11 +50,16 @@
 // which the VC encoding over-approximates by wrapping. A fold whose walk met
 // a flagged op is counted (wrap-flags, informational).
 //
+// A candidate in the operand cone of an axiom instance
+// (sea::axiomInstanceCone) is not decided: an instance is a global
+// conjunct of the query, whose terms a fact of some paths may not rewrite
+// (docs/design/UninterpretedFunctions.md, 9.2).
+//
 // Contract.
 //   Accepts: any sea.program (single-region CFG).
-//   Produces (mode=fold): every candidate whose range is one value is
-//     replaced (the icmp / i1 op erased when dead; the select's uses take
-//     its arm). Checked: no folded value keeps a use.
+//   Produces (mode=fold): every candidate outside that cone whose range
+//     is one value is replaced (the icmp / i1 op erased when dead; the
+//     select's uses take its arm). Checked: no folded value keeps a use.
 //   Produces (mode=check): for every such candidate, right after it (the
 //     select: right before it), `sea.assert (icmp eq v, k)` of the settled
 //     value k; nothing is folded; the program's own asserts are dropped
@@ -70,6 +75,7 @@
 #include "sea/Transforms/RangeFold.h"
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/Sea/Uf.h"
 #include "sea/Support/Log.h"
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/Passes.h"
@@ -549,8 +555,15 @@ void RangeFoldPass::runOnOperation() {
   SmallVector<AssertOp> original;
   if (check)
     program.walk([&](AssertOp a) { original.push_back(a); });
+  // the operand cone of the axiom instances: global facts, which a path
+  // fact may not rewrite (sea::axiomInstanceCone); a candidate outside it
+  // has no use in it
+  llvm::SmallPtrSet<Operation *, 16> cone;
+  axiomInstanceCone(program, cone);
   SmallVector<Operation *> candidates;
   program.walk([&](Operation *op) {
+    if (cone.contains(op))
+      return;
     if (isa<ICmpOp, AddrCmpOp>(op) ||
         (isa<AndOp, OrOp, XorOp>(op) && isI1(op->getResult(0))) ||
         isa<SelectOp>(op))

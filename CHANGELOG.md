@@ -168,7 +168,10 @@ Each item is described in full in its entry below.
   sea-lower-lemmas' mode `assume-implication`) and then is the instance
   `R(t) & G(t) -> E(t)`: an assume named `apply.A.k.implication` marked
   `sea.axiom`, which sea-vc encodes as a global conjunct of the query
-  (not guarded by its block). Under
+  (not guarded by its block); so the lowering's path-fact folds
+  (sea-assume-fold, sea-range-fold, sea-prune-edges) do not rewrite the
+  operand cone of an instance (a fact of some paths in a global conjunct
+  gave a wrong unsat). Under
   `--fp-math=uf` it proves facts congruence alone does not (`exp(x) >= 0`).
   The answer rests on the axioms: `assume.uf-axiom`, `uf.axiom: <A> ...
   check=none` (no check job yet). sea-run checks R at an application

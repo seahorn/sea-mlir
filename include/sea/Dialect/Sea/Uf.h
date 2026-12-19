@@ -21,6 +21,7 @@
 
 #include "mlir/IR/Operation.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <optional>
@@ -53,6 +54,20 @@ mlir::StringAttr axiomInstanceOf(mlir::Operation *op);
 /// An assume of \p root's programs with kAxiomInstanceAttr that is no
 /// instance (axiomInstanceOf null); null if none.
 mlir::Operation *forgedAxiomInstance(mlir::Operation *root);
+
+/// The operand cone of the axiom instances in \p root (every op with
+/// kAxiomInstanceAttr, listed or not): the instances and every op whose
+/// result reaches one through operands; block arguments end the walk.
+/// An instance is a global conjunct of the query (9.2): its terms must
+/// hold for every execution, so no use in the cone may be rewritten with
+/// a fact that holds on some paths only (a dominating assume, assert or
+/// edge: sea-assume-fold, sea-range-fold, sea-prune-edges). A block
+/// argument is guarded by its edges in the VC, so a path fact rewriting an
+/// incoming value is absorbed there. Rewrites valid on every execution
+/// (sccp, folds of constants, cse, canonicalize) keep an instance an
+/// instance.
+void axiomInstanceCone(mlir::Operation *root,
+                       llvm::SmallPtrSetImpl<mlir::Operation *> &cone);
 
 /// An application of a function the VC may abstract: \p fn names the
 /// function (sea::ufNameOf: fpMathFnName without `fn.`, such as

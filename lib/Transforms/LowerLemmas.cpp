@@ -78,8 +78,8 @@
 // the lowering). `which=lemma.<L>`: one program
 // `lemma.<L>`, L's obligation branch as 2 builds it (sites from 0, no
 // selector), kLemmasAttr L and the lemmas L applies directly, and only the
-// macros its ops reach (through calls, and through the requires / ensures
-// of the lemmas L applies); module attributes kept. `which=list`: the
+// macros its ops reach (through calls, and through the requires / when /
+// ensures of the lemmas L applies); module attributes kept. `which=list`: the
 // module unchanged, the JSON manifest (format sea-split-lemmas) written.
 // Exact: the branches of the lowering are separate executions, so the
 // lowered program fails an assert iff one of the parts does
@@ -701,7 +701,7 @@ LogicalResult splitLemma(ModuleOp module, ArrayRef<LemmaOp> lemmas,
                          LemmaOp target) {
   SymbolTable symbols(module);
   SmallVector<LemmaOp> used = appliedIn(target.getBody(), lemmas);
-  // the macros reached: from L's regions, the requires / ensures of the
+  // the macros reached: from L's regions, the requires / when / ensures of the
   // lemmas L applies (inlined into the branch), and the macros' bodies
   llvm::SetVector<Operation *> keep;
   SmallVector<Region *> work;

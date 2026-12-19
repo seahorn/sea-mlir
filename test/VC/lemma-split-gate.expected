@@ -74,6 +74,7 @@ Inputs/lemma-split-vacuous.mlir program=main VACUOUS-AXIOMS module=unsat lemma.w
 ../Dialect/Sea/lemma-axiom-invalid.mlir:8 REFUSED lemma.trigger-requires programs=- -- a trigger axiom with a requires
 ../Dialect/Sea/lemma-axiom-invalid.mlir:9 REFUSED lemma.signature programs=- -- a `when` region with other arguments
 ../Dialect/Sea/lemma-axiom-invalid.mlir:10 REFUSED lemma.region programs=- -- a `when` region yielding a non-i1
+../Dialect/Sea/lemma-axiom-invalid.mlir:11 REFUSED lemma.region programs=- -- an empty `when` region
 
 # REFUSED: valid modules outside sea-vc's input without options
 ../Transforms/split-lemmas.mlir REFUSED call.undefined programs=main,other -- lemma g calls a declaration with no definition; the split confines it to lemma.g's part, sea-vc refuses the module
