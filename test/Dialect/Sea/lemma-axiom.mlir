@@ -2,10 +2,11 @@
 // RUN: sea-opt %s --mlir-print-op-generic | sea-opt | FileCheck %s
 
 // Axioms (docs/design/UninterpretedFunctions.md, section 9): `axiom`, no
-// body, requires / ensures over an uninterpreted function (sea.fp.exp);
-// `trigger` on an axiom whose ensures applies exp to its argument. Both
-// forms roundtrip, and the generic form (an empty body region) parses back
-// to the custom one.
+// body, requires / ensures over an uninterpreted function (sea.fp.exp),
+// an optional guard `when`; `trigger` on an axiom whose ensures applies
+// exp to its argument. Both forms roundtrip, and the generic form (an
+// empty body region, an empty or one-block guard region) parses back to
+// the custom one.
 
 // CHECK-LABEL: sea.lemma @exp_nonneg axiom trigger requires
 // CHECK-NOT: body
@@ -27,8 +28,15 @@ sea.lemma @exp_nonneg axiom trigger requires {
 
 // CHECK-LABEL: sea.lemma @exp_one axiom requires
 // CHECK-NOT: trigger
+// CHECK: } when {
+// CHECK: sea.fp.cmp oeq
 // CHECK-NOT: body
+// CHECK: } ensures {
 sea.lemma @exp_one axiom requires {
+^bb0(%x: f64):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
 ^bb0(%x: f64):
   %z = sea.const 0.0 : f64
   %ok = sea.fp.cmp oeq, %x, %z : f64

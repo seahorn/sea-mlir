@@ -220,8 +220,10 @@ Options:
     module attributes) unchanged. The axioms (`sea.lemma @A axiom`,
     UninterpretedFunctions.md, section 9) stay, and so do the programs'
     applications of them: the run of `main` instantiates the triggers
-    (`--uf-instantiate`) and lowers each application to its instance as
-    the module's run does, so the instances, their names
+    (`--uf-instantiate`) and lowers each application to the assert of its
+    requires (`apply.A.k.requires`, an assert of the program, none when
+    the requires is the constant true) and its instance as the module's
+    run does, so the asserts, the instances, their names
     (`apply.A.k.implication`: k counts A's applications only), the program
     attribute `sea.axioms` and the ledger (`uf.instances:`, `uf.axiom:`,
     `assume.uf-axiom:`) are the module run's. A part without them would
@@ -651,9 +653,9 @@ it outside a driver.
 
   What it finds on every lemma module of the tests (the gate `just
   lemma-split-gate`, docs/agents/gates.md, "Lemma split oracle"; about 2
-  minutes at `-j 4`: 100 modules, 103 programs, 144 parts; 80 agree, no
-  disagreement, no BAD): nine OPEN, one VACUOUS-AXIOMS (the probe
-  `test/VC/Inputs/lemma-split-vacuous.mlir`) and 42 REFUSED (40 modules),
+  minutes at `-j 4`: 108 modules, 115 programs, 147 parts; 90 agree, no
+  disagreement, no BAD): ten OPEN, one VACUOUS-AXIOMS (the probe
+  `test/VC/Inputs/lemma-split-vacuous.mlir`) and 47 REFUSED (45 modules),
   all
   expected and listed in `test/VC/lemma-split-gate.expected` (`--expect`):
   an OPEN per program with the runs that have no answer and their exact
@@ -673,14 +675,15 @@ it outside a driver.
   and exits 1, so no side has an answer. `lemma-split-order.mlir`'s
   program `hard`: one query and main are sat (the easy assert `after`),
   but the factoring assert's part under `--split-asserts` has no answer
-  within 60 s, so main's disjunction is open. Six axiom modules have the
+  within 60 s, so main's disjunction is open. Seven axiom modules have the
   same non-answer in every run, the module's and main's (main keeps the
   axioms and instantiates them as the module's run does, section 4): a
   sat that rests on the model's exp and that run B does not confirm
-  (status 10, two), a false axiom whose instance run B finds violated
-  (status 4, two), and a loop without `--unroll` (two). REFUSED (42
-  outcomes of 40 modules), besides the axiom and UF refusals of the
-  verifier, `lemma.uf`, `lemma.axiom-no-uf` and `uf-instantiate.region`:
+  (status 10, three), a false axiom whose instance run B finds violated
+  (status 4, two), and a loop without `--unroll` (two). REFUSED (47
+  outcomes of 45 modules), besides the axiom and UF refusals of the
+  verifier, `lemma.uf`, `lemma.axiom-no-uf`, `lemma.trigger-requires`,
+  `lemma.when-theorem` and `uf-instantiate.region`:
   the modules of `test/Dialect/Sea/lemma-invalid.mlir` and
   `lemma-engine-invalid.mlir` that the verifier rejects (the split and
   sea-vc both exit 1), `split-asserts-unroll-ctx.mlir` without

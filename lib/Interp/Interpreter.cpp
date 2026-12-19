@@ -2892,18 +2892,26 @@ LogicalResult Interpreter::checkLemmaAt(LemmaOp lemma, ValueRange args,
     explicit Depth(unsigned &d) : d(d) { ++d; }
     ~Depth() { --d; }
   } depth(formulaDepth);
+  // requires: the call site's obligation, for a theorem and an axiom alike
+  // (a trigger axiom's is the constant true: the verifier)
   FailureOr<APInt> pre =
       evalLemmaFormula(lemma.getPre(), args, error, at, status);
   if (failed(pre))
     return failure();
-  // an axiom's instance is R -> E: R false makes it true
-  // (docs/design/UninterpretedFunctions.md, 9.2)
-  if (pre->isZero() && lemma.isAxiom())
-    return success();
   if (pre->isZero()) {
     at = site;
     status = RunStatus::AssertFailed;
     return failure();
+  }
+  // an axiom's instance is R & G -> E, G its guard (`when`); R holds here,
+  // so G false makes it true (docs/design/UninterpretedFunctions.md, 9.2)
+  if (!lemma.getGuard().empty()) {
+    FailureOr<APInt> guard =
+        evalLemmaFormula(lemma.getGuard(), args, error, at, status);
+    if (failed(guard))
+      return failure();
+    if (guard->isZero())
+      return success();
   }
   FailureOr<APInt> post =
       evalLemmaFormula(lemma.getPost(), args, error, at, status);
@@ -2916,8 +2924,8 @@ LogicalResult Interpreter::checkLemmaAt(LemmaOp lemma, ValueRange args,
     error = lemma.isAxiom()
                 ? "axiom violated: @" + name +
                       (isa<ApplyOp>(site) ? "" : " (trigger)") +
-                      " (its requires holds on these values, its ensures "
-                      "does not: the axiom is false for the function this "
+                      " (its ensures is false on these values, which meet "
+                      "its guard: the axiom is false for the function this "
                       "run computes)"
                 : "lemma ensures violated: @" + name +
                       " (its requires holds on these values, its ensures "

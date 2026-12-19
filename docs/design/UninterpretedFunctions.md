@@ -438,15 +438,24 @@ body's f fails with a counterexample for another function.
 
 ### 9.2 What an instance is
 
-An instance of an axiom is `R(t) -> E(t)`, not `assert R(t); assume
-E(t)`:
+An instance of an axiom with requires R and guard G (`when`; each true
+when absent) is `R(t) & G(t) -> E(t)`, not `assume E(t)` alone:
 
-- an automatic instance at every application cannot assert R (R is
-  often "x is not NaN", false at some applications);
+- an automatic instance at every application cannot assume E outright
+  (its condition is often "x is not NaN", false at some applications);
 - the existing `mode=assume-implication` form is this, per module; an
   axiom gets it per lemma, with its name (`apply.L.k.implication`), so a
   false instance is reported as such in run B and never confused with a
   blocked assume.
+
+As for a theorem (and in Dafny and Why3), an axiom's requires R is the
+obligation of the call site of an explicit application, `assert R(t)`
+before the instance; as for a Dafny `{:axiom}` lemma, the ensures is
+known only where R holds, so R is in the instance too (the instance is
+global, the assert guards one path). The guard G is the condition of
+the fact without a call-site obligation. A trigger fires where nothing
+establishes R, so a trigger axiom's requires must be the constant true
+(`lemma.trigger-requires`; Lemmas.md, "Axioms").
 
 An instance is **global**: an unguarded conjunct of the query
 (`OpSemContext::addSide`), not an assume in the block of the
@@ -454,7 +463,7 @@ application (`addScopedSide`, guarded by the path). This is sound for
 any operands: every SSA value is a total term of the VC, defined whether
 or not its block runs (block arguments are ites over edges or fresh
 constants with edge implications), and an axiom holds for the real
-function at every argument value, so `R(t) -> E(t)` is valid whatever t
+function at every argument value, so `R(t) & G(t) -> E(t)` is valid whatever t
 denotes. It is not vacuous: it constrains the table constants that the
 pairs connect to the executed applications. A pass that treats an
 instance as an ordinary block assume (sink-assumes, assume-fold, cone
@@ -537,9 +546,9 @@ next to the pairs).
 The checks on concrete runs find false axioms in counterexamples, not
 in proofs:
 
-- sea-run at a `sea.apply` of an axiom evaluates `R(t) -> E(t)` with the
-  real function (`lemma-violated` as today), so every run, fuzz run and
-  replay tests the axioms it applies;
+- sea-run at a `sea.apply` of an axiom checks R(t) (assert-failed) and
+  evaluates the instance with the real function (`lemma-violated` as
+  today), so every run, fuzz run and replay tests the axioms it applies;
 - run B (section 6) evaluates every axiom on every application it
   executes and reports a violation as an error: the axiom is false for
   the function that run computes.
@@ -584,7 +593,8 @@ An unsat has no run, so it rests on the axioms of its instances:
 
 - **Syntax.** `axiom` is a unit attribute of `sea.lemma`; an axiom has no
   body region (printed without `body`), no `engine` / `z3_params`
-  (`lemma.axiom-engine`), and its requires / ensures must mention an
+  (`lemma.axiom-engine`), an optional guard region `when` (axioms only,
+  `lemma.when-theorem`), and its requires / when / ensures must mention an
   uninterpreted function, in a region or a macro they call
   (`lemma.axiom-no-uf`, checked by sea-lower-lemmas and
   sea-split-lemmas). Which ops are applications of which function is one
@@ -600,8 +610,11 @@ An unsat has no run, so it rests on the axioms of its instances:
   `sea.uf` call stays refused (`lemma.uf`, sea-vc and sea-split-lemmas):
   the call-site tag of 9.1 is not built. An axiom is applied in a program only
   (`lemma.axiom-apply-place`): a theorem resting on an axiom has no use yet.
-- **Instances.** sea-lower-lemmas lowers an application of an axiom, in
-  both modes, to `sea.assume` of `!R(t) | E(t)` named
+- **Instances.** sea-lower-lemmas lowers an application of an axiom to
+  `sea.assert` of R(t) named `apply.<A>.<k>.requires` (mode
+  `obligations` only, and only when R is not the constant true), then
+  `sea.assume` of `!R(t) | !G(t) | E(t)` (a constant-true R and an
+  absent G left out) named
   `apply.<A>.<k>.implication` with the discardable attribute
   `sea.axiom = "<A>"` (`kAxiomInstanceAttr`). OpSem encodes such an assume
   with `addSide` (global), any other with `addScopedSide`. A pass that
@@ -616,8 +629,9 @@ An unsat has no run, so it rests on the axioms of its instances:
   an instance; `--check-inb` / `--split-asserts` jobs print the line and
   list `uf-axiom` in `under=`. `check=none` always: the exhaustive and
   sampled check jobs are not built.
-- **Evidence.** sea-run at an application: R true and E false is
-  `lemma-violated` (`axiom violated: @A`); R false is no failure. The
+- **Evidence.** sea-run at an application: R false is `assert-failed`;
+  G true and E false is `lemma-violated` (`axiom violated: @A`); G false
+  is no failure. The
   interpreter stops on a false lowered instance (an assume with
   `sea.axiom`) with `lemma-violated`, not `assume-blocked`. Run B of a sat
   (and of a `--reach` model) that stops there is error
@@ -673,15 +687,62 @@ An unsat has no run, so it rests on the axioms of its instances:
   and lowers as the module's run does, and a lemma part keeps none (no
   obligation has an instance; LemmaJobs.md, section 4).
 
+### Example: monotonicity of exp
+
+Monotonicity is a binary axiom, applied by hand at the two arguments;
+x <= y is its guard:
+
+```mlir
+sea.lemma @exp_mono axiom requires {
+^bb0(%x: f32, %y: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
+^bb0(%x: f32, %y: f32):
+  %le = sea.fp.cmp ole, %x, %y : f32
+  sea.yield %le
+} ensures {
+^bb0(%x: f32, %y: f32):
+  %ex = sea.fp.exp to_nearest_even %x : f32
+  %ey = sea.fp.exp to_nearest_even %y : f32
+  %ok = sea.fp.cmp ole, %ex, %ey : f32
+  sea.yield %ok
+}
+// in a program, with %x and %y in scope:
+sea.apply @exp_mono(%x, %y : f32, f32)
+```
+
+The instance is `!(x <= y) | exp(x) <= exp(y)`, an assume that holds
+whatever the arguments are. The program does not assume `x <= y` for the
+apply to be sound: a program that asserts `(x <= y) -> exp(x) <= exp(y)`
+is proved by the apply alone, a program that assumes `x <= y` and
+asserts `exp(x) <= exp(y)` is proved with it, and an apply where x > y
+is possible fails nothing. Written as requires instead, `x <= y` is the
+call site's obligation: the apply asserts it (`apply.<A>.0.requires`),
+and a program that does not establish it fails there. Without the apply,
+congruence does not give either (`uf-cex: unconfirmed`). A bounded exp
+(`sea.fp.exp ... ulp 2`) is another function and needs its own axiom
+over the bounded op; sea-run, which draws or reads its values within the
+bound, reports `lemma-violated` for rows that are each within the bound
+and out of order. The test is `test/VC/fp/exp-uf-mono.test`.
+
 ### As implemented (triggers)
 
 - **Syntax.** `trigger` is a second unit attribute of an axiom
   (`sea.lemma @A axiom trigger`; `lemma.trigger` on a lemma that is no
   axiom): the author's opt-in to automatic instances. The trigger is
-  inferred, not written: the application in requires / ensures whose
-  operands are the axiom's arguments in order (`sea::triggerOf`); none,
-  or applications of two functions that qualify, is `lemma.trigger`.
-  A unary trigger only; nested and binary patterns are not built.
+  inferred, not written: the application in requires / when / ensures
+  whose operands are the axiom's arguments in order (`sea::triggerOf`);
+  none, or applications of two functions that qualify, is
+  `lemma.trigger`. A unary trigger only; nested and binary patterns are
+  not built. The requires of a trigger axiom is the constant true
+  (`lemma.trigger-requires`): its condition is `when`, so a triggered
+  `sea.apply`, the plain op the pass inserts, lowers to the instance
+  alone; no mark tells it from a manual apply, and none can be forged.
+- **Not built: `trigger { terms }`.** A block naming the trigger terms
+  explicitly (for nested and binary patterns, 9.4) instead of the
+  inferred unary one. Design only: the unit `trigger` stays until a use
+  shows how the block should match and what it instantiates.
 - **The pass.** `sea-instantiate-axioms` (module pass,
   `lib/Transforms/InstantiateAxioms.cpp`): for each trigger axiom and each
   application of its function in a program block, `sea.apply @A(args)`
@@ -716,7 +777,8 @@ An unsat has no run, so it rests on the axioms of its instances:
   axiom (before the unrolling). Warnings `uf.instances-large` above
   `--uf-instances-warn` (default 1000) instances in all and
   `uf.instance-size-large` for an instantiated axiom with more than
-  `--uf-instance-size-warn` (default 64) ops in requires / ensures. Both
+  `--uf-instance-size-warn` (default 64) ops in requires / when /
+  ensures. Both
   values are untuned.
 
 ### 9.8 What the first version must do now
@@ -775,7 +837,9 @@ An unsat has no run, so it rests on the axioms of its instances:
 - **D8.** Lemmas over UFs (section 9): an `axiom` kind with no
   obligation in the VC; theorems about a function with a body proved
   with a call-site tag that keeps f concrete in the obligation; instances
-  `R -> E` as named global conjuncts; one table of applications shared
+  `R -> E` as named global conjuncts (revised: `R & G -> E` with the
+  guard `when`, R also asserted at a manual application, Lemmas.md
+  "Axioms"); one table of applications shared
   with the Ackermann pairs; triggers on a minimal sub-application. Order:
   manual `sea.apply` of an axiom, then an IR pass for unary triggers,
   then binary and nested triggers at the Expr level with a use. An unsat

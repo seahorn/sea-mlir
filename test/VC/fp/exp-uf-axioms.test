@@ -1,9 +1,9 @@
 // Axioms over sea.fp.exp under sea-vc --fp-math=uf
 // (docs/design/UninterpretedFunctions.md, section 9): an application of
-// an axiom is the instance R -> E, a global conjunct of the query; it
-// proves what congruence alone does not, rests on the axiom (ledger); a
-// false axiom is reported (status 4), instances that leave no execution
-// are a vacuity warning that blames no one.
+// an axiom is the instance R & G -> E (G its guard, `when`), a global
+// conjunct of the query; it proves what congruence alone does not, rests
+// on the axiom (ledger); a false axiom is reported (status 4), instances
+// that leave no execution are a vacuity warning that blames no one.
 RUN: rm -rf %t && split-file %s %t
 
 // exp(x) >= 0 or unordered: unsat with the axiom, every solver; the
@@ -188,6 +188,10 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
 sea.lemma @exp_pos axiom requires {
 ^bb0(%x: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
+^bb0(%x: f32):
   %nan = sea.fp.cmp uno, %x, %x : f32
   %t = sea.const 1 : i1
   %ok = sea.xor %nan, %t : i1
@@ -219,6 +223,10 @@ sea.program @main {
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
 sea.lemma @exp_pos axiom requires {
+^bb0(%x: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
 ^bb0(%x: f32):
   %nan = sea.fp.cmp uno, %x, %x : f32
   %t = sea.const 1 : i1
@@ -254,6 +262,10 @@ sea.lemma @exp_lt0 axiom requires {
   sea.yield %ok
 }
 sea.lemma @exp_neg axiom requires {
+^bb0(%x: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
 ^bb0(%x: f32):
   %nan = sea.fp.cmp uno, %x, %x : f32
   %t = sea.const 1 : i1

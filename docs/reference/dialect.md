@@ -434,9 +434,10 @@ ensures is assumed (docs/design/Lemmas.md). In a block of a
 `sea.program` or of a lemma's body; operand types are the lemma's
 argument types. The interpreter evaluates both: ensures false stops
 the run with status `lemma-violated`. An application of an `axiom`
-(in a program only) is the instance `R(t) -> E(t)`: no assert of R;
-R true and E false stops the run with status `lemma-violated` (the
-axiom is false).
+(in a program only) asserts R(t) (unless R is the constant true) and
+is then the instance `R(t) & G(t) -> E(t)` of its guard G (`when`): G
+true and E false stops the run with status `lemma-violated` (the axiom
+is false).
 
 ```mlir
 sea.apply @shift3(%tau, %c4 : i16, i16)
@@ -2412,7 +2413,7 @@ Syntax:
 operation ::= `sea.lemma` ($sym_visibility^)? $sym_name (`axiom` $axiom^)? (`trigger` $trigger^)?
               (`engine` $engine^)?
               (`z3_params` $z3_params^)? attr-dict-with-keyword
-              `requires` $pre (`body` $body^)?
+              `requires` $pre (`when` $guard^)? (`body` $body^)?
               `ensures` $post
 ```
 
@@ -2434,19 +2435,27 @@ the run's solver (docs/design/LemmaJobs.md, section 5). `z3_params`
 under `sea-vc --split-asserts`; only with no engine or `engine "z3"`.
 
 `axiom` (docs/design/UninterpretedFunctions.md, section 9): a fact
-about uninterpreted functions (`sea.fp.exp` under `sea-vc
---fp-math=uf`) with no body and no obligation in the VC: requires and
-ensures only, which must mention one. An application of an axiom is
-the instance `R(t) -> E(t)` (no assert of R), in a program only.
-`trigger` (axioms only): the axiom is instantiated at every
-application of its trigger, the one uninterpreted function application
-in requires / ensures whose operands are the axiom's arguments in
-order (`sea-instantiate-axioms`).
+about uninterpreted functions (the math ops under `sea-vc
+--fp-math=uf`, `sea.uf` calls) with no body and no obligation in the VC:
+requires, an optional guard `when` (G; absent: true) and ensures, which
+must mention one. The fact is `R(x) & G(x) -> E(x)` for every x. An
+application of an axiom, in a program only, means `assert R(t); assume
+(R(t) & G(t) -> E(t))`: requires is the call site's obligation, as for
+a theorem; the instance holds for any t. `when` is for axioms only
+(`lemma.when-theorem`). `trigger` (axioms only): the axiom is
+instantiated at every application of its trigger, the one
+uninterpreted function application in its regions whose operands are
+the axiom's arguments in order (`sea-instantiate-axioms`); its
+requires must be the constant true (`lemma.trigger-requires`).
 
 ```mlir
 sea.lemma @exp_nonneg axiom trigger requires {
 ^bb0(%x: f32):
   %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%x: f32):
+  %ok = sea.fp.cmp ord, %x, %x : f32
   sea.yield %ok
 } ensures {
 ^bb0(%x: f32):

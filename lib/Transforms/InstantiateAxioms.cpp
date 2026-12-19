@@ -5,12 +5,16 @@
 //
 // sea-instantiate-axioms (docs/design/UninterpretedFunctions.md, 9.4, 9.5):
 // for every axiom with `trigger`, its trigger function f (sea::triggerOf:
-// the one application in requires / ensures whose operands are the
-// axiom's arguments in order), and every application of f in a block of a
-// sea.program, a `sea.apply @A(args)` right after the application, at its
-// location. One round: the applications the instances make (their
-// requires / ensures, copied by sea-lower-lemmas after this pass) are not
-// instantiated again.
+// the one application in requires / when / ensures whose operands are
+// the axiom's arguments in order), and every application of f in a block
+// of a sea.program, a `sea.apply @A(args)` right after the application, at
+// its location. One round: the applications the instances make (their
+// when / ensures, copied by sea-lower-lemmas after this pass) are not
+// instantiated again. The apply is the plain op a user writes: a trigger
+// axiom's requires is the constant true (the verifier,
+// lemma.trigger-requires), so sea-lower-lemmas asserts nothing for it and
+// it lowers to the instance alone; no mark tells a triggered apply from a
+// manual one, so none can be forged.
 //
 // Contract.
 //   Accepts: a verified module, calls inlined (sea-vc runs sea-inline-calls
@@ -26,8 +30,8 @@
 //     `uf.instances: lemma=<A> n=<n>` per trigger axiom on stderr.
 //     Tripwires (untuned values): warning uf.instances-large above
 //     maxInstances instances in all, uf.instance-size-large for an
-//     instantiated axiom with more than maxSize ops in requires / ensures
-//     (each instance copies them).
+//     instantiated axiom with more than maxSize ops in requires / when /
+//     ensures (each instance copies them).
 //
 //===----------------------------------------------------------------------===//
 
@@ -139,18 +143,18 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
                Twine(counts.total) + " axiom instances from triggers, above " +
                    Twine(options.maxInstances) +
                    " (an untuned tripwire): each copies its axiom's "
-                   "requires / ensures into the query");
+                   "when / ensures into the query");
   if (options.maxSize)
     for (LemmaOp l : module.getOps<LemmaOp>()) {
       if (!l.getTrigger())
         continue;
       uint64_t n = 0;
-      for (Region *r : {&l.getPre(), &l.getPost()})
+      for (Region *r : l.getFormulaRegions())
         n += r->front().getOperations().size() - 1;
       if (n > options.maxSize && countOf(l.getSymName()))
         diag::warn("uf.instance-size-large",
                    "axiom @" + l.getSymName().str() + " has " + Twine(n) +
-                       " ops in requires / ensures, above " +
+                       " ops in requires / when / ensures, above " +
                        Twine(options.maxSize) +
                        " (an untuned tripwire), copied at each of its " +
                        Twine(countOf(l.getSymName())) + " instances",
@@ -194,7 +198,7 @@ public:
   Option<uint64_t> maxSize{
       *this, "max-size",
       llvm::cl::desc("warn uf.instance-size-large for an instantiated axiom "
-                     "with more ops in requires / ensures; 0: never "
+                     "with more ops in requires / when / ensures; 0: never "
                      "(default 64, untuned)"),
       llvm::cl::init(64)};
 };

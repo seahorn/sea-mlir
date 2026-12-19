@@ -3487,6 +3487,25 @@ Value LemmaOp::getPostValue() {
   return cast<YieldOp>(getPost().front().getTerminator()).getValue();
 }
 
+Value LemmaOp::getGuardValue() {
+  if (getGuard().empty())
+    return Value();
+  return cast<YieldOp>(getGuard().front().getTerminator()).getValue();
+}
+
+bool LemmaOp::requiresIsTrue() {
+  auto y = dyn_cast<YieldOp>(getPre().front().getTerminator());
+  return y && matchPattern(y.getValue(), m_One());
+}
+
+SmallVector<Region *, 3> LemmaOp::getFormulaRegions() {
+  SmallVector<Region *, 3> rs{&getPre()};
+  if (!getGuard().empty())
+    rs.push_back(&getGuard());
+  rs.push_back(&getPost());
+  return rs;
+}
+
 LogicalResult LemmaOp::verify() {
   // an axiom has no obligation, so nothing for an engine to prove
   // (docs/design/UninterpretedFunctions.md, 9.1); a trigger is an axiom's
@@ -3496,6 +3515,11 @@ LogicalResult LemmaOp::verify() {
   if (getTrigger() && !getAxiom())
     return emitOpError("trigger on a lemma that is no axiom: only axioms are "
                        "instantiated (lemma.trigger)");
+  // the guard of a fact; a theorem's guard is its requires (no use of a
+  // second one yet: docs/design/Lemmas.md, "Axioms")
+  if (!getGuard().empty() && !getAxiom())
+    return emitOpError("`when` on a lemma that is no axiom: a theorem's "
+                       "condition is its requires (lemma.when-theorem)");
   // the solvers sea-vc runs (docs/design/LemmaJobs.md, section 5)
   std::optional<StringRef> engine = getEngine();
   if (engine && !llvm::is_contained({"z3", "yices", "bitwuzla"}, *engine))
@@ -3519,7 +3543,7 @@ LogicalResult LemmaOp::verify() {
   return success();
 }
 
-/// requires / ensures: one block of pure integer ops ending in sea.yield
+/// requires / when / ensures: one block of pure integer ops ending in sea.yield
 /// of an i1 (the rule of a sea.func body).
 static LogicalResult verifyLemmaFormula(LemmaOp lemma, Region &r,
                                         StringRef what) {
@@ -3566,19 +3590,34 @@ LogicalResult LemmaOp::verifyRegions() {
                              "(lemma.region)"
                            : "a lemma has a body (a lemma without one is "
                              "an axiom: mark it `axiom`) (lemma.region)");
+  if (!getGuard().empty() && !getGuard().hasOneBlock())
+    return emitOpError("when must be one block ending in sea.yield of an "
+                       "i1 (lemma.region)");
   if ((!getAxiom() && getBody().front().getArgumentTypes() != args) ||
-      getPost().front().getArgumentTypes() != args)
-    return emitOpError("requires, body and ensures must have the same "
+      getPost().front().getArgumentTypes() != args ||
+      (!getGuard().empty() && getGuard().front().getArgumentTypes() != args))
+    return emitOpError("requires, when, body and ensures must have the same "
                        "arguments (lemma.signature)");
   if (failed(verifyLemmaFormula(*this, getPre(), "requires")) ||
+      (!getGuard().empty() &&
+       failed(verifyLemmaFormula(*this, getGuard(), "when"))) ||
       failed(verifyLemmaFormula(*this, getPost(), "ensures")))
     return failure();
   if (getTrigger() && !triggerOf(*this))
     return emitOpError(
-        "trigger: requires / ensures must have an application of exactly "
-        "one uninterpreted function whose operands are the axiom's "
+        "trigger: requires / when / ensures must have an application of "
+        "exactly one uninterpreted function whose operands are the axiom's "
         "arguments in order (the unary trigger; "
         "docs/design/UninterpretedFunctions.md, 9.4) (lemma.trigger)");
+  // a trigger instantiates the axiom at every application of its function,
+  // where no one established a requires: the condition of the fact
+  // belongs in `when` (docs/design/Lemmas.md, "Axioms")
+  if (getTrigger() && !requiresIsTrue())
+    return emitOpError(
+        "trigger on an axiom whose requires is not the constant true: a "
+        "trigger instance is made at every application of its function, "
+        "where nothing establishes the requires; state the condition of "
+        "the fact as its guard, `when` (lemma.trigger-requires)");
   if (getAxiom())
     return success();
   for (Block &b : getBody()) {

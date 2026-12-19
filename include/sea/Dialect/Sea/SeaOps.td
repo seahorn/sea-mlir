@@ -1783,18 +1783,26 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
 
     `axiom` (docs/design/UninterpretedFunctions.md, section 9): a fact
     about uninterpreted functions (the math ops under `sea-vc
-    --fp-math=uf`, `sea.uf` calls) with no body and no obligation in the VC: requires and
-    ensures only, which must mention one. An application of an axiom is
-    the instance `R(t) -> E(t)` (no assert of R), in a program only.
-    `trigger` (axioms only): the axiom is instantiated at every
-    application of its trigger, the one uninterpreted function application
-    in requires / ensures whose operands are the axiom's arguments in
-    order (`sea-instantiate-axioms`).
+    --fp-math=uf`, `sea.uf` calls) with no body and no obligation in the VC:
+    requires, an optional guard `when` (G; absent: true) and ensures, which
+    must mention one. The fact is `R(x) & G(x) -> E(x)` for every x. An
+    application of an axiom, in a program only, means `assert R(t); assume
+    (R(t) & G(t) -> E(t))`: requires is the call site's obligation, as for
+    a theorem; the instance holds for any t. `when` is for axioms only
+    (`lemma.when-theorem`). `trigger` (axioms only): the axiom is
+    instantiated at every application of its trigger, the one
+    uninterpreted function application in its regions whose operands are
+    the axiom's arguments in order (`sea-instantiate-axioms`); its
+    requires must be the constant true (`lemma.trigger-requires`).
 
     ```mlir
     sea.lemma @exp_nonneg axiom trigger requires {
     ^bb0(%x: f32):
       %ok = sea.const 1 : i1
+      sea.yield %ok
+    } when {
+    ^bb0(%x: f32):
+      %ok = sea.fp.cmp ord, %x, %x : f32
       sea.yield %ok
     } ensures {
     ^bb0(%x: f32):
@@ -1827,14 +1835,15 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
                    UnitAttr:$axiom, UnitAttr:$trigger,
                    OptionalAttr<StrAttr>:$engine,
                    OptionalAttr<StrArrayAttr>:$z3_params);
-  // body: empty exactly for an axiom (the region verifier)
+  // body: empty exactly for an axiom (the region verifier); guard (`when`):
+  // empty or one block, axioms only (the region verifier)
   let regions = (region SizedRegion<1>:$pre, AnyRegion:$body,
-                 SizedRegion<1>:$post);
+                 SizedRegion<1>:$post, AnyRegion:$guard);
   let assemblyFormat = [{
     ($sym_visibility^)? $sym_name (`axiom` $axiom^)? (`trigger` $trigger^)?
     (`engine` $engine^)?
     (`z3_params` $z3_params^)? attr-dict-with-keyword
-    `requires` $pre (`body` $body^)?
+    `requires` $pre (`when` $guard^)? (`body` $body^)?
     `ensures` $post
   }];
   let hasVerifier = 1;
@@ -1849,6 +1858,15 @@ def Sea_LemmaOp : Sea_Op<"lemma", [IsolatedFromAbove, SymbolName,
     ::mlir::Value getPostValue();
     /// An axiom (no body, no obligation).
     bool isAxiom() { return getAxiom(); }
+    /// The i1 that the guard (`when`) yields; null without a guard (true).
+    ::mlir::Value getGuardValue();
+    /// requires is the constant true (its yield's operand a `sea.const`
+    /// 1): an application has nothing to assert (docs/design/Lemmas.md,
+    /// "Axioms").
+    bool requiresIsTrue();
+    /// The regions an instance of the lemma copies: requires, the guard
+    /// when present, ensures.
+    ::llvm::SmallVector<::mlir::Region *, 3> getFormulaRegions();
   }];
 }
 
@@ -1871,9 +1889,10 @@ def Sea_ApplyOp : Sea_Op<"apply",
     `sea.program` or of a lemma's body; operand types are the lemma's
     argument types. The interpreter evaluates both: ensures false stops
     the run with status `lemma-violated`. An application of an `axiom`
-    (in a program only) is the instance `R(t) -> E(t)`: no assert of R;
-    R true and E false stops the run with status `lemma-violated` (the
-    axiom is false).
+    (in a program only) asserts R(t) (unless R is the constant true) and
+    is then the instance `R(t) & G(t) -> E(t)` of its guard G (`when`): G
+    true and E false stops the run with status `lemma-violated` (the axiom
+    is false).
 
     ```mlir
     sea.apply @shift3(%tau, %c4 : i16, i16)

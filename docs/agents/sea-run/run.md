@@ -115,7 +115,7 @@ How two of these are read:
 
 ## Output lines
 
-`program:`, `nondet:`, `memread:`, `value:` (with `--trace`), `status:` and the lines after it, `steps:`: [Output and prints](output.md#output) lists them; the status values are `halted`, `assert-failed`, `assume-blocked`, `step-limit`, `lemma-violated` (a `sea.apply` whose lemma's requires holds and ensures does not: a counterexample to the lemma, [Lemmas.md](../../design/Lemmas.md); for an axiom, or a lowered axiom instance that is false, the axiom is false for the function the run computes; an axiom marked `trigger` is checked at each application of its function, message `axiom violated: @A (trigger) ...`: [Lemmas.md](../../design/Lemmas.md#axioms)), `memory-error` and `error`.
+`program:`, `nondet:`, `memread:`, `value:` (with `--trace`), `status:` and the lines after it, `steps:`: [Output and prints](output.md#output) lists them; the status values are `halted`, `assert-failed`, `assume-blocked`, `step-limit`, `lemma-violated` (a `sea.apply` whose lemma's requires holds and ensures does not: a counterexample to the lemma, [Lemmas.md](../../design/Lemmas.md); for an axiom (its guard `when` holds and ensures does not; a false requires is `assert-failed`, as for a theorem), or a lowered axiom instance that is false, the axiom is false for the function the run computes; an axiom marked `trigger` is checked at each application of its function, message `axiom violated: @A (trigger) ...`: [Lemmas.md](../../design/Lemmas.md#axioms)), `memory-error` and `error`.
 
 ## jsonl records
 

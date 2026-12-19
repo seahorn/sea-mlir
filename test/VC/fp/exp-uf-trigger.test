@@ -53,6 +53,31 @@ SEARUNT: status: lemma-violated
 SEARUNT: message: axiom violated: @exp_pos (trigger)
 RUN: sea-run %t/macro.mlir --input=0=0x3f800000 | FileCheck %s --check-prefix=SEARUNOK
 SEARUNOK: status: halted
+// sea-run, a guarded trigger axiom (when.mlir): at x = -1.0 the guard is
+// false, so the instance holds and the program's own assert fails (not
+// the axiom); at x = 1.0 it halts. The same after the instantiation
+RUN: bash -c 'sea-run %t/when.mlir --program=unguarded --input=0=0xbf800000 > %t/neg.txt; true'
+RUN: FileCheck %s --check-prefix=NEG < %t/neg.txt
+RUN: bash -c 'sea-opt --sea-instantiate-axioms %t/when.mlir 2>/dev/null | sea-run - --program=unguarded --input=0=0xbf800000 > %t/negi.txt; true'
+RUN: FileCheck %s --check-prefix=NEG < %t/negi.txt
+NEG: status: assert-failed
+RUN: sea-run %t/when.mlir --program=unguarded --input=0=0x3f800000 | FileCheck %s --check-prefix=SEARUNOK
+RUN: sea-opt --sea-instantiate-axioms %t/when.mlir 2>/dev/null | sea-run - --program=unguarded --input=0=0x3f800000 | FileCheck %s --check-prefix=SEARUNOK
+
+// a guarded trigger axiom, x >= 0 -> exp(x) >= 1: proves the assert where
+// the program assumes x >= 0; where x < 0 is possible the instance says
+// nothing, and the counterexample is confirmed by run B
+RUN: sea-vc --fp-math=uf --lower --program=guarded %t/when.mlir | FileCheck %s --check-prefix=WHEN
+WHEN: uf.axiom: exp_ge_one instances=1 check=none
+WHEN: result: unsat
+RUN: sea-vc --fp-math=uf --lower --program=unguarded %t/when.mlir | FileCheck %s --check-prefix=UNGUARDED
+UNGUARDED: uf.axiom: exp_ge_one instances=1 check=none
+UNGUARDED: result: sat
+
+// a trigger axiom with a requires: refused (a trigger fires where nothing
+// establishes it; the fact's condition is `when`)
+RUN: not sea-vc --fp-math=uf --lower %t/trigreq.mlir 2>&1 | FileCheck %s --check-prefix=TRIGREQ
+TRIGREQ: (lemma.trigger-requires)
 
 //--- trig.mlir
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
@@ -184,6 +209,10 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
 sea.lemma @exp_pos axiom trigger requires {
 ^bb0(%x: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
+^bb0(%x: f32):
   %nan = sea.fp.cmp uno, %x, %x : f32
   %t = sea.const 1 : i1
   %ok = sea.xor %nan, %t : i1
@@ -206,6 +235,69 @@ sea.program @main {
   %z = sea.const 0.0 : f32
   %le = sea.fp.cmp ole, %e, %z : f32
   sea.assert %le
+  sea.halt
+}
+}
+
+//--- when.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_ge_one axiom trigger requires {
+^bb0(%x: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
+^bb0(%x: f32):
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp oge, %x, %z : f32
+  sea.yield %ge
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %one = sea.const 1.0 : f32
+  %ok = sea.fp.cmp oge, %e, %one : f32
+  sea.yield %ok
+}
+sea.program @guarded {
+  %x = sea.nondet "x" [0] : f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp oge, %x, %z : f32
+  sea.assume %ge
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %one = sea.const 1.0 : f32
+  %ok = sea.fp.cmp oge, %e, %one : f32
+  sea.assert %ok
+  sea.halt
+}
+sea.program @unguarded {
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %one = sea.const 1.0 : f32
+  %ok = sea.fp.cmp oge, %e, %one : f32
+  sea.assert %ok
+  sea.halt
+}
+}
+
+//--- trigreq.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.lemma @exp_pos axiom trigger requires {
+^bb0(%x: f32):
+  %nan = sea.fp.cmp uno, %x, %x : f32
+  %t = sea.const 1 : i1
+  %ok = sea.xor %nan, %t : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp ogt, %e, %z : f32
+  sea.yield %ok
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
   sea.halt
 }
 }

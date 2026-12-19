@@ -6,19 +6,23 @@
 // RUN: sea-opt %s --mlir-print-debuginfo --sea-split-lemmas=which=lemma.small -o /dev/null
 
 // Axioms in sea-lower-lemmas (docs/design/UninterpretedFunctions.md, 9.2,
-// 9.6): in both modes an application of an axiom is one assume of
-// `(requires xor 1) or ensures`, named apply.<A>.<k>.implication and
-// marked sea.axiom = "<A>" (a global fact of the VC); no assert, no
-// obligation branch; the program's sea.lemmas names the theorems only.
+// 9.6; Lemmas.md, "Axioms"): in both modes an application of an axiom
+// whose requires is the constant true is one assume of `(when xor 1) or
+// ensures`, named apply.<A>.<k>.implication and marked sea.axiom = "<A>"
+// (a global fact of the VC); no assert, no obligation branch; the
+// program's sea.lemmas names the theorems only. A requires that is not
+// the constant true: lower-lemmas-axiom-requires.mlir.
 
 // CHECK-NOT: sea.lemma @
 // OBL-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
 // IMP-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
 // CHECK: %[[X:.*]] = sea.nondet "x" [0] : f32
+// CHECK-NOT: sea.assert
+// CHECK: %[[G:.*]] = sea.fp.cmp ord
 // CHECK: %[[E:.*]] = sea.fp.cmp uge
 // CHECK: %[[T:.*]] = sea.const true
-// CHECK: %[[NR:.*]] = sea.xor %{{.*}}, %[[T]] : i1
-// CHECK: %[[IMP:.*]] = sea.or %[[NR]], %[[E]] : i1
+// CHECK: %[[NG:.*]] = sea.xor %[[G]], %[[T]] : i1
+// CHECK: %[[IMP:.*]] = sea.or %[[NG]], %[[E]] : i1
 // CHECK: sea.assume %[[IMP]] {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(
 // CHECK: sea.assume %{{.*}} {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.1.implication"(
 // OBL: sea.assert %{{.*}} loc("apply.small.0.requires"(
@@ -71,6 +75,10 @@ module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
 sea.lemma @exp_nonneg axiom requires {
 ^bb0(%x: f32):
   %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%x: f32):
+  %ok = sea.fp.cmp ord, %x, %x : f32
   sea.yield %ok
 } ensures {
 ^bb0(%x: f32):

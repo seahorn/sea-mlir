@@ -90,7 +90,7 @@ struct AxiomInstantiateOptions {
   /// warn uf.instances-large above this many instances in all
   uint64_t maxInstances = 1000;
   /// warn uf.instance-size-large for an instantiated axiom with more ops
-  /// in requires / ensures
+  /// in requires / when / ensures
   uint64_t maxSize = 64;
 };
 

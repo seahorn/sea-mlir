@@ -98,7 +98,7 @@ std::pair<LemmaOp, Operation *> overriddenAxiom(Operation *module) {
 std::optional<UfApplication> triggerOf(LemmaOp axiom) {
   std::optional<UfApplication> found;
   bool ambiguous = false;
-  for (Region *r : {&axiom.getPre(), &axiom.getPost()}) {
+  for (Region *r : axiom.getFormulaRegions()) {
     Block &b = r->front();
     for (Operation &op : b.without_terminator()) {
       std::optional<UfApplication> a = ufApplication(&op);

@@ -2,13 +2,16 @@
 // RUN: FileCheck %s --check-prefix=COUNT < %t.err
 // RUN: sea-opt --sea-instantiate-axioms="max-instances=1 max-size=2" %s 2>&1 >/dev/null | FileCheck %s --check-prefix=TRIP
 // RUN: sea-opt --sea-instantiate-axioms %s 2>&1 >/dev/null | FileCheck %s --check-prefix=QUIET
+// RUN: sea-opt --sea-instantiate-axioms --sea-lower-lemmas --mlir-print-debuginfo --mlir-print-local-scope %s 2>/dev/null | FileCheck %s --check-prefix=LOWER
 
 // sea-instantiate-axioms (docs/design/UninterpretedFunctions.md, 9.4): a
 // sea.apply of every axiom marked `trigger` right after each application of
 // its trigger function in a program; axioms without `trigger` get none; the
 // applications in the axioms' own regions are not instantiated (one
 // round); an application of the function at another type is another
-// function.
+// function. Lowered, a triggered apply is its instance alone: a trigger
+// axiom's requires is the constant true, so nothing is asserted, and the
+// guard (`when`) of @mono_one is the instance's condition.
 
 // CHECK-LABEL: sea.program @main
 // CHECK: %[[X:.*]] = sea.nondet "x" [0] : f32
@@ -27,8 +30,19 @@
 // COUNT-NEXT: uf.instances: lemma=mono_one n=2
 // COUNT-NOT: manual
 // TRIP: Warning: 4 axiom instances from triggers, above 1 {{.*}}[uf.instances-large]
-// TRIP: Warning: axiom @nonneg has 4 ops in requires / ensures, above 2{{.*}}[uf.instance-size-large]
+// TRIP: Warning: axiom @nonneg has 4 ops in requires / when / ensures, above 2{{.*}}[uf.instance-size-large]
 // QUIET-NOT: Warning
+// LOWER-LABEL: sea.program @main
+// LOWER-NOT: sea.assert
+// LOWER: %[[G:.*]] = sea.fp.cmp oge, %{{.*}}, %{{.*}} : f32
+// LOWER: %[[E:.*]] = sea.fp.cmp oge
+// LOWER: %[[NG:.*]] = sea.xor %[[G]], %{{.*}} : i1
+// LOWER: %[[I:.*]] = sea.or %[[NG]], %[[E]] : i1
+// LOWER-NEXT: sea.assume %[[I]] {sea.axiom = "mono_one"} loc("apply.mono_one.0.implication"
+// LOWER-NOT: sea.assert
+// LOWER: {sea.axiom = "mono_one"} loc("apply.mono_one.1.implication"
+// LOWER: sea.assert
+// LOWER-NOT: sea.assert
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
@@ -45,6 +59,10 @@ sea.lemma @nonneg axiom trigger requires {
 }
 // exp(x) >= 1 for x >= 0
 sea.lemma @mono_one axiom trigger requires {
+^bb0(%x: f32):
+  %t = sea.const 1 : i1
+  sea.yield %t
+} when {
 ^bb0(%x: f32):
   %z = sea.const 0.0 : f32
   %ok = sea.fp.cmp oge, %x, %z : f32

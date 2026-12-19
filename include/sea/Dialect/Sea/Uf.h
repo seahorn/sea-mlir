@@ -30,7 +30,8 @@ namespace sea {
 
 class LemmaOp;
 
-/// On the `sea.assume` of an axiom instance (`!R(t) | E(t)`, named
+/// On the `sea.assume` of an axiom instance (`!R(t) | !G(t) | E(t)`, R its
+/// requires, G its guard `when`, each true when absent; named
 /// `apply.<L>.<k>.implication`): the axiom's name. sea-vc encodes it as a
 /// global conjunct of the query, not guarded by its block (OpSemContext::
 /// addSide; docs/design/UninterpretedFunctions.md, 9.2); the interpreter
@@ -70,7 +71,7 @@ struct UfApplication {
 std::optional<UfApplication> ufApplication(mlir::Operation *op);
 
 /// The trigger of an axiom (docs/design/UninterpretedFunctions.md, 9.4):
-/// the application in its requires / ensures whose operands are the
+/// the application in its requires / when / ensures whose operands are the
 /// axiom's arguments in order (a unary trigger); none when there is no such
 /// application or applications of two functions are.
 std::optional<UfApplication> triggerOf(LemmaOp axiom);

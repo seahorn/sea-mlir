@@ -4,7 +4,8 @@
 // 9.1, 9.4): an axiom has no body and a lemma has one; no engine or
 // z3_params on an axiom; `trigger` on an axiom only, with one
 // uninterpreted function applied to its arguments in order; an axiom is
-// applied in a program only.
+// applied in a program only; `when` on an axiom only; a trigger axiom's
+// requires is the constant true (a guard is `when`).
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
@@ -78,7 +79,7 @@ sea.lemma @thm trigger requires {
 // the application's operand is not the argument: no unary trigger
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
-// expected-error@+1 {{trigger: requires / ensures must have an application of exactly one uninterpreted function whose operands are the axiom's arguments in order}}
+// expected-error@+1 {{trigger: requires / when / ensures must have an application of exactly one uninterpreted function whose operands are the axiom's arguments in order}}
 sea.lemma @shifted axiom trigger requires {
 ^bb0(%x: f32):
   %ok = sea.const 1 : i1
@@ -98,7 +99,7 @@ sea.lemma @shifted axiom trigger requires {
 // two arguments, one covered: no unary trigger
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
-// expected-error@+1 {{trigger: requires / ensures must have an application}}
+// expected-error@+1 {{trigger: requires / when / ensures must have an application}}
 sea.lemma @two axiom trigger requires {
 ^bb0(%x: f32, %y: f32):
   %ok = sea.const 1 : i1
@@ -135,6 +136,92 @@ sea.lemma @user requires {
   sea.lemma.end
 } ensures {
 ^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+}
+
+// -----
+
+// a theorem with a guard: its condition is its requires
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+// expected-error@+1 {{`when` on a lemma that is no axiom: a theorem's condition is its requires (lemma.when-theorem)}}
+sea.lemma @thm_when requires {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+}
+
+// -----
+
+// a trigger axiom with a requires: a trigger fires where nothing
+// establishes it
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+// expected-error@+1 {{trigger on an axiom whose requires is not the constant true}}
+sea.lemma @trig_req axiom trigger requires {
+^bb0(%x: f32):
+  %ok = sea.fp.cmp ord, %x, %x : f32
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp uge, %e, %z : f32
+  sea.yield %ok
+}
+}
+
+// -----
+
+// the guard: the arguments of the other regions
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+// expected-error@+1 {{requires, when, body and ensures must have the same arguments (lemma.signature)}}
+sea.lemma @when_args axiom requires {
+^bb0(%x: f32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%x: f64):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%x: f32):
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %ok = sea.fp.cmp uge, %e, %e : f32
+  sea.yield %ok
+}
+}
+
+// -----
+
+// the guard: a formula, as requires and ensures
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+// expected-error@+1 {{when must end with sea.yield of an i1 (lemma.region)}}
+sea.lemma @when_yield axiom requires {
+^bb0(%x: i16):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%x: i16):
+  sea.yield %x : i16
+} ensures {
+^bb0(%x: i16):
   %ok = sea.const 1 : i1
   sea.yield %ok
 }

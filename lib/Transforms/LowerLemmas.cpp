@@ -25,12 +25,19 @@
 // P gets kLemmasAttr, the lemmas' names. Then the lemmas are erased.
 //
 // Axioms (`axiom`, docs/design/UninterpretedFunctions.md, section 9): no
-// obligation branch, not in kLemmasAttr; in both modes each `sea.apply
-// @A(t)` of an axiom A (in a program only: the verifier) -> `sea.assume` of
-// `!requires(t) | ensures(t)` named `apply.A.k.implication` (k as in 1)
+// obligation branch, not in kLemmasAttr. Each `sea.apply @A(t)` of an
+// axiom A (in a program only: the verifier) -> `sea.assert` of requires(t)
+// named `apply.A.k.requires` (the call site's obligation, as for a
+// theorem; none when requires is the constant true, always so for a
+// trigger axiom, and none in mode assume-implication, which drops it as it
+// drops a theorem's), then `sea.assume` of `!requires(t) | !when(t) |
+// ensures(t)`, the instance of the fact requires & when -> ensures (a
+// constant-true requires and an absent guard left out; requires is in it
+// because the assume is global, the assert path-guarded) named
+// `apply.A.k.implication` (k as in 1)
 // with kAxiomInstanceAttr = A: a global conjunct of the query, which
 // OpSem does not guard by its block (9.2), and the interpreter's
-// lemma-violated when false. An axiom whose requires / ensures mention no
+// lemma-violated when false. An axiom whose regions mention no
 // uninterpreted function (sea.fp.exp, also through a macro) is refused,
 // lemma.axiom-no-uf: a fact about the program's own operations is a lemma
 // to prove.
@@ -121,7 +128,7 @@ Location named(StringRef name, Location at) {
   return NameLoc::get(StringAttr::get(at.getContext(), name), child);
 }
 
-/// The ops of a requires / ensures region on `args`, at the builder; its
+/// The ops of a requires / when / ensures region on `args`, at the builder; its
 /// value. Copies are located callsite(<op> at <at>), as inlined macros.
 Value inlineFormula(OpBuilder &b, Region &r, ValueRange args, Location at) {
   Block &blk = r.front();
@@ -173,49 +180,89 @@ struct Lowering {
     llvm::StringMap<unsigned> next;
     for (ApplyOp a : scope) {
       unsigned k = next[a.getLemma()]++;
-      // an axiom's instance (in a program only, the verifier's rule)
+      // an axiom's instance (in a program only, the verifier's rule),
+      // after the assert of its requires
       if (symbols.lookup<LemmaOp>(a.getLemma()).isAxiom())
-        lowerApplyAsImplication(a, k);
+        lowerAxiomApply(a, k, /*checkRequires=*/true);
       else
         lowerApply(a, prefix, owner, k);
     }
   }
 
+  /// `!c | e`, the assume-implication form.
+  static Value implication(OpBuilder &b, Location at, Value c, Value e) {
+    Type i1 = b.getI1Type();
+    Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
+    Value nc = XorOp::create(b, at, c, one);
+    return OrOp::create(b, at, nc, e);
+  }
+
+  /// `apply.L.<index>.<what>` at the application.
+  static Location applyName(ApplyOp a, unsigned index, StringRef what) {
+    return named(
+        ("apply." + a.getLemma() + "." + Twine(index) + "." + what).str(),
+        a.getLoc());
+  }
+
   /// assume-implication: `apply @L(t)` -> assume (!requires(t) |
   /// ensures(t)), named `apply.L.<index>.implication`, in a program block
   /// (no lemma body is copied in this mode). `index`: the application's
-  /// among those of L in the program, as lowerApplies numbers them.
+  /// among those of L in the program, as lowerApplies numbers them. An
+  /// axiom's application: its instance alone (lowerAxiomApply).
   void lowerApplyAsImplication(ApplyOp a, unsigned index) {
     auto l = symbols.lookup<LemmaOp>(a.getLemma());
+    if (l.isAxiom())
+      return lowerAxiomApply(a, index, /*checkRequires=*/false);
     OpBuilder b(a);
     Location at = a.getLoc();
     Value r = inlineFormula(b, l.getPre(), a.getArgs(), at);
     Value e = inlineFormula(b, l.getPost(), a.getArgs(), at);
-    Type i1 = b.getI1Type();
-    Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
-    Value nr = XorOp::create(b, at, r, one);
-    Value imp = OrOp::create(b, at, nr, e);
-    auto as = AssumeOp::create(
-        b,
-        named(("apply." + a.getLemma() + "." + Twine(index) + ".implication")
-                  .str(),
-              at),
-        imp);
-    // an axiom's instance: a global fact (UninterpretedFunctions.md, 9.2)
-    if (l.isAxiom()) {
-      as->setAttr(kAxiomInstanceAttr, l.getSymNameAttr());
-      // the program lists it (kAxiomsAttr): only such an assume counts
-      if (auto p = as->getParentOfType<ProgramOp>()) {
-        SmallVector<Attribute> names;
-        if (auto old = p->getAttrOfType<ArrayAttr>(kAxiomsAttr))
-          names.assign(old.begin(), old.end());
-        if (!llvm::is_contained(names, Attribute(l.getSymNameAttr()))) {
-          names.push_back(l.getSymNameAttr());
-          p->setAttr(kAxiomsAttr, ArrayAttr::get(p.getContext(), names));
-        }
+    AssumeOp::create(b, applyName(a, index, "implication"),
+                     implication(b, at, r, e));
+    a.erase();
+  }
+
+  /// `apply @A(t)` of an axiom A with requires R and guard G (`when`;
+  /// true when absent) -> `assert R(t)` named `apply.A.<index>.requires`
+  /// when \p checkRequires and R is not the constant true (the call site's
+  /// obligation, as a theorem's), then the instance of the fact R & G -> E:
+  /// assume of `!R(t) | !G(t) | E(t)` (an absent R or G left out) named
+  /// `apply.A.<index>.implication` with kAxiomInstanceAttr, a global fact
+  /// (UninterpretedFunctions.md, 9.2): R is in it because the assume is not
+  /// guarded by the path the assert is on. assume-implication drops the
+  /// assert, as it drops a theorem's: the program's own run checks it.
+  void lowerAxiomApply(ApplyOp a, unsigned index, bool checkRequires) {
+    auto l = symbols.lookup<LemmaOp>(a.getLemma());
+    OpBuilder b(a);
+    Location at = a.getLoc();
+    Value r = l.requiresIsTrue()
+                  ? Value()
+                  : inlineFormula(b, l.getPre(), a.getArgs(), at);
+    if (checkRequires && r)
+      AssertOp::create(b, applyName(a, index, "requires"), r);
+    Value g = l.getGuard().empty()
+                  ? Value()
+                  : inlineFormula(b, l.getGuard(), a.getArgs(), at);
+    Value e = inlineFormula(b, l.getPost(), a.getArgs(), at);
+    // the instance of the fact R & G -> E: global, so R is in it (the
+    // assert above guards the path only)
+    if (g)
+      e = implication(b, at, g, e);
+    if (r)
+      e = implication(b, at, r, e);
+    auto as = AssumeOp::create(b, applyName(a, index, "implication"), e);
+    as->setAttr(kAxiomInstanceAttr, l.getSymNameAttr());
+    // the program lists it (kAxiomsAttr): only such an assume counts
+    if (auto p = as->getParentOfType<ProgramOp>()) {
+      SmallVector<Attribute> names;
+      if (auto old = p->getAttrOfType<ArrayAttr>(kAxiomsAttr))
+        names.assign(old.begin(), old.end());
+      if (!llvm::is_contained(names, Attribute(l.getSymNameAttr()))) {
+        names.push_back(l.getSymNameAttr());
+        p->setAttr(kAxiomsAttr, ArrayAttr::get(p.getContext(), names));
       }
-      ++instances;
     }
+    ++instances;
     a.erase();
   }
 
@@ -374,7 +421,7 @@ static LogicalResult refuseAxiomsWithoutUf(ArrayRef<LemmaOp> lemmas) {
                  "lemma.axiom-no-uf",
                  "axiom @" + l.getSymName().str() +
                      " mentions no uninterpreted function (sea.fp.exp or a "
-                     "sea.uf call, in its requires / ensures or a macro "
+                     "sea.uf call, in its requires / when / ensures or a macro "
                      "they call): a fact "
                      "about the program's own operations is a lemma to "
                      "prove, not an axiom (docs/design/"
@@ -661,8 +708,8 @@ LogicalResult splitLemma(ModuleOp module, ArrayRef<LemmaOp> lemmas,
   for (Region &r : target->getRegions())
     work.push_back(&r);
   for (LemmaOp k : used) {
-    work.push_back(&k.getPre());
-    work.push_back(&k.getPost());
+    for (Region *r : k.getFormulaRegions())
+      work.push_back(r);
   }
   while (!work.empty()) {
     Region *r = work.pop_back_val();

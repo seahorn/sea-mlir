@@ -82,16 +82,21 @@ sea.program @main {
   uninterpreted functions (section "Axioms" below). `trigger` (unit, on
   an axiom only): instantiate it at every application of its trigger
   function (UninterpretedFunctions.md, 9.4).
+- `when` (optional, axioms only, between `requires` and `ensures`): the
+  guard of an axiom's fact, a region of the form of requires. Absent, the
+  guard is true. On a theorem it is `lemma.when-theorem`: a theorem's
+  condition is its requires.
 
 ## Axioms
 
 An axiom states what is known of a function the VC abstracts
 (`sea.fp.exp` under `sea-vc --fp-math=uf`, or a `sea.uf` declaration, a
 function the module does not define; docs/design/
-UninterpretedFunctions.md, sections 7 and 9): requires and ensures, no
-body, which must mention such a function (in a region or a macro it
-calls; else `lemma.axiom-no-uf`: a fact about the program's own
-operations is a lemma to prove). It is not proved: the VC cannot prove a
+UninterpretedFunctions.md, sections 7 and 9): requires R, an optional
+guard `when` G and ensures E, no body; its regions must mention such a
+function (in a region or a macro it calls; else `lemma.axiom-no-uf`: a
+fact about the program's own operations is a lemma to prove). The fact
+is `R(x) & G(x) -> E(x)` for every x. It is not proved: the VC cannot prove a
 fact about a function it does not interpret. sea-run checks it on each
 run: with the real exp, and with the values a run takes for a `sea.uf`
 function (rows `fn.<f>@<args>=<v>`, `--missing`, the fuzzer). Which
@@ -99,9 +104,13 @@ function a `sea.uf` stands for is the user's: an axiom narrows the
 functions an answer holds for, and the tools take no side.
 
 ```mlir
-sea.lemma @exp_nonneg axiom requires {
+sea.lemma @exp_pos axiom requires {
 ^bb0(%x: f32):
   %ok = sea.const 1 : i1
+  sea.yield %ok
+} when {
+^bb0(%x: f32):
+  %ok = sea.fp.cmp ord, %x, %x : f32     // x is not NaN
   sea.yield %ok
 } ensures {
 ^bb0(%x: f32):
@@ -112,22 +121,41 @@ sea.lemma @exp_nonneg axiom requires {
 }
 ```
 
+- `requires` means for an axiom what it means for a theorem, as in Dafny
+  and Why3: the obligation of the call site of an explicit application;
+  as for a Dafny `{:axiom}` lemma, the ensures is known only where the
+  requires holds. The condition under which the fact is used without a
+  call-site obligation is `when`. An axiom with requires R and guard G is
+  the fact `R & G -> E`, and each explicit application must establish R.
 - An application `sea.apply @A(t)` of an axiom, in a program only
-  (`lemma.axiom-apply-place`), is the instance `R(t) -> E(t)`: no assert
-  of R (an instance may be applied where R is false, e.g. at a NaN).
-- The lowering (both modes) makes it one `sea.assume` of `!R(t) | E(t)`
-  named `apply.A.k.implication` with the attribute `sea.axiom = "A"`. The
-  VC encodes it as a global conjunct of the query, not guarded by its
-  block: sound for any operands, since the axiom holds for the real
-  function at every argument (UninterpretedFunctions.md, 9.2). A pass that
-  treats it as a block assume (cone pruning, sink-assumes) only weakens
-  it.
+  (`lemma.axiom-apply-place`), means `assert R(t); assume (R(t) & G(t)
+  -> E(t))`. An instance may be applied where G is false, e.g. at a NaN:
+  it is then true and says nothing.
+- The lowering, mode `obligations`, makes it the `sea.assert` of R(t)
+  named `apply.A.k.requires` (path-guarded, a program assert like a
+  theorem application's; none when R is the constant true, a `sea.yield`
+  of a `sea.const 1`), then one `sea.assume` of `!R(t) | !G(t) | E(t)`
+  (a constant-true R and an absent G left out) named
+  `apply.A.k.implication` with the attribute `sea.axiom = "A"`. Mode
+  `assume-implication` (the jobs that drop the program's asserts) makes
+  the assume only, as for a theorem (`!R | E`): the program's own run
+  checks R. The VC encodes the instance as a global conjunct of the
+  query, not guarded by its block: sound for any operands, since the
+  fact holds for the real function at every argument
+  (UninterpretedFunctions.md, 9.2). R is in the instance for that reason:
+  the assert of R guards only its own path, while the assume holds on
+  every path, so `!G | E` alone at an argument where R is false would be
+  no instance of the fact and could cut executions elsewhere. On the path
+  of the application, after the assert, the two forms agree. A pass that
+  treats the instance as a block assume (cone pruning, sink-assumes) only
+  weakens it.
 - Axioms get no obligation branch and are not in `sea.lemmas`, so not in
   `assume.lemma-obligations`; the answers rest on them instead:
   `assume.uf-axiom: lemmas=<n> instances=<n>` and one `uf.axiom: <A>
   instances=<n> check=none` per axiom (no check discharges an axiom yet).
-- sea-run evaluates the instance at the application with the real
-  function: R true and E false is `status: lemma-violated`, message
+- sea-run evaluates R at the application: false is `status:
+  assert-failed`, as for a theorem. Then the instance with the real
+  function: G true and E false is `status: lemma-violated`, message
   `axiom violated: @A`; a lowered instance that is false stops the run
   the same way (not assume-blocked). sea-vc's run with the real exp
   (run B) reports it as error `uf.axiom-violated`, status 4.
@@ -143,17 +171,33 @@ sea.lemma @exp_nonneg axiom requires {
   the axiom in `sea.axioms`, which sea-lower-lemmas sets on a program it
   instantiates (a program lowered before).
 - sea-run evaluates an axiom marked `trigger` at each application of its
-  function, as if `sea.apply` were there (status `lemma-violated`).
+  function, as if `sea.apply` were there (status `lemma-violated`; its
+  requires is true, so it has nothing to assert).
 - No `engine` or `z3_params` (`lemma.axiom-engine`): there is nothing to
   prove.
 - `sea.lemma @A axiom trigger ...`: instantiated automatically. The
-  trigger is the application in requires / ensures whose operands are
-  the axiom's arguments in order (`lemma.trigger` if there is none);
+  trigger is the application in requires / when / ensures whose operands
+  are the axiom's arguments in order (`lemma.trigger` if there is none);
   `sea-instantiate-axioms` puts `sea.apply @A(args)` after each
   application of its function in a program, one round, and sea-vc runs it
   before the lowering (`--uf-instantiate=unary`, the default; `none`:
   manual instances only). Counters `uf.instances: lemma=<A> n=<n>`;
   UninterpretedFunctions.md, "As implemented (triggers)".
+- A trigger axiom's requires must be the constant true
+  (`lemma.trigger-requires`): a trigger instance is made at every
+  application of the function, where nothing establishes a requires.
+  Its condition is `when`. So a triggered `sea.apply` lowers to its
+  instance alone (no assert) by the rule above, and needs no mark: the
+  pass inserts the op a user writes. A mark that made the lowering skip
+  R would have to be guarded against a hand-written copy (as
+  `sea.axiom` is, `lemma.axiom-forged`); with the refusal there is
+  nothing to skip and nothing to forge.
+- Not built, a design note: an explicit trigger block, `trigger { terms
+  }`, naming the terms whose applications instantiate the axiom (for
+  the nested and binary patterns of UninterpretedFunctions.md, 9.4),
+  in place of the inferred unary trigger. The unit `trigger` stays as
+  it is until a use shows how such a block should match and what it
+  should instantiate.
 
 ## Semantics
 
@@ -251,8 +295,10 @@ The option `mode=assume-implication` lowers for the jobs that drop the
 program's asserts (below): each application becomes one `sea.assume` of
 `!R(t) | E(t)` (named `apply.L.k.implication`, k numbered as in step 1),
 there is no obligation
-branch and no new entry block, and P still gets `sea.lemmas`. The default
-is `mode=obligations`, the lowering above.
+branch and no new entry block, and P still gets `sea.lemmas`. An
+application of an axiom becomes its instance alone, `!R(t) | !G(t) | E(t)`
+(section "Axioms"). The default is `mode=obligations`, the lowering
+above.
 
 ## sea-vc
 
@@ -508,8 +554,10 @@ branches does not have.
 
 The interpreter runs the program; lemma bodies are not run. At each
 `sea.apply @L(t)` it evaluates R(t): 0 is an assertion failure at the
-application (`status: assert-failed`, the apply's location), except for
-an axiom, whose instance R(t) -> E(t) then holds. Then it
+application (`status: assert-failed`, the apply's location), for a
+theorem and an axiom alike. For an axiom it then evaluates the guard
+G(t) (`when`): 0 makes the instance `R & G -> E` true (R holds there),
+and the run goes on. Then it
 evaluates E(t): 0 stops the run with `status: lemma-violated` and the
 message `lemma ensures violated: @L`: the concrete values are a
 counterexample to the lemma (R holds, E does not). `--fuzz` counts these as
@@ -524,13 +572,16 @@ Verifier errors name their kind:
 
 - `lemma.signature`: an argument that is not a signless integer or a float, or regions
   whose arguments differ.
-- `lemma.region`: requires / ensures not one block ending in `sea.yield`
+- `lemma.region`: requires / when / ensures not one block ending in `sea.yield`
   of an i1; a body block not ending in `sea.br`, `sea.cond_br` or
   `sea.lemma.end`; an axiom with a body, a lemma without one.
 - `lemma.axiom-engine`: an axiom with `engine` or `z3_params`.
 - `lemma.trigger`: `trigger` on a lemma that is not an axiom, or on an
   axiom without a unary trigger (one function applied to its arguments
   in order).
+- `lemma.trigger-requires`: `trigger` on an axiom whose requires is not
+  the constant true (section "Axioms").
+- `lemma.when-theorem`: `when` on a lemma that is not an axiom.
 - `lemma.axiom-apply-place`: an application of an axiom in a lemma body.
 - `lemma.axiom-no-uf` (sea-lower-lemmas, sea-split-lemmas): an axiom
   that mentions no uninterpreted function.

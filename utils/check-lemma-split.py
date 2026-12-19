@@ -137,12 +137,13 @@ section 7, lists the outcomes):
 Its expected OPENs are lemma-straddle-64 (no one-query answer within the
 timeout, the reason to split), bf16.mlir (its engine refuses it),
 lemma-split-order.mlir's program hard (its factoring assert has no answer
-under --split-asserts) and six axiom modules whose every run has the same
+under --split-asserts) and seven axiom modules whose every run has the same
 non-answer (status 10, status 4, a loop without --unroll); its expected
 REFUSED modules are the verifier tests, split-lemmas.mlir
 (call.undefined), split-asserts-unroll-ctx.mlir, which needs --unroll
 (the lit test runs it with --vc-arg=--unroll=3), and the axiom and UF
-refusals (lemma.uf, lemma.axiom-no-uf, uf-instantiate.region); skipped,
+refusals (lemma.uf, lemma.axiom-no-uf, lemma.trigger-requires,
+uf-instantiate.region); skipped,
 among others, install-scripts.test, which only prints a lemma.
 
 Usage: check-lemma-split.py --sea-bin build/bin [-j 4] [--solver z3]

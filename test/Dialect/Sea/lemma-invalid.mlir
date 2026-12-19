@@ -25,7 +25,7 @@ sea.lemma @ptr requires {
 // -----
 
 // signature: regions disagree
-// expected-error@+1 {{requires, body and ensures must have the same arguments (lemma.signature)}}
+// expected-error@+1 {{requires, when, body and ensures must have the same arguments (lemma.signature)}}
 sea.lemma @sig requires {
 ^bb0(%x: i16):
   %ok = sea.const 1 : i1

@@ -60,7 +60,8 @@ Each item is described in full in its entry below.
   kinds `uf.axiom-violated`, `uf.axioms-vacuous`,
   `uf.axioms-consistency-unknown`, `lemma.axiom-no-uf`,
   `lemma.axiom-engine`, `lemma.axiom-apply-place`, `lemma.axiom-forged`,
-  `lemma.trigger`, `split-lemmas.axiom`. The `sea-split-lemmas` manifest
+  `lemma.trigger`, `lemma.trigger-requires`, `lemma.when-theorem`,
+  `split-lemmas.axiom`. The `sea-split-lemmas` manifest
   gets the key `axioms` (top level, `main`, each program) for a module
   with axioms (version unchanged: fields only added); its `lemmas` counts
   the lemmas with a part. sea-run's `lemma-violated` message for an axiom
@@ -157,16 +158,22 @@ Each item is described in full in its entry below.
   `--split-asserts` and `--check-inb` and the cut query carry the
   declarations (docs/design/UninterpretedFunctions.md, section 7).
 - Axioms over uninterpreted functions: `sea.lemma @A axiom requires {...}
-  ensures {...}`, no body and no obligation, a fact about `sea.fp.exp`
-  or a `sea.uf` function (its regions must mention one,
-  `lemma.axiom-no-uf`; no `engine`, applied in programs only). An application `sea.apply @A(t)` is the instance
-  `R(t) -> E(t)`: sea-lower-lemmas (both modes) makes it an assume named
-  `apply.A.k.implication` marked `sea.axiom`, which sea-vc encodes as a
-  global conjunct of the query (not guarded by its block). Under
+  when {...} ensures {...}`, no body and no obligation, a fact about
+  `sea.fp.exp` or a `sea.uf` function (its regions must mention one,
+  `lemma.axiom-no-uf`; no `engine`, applied in programs only). The fact
+  is `R & G -> E`, G the optional guard `when` (axioms only,
+  `lemma.when-theorem`); requires means what it means for a theorem, the
+  call site's obligation. An application `sea.apply @A(t)` asserts R(t)
+  (`apply.A.k.requires`; none when R is the constant true, none in
+  sea-lower-lemmas' mode `assume-implication`) and then is the instance
+  `R(t) & G(t) -> E(t)`: an assume named `apply.A.k.implication` marked
+  `sea.axiom`, which sea-vc encodes as a global conjunct of the query
+  (not guarded by its block). Under
   `--fp-math=uf` it proves facts congruence alone does not (`exp(x) >= 0`).
   The answer rests on the axioms: `assume.uf-axiom`, `uf.axiom: <A> ...
-  check=none` (no check job yet). sea-run evaluates an instance with the
-  values it computes (`lemma-violated`, R false is no failure); run B of
+  check=none` (no check job yet). sea-run checks R at an application
+  (`assert-failed`) and evaluates the instance with the values it
+  computes (`lemma-violated`; G false is no failure); run B of
   a `sat` or a `--reach` model that finds an instance false is
   error `uf.axiom-violated`, status 4. After an unsat with instances,
   `--uf-axioms-consistency` (default on) solves the query's facts without
@@ -190,8 +197,10 @@ Each item is described in full in its entry below.
   values a run takes. docs/design/Lemmas.md, "Axioms";
   docs/design/UninterpretedFunctions.md, section 9.
 - Unary triggers: `sea.lemma @A axiom trigger` (the trigger is the
-  application in requires / ensures over the axiom's arguments in order,
-  `lemma.trigger`) is instantiated by the new pass
+  application in requires / when / ensures over the axiom's arguments in
+  order, `lemma.trigger`; its requires must be the constant true,
+  `lemma.trigger-requires`, the condition of the fact is `when`) is
+  instantiated by the new pass
   `sea-instantiate-axioms`: a `sea.apply @A(args)` after each application
   of its function in a program, one round. sea-vc runs it after inlining
   macros and before the lowering of lemmas (`--uf-instantiate=unary`, the
