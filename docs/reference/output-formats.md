@@ -861,7 +861,7 @@ about floats, and what they refuse:
 | error `fp.exp-rounding-mode` | every tool (verifier) | `sea.fp.exp` with a rounding mode other than `to_nearest_even` (correct rounding is implemented to nearest even only) |
 | error `fp.log-rounding-mode`, `fp.rsqrt-rounding-mode` | every tool (verifier) | `sea.fp.log` / `sea.fp.rsqrt` with a rounding mode other than `to_nearest_even` ([FpMath.md](../design/FpMath.md), M6) |
 | error `fp.ulp` | every tool (verifier) | a declared bound `ulp n` outside 1 <= n < 2^31 ([FpMath.md](../design/FpMath.md), M15) |
-| error `<pass>.float-value` | sea-opt | a float value in a pass not audited for floats: `promote`, `isolate`, `erase-mem-ssa`, `instances` |
+| error `<pass>.float-value` | sea-opt | a float value in a pass not audited for floats: `promote`, `isolate`, `erase-mem-ssa` |
 
 ## Lines by area
 

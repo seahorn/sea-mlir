@@ -2341,7 +2341,7 @@ source once the `witness` and `domain` asserts are proved: manifest
 | `read-not-dominated` | a load that the assumption does not dominate and that does not dominate it |
 | `other-read` | another op uses a version of the chain |
 | `no-witness` | no witness function in the module |
-| `witness-unsupported` | the body uses a value that is not an integer, so no witness signature exists |
+| `witness-unsupported` | the body uses a value that is neither an integer nor a float (a pointer, an address), so no witness signature exists |
 | `straddle-unchecked` | byte entries: a load of more than 16 bytes, or entries of more than 8 bytes, outside the table whose straddle fact is checked |
 
 The free-memory premise of I-c (`hfree`), in sea-bed: one-byte cells of `Mem`
@@ -2371,7 +2371,8 @@ Witness. The pass looks for `@<program>.pre.<tag>.witness` in the module
 (`<tag>`: the box's `NameLoc` name, else `b<n>`, its position among the
 program's box ops), a `sea.func` defined there or declared and defined
 by a `--link` side file. Its signature: the values the body's claim uses
-besides the entry and constants, in order of first use (integers), then
+besides the entry and constants, in order of first use (integers and
+floats; [FloatingPoint.md](FloatingPoint.md), "As implemented (passes)"), then
 the index `k: i64`, returning the entry's type (`i<8w>` for byte
 entries, the cell type otherwise). Another signature is error
 `instances.witness-signature`. The pass asserts at a fresh index k (site

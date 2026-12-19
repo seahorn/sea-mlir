@@ -565,7 +565,8 @@ Typed SSA work items, each with its tests:
    | sea-test-insert-prints (test pass) | audited; prints float values too |
    | sea-summarize-loops (with the loop write rules) | audited ("As implemented (passes)"): fresh float state, float arguments of the generated declarations |
    | sea-test-loop-writes (sea::loopWrites) | audited ("As implemented (passes)") |
-   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `instances.float-value` |
+   | sea-instantiate-assumes | audited ("As implemented (passes)"): float witness arguments |
+   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value` |
    | sea-lift-loops | audited ("As implemented (passes)"): lifts loops carrying floats |
 
    The sea-vc jobs that move a program into a module of a part of its own
@@ -1067,6 +1068,15 @@ pass below was audited for its `IntegerType` assumptions; the blanket
   pass prints a float constant in a term as its attribute
   (`2.000000e+00 : f32`). The refusal `loop-writes.float-value` is gone.
   Test: `test/Transforms/float/loop-writes.mlir`.
+- sea-instantiate-assumes: the instances read memory, which holds
+  integers (a body may read an entry as a float through `sea.bitcast`);
+  the values the claim uses besides the entry may be floats, and the
+  witness function takes them with the integers, in order of first use
+  (`witness-unsupported` now means a pointer or address operand). The
+  refusal `instances.float-value` is gone. Test:
+  `test/Transforms/float/instantiate-assumes.mlir` (a float bound on
+  entries read as floats: proved with z3 and Bitwuzla, a weaker claim
+  replayed, both labelled complete with a float witness argument).
 
 ## 8. Every hard case
 
@@ -1112,7 +1122,7 @@ this design does with each.
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
-| a pass not audited for float types | `<pass>.float-value` (sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes; sea-summarize-loops, sea-lift-loops and sea-test-loop-writes audited, "As implemented (passes)") | refuse |
+| a pass not audited for float types | `<pass>.float-value` (sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa; sea-summarize-loops, sea-lift-loops, sea-test-loop-writes and sea-instantiate-assumes audited, "As implemented (passes)") | refuse |
 | an op whose verifier is not audited for float types | `<op>.float-value` (none since the numerics stage: `sea.loop` takes floats) | refuse |
 
 ## 9. Validation

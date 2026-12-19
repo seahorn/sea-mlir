@@ -77,8 +77,8 @@ Each item is described in full in its entry below.
   (`fn=sea.fp.<op>.<type>.<mode>.ulp<n>`) and the new line `fp.table:`
   (record `fp.table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
   `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
-- The warning kind `lift.float-value` and the error kind
-  `loop-writes.float-value` are gone; `sea-test-loop-writes` prints a
+- The warning kind `lift.float-value` and the error kinds
+  `loop-writes.float-value` and `instances.float-value` are gone; `sea-test-loop-writes` prints a
   float constant in a term as its attribute (`2.000000e+00 : f32`).
 - The error kind `summarize.float-value` is gone; the summary manifest of
   a program with floats lists float arguments (`"type": "f32"`) in a
@@ -265,6 +265,9 @@ Each item is described in full in its entry below.
 - `sea-lift-loops` lifts CFG loops that carry floats (before: warning
   `lift.float-value`, the loop stayed a CFG loop), and
   `sea-test-loop-writes` (`sea::loopWrites`) takes programs with floats.
+- `sea-instantiate-assumes` takes programs with floats: a precondition's
+  witness function takes the floats its claim uses, with the integers
+  (`witness-unsupported` is left for pointer and address operands).
 
 ## 0.12.0
 

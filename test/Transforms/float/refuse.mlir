@@ -1,14 +1,12 @@
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-promote-allocas))' 2>&1 | FileCheck %s --check-prefix=PROMOTE
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-isolate-allocas))' 2>&1 | FileCheck %s --check-prefix=ISOLATE
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-erase-mem-ssa))' 2>&1 | FileCheck %s --check-prefix=ERASE
-// RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-instantiate-assumes{manifest=%t.json})' 2>&1 | FileCheck %s --check-prefix=INSTANCES
 
 // The passes not audited for float values (docs/design/FloatingPoint.md,
 // 7.1 item 8) refuse a program with one, at the first: <kind>.float-value.
 // PROMOTE: sea-promote-allocas is not audited for floating point: a value of type f32 in 'sea.nondet' {{.*}}[promote.float-value]
 // ISOLATE: [isolate.float-value]
 // ERASE: [erase-mem-ssa.float-value]
-// INSTANCES: [instances.float-value]
 
 !m = !sea.mem<!sea.ptr<64>, i8>
 
