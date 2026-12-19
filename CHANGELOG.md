@@ -77,6 +77,7 @@ Each item is described in full in its entry below.
   (`fn=sea.fp.<op>.<type>.<mode>.ulp<n>`) and the new line `fp.table:`
   (record `fp.table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
   `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
+- The warning kind `lift.float-value` is gone.
 - The error kind `summarize.float-value` is gone; the summary manifest of
   a program with floats lists float arguments (`"type": "f32"`) in a
   function's `args`.
@@ -259,6 +260,8 @@ Each item is described in full in its entry below.
   the float state, inputs and exit values too. Before, a program with a
   float value was refused (`summarize.float-value`).
   docs/design/FloatingPoint.md, "As implemented (passes)".
+- `sea-lift-loops` lifts CFG loops that carry floats (before: warning
+  `lift.float-value`, the loop stayed a CFG loop).
 
 
 ## 0.12.0

@@ -230,7 +230,16 @@ for f in f32 f64; do
   build-release/test-bin/sea-summarize-loops-test --float=$f | tail -1; done
 ```
 
-Each line must be `failures: 0`.
+Each line must be `failures: 0`. Likewise the lift oracle with a float
+variable, `sea-lift-loops-test --float=f32|f64` (40 seeds each in
+`check-sea`, about 3.5 s of Debug CPU each), on a change of
+sea-lift-loops or of the loop forms it takes: both formats, the default
+300 programs (about 30 s of Debug CPU each):
+
+```bash
+for f in f32 f64; do
+  build-release/test-bin/sea-lift-loops-test --float=$f | tail -1; done
+```
 
 ## Lemma split oracle
 

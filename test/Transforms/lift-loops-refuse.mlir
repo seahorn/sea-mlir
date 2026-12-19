@@ -401,39 +401,5 @@ sea.program @inner_swaps_states {
   sea.halt
 }
 
-// -----
-
-// A float carried by the loop: sea-lift-loops is not audited for floats.
-// CHECK: [lift.float-value]
-sea.program @float_value {
-  %c = sea.nondet "c" [1] : i1
-  %f = sea.nondet "f" [2] : f32
-  %g = sea.nondet "g" [3] : f32
-  sea.br ^h(%f : f32)
-^h(%x: f32):
-  %y = sea.select %c, %g, %x : f32
-  sea.cond_br %c, ^h(%y : f32), ^x
-^x:
-  sea.halt
-}
-
-// -----
-
-// A struct with a float leaf carried by the loop.
-// CHECK: [lift.float-value]
-sea.program @float_struct {
-  %c = sea.nondet "c" [1] : i1
-  %s = sea.struct.nondet "s" [2] : !sea.struct<f32, i8>
-  %t = sea.struct.nondet "t" [3] : !sea.struct<f32, i8>
-  sea.br ^h(%s : !sea.struct<f32, i8>)
-^h(%x: !sea.struct<f32, i8>):
-  sea.cond_br %c, ^b, ^x
-^b:
-  sea.br ^h(%t : !sea.struct<f32, i8>)
-^x:
-  sea.print "x" %x : !sea.struct<f32, i8>
-  sea.halt
-}
-
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -565,7 +565,7 @@ Typed SSA work items, each with its tests:
    | sea-test-insert-prints (test pass) | audited; prints float values too |
    | sea-summarize-loops (with the loop write rules) | audited ("As implemented (passes)"): fresh float state, float arguments of the generated declarations |
    | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `instances.float-value`, `loop-writes.float-value` |
-   | sea-lift-loops | its own per-loop refusal, `lift.float-value` (the loop stays CFG) |
+   | sea-lift-loops | audited ("As implemented (passes)"): lifts loops carrying floats |
 
    The sea-vc jobs that move a program into a module of a part of its own
    (`--split-asserts`, `--check-inb`, the cut queries of `--unroll`) copy
@@ -1050,6 +1050,15 @@ pass below was audited for its `IntegerType` assumptions; the blanket
   `summarize-generate.test`, `loop-rules.test` (an effect over a loop that
   stores a float's bits and carries a float accumulator); the oracle
   `sea-summarize-loops-test --float=f32|f64` (test/README.md).
+- sea-lift-loops: a CFG loop carrying floats (a float head argument, a
+  struct with a float leaf, float values in the body) is lifted like an
+  integer one; the pass moves values with their types (state = head
+  arguments, `ins` = values from outside, constants rematerialized, float
+  ones included). The per-loop warning `lift.float-value` is gone. Tests:
+  `test/Transforms/float/lift-loops.mlir` (sea-run on the CFG loop, the
+  sea.loop and the sea.loop inlined back), the oracle
+  `sea-lift-loops-test --float=f32|f64` (a float variable updated by a
+  random sea.fp op in every block).
 
 ## 8. Every hard case
 
@@ -1095,7 +1104,7 @@ this design does with each.
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
-| a pass not audited for float types | `<pass>.float-value` (sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes; sea-lift-loops per loop; sea-summarize-loops audited, "As implemented (passes)") | refuse |
+| a pass not audited for float types | `<pass>.float-value` (sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes; sea-summarize-loops and sea-lift-loops audited, "As implemented (passes)") | refuse |
 | an op whose verifier is not audited for float types | `<op>.float-value` (none since the numerics stage: `sea.loop` takes floats) | refuse |
 
 ## 9. Validation

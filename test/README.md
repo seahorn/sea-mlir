@@ -245,7 +245,13 @@ An oracle checks meaning against an independent reference. Today:
   again reach the same status with the same prints and reads; sea-unroll
   of the program and of the inlined lift make the same cuts and runs; at
   least 80% of the loops of reducible programs are lifted
-  (docs/design/PureLoops.md).
+  (docs/design/PureLoops.md). `--float=f32|f64` (the first 40 seeds in
+  check-sea; the sweep is a gate, docs/agents/gates.md, "Floating
+  point"): a float variable updated in every block by a random sea.fp op
+  from float nondets (NaNs, infinities, subnormals) or the integer nondet
+  converted, printed, asserted or assumed on and converted into the
+  integer variable, so loops carry float state (lifted ones must occur);
+  the integer draws are those of the default run.
 
 - `Transforms/promote-allocas-random.test` + `unittests/PromoteAllocas`:
   sea-promote-allocas on random seaimp programs over random CFGs with

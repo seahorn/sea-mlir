@@ -377,7 +377,7 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   arguments and bodies and box bodies take them, and so do sea.loop state /
   ins / results (sea-run and sea-inline-loops move them; sea-summarize-loops
   gives them fresh float values and passes them to generated and rule
-  declarations), sea-lift-loops does not lift loops carrying them; the VC lowering is audited for them, and the
+  declarations; sea-lift-loops lifts loops carrying them); the VC lowering is audited for them, and the
   passes outside it that are not refuse them at their start
   (`<pass>.float-value`, `refuseFloatValues`, lib/Transforms/PassUtils.h;
   docs/design/FloatingPoint.md, 7.1 item 8); sea-link requires a side

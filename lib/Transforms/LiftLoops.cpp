@@ -73,10 +73,6 @@
 //                   malloc, ptr.nondet, global, segment) in the loop;
 //   site-context    a site op in the loop already has a ctx;
 //   seaimp          a seaimp op in the loop (run sea-lower-seaimp first);
-//   float-value     a float-typed value (block argument, result or
-//                   operand) in the loop: sea-lift-loops is not audited for
-//                   floats
-//                   (docs/design/FloatingPoint.md, 7.1);
 //   not-lcssa       a value defined in the loop is used outside it in a
 //                   reachable block (run sea-lcssa first);
 //   memory-linearity  a memory input is consumed in the loop or by an op
@@ -120,7 +116,6 @@
 #include "sea/Transforms/LiftLoops.h"
 #include "PassUtils.h"
 #include "sea/Analysis/Wto.h"
-#include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 
@@ -407,22 +402,7 @@ Refusal Lifter::refusal(const Wto &w, unsigned c) {
   // ops: objects, contexts, seaimp; terminators
   for (Block *b : blocks) {
     Refusal r;
-    for (BlockArgument a : b->getArguments())
-      if (containsSeaFloat(a.getType()))
-        return {"float-value",
-                "a float-typed block argument in the loop: "
-                "sea-lift-loops is not audited for floats "
-                "(docs/design/FloatingPoint.md, 7.1)",
-                b->empty() ? b->getTerminator() : &b->front()};
     b->walk([&](Operation *op) {
-      if (llvm::any_of(op->getOperandTypes(), containsSeaFloat) ||
-          llvm::any_of(op->getResultTypes(), containsSeaFloat)) {
-        r = {"float-value",
-             "a float-typed value in the loop: sea-lift-loops is not "
-             "audited for floats (docs/design/FloatingPoint.md, 7.1)",
-             op};
-        return WalkResult::interrupt();
-      }
       if (isObjectOp(op)) {
         r = {"allocation",
              "'" + op->getName().getStringRef().str() +
