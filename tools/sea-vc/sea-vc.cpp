@@ -10129,7 +10129,8 @@ int main(int argc, char **argv) {
       for (size_t f = 0; f < ufAck.functions().size(); ++f)
         (void)ufModel->function(f);
       vout() << "vc.uf-model: defaulted=" << ufModel->defaulted()
-             << " inconsistent=" << ufModel->inconsistent() << "\n";
+             << " inconsistent=" << ufModel->inconsistent()
+             << " unfixed=" << ufModel->unfixed() << "\n";
       if (ufModel->inconsistent())
         sea::diag::error("vc.uf-inconsistent",
                          "the model of the lowered query gives an "

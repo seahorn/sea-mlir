@@ -185,6 +185,15 @@ As implemented (first version):
   as the instantiation of 9.3, needs one). An application the rewriting
   removes has no row; run A then reads the default 0 at it (counted in
   `vc.uf-model: defaulted=`, printed on every sat under `--fp-math=uf`).
+  So does an application whose result is unused: the query lacks it, and
+  its argument need not be fixed by the model (Bitwuzla does not evaluate
+  an FP term whose bits no check constrained; z3 completes it). The
+  validation of run A then has no model value for it: `UfModel` answers as
+  a solver's model does for a term it does not fix, so the value is a
+  don't-care (`vc.uf-model: unfixed=`), not a mismatch. Only for an
+  application the query lacks: one of the query's has its arguments named
+  in the query, so an unfixed argument there stays a failure (exit 2). No
+  value the model fixes escapes the comparison.
 - `--ack-dump-pairs` lists the array reads and pairs only; the UF
   applications and pairs are counted in `vc.ackermann-uf` but not dumped.
 - A constant of the VC whose name has the prefix `fn.` is the error
