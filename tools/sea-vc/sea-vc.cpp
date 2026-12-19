@@ -1777,8 +1777,8 @@ static cl::opt<bool> memLimitPlantCrash(
 
 static cl::opt<bool> memLimitPlantHitFault(
     "mem-limit-plant-hit-fault",
-    cl::desc("Test only: the --mem-limit report faults (a null write) after "
-             "its phase line"),
+    cl::desc("Test only: with --mem-limit-plant-yices, the --mem-limit report "
+             "faults (a null write) after its phase line"),
     cl::init(false), cl::Hidden, cl::cat(catSolve));
 
 namespace {
@@ -2155,11 +2155,14 @@ static volatile sig_atomic_t gMemLimitYices = 0;
 /// The steps of memLimitHit started (0: none) and the status it ends with:
 /// a fault inside it (a stack that cannot grow once the address space is
 /// used up) enters it again through memLimitFaultHandler, which goes on
-/// after the step that faulted.
+/// after the step that faulted. A step that faulted is not retried: its line
+/// is dropped, never repeated (a real Yices out-of-memory with no stack room
+/// left may lose `mem-limit-op:`; the status stays 3).
 static volatile sig_atomic_t gMemLimitHitStep = 0;
 static volatile sig_atomic_t gMemLimitHitStatus = 3;
-/// Read through a volatile, so no compiler knows it is null.
-static int *volatile gPlantNull = nullptr;
+/// Read through a volatile, so no compiler knows it is null; the planted
+/// write is a volatile store, so it is never dropped.
+static volatile int *volatile gPlantNull = nullptr;
 
 /// --mem-limit: an allocation that fails (operator new; Bitwuzla, the VC)
 /// ends the run as unknown (LLVM containers fail through
@@ -3547,8 +3550,13 @@ int main(int argc, char **argv) {
     return fail("--mem-limit-plant needs --mem-limit");
   if (!memLimitPlantPhase.empty() && !memLimit)
     return fail("--mem-limit-plant-phase needs --mem-limit");
-  if (memLimitPlantHitFault && !memLimit)
-    return fail("--mem-limit-plant-hit-fault needs --mem-limit");
+  // the report is entered again through the fault handler only when it
+  // runs outside it (Yices's callback): inside it SIGSEGV is blocked
+  // (--mem-limit-plant-fault), and with address space left the fault is a
+  // crash
+  if (memLimitPlantHitFault && (!memLimit || !memLimitPlantYices))
+    return fail("--mem-limit-plant-hit-fault needs --mem-limit and "
+                "--mem-limit-plant-yices");
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
