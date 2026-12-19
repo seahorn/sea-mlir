@@ -163,10 +163,11 @@
 // dialect's (FloatingPoint.md, 7.2). The passes outside the lowering that
 // are not audited refuse a float value at their start, refuseFloatValues
 // (PassUtils.h): sea-promote-allocas, sea-isolate-allocas,
-// sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes,
-// sea-test-loop-writes; sea-lift-loops leaves a loop carrying a float as
-// CFG (lift.float-value). sea.loop takes float state, inputs and results:
-// sea-inline-loops moves them as any value.
+// sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes;
+// sea-lift-loops leaves a loop carrying a float as CFG (lift.float-value).
+// sea.loop takes float state, inputs and results: sea-inline-loops moves
+// them as any value, sea-summarize-loops gives them fresh float values
+// (FloatingPoint.md, "As implemented (passes)").
 //
 //===----------------------------------------------------------------------===//
 
@@ -450,6 +451,8 @@ LogicalResult postconditionFailed(StringRef pass, const Twine &what,
               "internal error: " + pass + " left " + what, at->getLoc());
   return failure();
 }
+
+bool isDeclArgType(Type t) { return isa<IntegerType>(t) || isSeaFloat(t); }
 
 LogicalResult refuseFloatValues(Operation *root, StringRef kind,
                                 StringRef pass) {

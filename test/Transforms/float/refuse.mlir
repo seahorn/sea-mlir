@@ -1,7 +1,6 @@
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-promote-allocas))' 2>&1 | FileCheck %s --check-prefix=PROMOTE
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-isolate-allocas))' 2>&1 | FileCheck %s --check-prefix=ISOLATE
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea.program(sea-erase-mem-ssa))' 2>&1 | FileCheck %s --check-prefix=ERASE
-// RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-summarize-loops)' 2>&1 | FileCheck %s --check-prefix=SUMMARIZE
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-instantiate-assumes{manifest=%t.json})' 2>&1 | FileCheck %s --check-prefix=INSTANCES
 // RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-test-loop-writes)' 2>&1 | FileCheck %s --check-prefix=WRITES
 
@@ -10,7 +9,6 @@
 // PROMOTE: sea-promote-allocas is not audited for floating point: a value of type f32 in 'sea.nondet' {{.*}}[promote.float-value]
 // ISOLATE: [isolate.float-value]
 // ERASE: [erase-mem-ssa.float-value]
-// SUMMARIZE: [summarize.float-value]
 // INSTANCES: [instances.float-value]
 // WRITES: [loop-writes.float-value]
 

@@ -10,10 +10,12 @@
 // summarized: the asserts are in the loop body, so they are claims about
 // the original loop, checked for one arbitrary iteration once the loop is
 // summarized, or on bounded runs of the instrumented program (`P'`,
-// instrument-only).
+// instrument-only). The declarations take the loop's scalar components
+// (isDeclArgType: integers and floats; docs/design/FloatingPoint.md, 7.1
+// item 8); memories and pointers are left out (the manifest's `omitted`).
 //
-// footprint. Declarations @<p>.loop.<h>.fp.lo / .fp.len over the integer
-// state components and the integer inputs, returning i64, called once at
+// footprint. Declarations @<p>.loop.<h>.fp.lo / .fp.len over the scalar
+// state components and the scalar inputs, returning i64, called once at
 // the top of the head block. After each update u of the written memory
 // (sea::loopWrites), offset o and length L (i64 terms of the body):
 //
@@ -43,8 +45,8 @@
 // local to that block, so its place in the body's CFG does not matter.
 //
 // effect (one loop). Footprint's within asserts, declarations
-// @<p>.loop.<h>.effect.value ((e: i64, integer inputs) -> i8) and
-// .effect.count.<j> per exit j ((integer inputs, integer exit values of j)
+// @<p>.loop.<h>.effect.value ((e: i64, scalar inputs) -> i8) and
+// .effect.count.<j> per exit j ((scalar inputs, scalar exit values of j)
 // -> i64), and the obligations of Lemma E (sea-bed, tile_effect):
 //
 //   at each sea.loop.next (memory m', state s'):
@@ -52,7 +54,7 @@
 //              { load m'[ptr.add(b, lo + t)] == value(lo + t, x) }
 //                                                     sea.loop.value
 //     assert lo(s', x) == lo + len and lo + len uge lo  sea.loop.tile
-//   at each sea.loop.exit j (integer values v):
+//   at each sea.loop.exit j (scalar values v):
 //     assert count_j(x, v) == lo                        sea.loop.count
 //
 // (derived with z3, utils/derive-loop-effect.py). The summarizer then
@@ -86,8 +88,8 @@
 //
 // effect with a mask (effect-mask=, one loop; section 4.2, "Masked
 // tiles"): a tile with gaps (rows of a pitched block). Declarations
-// .effect.mask ((e: i64, integer inputs) -> i1) and .effect.gap ((e: i64,
-// integer inputs) -> i8);
+// .effect.mask ((e: i64, scalar inputs) -> i1) and .effect.gap ((e: i64,
+// scalar inputs) -> i8);
 // after each update's within assert, offset o and length L:
 //
 //   assert box.all (t) = (0) to (L) { mask(o + t, x) }   sea.loop.mask
@@ -103,7 +105,7 @@
 // assert, the rest as for effect.
 //
 // pair (one loop, section 4.3). A declaration @<p>.loop.<h>.rank over the
-// integer state components and the integer inputs (-> i64), called at the
+// scalar state components and the scalar inputs (-> i64), called at the
 // top of the head block, and at each sea.loop.next (state s'):
 //
 //   assert rank ult rank(s', x)                         sea.loop.rank
@@ -285,10 +287,12 @@ public:
   OpBuilder b;
 };
 
-SmallVector<Value> integersOf(ValueRange vs) {
+/// The components of `vs` a declaration takes (isDeclArgType: integers and
+/// floats), in order.
+SmallVector<Value> declArgsOf(ValueRange vs) {
   SmallVector<Value> out;
   for (Value v : vs)
-    if (isa<IntegerType>(v.getType()))
+    if (isDeclArgType(v.getType()))
       out.push_back(v);
   return out;
 }
@@ -592,8 +596,8 @@ static SmallVector<LoopPairUpdate> pairUpdates(const LoopWrites &w) {
 }
 
 Value buildEffectLo0(OpBuilder &b, const LoopEffectPlan &plan, LoopOp loop) {
-  SmallVector<Value> args = integersOf(loop.getIterInit());
-  llvm::append_range(args, integersOf(loop.getIns()));
+  SmallVector<Value> args = declArgsOf(loop.getIterInit());
+  llvm::append_range(args, declArgsOf(loop.getIns()));
   return CallOp::create(b, loop.getLoc(), TypeRange{b.getI64Type()},
                         plan.loName, args, ArrayAttr(), ArrayAttr())
       .getResult(0);
@@ -601,8 +605,8 @@ Value buildEffectLo0(OpBuilder &b, const LoopEffectPlan &plan, LoopOp loop) {
 
 Value buildEffectCount(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
                        unsigned exit, ValueRange ins, ValueRange exitValues) {
-  SmallVector<Value> args = integersOf(ins);
-  llvm::append_range(args, integersOf(exitValues));
+  SmallVector<Value> args = declArgsOf(ins);
+  llvm::append_range(args, declArgsOf(exitValues));
   return CallOp::create(b, loc, TypeRange{b.getI64Type()},
                         plan.countNames[exit], args, ArrayAttr(), ArrayAttr())
       .getResult(0);
@@ -612,7 +616,7 @@ Value buildEffectSet(OpBuilder &b, Location loc, const LoopEffectPlan &plan,
                      unsigned exit, Value m0, Value base, Value lo0,
                      ValueRange ins, ValueRange exitValues, Value count) {
   Type i64 = b.getI64Type();
-  SmallVector<Value> insInts = integersOf(ins);
+  SmallVector<Value> insInts = declArgsOf(ins);
   if (plan.multiEnd) {
     // several loops: every operand computed before the loops
     m0 = plan.multiM0;
@@ -648,7 +652,7 @@ Operation *buildEffectGap(OpBuilder &b, Location loc,
                           const LoopEffectPlan &plan, Value m0, Value base,
                           Value lo0, Value count, ValueRange ins) {
   Type i1 = b.getI1Type(), i8 = b.getI8Type(), i64 = b.getI64Type();
-  SmallVector<Value> insInts = integersOf(ins);
+  SmallVector<Value> insInts = declArgsOf(ins);
   Value n = SubOp::create(b, loc, count, lo0, UnitAttr());
   auto box =
       BoxAllOp::create(b, loc, i1, ValueRange{n}, b.getDenseI64ArrayAttr({0}),
@@ -867,7 +871,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
   // effect it discharges); none for shadow accesses only
   auto checkInb = [&] { return loopRulesCheckInb(program); };
 
-  // the integer head arguments (state, then inputs) and their manifest
+  // the scalar head arguments (state, then inputs) and their manifest
   // entries
   SmallVector<Value> args, insInts;
   SmallVector<Type> types, insTypes;
@@ -878,7 +882,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
     json::Object o{{"from", isState ? "state" : "ins"},
                    {"index", idx},
                    {"type", typeText(a.getType())}};
-    if (isa<IntegerType>(a.getType())) {
+    if (isDeclArgType(a.getType())) {
       args.push_back(a);
       types.push_back(a.getType());
       if (!isState) {
@@ -1015,7 +1019,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
            llvm::enumerate(loop.getExits()[j]->getArgumentTypes())) {
         json::Object o{
             {"from", "exit"}, {"index", unsigned(k)}, {"type", typeText(t)}};
-        if (isa<IntegerType>(t)) {
+        if (isDeclArgType(t)) {
           ct.push_back(t);
           cargs.push_back(std::move(o));
         } else {
@@ -1108,7 +1112,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
                                    box.getResult());
         out.assertRoles[va] = "value";
         // tile: the next tile starts where this one ends, without wrap
-        SmallVector<Value> nextArgs = integersOf(next.getValues());
+        SmallVector<Value> nextArgs = declArgsOf(next.getValues());
         llvm::append_range(nextArgs, insInts);
         Value lo1 = ins.call(tl, loName, nextArgs);
         Value end = AddOp::create(b, tl, lo, len, UnitAttr());
@@ -1123,7 +1127,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
       }
       auto exit = cast<LoopExitOp>(t);
       SmallVector<Value> cargs(insInts);
-      llvm::append_range(cargs, integersOf(exit.getValues()));
+      llvm::append_range(cargs, declArgsOf(exit.getValues()));
       Value cnt = ins.call(tl, countNames[exit.getExit()], cargs);
       Value ok = ICmpOp::create(b, tl, ICmpPredicate::eq, cnt, lo);
       auto ca = AssertOp::create(b, obligationLoc(kLoopCountName, tl), ok);
@@ -1175,7 +1179,7 @@ LogicalResult applyLoopRules(ModuleOp module, ProgramOp program,
     for (LoopNextOp next : nexts) {
       Location tl = next.getLoc();
       b.setInsertionPoint(next);
-      SmallVector<Value> nextArgs = integersOf(next.getValues());
+      SmallVector<Value> nextArgs = declArgsOf(next.getValues());
       llvm::append_range(nextArgs, insInts);
       Value rank1 = ins.call(tl, rankName, nextArgs);
       Value lt = ICmpOp::create(b, tl, ICmpPredicate::ult, rank, rank1);
@@ -1498,7 +1502,7 @@ checkLoopEffects(ModuleOp module, ProgramOp program, StringRef prefix,
                       o.getDefiningOp() ? o.getDefiningOp()
                                         : second.getOperation());
   }
-  // one base b for all tiles, and one value function: the same integer
+  // one base b for all tiles, and one value function: the same scalar
   // inputs
   if (!w1->updates.empty() && !w2->updates.empty() &&
       first.getIns()[w1->base] != second.getIns()[w2->base])
@@ -1507,11 +1511,12 @@ checkLoopEffects(ModuleOp module, ProgramOp program, StringRef prefix,
                   "loops are offsets from one base pointer)",
                   second);
   {
-    SmallVector<Value> x1 = integersOf(first.getIns());
-    SmallVector<Value> x2 = integersOf(second.getIns());
+    SmallVector<Value> x1 = declArgsOf(first.getIns());
+    SmallVector<Value> x2 = declArgsOf(second.getIns());
     if (x1 != x2)
       return refuse("summarize.effect-loops-inputs",
-                    "the loops' integer inputs are not the same values in "
+                    "the loops' integer and float inputs are not the same "
+                    "values in "
                     "the same order (value, the tile functions and the trip "
                     "counts of both loops are functions of one input)",
                     second);
@@ -1578,7 +1583,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
   auto argsJson = [&](StringRef from, ValueRange vs) {
     json::Array a;
     for (auto [k, v] : llvm::enumerate(vs))
-      if (isa<IntegerType>(v.getType()))
+      if (isDeclArgType(v.getType()))
         a.push_back(json::Object{{"from", from.str()},
                                  {"index", unsigned(k)},
                                  {"type", typeText(v.getType())}});
@@ -1617,8 +1622,8 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
   };
   Loop loops[2] = {{first, plan.h1, p + ".loop." + plan.h1, &*plan.w1, &out1},
                    {second, plan.h2, p + ".loop." + plan.h2, &*plan.w2, &out2}};
-  // x: the integer inputs (one list for both loops, checked)
-  SmallVector<Value> xOut = integersOf(first.getIns());
+  // x: the scalar inputs (one list for both loops, checked)
+  SmallVector<Value> xOut = declArgsOf(first.getIns());
   SmallVector<Type> xTypes;
   for (Value v : xOut)
     xTypes.push_back(v.getType());
@@ -1650,7 +1655,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
       if (!SymbolTable::lookupSymbolIn(module, rankOf(j))) {
         SmallVector<Type> st;
         json::Array sArgs = argsJson("state", L.l.getIterInit());
-        for (Value v : integersOf(L.l.getIterInit()))
+        for (Value v : declArgsOf(L.l.getIterInit()))
           st.push_back(v.getType());
         llvm::append_range(st, xTypes);
         for (const json::Value &v : insArgs)
@@ -1661,7 +1666,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
       SmallVector<Type> tt(xTypes);
       json::Array tArgs(insArgs);
       for (auto [k, t] : llvm::enumerate(L.l.getExits()[0]->getArgumentTypes()))
-        if (isa<IntegerType>(t)) {
+        if (isDeclArgType(t)) {
           tt.push_back(t);
           tArgs.push_back(json::Object{
               {"from", "exit"}, {"index", unsigned(k)}, {"type", typeText(t)}});
@@ -1674,13 +1679,13 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
   // before each loop: rank(s0) == 0; before L1 also lo0, before L2 the
   // end of the range (T = trips_1(x, v1))
   Block *exitBlk = first.getExits()[0];
-  SmallVector<Value> v1 = integersOf(exitBlk->getArguments());
+  SmallVector<Value> v1 = declArgsOf(exitBlk->getArguments());
   Value lo0, end;
   for (unsigned j = 0; j < 2; ++j) {
     Loop &L = loops[j];
     Location loc = L.l.getLoc();
     b.setInsertionPoint(L.l);
-    SmallVector<Value> a = integersOf(L.l.getIterInit());
+    SmallVector<Value> a = declArgsOf(L.l.getIterInit());
     llvm::append_range(a, xOut);
     Value r0 = call(loc, rankOf(j), i64, a);
     Value ok = ICmpOp::create(b, loc, ICmpPredicate::eq, r0, c64(loc, 0));
@@ -1706,7 +1711,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
       b.setInsertionPointToStart(exit2);
       Location el = L.l.getLoc();
       SmallVector<Value> t2(xOut);
-      llvm::append_range(t2, integersOf(exit2->getArguments()));
+      llvm::append_range(t2, declArgsOf(exit2->getArguments()));
       Value T2 = call(el, tripsOf(1), i64, t2);
       Value same = ICmpOp::create(b, el, ICmpPredicate::eq, T2, T);
       auto ta2 = AssertOp::create(b, named(kLoopTripsName, el), same);
@@ -1720,10 +1725,10 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
     LoopOp l = L.l;
     Location loc = l.getLoc();
     Block &hb = l.getHead();
-    SmallVector<Value> x = integersOf(l.getInArgs());
+    SmallVector<Value> x = declArgsOf(l.getInArgs());
     Value bArg = l.getInArgs()[L.w->base];
     b.setInsertionPointToStart(&hb);
-    SmallVector<Value> sa = integersOf(l.getStateArgs());
+    SmallVector<Value> sa = declArgsOf(l.getStateArgs());
     llvm::append_range(sa, x);
     Value r = call(loc, rankOf(j), i64, sa);
     auto tileAt = [&](unsigned k, Location at, Value rr) {
@@ -1787,7 +1792,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
             AssertOp::create(b, named(kLoopValueName, tl), box.getResult());
         L.out->assertRoles[va] = "value";
         // exact numbering: rank(s') == r + 1, without wrap
-        SmallVector<Value> na = integersOf(next.getValues());
+        SmallVector<Value> na = declArgsOf(next.getValues());
         llvm::append_range(na, x);
         Value r1 = call(tl, rankOf(j), i64, na);
         Value rp = AddOp::create(b, tl, r, c64(tl, 1), UnitAttr());
@@ -1818,7 +1823,7 @@ LogicalResult applyLoopEffects(ModuleOp module, ProgramOp program,
       }
       auto exit = cast<LoopExitOp>(t);
       SmallVector<Value> ta(x);
-      llvm::append_range(ta, integersOf(exit.getValues()));
+      llvm::append_range(ta, declArgsOf(exit.getValues()));
       Value T = call(tl, tripsOf(j), i64, ta);
       auto tr =
           AssertOp::create(b, named(kLoopTripsName, tl),
@@ -1876,7 +1881,7 @@ LogicalResult addPairWriteOnce(LoopOp first, const LoopPairPlan &plan,
 
 namespace {
 
-/// The value the summary region `r` (one block, pure integer ops, a
+/// The value the summary region `r` (one block, pure integer and float ops, a
 /// sea.yield) gives on `args`, its ops cloned at the builder's insertion
 /// point.
 Value applyRegion(OpBuilder &b, Region &r, ValueRange args) {
@@ -1911,7 +1916,7 @@ FailureOr<ProgramOp> buildPairProgram(ModuleOp module, ProgramOp program,
   OpBuilder b(q.getContext());
   Type i8 = b.getI8Type(), i64 = b.getI64Type(), i1 = b.getI1Type();
   SmallVector<Value> x(L.getIns()), x2(L2.getIns());
-  SmallVector<Value> xInts = integersOf(x);
+  SmallVector<Value> xInts = declArgsOf(x);
 
   uint64_t nextSite = 0;
   q.walk([&](NondetSiteOpInterface s) {
@@ -2057,7 +2062,7 @@ FailureOr<ProgramOp> buildPairProgram(ModuleOp module, ProgramOp program,
   AssumeOp::create(b, loc, invOf(L2, sb, x2));
   if (!two) {
     auto rankOf = [&](ValueRange s) {
-      SmallVector<Value> args = integersOf(s);
+      SmallVector<Value> args = declArgsOf(s);
       llvm::append_range(args, xInts);
       return CallOp::create(b, loc, TypeRange{i64}, plan.rankName, args,
                             ArrayAttr(), ArrayAttr())

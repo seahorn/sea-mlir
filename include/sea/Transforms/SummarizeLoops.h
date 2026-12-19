@@ -65,7 +65,7 @@ struct SummarizeCounts {
   /// loops without a summary that generate refused (a warning each)
   uint64_t generateRefused = 0;
   /// state / input / exit components left out of the generated functions'
-  /// signatures (not integers), over all functions
+  /// signatures (neither integers nor floats), over all functions
   uint64_t omittedArgs = 0;
   /// loops the rules (footprint, distinct) were applied to
   uint64_t ruled = 0;

@@ -161,7 +161,16 @@ An oracle checks meaning against an independent reference. Today:
   random declared footprint, the instrumented program runs as the
   original unless an update breaks a rule, and then fails that rule's
   assert at the first such update, computed from the updates' offsets
-  and lengths
+  and lengths. `--float=f32|f64` (the first 40 seeds of each in
+  check-sea; the sweep is a gate, docs/agents/gates.md, "Floating
+  point"): the state also carries a float accumulator, updated by a
+  random sea.fp op from float nondets (NaNs, infinities, subnormals) or
+  the integer nondet converted, asserted or assumed on, flowing into the
+  integer accumulator, passed to both exits and printed after the loop;
+  its fresh values are float nondets at `[*]`, a changed fresh float exit
+  value expected in the prints; the rules' loops carry one too, which the
+  footprint declarations take. The integer draws are those of the
+  default run
 
 - `Transforms/loop-effect-random.test` + `unittests/LoopEffect`: Lemma E
   of the loop write rule effect (docs/design/LoopWriteRules.md, section

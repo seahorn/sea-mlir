@@ -63,6 +63,12 @@ mlir::LogicalResult postconditionFailed(llvm::StringRef pass,
                                         const llvm::Twine &what,
                                         mlir::Operation *at);
 
+/// A component a generated sea.func declaration takes (the summaries of
+/// sea-summarize-loops{generate} and the loop rules' functions): an integer
+/// or a float (docs/design/FloatingPoint.md, 7.1 item 8). Memories,
+/// pointers, addresses and structs are left out (the manifest's `omitted`).
+bool isDeclArgType(mlir::Type t);
+
 /// Passes not audited for float-typed values (docs/design/FloatingPoint.md,
 /// 7.1 item 8) call this at their start: the first value of type f64, f32, f16
 /// or bf16 under `root` (an operand, a result or a block argument; nested

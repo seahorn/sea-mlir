@@ -1,0 +1,93 @@
+// Generated summary functions over float loop state
+// (docs/design/PureLoops.md, "Generated summary functions";
+// docs/design/FloatingPoint.md, 7.1 item 8): the declarations take the
+// integer and float components, in order; a memory is omitted. A side file
+// with float definitions proves the assert after the loop; a wrong one
+// fails an obligation, replayed with the float state.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv-post strip-markers=true manifest=%t/m.json' %t/main.mlir -o %t/obl.mlir
+// RUN: FileCheck %s --check-prefix=OBL < %t/obl.mlir
+// OBL-DAG: sea.func private @grow.loop.1.inv(i32, f32, i32) -> i1
+// OBL-DAG: sea.func private @grow.loop.1.post.0(i32, i32, f32, f32) -> i1
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// MAN: "args": [
+// MAN: "index": 1,
+// MAN-NEXT: "type": "f32"
+// MAN: "name": "grow.loop.1.inv",
+// MAN-NEXT: "omitted": [
+// MAN-NEXT: {
+// MAN-NEXT: "from": "state",
+// MAN-NEXT: "index": 2,
+// MAN-NEXT: "type": "!sea.mem<!sea.addr<64>, i8>"
+
+// RUN: sea-vc --link=%t/good.mlir --lower --program=grow %t/obl.mlir | FileCheck %s --check-prefix=GOOD
+// RUN: %if bitwuzla %{ sea-vc --link=%t/good.mlir --lower --solver=bitwuzla --program=grow %t/obl.mlir | FileCheck %s --check-prefix=GOOD %}
+// GOOD: link: files=1 funcs=2
+// GOOD: result: unsat
+// RUN: sea-vc --link=%t/wrong.mlir --lower --program=grow %t/obl.mlir | FileCheck %s --check-prefix=WRONG
+// WRONG: replay: assert-at: {{.*}}wrong.mlir:{{[0-9]+}}:{{[0-9]+}} inlined-at={{.*}}main.mlir:{{[0-9]+}}:3
+// WRONG: validate: {{.*}} mismatches=0
+// WRONG: result: sat
+
+//--- main.mlir
+!m = !sea.mem<!sea.addr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @grow {
+  %n = sea.nondet "n" [1] : i32
+  %m0 = sea.mem.nondet "m" [2] : !m
+  %c0 = sea.const 0 : i32
+  %f0 = sea.const 0.0 : f32
+  sea.loop iter(%c0, %f0, %m0 : i32, f32, !m) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %acc: f32, %m: !m, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    %h = sea.const 0.5 : f32
+    %a1 = sea.fp.add to_nearest_even %acc, %h : f32
+    sea.loop.next %i1, %a1, %m : i32, f32, !m
+  ^out:
+    sea.loop.exit 0 (%acc : f32)
+  }
+^done(%r: f32):
+  %z = sea.const 0.0 : f32
+  %e = sea.fp.cmp oge, %r, %z : f32
+  sea.assert %e
+  sea.halt
+}
+}
+
+//--- good.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func @grow.loop.1.inv(%i: i32, %acc: f32, %n: i32) -> i1 {
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp oge, %acc, %z : f32
+  sea.return %ok : i1
+}
+sea.func @grow.loop.1.post.0(%n: i32, %i0: i32, %a0: f32, %v: f32) -> i1 {
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp oge, %v, %z : f32
+  sea.return %ok : i1
+}
+}
+
+//--- wrong.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func @grow.loop.1.inv(%i: i32, %acc: f32, %n: i32) -> i1 {
+  %lim = sea.const 2.0 : f32
+  %ok = sea.fp.cmp olt, %acc, %lim : f32
+  sea.return %ok : i1
+}
+sea.func @grow.loop.1.post.0(%n: i32, %i0: i32, %a0: f32, %v: f32) -> i1 {
+  %z = sea.const 0.0 : f32
+  %ok = sea.fp.cmp oge, %v, %z : f32
+  sea.return %ok : i1
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

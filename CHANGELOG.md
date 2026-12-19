@@ -77,6 +77,9 @@ Each item is described in full in its entry below.
   (`fn=sea.fp.<op>.<type>.<mode>.ulp<n>`) and the new line `fp.table:`
   (record `fp.table`, fields `fn`, `rows`, `input`, `random`); sea-vc's
   `uf-cex: confirmed` line may end with ` table=<f,...>` (field `table`).
+- The error kind `summarize.float-value` is gone; the summary manifest of
+  a program with floats lists float arguments (`"type": "f32"`) in a
+  function's `args`.
 
 ### Changes
 
@@ -247,6 +250,16 @@ Each item is described in full in its entry below.
   that table (as `model-only=` for sea.uf functions; the cut check and
   the job parts mark it `uf=model`). Under `--reach`, a target run B
   reaches after such a value is `uf=model`.
+
+- Floats are scalars in `sea-summarize-loops` (also `sea-vc --lower
+  --summarize-loops`): a loop whose state, inputs or exit values are
+  floats is summarized (fresh float values at `[*]`, float values in the
+  replay prints), `generate=inv|inv-post` passes the float components to
+  the generated declarations, and the loop write rules' declarations take
+  the float state, inputs and exit values too. Before, a program with a
+  float value was refused (`summarize.float-value`).
+  docs/design/FloatingPoint.md, "As implemented (passes)".
+
 
 ## 0.12.0
 

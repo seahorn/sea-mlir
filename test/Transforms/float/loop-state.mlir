@@ -6,12 +6,12 @@
 // RUN: sea-vc --lower --unroll=4 --program=sum_bad %s | FileCheck %s --check-prefix=SAT
 // RUN: sea-run --program=pair '--input=3=0x3F000000' %s | FileCheck %s --check-prefix=PAIR
 // RUN: sea-vc --lower --unroll=4 --program=pair %s | FileCheck %s --check-prefix=SAT
-// RUN: not sea-opt %s --pass-pipeline='builtin.module(sea-summarize-loops)' 2>&1 | FileCheck %s --check-prefix=SUMMARIZE
+// RUN: sea-opt %s --pass-pipeline='builtin.module(sea-summarize-loops)' | FileCheck %s --check-prefix=SUMMARIZE
 
 // Float state, inputs and results of sea.loop (docs/design/FloatingPoint.md,
 // "As implemented (numerics)"): moves, carried by the interpreter and by
-// sea-inline-loops as any value; the passes over sea.loop not audited for
-// floats refuse them.
+// sea-inline-loops as any value. sea-summarize-loops leaves a loop without
+// a summary alone (summarize.mlir: loops with one).
 
 // RT: sea.loop iter(%{{.*}}, %{{.*}} : i32, f32) ins(%{{.*}} : f32)
 // RT: sea.loop.exit 0(%{{.*}} : f32)
@@ -27,7 +27,7 @@
 // UNSAT: result: unsat
 // SAT: validate: {{.*}} mismatches=0
 // SAT: result: sat
-// SUMMARIZE: [summarize.float-value]
+// SUMMARIZE: sea.loop iter(%{{.*}}, %{{.*}} : i32, f32) ins(%{{.*}} : f32)
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {

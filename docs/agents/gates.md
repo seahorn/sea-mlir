@@ -218,6 +218,20 @@ for f in f32 f64; do for l in placed abstract; do for o in cfg loop none; do
 
 Each of the 12 lines must end in `failures: 0`.
 
+The loop summary oracle with float state,
+`sea-summarize-loops-test --float=f32|f64` (test/README.md), runs the
+first 40 seeds of each of its two oracles in `check-sea` (about 1 s of
+Debug CPU each). Its sweep, on a change of float values in
+sea-summarize-loops or the loop write rules, and before a release: both
+formats, the default 300 programs:
+
+```bash
+for f in f32 f64; do
+  build-release/test-bin/sea-summarize-loops-test --float=$f | tail -1; done
+```
+
+Each line must be `failures: 0`.
+
 ## Lemma split oracle
 
 `just lemma-split-gate [build] [args]` runs the lemma split oracle

@@ -1,0 +1,142 @@
+// The loop write rules on a loop that carries float state next to its
+// memory (docs/design/LoopWriteRules.md; docs/design/FloatingPoint.md,
+// 7.1 item 8): the declarations take the float state and inputs as they
+// take the integers. Iteration i of @fill stores the bits of the f32 input
+// x (sea.bitcast) at byte offset 4 i and adds x to a float accumulator;
+// after the loop, an arbitrary byte j < 4 n is a byte of x's bits. The
+// effect program is proved under --seam; the value function read
+// big-endian fails sea.loop.value, replayed.
+// RUN: rm -rf %t && split-file --leading-lines %s %t
+// RUN: sea-opt --mlir-print-debuginfo --sea-stamp-block-ids --sea-summarize-loops='generate=inv effect=1 strip-markers=true manifest=%t/m.json' %t/fill.mlir -o %t/obl.mlir
+// RUN: FileCheck %s --check-prefix=DECL < %t/obl.mlir
+// DECL-DAG: sea.func private @fill.loop.1.inv(i64, f32, i64, f32) -> i1
+// DECL-DAG: sea.func private @fill.loop.1.fp.lo(i64, f32, i64, f32) -> i64
+// DECL-DAG: sea.func private @fill.loop.1.effect.value(i64, i64, f32) -> i8
+// DECL-DAG: sea.func private @fill.loop.1.effect.count.0(i64, f32, i64, f32) -> i64
+// RUN: FileCheck %s --check-prefix=MAN < %t/m.json
+// MAN: "rule": "effect",
+// MAN-NEXT: "status": "applied"
+// RUN: sea-vc --lower --seam --link=%t/defs.mlir --link=%t/value.mlir --program=fill %t/obl.mlir | FileCheck %s --check-prefix=PROVED
+// PROVED-NOT: summary-cex
+// PROVED: result: unsat
+// RUN: sea-vc --lower --seam --link=%t/defs.mlir --link=%t/value-be.mlir --program=fill %t/obl.mlir | FileCheck %s --check-prefix=VALUE
+// VALUE: replay: assert-op: {{.*}} name=sea.loop.value
+// VALUE: validate: checked={{[0-9]+}} mismatches=0
+// VALUE: result: sat
+
+//--- fill.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @fill {
+  %n = sea.nondet "n" [1] : i64
+  %k = sea.const 16 : i64
+  %le = sea.icmp ule, %n, %k : i64
+  sea.assume %le
+  %x = sea.nondet "x" [5] : f32
+  %sz = sea.const 64 : i64
+  %a = sea.alloca %sz align 4 [2] : i64 -> !sea.ptr<64>
+  %m0 = sea.mem.nondet "m" [3] : !m
+  %c0 = sea.const 0 : i64
+  %f0 = sea.const 0.0 : f32
+  sea.loop iter(%c0, %f0, %m0 : i64, f32, !m) ins(%n, %x, %a : i64, f32, !sea.ptr<64>) exits [^done] {
+  ^head(%i: i64, %acc: f32, %m: !m, %n_: i64, %x_: f32, %a_: !sea.ptr<64>):
+    %lt = sea.icmp ult, %i, %n_ : i64
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %p = sea.ptr.index %a_ [%i] strides [4] offset 0 : !sea.ptr<64>, i64
+    %w = sea.bitcast %x_ : f32 to i32
+    %m1 = sea.store %m[%p], %w inplace : !m, i32
+    %acc1 = sea.fp.add to_nearest_even %acc, %x_ : f32
+    %c1 = sea.const 1 : i64
+    %i1 = sea.add %i, %c1 : i64
+    sea.loop.next %i1, %acc1, %m1 : i64, f32, !m
+  ^out:
+    sea.loop.exit 0 (%i, %acc, %m : i64, f32, !m)
+  }
+^done(%if: i64, %af: f32, %mf: !m):
+  %j = sea.nondet "j" [4] : i64
+  %c4 = sea.const 4 : i64
+  %lim = sea.mul %n, %c4 : i64
+  %in = sea.icmp ult, %j, %lim : i64
+  sea.assume %in
+  %pj = sea.ptr.add %a, %j : !sea.ptr<64>, i64
+  %vj = sea.load %mf[%pj] : !m -> i8
+  %xb = sea.bitcast %x : f32 to i32
+  %xw = sea.zext %xb : i32 to i64
+  %three = sea.const 3 : i64
+  %r = sea.and %j, %three : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %xs = sea.lshr %xw, %sh : i64
+  %want = sea.trunc %xs : i64 to i8
+  %eq = sea.icmp eq, %vj, %want : i8
+  sea.assert %eq
+  sea.halt
+}
+}
+
+//--- defs.mlir
+// i <= n <= 16; tiles of 4 bytes at 4 i; the exit's count 4 i
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func @fill.loop.1.inv(%i: i64, %acc: f32, %n: i64, %x: f32) -> i1 {
+  %k = sea.const 16 : i64
+  %a = sea.icmp ule, %i, %n : i64
+  %b = sea.icmp ule, %n, %k : i64
+  %r = sea.and %a, %b : i1
+  sea.return %r : i1
+}
+sea.func @fill.loop.1.fp.lo(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  %c4 = sea.const 4 : i64
+  %r = sea.mul %i, %c4 : i64
+  sea.return %r : i64
+}
+sea.func @fill.loop.1.fp.len(%i: i64, %acc: f32, %n: i64, %x: f32) -> i64 {
+  %c4 = sea.const 4 : i64
+  sea.return %c4 : i64
+}
+sea.func @fill.loop.1.effect.count.0(%n: i64, %x: f32, %i: i64, %acc: f32) -> i64 {
+  %c4 = sea.const 4 : i64
+  %r = sea.mul %i, %c4 : i64
+  sea.return %r : i64
+}
+}
+
+//--- value.mlir
+// byte e mod 4 of x's bits, little-endian
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func @fill.loop.1.effect.value(%e: i64, %n: i64, %x: f32) -> i8 {
+  %xb = sea.bitcast %x : f32 to i32
+  %xw = sea.zext %xb : i32 to i64
+  %three = sea.const 3 : i64
+  %r = sea.and %e, %three : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r, %eight : i64
+  %xs = sea.lshr %xw, %sh : i64
+  %b = sea.trunc %xs : i64 to i8
+  sea.return %b : i8
+}
+}
+
+//--- value-be.mlir
+// the same bits read big-endian: byte 3 - e mod 4
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func @fill.loop.1.effect.value(%e: i64, %n: i64, %x: f32) -> i8 {
+  %xb = sea.bitcast %x : f32 to i32
+  %xw = sea.zext %xb : i32 to i64
+  %three = sea.const 3 : i64
+  %r = sea.and %e, %three : i64
+  %r2 = sea.sub %three, %r : i64
+  %eight = sea.const 8 : i64
+  %sh = sea.mul %r2, %eight : i64
+  %xs = sea.lshr %xw, %sh : i64
+  %b = sea.trunc %xs : i64 to i8
+  sea.return %b : i8
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

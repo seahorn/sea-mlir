@@ -25,7 +25,7 @@
 // loop's location), so a failed obligation is named where the run stops.
 // The body's asserts stay (Body safety). The summary's ops are cloned
 // once per use (Inv three times, Post_j twice); the verifier made them
-// pure integer ops that cannot fail.
+// pure integer and float ops that cannot fail.
 //
 // Replay prints (PureLoops.md, "Replay prints"): strong sea.print ops in
 // scopes `loop.<head>.<what>` (`<head>` the loop's name, loopNameOf;
@@ -35,7 +35,8 @@
 // terminator's block, as soon as the values are defined (before the loop
 // rules' asserts there and the obligation). A value is tagged by its
 // block argument's NameLoc name (as the manifest's `name`), else by its
-// position; only integer, address, pointer and struct values are printed
+// position; only integer, float, address, pointer and struct values are
+// printed
 // (a memory has no range to show), and a value sea::mayPrintStrong
 // refuses (a sea.box.all claim, which must reach asserts only) gets a tag
 // line instead. OpSem encodes no print and the VC takes the asserts'
@@ -43,7 +44,8 @@
 // (test/VC/loop-summary-prints.mlir), though a print may keep a value
 // alive that the lowering and the replay then compute.
 //
-// Fresh values (D6). The fresh state and v' are sea.nondet (integers) or
+// Fresh values (D6). The fresh state and v' are sea.nondet (integers and
+// floats; docs/design/FloatingPoint.md, 7.1 item 8) or
 // sea.mem.nondet (memories) at new sites, numbered after every site of the
 // program (in loop order: the state, then each Post exit's values), with
 // the context [*]: c·[*] with c the loop's context, which is empty here
@@ -63,14 +65,17 @@
 //                          the context [*]·[m], which a sea.loop body's
 //                          sites cannot carry);
 //   summarize.state-type   a state value, or a value of an exit with Post,
-//                          is neither an integer nor a memory (no fresh
-//                          pointer or struct: sea.ptr.nondet would make an
-//                          object, sea.struct.nondet makes null pointers);
+//                          is neither an integer, a float nor a memory (no
+//                          fresh pointer or struct: sea.ptr.nondet would
+//                          make an object, sea.struct.nondet makes null
+//                          pointers);
 //   summarize.mem-pointer-pieces / summarize.mem-tracked (D8)
 //                          a memory is havocked (a memory state, or a
 //                          memory value of an exit with Post) and the
 //                          program may put pointer pieces in a memory (a
-//                          sea.store of a non-integer value) or tracked
+//                          sea.store of an address or pointer value; a
+//                          float reaches memory only as the integer of a
+//                          sea.bitcast) or tracked
 //                          marks (an op with `tracked`, sea.tracking_on /
 //                          off): a fresh memory has neither, so it would
 //                          not cover such a state. Program-wide and
@@ -143,7 +148,7 @@ namespace {
 
 /// Facts of the whole program that decide D8.
 struct LoopProgramFacts {
-  Operation *pointerStore = nullptr; // a store of a non-integer value
+  Operation *pointerStore = nullptr; // a store of an address or pointer
   Operation *tracking = nullptr;     // tracked update or tracking marker
   /// the memory classes: a shadow chain's fresh value is a shadow
   /// sea.mem.nondet, a data chain's a data one
@@ -155,7 +160,8 @@ LoopProgramFacts programFacts(ProgramOp program) {
   f.roles = std::make_shared<MemoryRoles>(program.getOperation());
   program.walk([&](Operation *op) {
     if (auto st = dyn_cast<StoreOp>(op);
-        st && !isa<IntegerType>(st.getValue().getType()) && !f.pointerStore)
+        st && isa<AddrType, PtrType>(st.getValue().getType()) &&
+        !f.pointerStore)
       f.pointerStore = op;
     if ((isa<TrackingOnOp, TrackingOffOp>(op) || op->hasAttr("tracked")) &&
         !f.tracking)
@@ -164,7 +170,9 @@ LoopProgramFacts programFacts(ProgramOp program) {
   return f;
 }
 
-bool freshType(Type t) { return isa<IntegerType, MemType>(t); }
+/// A type with a fresh value: an integer or a float (sea.nondet), a memory
+/// (sea.mem.nondet).
+bool freshType(Type t) { return isa<IntegerType, MemType>(t) || isSeaFloat(t); }
 
 std::string typeText(Type t) {
   std::string s;
@@ -350,8 +358,8 @@ refusal(LoopOp loop, ProgramOp program, const Wto &wto,
     return std::make_pair(
         std::string("summarize.state-type"),
         std::string("a state value or a value of an exit with post is "
-                    "neither an integer nor a memory (no fresh pointer or "
-                    "struct in the first slice)"));
+                    "neither an integer, a float nor a memory (no fresh "
+                    "pointer or struct in the first slice)"));
   // a shadow memory in the state (or a post exit's values) is havocked by
   // an arbitrary shadow memory (sea.mem.nondet ... shadow); a memory value
   // that is shadow on some runs and data on others has no fresh value
@@ -446,7 +454,7 @@ private:
     return obligationLoc(what, loc);
   }
   /// Strong prints of `vals` in the scope `<loopTag>.<what>`, each tagged
-  /// by `names[k]`; a value of another type than integer, address,
+  /// by `names[k]`; a value of another type than integer, float, address,
   /// pointer or struct (a memory) is skipped (a sea.print shows a register
   /// value). A value no strong print may show (sea::mayPrintStrong: a
   /// box.all claim) gets the tag line `<name> = <unprinted: box.all
@@ -456,7 +464,8 @@ private:
     std::string scope = (loopTag + "." + what).str();
     bool opened = false;
     for (auto [v, name] : llvm::zip_equal(vals, names)) {
-      if (!isa<IntegerType, AddrType, PtrType, StructType>(v.getType()))
+      if (!isa<IntegerType, AddrType, PtrType, StructType>(v.getType()) &&
+          !isSeaFloat(v.getType()))
         continue;
       if (!opened)
         PrintScopeOp::create(b, loc, b.getStringAttr(scope));
@@ -798,7 +807,7 @@ json::Object argJson(StringRef from, unsigned index, Type t) {
       {"from", from.str()}, {"index", index}, {"type", typeText(t)}};
 }
 
-/// A region `^bb0(<types>): %ok = sea.call @<name>(<integer args>);
+/// A region `^bb0(<types>): %ok = sea.call @<name>(<integer and float args>);
 /// sea.yield %ok` in `r`, and the declaration of @<name> at the end of
 /// `module`; `from` names each type's source for the manifest. Fails on a
 /// name that the module has already.
@@ -824,7 +833,7 @@ generateRegion(Region &r, ModuleOp module, Location loc, std::string name,
   for (auto [from, types] : groups)
     for (auto [i, t] : llvm::enumerate(types)) {
       Value a = blk->addArgument(t, loc);
-      if (isa<IntegerType>(t)) {
+      if (isDeclArgType(t)) {
         operands.push_back(a);
         args.push_back(argJson(from, i, t));
       } else {
@@ -1014,8 +1023,6 @@ void assumeAsserts(ProgramOp q, ArrayRef<Operation *> keep,
 
 FailureOr<SummarizeCounts> summarizeLoops(ProgramOp program,
                                           const SummarizeOptions &opts) {
-  if (failed(refuseFloatValues(program, "summarize", "sea-summarize-loops")))
-    return failure();
   SummarizeCounts n;
   if (opts.stripMarkers)
     if (std::optional<Location> at = markerOf(program)) {

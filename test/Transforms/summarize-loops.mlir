@@ -146,7 +146,7 @@ sea.program @inner {
 }
 
 // A pointer state: no fresh pointer.
-// WARN-DAG: neither an integer nor a memory{{.*}}[summarize.state-type]
+// WARN-DAG: neither an integer, a float nor a memory{{.*}}[summarize.state-type]
 // CHECK-LABEL: sea.program @ptr_state
 // CHECK: sea.loop
 sea.program @ptr_state {

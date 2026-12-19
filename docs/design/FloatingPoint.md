@@ -563,7 +563,8 @@ Typed SSA work items, each with its tests:
    | sea-lower-seaimp, sea-verify-shadow, sea-apply-tracking, sea-lower-box-all, sea-merge-witnesses (floats are no witnesses), sea-normalize-bool, sea-expand-box-set, sea-scalarize-structs, sea-check-shadow-start, sea-lower-shadow, sea-drop-fresh-memhavoc, sea-guard-null-memhavoc, sea-lower-tracking, sea-lower-fat-pointers, sea-place-static, sea-check-align, sea-check-ptr-index, sea-widen-memory, sea-expand-mem-fill, sea-expand-small-memmove, sea-expand-memset, sea-assume-fold, sea-merge-asserts, sea-split-wide-access, sea-expand-intrinsics, sea-range-fold, sea-wrap-flags, sea-canonicalize, sea-prune-edges, sea-split-critical-edges, sea-refuse-loops, sea-refuse-calls (the VC lowering, `Passes.cpp`) | audited |
    | sea-inline-calls, sea-lower-lemmas, sea-link, sea-inline-loops, sea-lcssa, sea-unroll, sea-unroll-cut-query, sea-dump-loops, sea-stamp-block-ids, sea-erase-covers, sea-split-covers, sea-recover-asserts, sea-split-asserts, sea-split-assert-failures, sea-split-at-checks, sea-reach-target, sea-sink-assumes, sea-check-inb, sea-ptr-int-idiom, sea-print-strengthen, sea-print-weaken, sea-lower-ptr-index (the passes sea-vc runs around the lowering, and the GEP lowering) | audited |
    | sea-test-insert-prints (test pass) | audited; prints float values too |
-   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `summarize.float-value`, `instances.float-value`, `loop-writes.float-value` |
+   | sea-summarize-loops (with the loop write rules) | audited ("As implemented (passes)"): fresh float state, float arguments of the generated declarations |
+   | sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes | refused: `promote.float-value`, `isolate.float-value`, `erase-mem-ssa.float-value`, `instances.float-value`, `loop-writes.float-value` |
    | sea-lift-loops | its own per-loop refusal, `lift.float-value` (the loop stays CFG) |
 
    The sea-vc jobs that move a program into a module of a part of its own
@@ -937,10 +938,11 @@ what is easy and refuses the rest visibly.
   --unroll` encodes a float loop like an integer one
   (`test/Transforms/float/loop-state.mlir`: sea-run before and after
   sea-inline-loops, an unrolled lemma proved, a false one with replay).
-  Unchanged: sea-summarize-loops (with the loop write rules) and
-  sea-instantiate-assumes refuse a program with a float value
+  Unchanged then: sea-summarize-loops (with the loop write rules) and
+  sea-instantiate-assumes refused a program with a float value
   (`summarize.float-value`, `instances.float-value`), and sea-lift-loops
-  leaves a CFG loop carrying one as CFG (`lift.float-value`). The
+  left a CFG loop carrying one as CFG (`lift.float-value`); lifted since,
+  "As implemented (passes)". The
   oracle `sea-inline-loops-test --float=f32|f64` draws programs whose
   loops also carry a float accumulator and a float `ins` (sea.fp ops under
   random rounding modes, NaN / infinity / subnormal inputs, the value
@@ -1018,6 +1020,37 @@ what is easy and refuses the rest visibly.
   default cases and `test/Interp/float/exp.mlir`); through f64 no f16 or
   bf16 input is affected.
 
+### As implemented (passes)
+
+Goal: floats are scalars in the passes outside the VC lowering too, so a
+float program goes through the same workflows as an integer one. The S3
+argument (7.1 item 8) carries over: a float is an operand of moves and of
+the `sea.fp` ops only, never of a memory, pointer or integer op (ODS
+types), and reaches memory only as the integer of a `sea.bitcast`. Each
+pass below was audited for its `IntegerType` assumptions; the blanket
+`<pass>.float-value` refusal is gone from it.
+
+- sea-summarize-loops: a float state component, and a float value of an
+  exit with Post, gets a fresh float `sea.nondet` at `[*]`, as an integer
+  does (`summarize.state-type` now refuses pointers and structs only); the
+  summary regions read floats with `sea.fp` ops (the `sea.func` body rule,
+  10.1); the replay prints show float values in the `loop.<head>.*`
+  scopes. `generate=inv|inv-post` passes the float components to the
+  declarations with the integers, in order (`sea.func` takes floats, S3);
+  only memories, pointers, addresses and structs are `omitted`. The D8
+  test of pointer pieces reads a store of an address or pointer value
+  (exact: `sea.store` takes an integer, address or pointer, ODS). The
+  loop write rules' declarations (`fp.lo` / `fp.len`, `effect.value` /
+  `count` / `mask` / `gap`, `rank`, `tile.*`, `trips`) take the float
+  state, inputs and exit values the same way (`isDeclArgType`,
+  `lib/Transforms/PassUtils.h`); a written value is still an integer
+  store or a memset. Tests: `test/Transforms/float/summarize.mlir`
+  (proofs with z3 and Bitwuzla on f32 and f64, a step, a body and a Post
+  counterexample replayed with the fresh float state),
+  `summarize-generate.test`, `loop-rules.test` (an effect over a loop that
+  stores a float's bits and carries a float accumulator); the oracle
+  `sea-summarize-loops-test --float=f32|f64` (test/README.md).
+
 ## 8. Every hard case
 
 The IEEE choices (2.6) and the LLVM poison cases the ops meet, and what
@@ -1062,7 +1095,7 @@ this design does with each.
 | bf16 under Bitwuzla | `vc.fp-solver` (Bitwuzla 0.11.1 needs `--fpexp`; O18) | refuse |
 | FP nodes under Yices, arena, `--terms` | `vc.fp-solver` | refuse |
 | FP nodes under `--seam`, `--simplify` | opaque to the rewriter (O17) | exact |
-| a pass not audited for float types | `<pass>.float-value` (S3: sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-summarize-loops, sea-instantiate-assumes, sea-test-loop-writes; sea-lift-loops per loop) | refuse |
+| a pass not audited for float types | `<pass>.float-value` (sea-promote-allocas, sea-isolate-allocas, sea-erase-mem-ssa, sea-instantiate-assumes, sea-test-loop-writes; sea-lift-loops per loop; sea-summarize-loops audited, "As implemented (passes)") | refuse |
 | an op whose verifier is not audited for float types | `<op>.float-value` (none since the numerics stage: `sea.loop` takes floats) | refuse |
 
 ## 9. Validation
@@ -1202,8 +1235,8 @@ does; sea-mlir has no exporter of its own for them.
   are not audited (7.1 item 2). The summary regions of a `sea.loop` (`inv`,
   `post`) follow the `sea.func` body rule (`sea::macroBodyRefusal`), so
   they admit float values computed from the integer state; sea-run ignores
-  them, as every summary, and sea-summarize-loops refuses the program
-  (`summarize.float-value`). A struct with a float leaf counts as a float
+  them, as every summary, and sea-summarize-loops refused the program
+  (`summarize.float-value`, lifted: "As implemented (passes)"). A struct with a float leaf counts as a float
   value in these refusals (`containsSeaFloat`): sea-run, sea-lift-loops and
   the `sea.loop` verifier refuse it as they refuse a float.
 - `link.fp-env-mismatch` is read strictly (section 6): a side file with
