@@ -94,8 +94,9 @@ public:
            llvm::StringRef object, unsigned cellWidth, std::string &origin);
 
   /// The value of an op the VC abstracts as an uninterpreted function
-  /// (a math op, isFpMathUf, under sea-vc --fp-math=uf, a sea.call of a sea.uf
-  /// declaration; docs/design/UninterpretedFunctions.md, sections 6 and 7)
+  /// (a math op, isFpMathUf, under sea-vc --fp-math=uf; a sea.call of a
+  /// sea.uf declaration; docs/design/UninterpretedFunctions.md, sections 6
+  /// and 7)
   /// at operand values \p args, keyed by those values (a model's table): a
   /// value (and \p origin) to take instead of computing the op,
   /// std::nullopt to compute it (the default: every source but a replay of
@@ -168,7 +169,7 @@ public:
 
   /// sea-vc --fp-math=uf or sea.uf calls: take the value of each abstracted
   /// op (isFpMathUf, a sea.uf call) from \p reads (a replay of a model: its
-  /// table), keyed by the function (sea::ufNameOf) and the argument bits,
+  /// tables), keyed by the function (sea::ufNameOf) and the argument bits,
   /// so a run of another copy of the
   /// program (sea-vc's abstract program) follows the same function; an
   /// argument \p reads do not have gets 0 (the model's default where it
@@ -266,7 +267,7 @@ struct NondetRead {
 };
 
 /// An execution of an op the VC may abstract as an uninterpreted function
-/// (sea.fp.exp; NondetSource::ufValue): its operand values, its value and
+/// (isFpMathUf; NondetSource::ufValue): its operand values, its value and
 /// where that came from (`real`: computed; else the source's origin).
 /// (sea.fp.exp; a sea.call of a sea.uf declaration, whose value always
 /// comes from the source)
@@ -341,7 +342,8 @@ struct RunResult {
   std::string message;
   llvm::SmallVector<NondetRead> reads;
   llvm::SmallVector<CellRead> cellReads;
-  /// The sea.fp.exp and sea.uf call executions, in order (UfRead), with
+  /// The executions of the abstracted math ops and sea.uf calls, in order
+  /// (UfRead), with
   /// RunOptions::recordUfReads.
   llvm::SmallVector<UfRead> ufReads;
   /// The FP environment the run computed under (FpEnv::text), set when it

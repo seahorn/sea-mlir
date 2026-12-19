@@ -201,12 +201,12 @@ As implemented (first version):
   evaluated on the lowered model).
 - `--reach`: an unreachable answer holds for every function that agrees
   with exp at the constant arguments the lowering folds
-  (`FpExpOp::fold`), so for exp; that is what a vacuity check needs. A
+  (the folders, ops without ulp), so for exp; that is what a vacuity check needs. A
   reachable answer holds for the model's table (run A, validated as
   before; under `--seam` its A-INB check runs the abstract program with
   the same table). Run B runs per reachable target too: a target it
   reaches, under `--seam` with its own A-INB check (the abstract program
-  with the real exp, its steps in the ledger) not violated (undetermined:
+  with run B's values, its steps in the ledger) not violated (undetermined:
   `inb=undetermined`), or a concrete run of `--reach-corpus` /
   `--reach-fuzz` reaches, is `uf=real`; the others `uf=model`
   (`reach.summary` counts them, `uf-model=`). Run B is a run of the
@@ -743,9 +743,10 @@ An unsat has no run, so it rests on the axioms of its instances:
 
 ## 11. Decisions
 
-- **D1.** First version: `sea.fp.exp` only, behind `--fp-math=uf`, as a
+- **D1.** First version: `sea.fp.exp` only, behind `--fp-exp=uf`, as a
   UF application (`FAPP`) lowered by the Ackermann step; user
-  declarations next, n-ary after a use. Accepted.
+  declarations next, n-ary after a use. Accepted. (Now `--fp-math=uf`,
+  FpMath.md M10.)
 - **D2.** UF applications always lowered eagerly, whatever `--ackermannize`
   says; no lazy / native switch in the first version; counters and a
   pair-count warning. Accepted.

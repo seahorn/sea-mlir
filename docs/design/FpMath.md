@@ -8,7 +8,14 @@ attribute, `fp.ulp`, no folding, the bound check) and step 5 without the
 `fnval:` rows of a confirmed sat (`--fp-math=refuse|uf`, run B with the
 bound, the `uf.value` fields) and step 6 without the f32 rsqrt driver
 (the `--exhaustive-fp` batches of the four ops). The rows, input and
-output, come with the row syntax of user UFs (6.2). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
+output, come with the row syntax of user UFs (6.2). Validation is
+narrower than section 8: rsqrt is checked against `decimal` only (no z3
+bracket over reals); the step helper's unit test counts APFloat `next`
+steps from a sample of f16 values (every f16 pair within 8 steps of
+every 37th encoding) and the edges, and M2's conversion hypothesis is
+unchecked; no bounded op is in check-semantics.py's NO_FOLD list (the
+no-fold property is a lit test, test/Interp/float/ulp-bound.mlir, for
+each of the five ops with `ulp 1`). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
 and docs/design/UninterpretedFunctions.md (sections 5 and 6, `--fp-exp=uf`),
 and changes two accepted decisions of the latter (UF D1 and D4; M10 and
 M14 say why).
@@ -334,7 +341,8 @@ process).
 
 ### 7.3 Counterexamples: run B with the bound
 
-Today run B uses the real exp. With bounds, "real" is a set of tables.
+Before the bounds run B used the reference exp. With bounds, the declared
+semantics is a set of tables.
 Proposed run B (M13): at each application, the model's value if it is
 within the bound of the reference (5.1; for an op without `ulp`, equal to
 it), else the reference. That table is a valid function: rows keyed by
@@ -491,6 +499,9 @@ Recommendation, accepted: **(a)**, with `rsqrtf` as a cross-check in the gate.
 | (d) MPFR | any function, any mode | a new LGPL dependency for one function |
 
 Recommendation, accepted: **(a)** now, (c) as a follow-up that lets (a) shrink.
+As implemented: 203 headers, 1.6 MB, the closure of `log` and `logf`
+only (rsqrt is computed with integer arithmetic, so `rsqrtf` is not
+vendored).
 
 ### M9. Folding
 

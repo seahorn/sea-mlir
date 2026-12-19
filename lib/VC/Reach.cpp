@@ -75,15 +75,17 @@ ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
   const bool plantMismatch = ro.plantMismatch && !realUf;
   if (plantMismatch)
     ++r.mismatches;
-  // realUf (--fp-math=uf): the real exp instead of the model's table, and
-  // no value compared (UninterpretedFunctions.md, section 6, run B)
+  // realUf (--fp-math=uf): run B, the values the ops' declarations allow
+  // instead of the model's tables, and no value compared
+  // (UninterpretedFunctions.md, section 6; FpMath.md, 7.3)
   ModelSource source(model, sem, ctx, /*ufFromModel=*/!realUf);
   RunOptions options;
   options.prints = false;
   options.warnEarlierVersion = false;
   options.addr0IsNull = ro.addr0IsNull;
   options.memhavocNullNoop = ro.memhavocNullNoop;
-  // run A's values of the abstracted math ops and sea.uf calls: its A-INB check follows the same table
+  // run A's values of the abstracted math ops and sea.uf calls: its A-INB
+  // check follows the same tables
   options.recordUfReads = sem.ufAny() && !realUf;
   options.onValue = [&](Value v, const llvm::APInt &interp) {
     if (r.reached || realUf)
@@ -272,8 +274,9 @@ struct AbstractRun {
   }
 };
 
-/// \p placed's own exp values (RunResult::ufReads, the model's table under
-/// --fp-math=uf; none: the real exp), so the check follows that run.
+/// \p placed's own values of the abstracted ops (RunResult::ufReads, the
+/// model's tables under --fp-math=uf; none: the run computed them), so the
+/// check follows that run.
 AbstractRun runAbstract(ProgramOp abs, const RunResult &placed,
                         const ReachOptions &ro) {
   InputSource inputs(InputSource::Missing::Error);
@@ -645,7 +648,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       raw_string_ostream os(rec.text);
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=run by=" << d.by;
-      // a concrete run computes the real exp; values of sea.uf functions
+      // a concrete run computes the ops' reference values; values of sea.uf functions
       // it took from its table (drawn or given) make the answer depend on
       // them (uf=model)
       ufField(rec, os, i, !d.ufDependent);
@@ -738,10 +741,11 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
           ReachReplay rp =
               replayToTarget(program, m, sem, ctx, index, t.op, options);
           mismatches = rp.mismatches;
-          // run B: the model's inputs, the real exp; the targets it
-          // reaches are reachable for the real function, under --seam
-          // only those its own A-INB check (the abstract program with the
-          // real exp) reaches inside every object
+          // run B: the model's inputs, the values the ops' declarations
+          // allow; the targets it reaches are reachable for the declared
+          // semantics, under --seam only those its own A-INB check (the
+          // abstract program with run B's values) reaches inside every
+          // object
           // (an undetermined check: uf=real, inb=undetermined, as for run
           // A). Run B is a run of the program: if its check finds it
           // leaving an object before the target, A-INB is broken, as for
@@ -845,12 +849,14 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
                            "breaks; the program has a memory-safety error",
                        t.op->getLoc());
           } else if (realOwn == InbCheck::Violated) {
-            // run B (the real exp) leaves an object before the target
+            // run B (the values the ops' declarations allow) leaves an
+            // object before the target
             replayStatus = "memory-error";
             memErrorRun = "real";
             memError = true;
             diag::warn("vc.reach-replay-memory-error",
-                       "the run with the real exp (--fp-math=uf, run B) on a "
+                       "run B (--fp-math=uf, the values the ops' "
+                       "declarations allow) on a "
                        "reach model's inputs leaves an object without "
                        "reaching its target (the input program, every "
                        "access checked: " +

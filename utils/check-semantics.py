@@ -107,13 +107,14 @@ format, last, from a generator of its own: the reference is Python's
 decimal exp at 60 digits rounded once to the format (independent of LLVM
 libc and of the host's libm, which is not correctly rounded); edge values,
 inputs around the overflow and underflow thresholds and 0, random values.
+No sea-expr-eval line (the VC refuses exp). --exhaustive-fp checks every
+f16 and bf16 input and 2^16 inputs of f32 and of f64, also against mpmath.
 `sea.fp.log` and `sea.fp.rsqrt` (to nearest even only; FpMath.md), on every
 format, last, from a generator of their own: the reference is Python's
 decimal ln / sqrt at 60 digits rounded once to the format (as exp's); edge
 values, inputs around 1, the subnormals and the largest values, random
-positive values. No sea-expr-eval line (the VC refuses both).
-No sea-expr-eval line (the VC refuses exp). --exhaustive-fp checks every
-f16 and bf16 input and 2^16 inputs of f32 and of f64, also against mpmath.
+positive values. No sea-expr-eval line (the VC encodes neither;
+--fp-math=uf makes them UFs).
 `sea.fp.sqrt` and `sea.fp.reciprocal` (docs/design/FpMath.md), on every
 format under the five modes, last, from a generator of their own: the
 reference is z3's fp.sqrt / fp.div of 1.0, the VC's encoding checked with

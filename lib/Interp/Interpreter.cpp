@@ -991,9 +991,10 @@ private:
   /// conversion without `saturating`) and the warning
   /// interp.fp-to-int-saturated.
   std::optional<APInt> evalValue(Operation &op, ArrayRef<APInt> operands);
-  /// The value of a pure op of a program or body: for sea.fp.exp the
-  /// source's value when it gives one (NondetSource::ufValue), else
-  /// evalValue's; each sea.fp.exp recorded (RunResult::ufReads). Fails (with
+  /// The value of a pure op of a program or body: for a math op the VC may
+  /// abstract (isFpMathUf) the source's value when it gives one
+  /// (NondetSource::ufValue), else evalValue's; each such op recorded
+  /// (RunResult::ufReads). Fails (with
   /// \p error) when the source fails; none when evalValue has none.
   FailureOr<std::optional<APInt>>
   valueOf(Operation &op, ArrayRef<APInt> operands, std::string &error);

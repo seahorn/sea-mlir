@@ -53,8 +53,9 @@ llvm::APInt canonicalNaNBits(const llvm::fltSemantics &sem);
 bool isSaturatingFpToInt(mlir::Operation *op);
 
 /// True if the VC encodes \p op with FP terms (FloatingPoint.md, 7.3): the
-/// arithmetic ops and the conversions. sea.fp.cmp, sea.fp.class and
-/// sea.bitcast are bit-vector logic: no FP term, every backend.
+/// arithmetic ops (sqrt / reciprocal without ulp) and the conversions.
+/// sea.fp.cmp, sea.fp.class and sea.bitcast are bit-vector logic: no FP
+/// term, every backend.
 bool encodesFpTerms(mlir::Operation *op);
 
 /// True for the math ops that take a declared error bound `{ulp = n}`:

@@ -337,8 +337,8 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
       ptrInt->onOp(op, valueOf);
     };
   }
-  // under UFs: the path (run A against run B), and run A's values of the abstracted math ops and sea.uf
-  // values
+  // under UFs: the path (run A against run B), and run A's values of the
+  // abstracted math ops and sea.uf calls
   if (sem.ufAny()) {
     options.recordUfReads = true;
     auto inner = std::move(options.onOp);

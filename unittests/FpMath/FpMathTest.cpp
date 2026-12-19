@@ -85,6 +85,41 @@ int main() {
   expect(sea::fpSteps(sem, f32(0xbf800002), f32(0xbf800000)) == 2u,
          "negative values");
 
+  // fpSteps against a definition by counting APFloat::next steps: from a
+  // sample of f16 values c (every 37th encoding, NaNs skipped), each value
+  // k <= 8 steps up and down that keeps c's sign and is no NaN is
+  // fpSteps(y, c) = k (FpMath.md, 8)
+  {
+    const llvm::fltSemantics &h = llvm::APFloat::IEEEhalf();
+    unsigned bad = 0, pairs = 0;
+    for (uint32_t a = 0; a < (1u << 16); a += 37) {
+      llvm::APFloat c(h, APInt(16, a));
+      if (c.isNaN())
+        continue;
+      for (bool down : {false, true}) {
+        llvm::APFloat y = c;
+        for (uint64_t k = 1; k <= 8; ++k) {
+          llvm::APFloat prev = y;
+          y.next(down);
+          if (y.isNaN() || y.isNegative() != c.isNegative() ||
+              y.bitwiseIsEqual(prev))
+            break;
+          ++pairs;
+          if (sea::fpSteps(h, y.bitcastToAPInt(), c.bitcastToAPInt()) != k)
+            ++bad;
+        }
+      }
+    }
+    expect(bad == 0 && pairs > 10000, "f16 steps by APFloat::next (" +
+                                          std::to_string(pairs) + " pairs, " +
+                                          std::to_string(bad) + " wrong)");
+  }
+  // powers of two: one step down crosses the binade
+  for (uint32_t p2 : {0x3c00u, 0x0400u, 0x7800u})
+    expect(sea::fpSteps(llvm::APFloat::IEEEhalf(), APInt(16, p2 - 1),
+                        APInt(16, p2)) == 1u,
+           "f16 power of two");
+
   // names (M12)
   expect(sea::fpMathFnName(exp2) == "fn.sea.fp.exp.f32.rne.ulp2", "name exp");
   expect(sea::fpMathFnName(exp0) == "fn.sea.fp.exp.f32", "name exact exp");

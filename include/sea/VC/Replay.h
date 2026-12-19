@@ -142,9 +142,10 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
 
 /// Run B of a sat under uninterpreted functions
 /// (docs/design/UninterpretedFunctions.md, section 6): `program` on the
-/// model's inputs with the real functions (sea.fp.exp computed, not taken
-/// from the model), no validation (replayOriginal's shape); the path in
-/// ReplayResult::blocks.
+/// model's inputs, each abstracted math op taking the model's value where
+/// its declaration allows it and the reference elsewhere (ModelSource with
+/// ufFromModel false; FpMath.md, 7.3), no validation (replayOriginal's
+/// shape); the path in ReplayResult::blocks.
 ReplayResult replayReal(ProgramOp program, solver::Model &model, SeaOpSem &sem,
                         OpSemContext &ctx, bool addr0IsNull = true,
                         bool memhavocNullNoop = true);

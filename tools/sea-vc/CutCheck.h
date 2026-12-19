@@ -145,7 +145,7 @@ struct Job {
 /// erased every cut); the lines that explain a failure status of the
 /// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8); and under
 /// --fp-math=uf the two runs' answer (`uf-cex*`, `uf.value`, `vc.uf-model`:
-/// a cut reached only with the model's table of exp), and the values of
+/// a cut reached only with the model's tables), and the values of
 /// sea.uf functions the cut's run took (`fnval`). The key is the
 /// record's `key`, else its text's.
 inline bool isLedgerKey(llvm::StringRef key) {
@@ -436,8 +436,8 @@ inline int run(const Job &job, out::Emitter &out) {
       return failedRound(round.error, 1);
     if (round.rc == 0 && round.result == "unsat")
       return reached.empty() ? status("unreachable", 0) : status("reached", 9);
-    // --fp-math=uf: a sat the real exp does not confirm (status 10) reaches
-    // the cut with the model's table: reported, uf=model
+    // --fp-math=uf: a sat run B does not confirm (status 10) reaches the
+    // cut with the model's tables: reported, uf=model
     const bool ufOnly = round.rc == 10 && round.ufModel;
     const bool sat = round.rc == 0 && round.result == "sat";
     if (sat || ufOnly) {

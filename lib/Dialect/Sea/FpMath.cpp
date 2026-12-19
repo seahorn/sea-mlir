@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Dialect/Sea/FpMath.h"
+#include "sea/Dialect/Sea/FpOps.h"
 
 // LLVM libc's correctly rounded log / logf, header-only (third_party/
 // llvm-libc, utils/vendor-llvm-libc.py; FpMath.md, M8)
@@ -90,10 +91,6 @@ std::pair<APInt, bool> isqrt(const APInt &a) {
   return {x, x * x == a2};
 }
 
-APInt canonicalNaN(const llvm::fltSemantics &sem) {
-  return APFloat::getQNaN(sem).bitcastToAPInt();
-}
-
 } // namespace
 
 APInt roundExact(const llvm::fltSemantics &sem, bool negative, const APInt &q,
@@ -129,8 +126,11 @@ APInt roundExact(const llvm::fltSemantics &sem, bool negative, const APInt &q,
   case RoundingMode::TowardNegative:
     up = negative && (round || below);
     break;
-  default: // TowardZero
+  case RoundingMode::TowardZero:
     break;
+  case RoundingMode::Dynamic:
+  case RoundingMode::Invalid:
+    llvm_unreachable("roundExact takes a static rounding mode");
   }
   if (up)
     n += 1;
@@ -162,7 +162,7 @@ APInt fpSqrtBits(const llvm::fltSemantics &sem, const APInt &x, RoundingMode rm,
   if (inexact)
     *inexact = false;
   if (a.isNaN() || (a.isNegative() && !a.isZero()))
-    return canonicalNaN(sem);
+    return canonicalNaNBits(sem);
   if (a.isZero() || a.isInfinity())
     return x;
   Fmt f(sem);
@@ -187,7 +187,7 @@ APInt fpRsqrtBits(const llvm::fltSemantics &sem, const APInt &x,
   if (inexact)
     *inexact = false;
   if (a.isNaN() || (a.isNegative() && !a.isZero()))
-    return canonicalNaN(sem);
+    return canonicalNaNBits(sem);
   if (a.isZero())
     return f.inf(a.isNegative());
   if (a.isInfinity())
@@ -252,7 +252,7 @@ std::optional<APInt> fpLogBits(const llvm::fltSemantics &sem, const APInt &x) {
     return std::nullopt;
   }
   if (APFloat(sem, r).isNaN())
-    return canonicalNaN(sem);
+    return canonicalNaNBits(sem);
   return r;
 }
 

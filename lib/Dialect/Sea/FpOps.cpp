@@ -241,9 +241,12 @@ LogicalResult FpConvertOp::verify() {
 }
 
 bool encodesFpTerms(Operation *op) {
-  return isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpSqrtOp,
-             FpReciprocalOp, FpConvertOp, FpFromSIOp, FpFromUIOp, FpToSIOp,
-             FpToUIOp>(op);
+  // sqrt / reciprocal with ulp are uninterpreted functions (isFpMathUf),
+  // no FP term
+  if (isa<FpSqrtOp, FpReciprocalOp>(op))
+    return !fpUlpOf(op);
+  return isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpConvertOp,
+             FpFromSIOp, FpFromUIOp, FpToSIOp, FpToUIOp>(op);
 }
 
 bool isSaturatingFpToInt(Operation *op) {

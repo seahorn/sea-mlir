@@ -20,6 +20,9 @@ Each item is described in full in its entry below.
   of `unroll-cuts:` (jsonl `uf_model`), and the job's relayed two-run
   records as kinds `unroll-cuts.uf-cex`, `unroll-cuts.uf-cex-at`,
   `unroll-cuts.uf-value`. Without the option nothing changes.
+  `uf.value:` lines end with ` ulp=<n> [steps=<d>]` for an op with a
+  declared bound; the jsonl `uf-value` field `fn` is the op's short name
+  (`exp`, `log`, `rsqrt`, `sqrt`, `reciprocal`), with `ulp` and `steps`.
 - New with `sea.uf` declarations only (no option): `vc.ackermann-uf:` lines
   for `fn.<symbol>`, the ledger line `assume.uf-function: funcs=<n>
   calls=<n> names=<list>`, `vc.uf-model:`, the line `fnval: fn=<f>
@@ -65,6 +68,10 @@ Each item is described in full in its entry below.
   `uf.instances: lemma=<A> n=<n>` and the diagnostic kinds
   `uf.trigger-unused`, `uf.instances-large`, `uf.instance-size-large`,
   `uf-instantiate.region`, `uf-instantiate.call`.
+- `sea-vc --fp-exp` is removed (it was in no release): `--fp-math=uf`
+  (breaking for scripts that used the unreleased option).
+- New diagnostic kinds of the verifier: `fp.ulp`, `fp.log-rounding-mode`,
+  `fp.rsqrt-rounding-mode`.
 
 ### Changes
 
@@ -197,7 +204,7 @@ Each item is described in full in its entry below.
   rounded `log` / `logf`, vendored as header-only sources in
   `third_party/llvm-libc` (`utils/vendor-llvm-libc.py`; f16 and bf16
   through the binary64 result), rsqrt exactly with integer arithmetic.
-  sea-vc refuses both (`vc.fp-op-unsupported`).
+  sea-vc refuses both (`vc.fp-op-unsupported`) unless `--fp-math=uf`.
 - A declared error bound on the sea.fp math ops: `sea.fp.exp` / `log` /
   `sqrt` / `rsqrt` / `reciprocal ... ulp n` (1 <= n < 2^31, else
   `fp.ulp`) is one fixed function per (op, type, mode, n) within n steps
@@ -205,7 +212,7 @@ Each item is described in full in its entry below.
   a hardware table (docs/design/FpMath.md, section 5). Bounded ops do not
   fold; sea-run computes the correctly rounded value (one valid table;
   rows of the table as inputs are a later step). sea-vc refuses a
-  bounded op for now (`vc.fp-op-unsupported`).
+  bounded op (`vc.fp-op-unsupported`) unless `--fp-math=uf`.
 
 ## 0.12.0
 

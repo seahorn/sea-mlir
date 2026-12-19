@@ -69,7 +69,7 @@ CORPUS: reach.summary: targets=5 reachable=4 unreachable=1 {{.*}} uf-model=1
 // as with a nondet in place of exp.
 RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir > %t/seam.txt 2>&1; test $? -eq 4'
 RUN: FileCheck %s --check-prefix=SEAM < %t/seam.txt
-SEAM: the run with the real exp (--fp-math=uf, run B) {{.*}}offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
+SEAM: run B (--fp-math=uf, the values the ops' declarations allow) {{.*}}offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
 SEAM: reach: s.c:3:1 reachable op=sea.cover replay=memory-error run=real uf=model
 RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir > %t/seam.out 2>/dev/null; test $? -eq 4'
 RUN: bash -c 'sea-vc --fp-math=uf --reach=covers --lower --seam --reach-model-runs=false --format=jsonl %t/seam.mlir > %t/seam.jsonl; test $? -eq 4'

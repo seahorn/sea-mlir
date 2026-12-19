@@ -29,15 +29,16 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
                                   model's run)
   reach.summary: targets=<n> reachable=<n> unreachable=<n> unknown=<n>
                  queries=<n> time=<s> [model-runs=<n>] [uf-model=<n>]
-  --fp-math=uf (sea.fp.exp an uninterpreted function): an unreachable
-  answer holds for every function that agrees with exp at the constant
-  arguments the lowering folds (FpExpOp::fold), so for exp (vacuity). A
-  reachable one has uf=real when a run with the model's inputs and the
-  real exp (run B) reaches the target too (under --seam its own A-INB
-  check, the abstract program with the real exp, not violated; an
-  undetermined check adds inb=undetermined), or a concrete run (via=run)
-  reached it; else uf=model: reachable for the model's table of exp only
-  (the real exp may or may not reach it); uf-model= counts those.
+  --fp-math=uf (the math ops without an exact encoding uninterpreted
+  functions): an unreachable answer holds for every function that agrees
+  with the reference at the constant arguments the lowering folds (the
+  folders, ops without ulp), so for the declared semantics (vacuity). A
+  reachable one has uf=real when run B (the model's inputs, the values
+  the ops' declarations allow) reaches the target too (under --seam its
+  own A-INB check, the abstract program with run B's values, not
+  violated; an undetermined check adds inb=undetermined), or a concrete
+  run (via=run) reached it; else uf=model: reachable for the model's
+  tables only; uf-model= counts those.
   sea.uf calls (functions the module does not define): uf=model marks a
   UF-dependent answer, a real one for that function. A target a run
   reaches after taking a sea.uf value from the model's table is

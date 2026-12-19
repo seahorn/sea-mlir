@@ -6,7 +6,7 @@
 // The declared error bound `ulp n` of the sea.fp math ops
 // (docs/design/FpMath.md, sections 5 and 6.2): one function per (op,
 // type, mode, n). sea-run computes the correctly rounded reference (one
-// valid table); the bound check itself: test/Unit/fp-math.test.
+// valid table); the bound check itself: test/Dialect/Sea/fp-math-bound.test.
 
 // RT: sea.fp.exp to_nearest_even %{{.*}} ulp 2 : f32
 // RT: sea.fp.sqrt upward %{{.*}} ulp 1 : f32
@@ -21,8 +21,17 @@
 
 // a bounded op does not fold; the op without ulp does
 // FOLD-LABEL: sea.program @folds
+// FOLD-NOT: {{sea.fp.[a-z]+ [a-z_]+ %[a-z0-9_]+ : f32}}
 // FOLD: sea.fp.exp to_nearest_even %{{.*}} ulp 1 : f32
-// FOLD-NOT: sea.fp.exp
+// FOLD-NOT: {{sea.fp.[a-z]+ [a-z_]+ %[a-z0-9_]+ : f32}}
+// FOLD: sea.fp.sqrt toward_zero %{{.*}} ulp 1 : f32
+// FOLD-NOT: {{sea.fp.[a-z]+ [a-z_]+ %[a-z0-9_]+ : f32}}
+// FOLD: sea.fp.log to_nearest_even %{{.*}} ulp 1 : f32
+// FOLD-NOT: {{sea.fp.[a-z]+ [a-z_]+ %[a-z0-9_]+ : f32}}
+// FOLD: sea.fp.rsqrt to_nearest_even %{{.*}} ulp 1 : f32
+// FOLD-NOT: {{sea.fp.[a-z]+ [a-z_]+ %[a-z0-9_]+ : f32}}
+// FOLD: sea.fp.reciprocal upward %{{.*}} ulp 1 : f32
+// FOLD-NOT: {{sea.fp.[a-z]+ [a-z_]+ %[a-z0-9_]+ : f32}}
 // FOLD: sea.halt
 
 // VC: sea.fp.sqrt with a declared bound (ulp) is computed by sea-run only{{.*}}[vc.fp-op-unsupported]
@@ -51,10 +60,21 @@ sea.program @bounded {
 
 sea.program @folds {
   %one = sea.const 1.0 : f32
+  %four = sea.const 4.0 : f32
   %a = sea.fp.exp to_nearest_even %one ulp 1 : f32
   %b = sea.fp.exp to_nearest_even %one : f32
+  %c = sea.fp.sqrt toward_zero %four ulp 1 : f32
+  %d = sea.fp.log to_nearest_even %four ulp 1 : f32
+  %e = sea.fp.rsqrt to_nearest_even %four ulp 1 : f32
+  %f = sea.fp.reciprocal upward %four ulp 1 : f32
+  %g = sea.fp.sqrt toward_zero %four : f32
   sea.print "a" %a : f32
   sea.print "b" %b : f32
+  sea.print "c" %c : f32
+  sea.print "d" %d : f32
+  sea.print "e" %e : f32
+  sea.print "f" %f : f32
+  sea.print "g" %g : f32
   sea.halt
 }
 

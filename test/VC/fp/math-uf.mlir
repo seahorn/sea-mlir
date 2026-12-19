@@ -33,6 +33,8 @@
 // run B keeps the model's value (the bound allows it): confirmed
 // RUN: sea-vc --fp-math=uf --program=in_bound %s | FileCheck %s --check-prefix=INB
 // RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=in_bound --solver=bitwuzla %s | FileCheck %s --check-prefix=INB %}
+// a bounded sqrt is a UF, no FP term: yices (no FP theory) runs it
+// RUN: %if yices %{ sea-vc --fp-math=uf --program=in_bound --solver=yices %s | FileCheck %s --check-prefix=INB %}
 // INB: vc.ackermann-uf: fn.sea.fp.sqrt.f32.rtp.ulp1 apps=1
 // INB: replay: assert-failed
 // INB: uf-cex: confirmed path=same

@@ -10035,7 +10035,8 @@ int main(int argc, char **argv) {
                    : solvedModel;
     // --fp-math=uf: each uninterpreted function a finite table from the
     // model (UfModel), outermost: every evaluation of a term with an
-    // application, and run A's sea.fp.exp values, read through it
+    // application, and run A's values of the abstracted ops, read through
+    // it
     std::unique_ptr<expr::UfModel> ufModel;
     if (sem.ufAny())
       ufModel = std::make_unique<expr::UfModel>(wordsOrSolved, ufAck);
@@ -10076,7 +10077,7 @@ int main(int argc, char **argv) {
                          "bug in the Ackermann reduction");
     }
     // under --fp-math=uf always, also when no application is left in the
-    // query (run A's exp values are then all defaults)
+    // query (run A's values of the abstracted ops are then all defaults)
     if (ufModel) {
       for (size_t f = 0; f < ufAck.functions().size(); ++f)
         (void)ufModel->function(f);
@@ -10481,7 +10482,8 @@ int main(int argc, char **argv) {
         rd.value.toStringUnsigned(text);
         inputs.set(rd.site, sea::ctxText(rd.ctx), std::string(text));
       }
-      // --fp-math=uf: the replay's exp values (the model's table)
+      // --fp-math=uf: the replay's values of the abstracted ops (the
+      // model's tables)
       if (!replay.run.ufReads.empty())
         inputs.useUfTable(replay.run.ufReads);
       sea::RunOptions absOptions;
@@ -10500,8 +10502,9 @@ int main(int argc, char **argv) {
         if (abs.at)
           vout() << "seam.inb-violation-at: " << abs.at->getLoc() << "\n";
         gOut->flush();
-        // --fp-math=uf: the run took exp from the model's table, so the
-        // access is the program's only if the real exp gives those values
+        // --fp-math=uf: the run took the abstracted ops' values from the
+        // model's tables, so the access is the program's only if the
+        // functions take those values
         const bool ufTableRun = !replay.run.ufReads.empty();
         sea::diag::error(
             "vc.seam-inb-spurious",

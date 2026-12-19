@@ -392,15 +392,16 @@ execution the job considers reaches.
 
 Uninterpreted functions (`--fp-math=uf`,
 UninterpretedFunctions.md): a cut the job reaches only with the model's
-table of exp (its sat is `uf-cex: unconfirmed`, the job's status 10) is
+tables (its sat is `uf-cex: unconfirmed`, the job's status 10) is
 reported as reached, `unroll-bound-reached: ... uf=model`, and
 `unroll-cuts:` ends with `uf-model=<n>`; under `--reach` the cut target's
 `reach:` line carries `uf=model` and the cut lines the same marks. The
 run's status is 9 also when every reached cut is `uf=model`: the bound
-is reached for some interpretation of exp, the model's, so the unroll
-bound is not discharged (an unsat of the cut query, which holds for
-every function, would be); whether the real exp reaches the cut is
-open. A cut the real exp reaches too has no mark.
+is reached for some interpretation of the functions, the model's, so
+the unroll bound is not discharged (an unsat of the cut query, which
+holds for every function, would be); whether run B (the values the ops'
+declarations allow, FpMath.md 7.3) reaches the cut is open. A cut run B
+reaches too has no mark.
 
 When the cut check runs, and which answer wins:
 
