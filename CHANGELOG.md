@@ -139,8 +139,8 @@ Each item is described in full in its entry below.
   declarations (docs/design/UninterpretedFunctions.md, section 7).
 - Axioms over uninterpreted functions: `sea.lemma @A axiom requires {...}
   ensures {...}`, no body and no obligation, a fact about `sea.fp.exp`
-  (its regions must mention it, `lemma.axiom-no-uf`; no `engine`, applied
-  in programs only). An application `sea.apply @A(t)` is the instance
+  or a `sea.uf` function (its regions must mention one,
+  `lemma.axiom-no-uf`; no `engine`, applied in programs only). An application `sea.apply @A(t)` is the instance
   `R(t) -> E(t)`: sea-lower-lemmas (both modes) makes it an assume named
   `apply.A.k.implication` marked `sea.axiom`, which sea-vc encodes as a
   global conjunct of the query (not guarded by its block). Under
@@ -159,8 +159,10 @@ Each item is described in full in its entry below.
   `lemma.axiom-forged`. sea-run checks axioms marked `trigger` at each
   application of their function, as an implicit `sea.apply`. `--reach`,
   `--check-inb` and `--split-asserts` keep the instances (a part's cone
-  may drop one: sound). A lemma with a body over exp stays refused
-  (`lemma.uf`). docs/design/Lemmas.md, "Axioms";
+  may drop one: sound). A lemma with a body over exp or a `sea.uf` stays
+  refused (`lemma.uf`, sea-vc and sea-split-lemmas); `sea-split-lemmas`
+  takes axioms over either. Run B is for exp only; for a `sea.uf`, sea-run
+  checks the axioms with the values a run takes. docs/design/Lemmas.md, "Axioms";
   docs/design/UninterpretedFunctions.md, section 9.
 - Unary triggers: `sea.lemma @A axiom trigger` (the trigger is the
   application in requires / ensures over the axiom's arguments in order,

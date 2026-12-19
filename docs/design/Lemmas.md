@@ -9,7 +9,8 @@ by sea-vc right after parsing). Tests: `test/Dialect/Sea/lemma.mlir`,
 `test/Transforms/lower-lemmas.mlir`,
 `test/Transforms/lower-lemmas-implication.mlir`, `test/VC/lemma-*.mlir`,
 axioms: `test/Dialect/Sea/lemma-axiom*.mlir`, `test/Interp/lemma-axiom.mlir`,
-`test/Transforms/lower-lemmas-axiom*.mlir`, `test/VC/fp/exp-uf-axioms.test`
+`test/Transforms/lower-lemmas-axiom*.mlir`, `test/VC/fp/exp-uf-axioms.test`,
+`test/VC/fp/exp-uf-trigger.test`, `test/VC/uf-decl-axioms.test`
 (`--reach`: `test/VC/lemma-reach.mlir`; the jobs that drop the program's
 asserts: `test/VC/lemma-check-jobs.mlir`); the guided
 proof at 64 bits, not run by the suite:
@@ -85,12 +86,17 @@ sea.program @main {
 ## Axioms
 
 An axiom states what is known of a function the VC abstracts
-(`sea.fp.exp` under `sea-vc --fp-exp=uf`; docs/design/
-UninterpretedFunctions.md, section 9): requires and ensures, no body,
-which must mention such a function (in a region or a macro it calls;
-else `lemma.axiom-no-uf`: a fact about the program's own operations is a
-lemma to prove). It is not proved: the VC cannot prove a fact about exp
-with exp abstract, and sea-run checks it with the real function.
+(`sea.fp.exp` under `sea-vc --fp-exp=uf`, or a `sea.uf` declaration, a
+function the module does not define; docs/design/
+UninterpretedFunctions.md, sections 7 and 9): requires and ensures, no
+body, which must mention such a function (in a region or a macro it
+calls; else `lemma.axiom-no-uf`: a fact about the program's own
+operations is a lemma to prove). It is not proved: the VC cannot prove a
+fact about a function it does not interpret. sea-run checks it on each
+run: with the real exp, and with the values a run takes for a `sea.uf`
+function (rows `fn.<f>@<args>=<v>`, `--missing`, the fuzzer). Which
+function a `sea.uf` stands for is the user's: an axiom narrows the
+functions an answer holds for, and the tools take no side.
 
 ```mlir
 sea.lemma @exp_nonneg axiom requires {

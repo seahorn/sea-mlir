@@ -2691,8 +2691,11 @@ LogicalResult Interpreter::execUfCall(CallOp call, std::string &error,
 
 LogicalResult Interpreter::execCall(CallOp call, std::string &error,
                                     Operation *&at, RunStatus &status) {
-  if (ufCalls.contains(call))
-    return execUfCall(call, error, at, status);
+  if (ufCalls.contains(call)) {
+    if (failed(execUfCall(call, error, at, status)))
+      return failure();
+    return checkTriggers(*call, error, at, status);
+  }
   Block *&body = calleeBodies[call];
   if (!body) {
     auto fn = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
@@ -2706,7 +2709,11 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
     if (isUfDecl(fn)) {
       calleeBodies.erase(call);
       ufCalls.insert(call);
-      return execUfCall(call, error, at, status);
+      if (failed(execUfCall(call, error, at, status)))
+        return failure();
+      // the axioms marked `trigger` on it, at its value from the run's
+      // table (docs/design/UninterpretedFunctions.md, 9.4)
+      return checkTriggers(*call, error, at, status);
     }
     if (fn.isExternal()) { // run() refuses it first
       at = call;

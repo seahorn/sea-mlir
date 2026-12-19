@@ -582,12 +582,15 @@ An unsat has no run, so it rests on the axioms of its instances:
   uninterpreted function, in a region or a macro they call
   (`lemma.axiom-no-uf`, checked by sea-lower-lemmas and
   sea-split-lemmas). Which ops are applications of which function is one
-  helper, `sea::ufApplication` (`include/sea/Dialect/Sea/Uf.h`): today
-  `sea.fp.exp` (function `sea.fp.exp.<type>`, the VC's `fn.` name less its
-  prefix).
-- **Theorems.** A lemma with a body that mentions `sea.fp.exp` stays
-  refused under `--fp-exp=uf` (`lemma.uf`): the call-site tag of 9.1 is not
-  built. An axiom is applied in a program only
+  helper, `sea::ufApplication` (`include/sea/Dialect/Sea/Uf.h`):
+  `sea.fp.exp` (function `sea.fp.exp.<type>`) and a `sea.call` of a
+  `sea.uf` declaration (function: its symbol; n-ary), the names of
+  `sea::ufNameOf`, the VC's `fn.` name less its prefix;
+  `sea::firstUfApplication` finds one in a region or the macros it calls
+  (lemma.uf, lemma.axiom-no-uf).
+- **Theorems.** A lemma with a body that mentions `sea.fp.exp` (under
+  `--fp-exp=uf`) or a `sea.uf` call stays refused (`lemma.uf`, sea-vc and
+  sea-split-lemmas): the call-site tag of 9.1 is not built. An axiom is applied in a program only
   (`lemma.axiom-apply-place`): a theorem resting on an axiom has no use yet.
 - **Instances.** sea-lower-lemmas lowers an application of an axiom, in
   both modes, to `sea.assume` of `!R(t) | E(t)` named
@@ -610,7 +613,13 @@ An unsat has no run, so it rests on the axioms of its instances:
   interpreter stops on a false lowered instance (an assume with
   `sea.axiom`) with `lemma-violated`, not `assume-blocked`. Run B of a sat
   (and of a `--reach` model) that stops there is error
-  `uf.axiom-violated`, status 4: a broken premise of the answer.
+  `uf.axiom-violated`, status 4: a broken premise of the answer. Run B
+  exists for exp only: a `sea.uf` has no implementation (a definition
+  linked with `--link-override-uf` replaces the declaration, and the
+  function is no longer uninterpreted). For a `sea.uf`, sea-run checks
+  the axioms with the values the run takes (input rows, `--missing`, the
+  fuzzer): a value that breaks one is `lemma-violated`, a statement about
+  that function, not about which function is meant.
 - **Consistency query.** On by default (`--uf-axioms-consistency`, the
   cost is one more encoding and solve, only after an unsat whose encoded
   query has an instance; a sat already shows the facts consistent): the
