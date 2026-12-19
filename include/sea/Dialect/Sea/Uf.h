@@ -58,14 +58,16 @@ mlir::Operation *forgedAxiomInstance(mlir::Operation *root);
 /// The operand cone of the axiom instances in \p root (every op with
 /// kAxiomInstanceAttr, listed or not): the instances and every op whose
 /// result reaches one through operands; block arguments end the walk.
-/// An instance is a global conjunct of the query (9.2): its terms must
-/// hold for every execution, so no use in the cone may be rewritten with
-/// a fact that holds on some paths only (a dominating assume, assert or
-/// edge: sea-assume-fold, sea-range-fold, sea-prune-edges). A block
-/// argument is guarded by its edges in the VC, so a path fact rewriting an
-/// incoming value is absorbed there. Rewrites valid on every execution
-/// (sccp, folds of constants, cse, canonicalize) keep an instance an
-/// instance.
+/// An instance is a global conjunct of the query (9.2), sound as an
+/// instance at any terms, but not when partly rewritten (some occurrences
+/// of a term changed, others not), which a fact that holds on some paths
+/// only does (a dominating assume, assert or edge: sea-assume-fold,
+/// sea-range-fold, sea-prune-edges); so no use in the cone is rewritten
+/// with one. A fold of an operand a branch passes to a block argument
+/// changes the argument's term as a whole (the VC's join, or canonicalize
+/// replacing it), for every use at once: an instance at another term, so
+/// the walk stops there. Rewrites valid on every execution (sccp, folds
+/// of constants, cse, canonicalize) keep an instance an instance.
 void axiomInstanceCone(mlir::Operation *root,
                        llvm::SmallPtrSetImpl<mlir::Operation *> &cone);
 

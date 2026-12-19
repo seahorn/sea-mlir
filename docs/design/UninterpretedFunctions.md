@@ -467,19 +467,27 @@ function at every argument value, so `R(t) & G(t) -> E(t)` is valid whatever t
 denotes. It is not vacuous: it constrains the table constants that the
 pairs connect to the executed applications.
 
-The global reading holds only while the instance's terms mean the same
-on every execution. A rewrite valid on some paths only (a use replaced
-by the value a dominating assume, assert or edge fixes, or a range from
-them) is exact for an ordinary assume, which only the executions through
-those paths see, but not for a global one: partly rewritten, the
-instance is no instance of the fact (an assert of R before it folds `!R`
-to false and leaves `E` global). So sea-assume-fold (every kind of fact),
-sea-range-fold and sea-prune-edges (through the assume-fold rewrite)
-rewrite no use whose user is in the operand cone of an instance
-(`sea::axiomInstanceCone`, include/sea/Dialect/Sea/Uf.h; the walk stops at
-block arguments, which the VC guards by their edges). Rewrites valid on
-every execution (sccp, the folders, cse, canonicalize) keep an instance
-an instance, at other terms. A pass that rebuilds the instance without
+The argument needs the conjunct to be an instance: `R(t) & G(t) ->
+E(t)` with each argument one term t_i at all its occurrences. Any
+rewrite that changes a whole term (every occurrence at once) gives an
+instance at other terms, sound by the same argument. A partial rewrite
+does not: a use replaced by the value a dominating assume, assert or
+edge fixes, or a range from them, is exact for an ordinary assume,
+which only the executions through those paths see, but in a global
+conjunct it can change one occurrence of t and leave another (an assert
+of R before the instance folds `!R` to false while E keeps x, leaving
+`E(x)` global; an `assume x == 5` folds x in R while E's f(x), shared
+with the entry block, keeps it). So sea-assume-fold (every kind of
+fact), sea-range-fold and sea-prune-edges (through the assume-fold
+rewrite) rewrite no use whose user is in the operand cone of an
+instance (`sea::axiomInstanceCone`, include/sea/Dialect/Sea/Uf.h). The
+walk stops at block arguments: a fold of the operand a branch passes to
+an argument changes the argument's term as a whole, in the VC's join (an
+ite over the edges, or a fresh constant with edge implications) and when
+canonicalize replaces a single-predecessor argument, for every use at
+once; the instance is then one at another term. Rewrites valid on every
+execution (sccp, the folders, cse, canonicalize) keep an instance an
+instance, at other terms. A pass that rebuilds the instance without
 the mark (sink-assumes) or drops it (cone pruning in --split-asserts
 parts) only weakens it to the guarded form or to nothing, which is still
 sound. Test: test/VC/uf-axiom-instance-cone.test.

@@ -115,10 +115,11 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
       apps.emplace_back(op, a->fn);
       return WalkResult::advance();
     });
-    if (bad)
-      return diag::error(badKind, "sea-instantiate-axioms: " + badWhy,
-                         bad->getLoc()),
-             failure();
+    if (bad) {
+      (void)diag::error(badKind, "sea-instantiate-axioms: " + badWhy,
+                        bad->getLoc());
+      return failure();
+    }
     for (auto &[op, fn] : apps) {
       OpBuilder b(op->getContext());
       b.setInsertionPointAfter(op);
@@ -126,11 +127,12 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
         auto apply = ApplyOp::create(b, op->getLoc(),
                                      FlatSymbolRefAttr::get(l.getSymNameAttr()),
                                      op->getOperands());
-        if (apply->getBlock() != op->getBlock())
-          return postconditionFailed("sea-instantiate-axioms",
-                                     "an instance not after its application",
-                                     apply),
-                 failure();
+        if (apply->getBlock() != op->getBlock()) {
+          (void)postconditionFailed("sea-instantiate-axioms",
+                                    "an instance not after its application",
+                                    apply);
+          return failure();
+        }
         b.setInsertionPointAfter(apply);
         ++countOf(l.getSymName());
         ++counts.total;

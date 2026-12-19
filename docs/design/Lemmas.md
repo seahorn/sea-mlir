@@ -147,19 +147,24 @@ sea.lemma @exp_pos axiom requires {
   every path, so `!G | E` alone at an argument where R is false would be
   no instance of the fact and could cut executions elsewhere. On the path
   of the application, after the assert, the two forms agree. The terms
-  of a global instance must mean the same on every execution: no pass may
-  rewrite a use in its operand cone with a fact that holds on some paths
-  only (a dominating assume or assert, an edge, a range from them:
-  sea-assume-fold, sea-range-fold, sea-prune-edges skip the cone,
-  `sea::axiomInstanceCone`). Such a rewrite leaves a term that is no
-  instance: the assert of R folds `!R` to false in the instance, and
-  `E` alone is then global (test/VC/uf-axiom-instance-cone.test). Rewrites
-  valid on every execution (sccp, the folders, cse, canonicalize) make
-  the instance one at other terms, still sound; a block argument is
-  guarded by its edges, so the walk stops there. A pass that rebuilds the
-  instance as an ordinary block assume without the mark (sink-assumes) or
-  drops it (cone pruning) only weakens it: a guarded assume may be
-  rewritten with path facts.
+  of a global instance must stay an instance, `R(t) & G(t) -> E(t)` with
+  each argument one term t_i everywhere in it. The axiom holds at every
+  argument value, so an instance at any terms is sound; what is unsound
+  is a partial rewrite, one that changes some occurrences of a term
+  inside the instance and not others. A fact of some paths (a dominating
+  assume or assert, an edge, a range from them) does that: the assert
+  of R folds `!R` to false in the instance while E keeps x, and `E(x)`
+  alone is then global. So sea-assume-fold, sea-range-fold and
+  sea-prune-edges rewrite no use whose user is in the instance's operand
+  cone (`sea::axiomInstanceCone`; test/VC/uf-axiom-instance-cone.test).
+  The walk stops at block arguments: a rewrite of an operand a branch
+  passes changes the argument's term as a whole (in the VC's join, or
+  when canonicalize replaces the argument), for every use at once, so
+  the instance is one at another term. Rewrites valid on every execution
+  (sccp, the folders, cse, canonicalize) likewise give an instance at
+  other terms. A pass that rebuilds the instance as an ordinary block
+  assume without the mark (sink-assumes) or drops it (cone pruning) only
+  weakens it: a guarded assume may be rewritten with path facts.
 - Axioms get no obligation branch and are not in `sea.lemmas`, so not in
   `assume.lemma-obligations`; the answers rest on them instead:
   `assume.uf-axiom: lemmas=<n> instances=<n>` and one `uf.axiom: <A>
