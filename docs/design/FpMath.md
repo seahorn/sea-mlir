@@ -16,7 +16,7 @@ every 37th encoding) and the edges, and M2's conversion hypothesis is
 unchecked; no bounded op is in check-semantics.py's NO_FOLD list (the
 no-fold property is a lit test, test/Interp/float/ulp-bound.mlir, for
 each of the five ops with `ulp 1`). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
-and docs/design/UninterpretedFunctions.md (sections 5 and 6, `--fp-exp=uf`),
+and docs/design/UninterpretedFunctions.md (sections 5 and 6; first `--fp-exp=uf`, now `--fp-math=uf`),
 and changes two accepted decisions of the latter (UF D1 and D4; M10 and
 M14 say why).
 
@@ -36,8 +36,7 @@ M14 say why).
   a user's own UFs) is expected to replace most of this before the VC.
 
 Out of scope: other functions (`exp2`, `log2`, `tanh`, ...; the same
-pattern applies, section 11), FP abstraction passes, sea.loop summaries of
-float state (`summarize.float-value` stays), and the SMT encoding of the
+pattern applies, section 11), FP abstraction passes, and the SMT encoding of the
 bound itself (an open item, O-M3).
 
 ## 2. Primer
@@ -660,6 +659,6 @@ is for that repository's owner.
   UF application (UninterpretedFunctions.md, section 8, the same item for
   exp).
 - O-M5 `fp-ulp-env`: a module-wide default bound per op kind (M1 (b)).
-- O-M6 `fp-loop-summaries`: float state in sea-summarize-loops
-  (`summarize.float-value`), and an FP abstraction ahead of the VC; this
-  note's UFs are what the VC does until then.
+- O-M6 `fp-abstraction`: an FP abstraction ahead of the VC; this note's
+  UFs are what the VC does until then. (Float state in
+  sea-summarize-loops is supported; `summarize.float-value` is gone.)

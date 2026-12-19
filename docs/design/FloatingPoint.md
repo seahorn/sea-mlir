@@ -11,7 +11,7 @@ variables, float arguments and values in `sea.func` / `sea.call`,
 `sea.lemma` / `sea.apply` and the `sea.box.*` bodies, `sea-link`
 environments, the `lib/Transforms` audit and the
 `<pass>.float-value` refusal of the passes not audited; `sea.loop` state
-stays refused; deviations in 10.1); S4 implemented (sea-vc encodes every
+was refused until the passes stage; deviations in 10.1); S4 implemented (sea-vc encodes every
 `sea.fp` op with z3's FP theory, the compares and classes over bits for
 every solver; refusals and deviations in 7.3, "As implemented"); S5
 implemented (sea-vc with Bitwuzla on f32 and f16 FP terms, bf16 refused;
