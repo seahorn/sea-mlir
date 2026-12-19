@@ -15,10 +15,9 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
          [reason=cfg|rlimit|timeout|guard-free|
          no-query|...]
          [replay=reached|mismatch|memory-error|not-reached|error]
-         [inb=undetermined]
-         [run=real] [mismatches=<n>] [witness=<file>] [uf=real|model]
-         time=<s>
-         at=<loc> [site=<k> [cond=true [next=<k>]]]
+         [run=real] [inb=undetermined] [mismatches=<n>] [witness=<file>]
+         [uf=real|model] time=<s> at=<loc> [site=<k> [cond=true
+         [next=<k>]]]
                                   (one per target, in program order;
                                   reason=cfg: no path from the entry;
                                   replay=reached: the model's run reaches
@@ -40,8 +39,12 @@ The details behind the `sea-vc --help` category `reach` and the workflow topics 
   reached it; else uf=model: reachable for the model's table of exp only
   (the real exp may or may not reach it); uf-model= counts those. Run
   B's check finding it leaving an object before the target is A-INB
-  broken by a run of the program: replay=memory-error run=real, warning
+  broken by a run of the program: replay=memory-error run=real (no inb=
+  on that line: inb= is about the model's run), warning
   vc.reach-replay-memory-error, status 4, as for the model's own run.
+  Run B leaving an object only after it reached the target keeps
+  replay=reached uf=real, as for the model's run: the answer rests on
+  A-INB only for the run's prefix up to the target, a real execution.
 ```
 
 <a id="model-runs"></a>MODEL RUNS (--reach-model-runs, default on): a sat model's replay is an execution; every target it reaches (about to execute the op) whose query is still to come is reachable via=model-run, under --seam only if the input program's run on the model reaches it inside every object (as for the model's own target). The cross-check stays: a clean run that reaches a target the solver answers unreachable is vc.reach-inconsistent. --reach-order=deepest (default) queries in reverse program order, so a deep target's model passes the targets before it; =program: in order. CONCRETE FIRST (--reach-corpus=\<dir\|file,...\>, --reach-fuzz=\<N\>): before any query the corpus files run, in order, then N fuzz trials (sea-run --fuzz mutations), on the program the targets are on (after the lowering and the splits), with the reach replays' interpreter options (sites by number: a nondet: line whose callee= is not the site's callee is warned interp.input-callee-mismatch, its value still used); the queries of the rest use a fresh solver each (--reach-incremental=false) unless --reach-incremental is given. A run that is about to execute a target's op reached it (its prefix is an execution with every earlier assume holding; what it does later does not matter):

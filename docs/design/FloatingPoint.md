@@ -993,7 +993,9 @@ what is easy and refuses the rest visibly.
   whose lowered form keeps an exp (`vc.fp-op-unsupported`, whatever the
   solver; a constant exp folds away first), and OpSem refuses one as a
   backstop. `sea-vc --fp-exp=uf` encodes it as an uninterpreted function
-  of the argument's bits instead: an unsat holds for every function, a sat
+  of the argument's bits instead: an unsat holds for every function that
+  agrees with exp at the constant arguments the lowering folds
+  (`FpExpOp::fold`), so for exp; a sat
   is confirmed by a run with the real exp or reported unconfirmed
   (status 10; docs/design/UninterpretedFunctions.md).
   Validation: check-semantics.py's reference is Python's `decimal` exp at

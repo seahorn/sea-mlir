@@ -32,8 +32,9 @@ Each item is described in full in its entry below.
   says, with premise-free pair tests only (numerals, offsets, residues,
   ites leaf by leaf, `--ack-decider` without layout values): counters
   `vc.ackermann-uf:` per function, warning `vc.uf-pairs-large` above
-  `--uf-pairs-warn` (10000, untuned). An unsat holds for every function,
-  so for exp. A sat is replayed twice: with the model's table of exp
+  `--uf-pairs-warn` (10000, untuned). An unsat holds for every function
+  that agrees with exp at the constant arguments the lowering folds, so
+  for exp. A sat is replayed twice: with the model's table of exp
   (validated as any replay, status 2 on a disagreement) and with the real
   exp; if the real run fails an assert too, `uf-cex: confirmed
   path=same|diverged`, `result: sat`, status 0; else the `uf.value:` lines

@@ -71,6 +71,16 @@ RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-run
 RUN: FileCheck %s --check-prefix=SEAM < %t/seam.txt
 SEAM: the run with the real exp (--fp-exp=uf, run B) {{.*}}offset 9 in heap.1 of size 4{{.*}}[vc.reach-replay-memory-error]
 SEAM: reach: s.c:3:1 reachable op=sea.cover replay=memory-error run=real uf=model
+RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seam.mlir > %t/seam.out 2>/dev/null; test $? -eq 4'
+RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false --format=jsonl %t/seam.mlir > %t/seam.jsonl; test $? -eq 4'
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/seam.out --jsonl %t/seam.jsonl --require reach:run=real
+// p2: run B reaches the second cover and only then does the
+// out-of-bounds store: that cover stays reached, uf=real; the first one,
+// which run B passes without reaching, is run B's memory error
+RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/p2.mlir > %t/p2.txt 2>&1; test $? -eq 4'
+RUN: FileCheck %s --check-prefix=P2 < %t/p2.txt
+P2: reach: s.c:3:1 reachable op=sea.cover replay=memory-error run=real uf=model
+P2: reach: s.c:6:1 reachable op=sea.cover replay=reached uf=real
 RUN: bash -c 'sea-vc --fp-exp=uf --reach=covers --lower --seam --reach-model-runs=false %t/seamC.mlir > %t/seamC.txt 2>&1; test $? -eq 4'
 RUN: FileCheck %s --check-prefix=SEAMC < %t/seamC.txt
 SEAMC: reach: s.c:6:1 reachable op=sea.cover replay=memory-error run=real
@@ -104,6 +114,8 @@ RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts %t/cut.m
 RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts --format=jsonl %t/cut.mlir > %t/cut.jsonl; test $? -eq 9'
 RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/cut.out --jsonl %t/cut.jsonl
 RUN: FileCheck %s --check-prefix=CUTJ < %t/cut.jsonl
+CUTJ: "kind":"unroll-cuts.uf-value"
+CUTJ: "kind":"unroll-cuts.uf-cex"
 CUTJ: "kind":"unroll-bound-reached"{{.*}}"uf":"model"
 CUTJ: "kind":"unroll-cuts"{{.*}}"uf_model":1
 RUN: bash -c 'sea-vc --fp-exp=uf --lower --unroll=6 --unroll-check-cuts --reach %t/cut.mlir > %t/cutr.txt 2>&1; test $? -eq 9'
@@ -425,6 +437,38 @@ sea.program @main {
   sea.cover %big loc("s.c":3:1)
   %t = sea.const 1 : i1
   sea.assume %t loc("s.c":5:1)
+  sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- p2.mlir
+!m = !sea.mem<!sea.ptr<64>, i8>
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %z = sea.const 0 : i8
+  %m0 = sea.mem.const %z : !m
+  %c4 = sea.const 4 : i64
+  %a = sea.malloc %c4 align 1 [1] : i64 -> !sea.ptr<64>
+  %x = sea.nondet "x" [2] : f32
+  %five = sea.const 5.0 : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %fb = sea.bitcast %five : f32 to i32
+  %is5 = sea.icmp eq, %xb, %fb : i32
+  sea.assume %is5 loc("s.c":1:1)
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %k = sea.const 1000.0 : f32
+  %big = sea.fp.cmp ogt, %e, %k : f32
+  %c1 = sea.const 1 : i64
+  %c9 = sea.const 9 : i64
+  %i = sea.select %big, %c1, %c9 : i64
+  %v = sea.const 7 : i8
+  %p = sea.ptr.add %a, %i : !sea.ptr<64>, i64
+  sea.cover %big loc("s.c":3:1)
+  sea.cover %is5 loc("s.c":6:1)
+  %m1 = sea.store %m0[%p], %v inplace : !m, i8
+  %t = sea.const 1 : i1
   sea.assert %t loc("s.c":4:1)
   sea.halt
 }

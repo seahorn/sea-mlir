@@ -560,7 +560,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
   std::vector<bool> hitByRun(targets.size(), false);
   // --fp-exp=uf: a reachable answer holds for the model's table of exp
   // (uf=model) unless a run with the real exp reaches the target too
-  // (uf=real); an unreachable one holds for every function
+  // (uf=real); an unreachable one holds for every function that agrees
+  // with exp at the constant arguments the lowering folds (FpExpOp::fold)
   const bool ufMode = sem.fpExpUf();
   std::vector<bool> realReach(targets.size(), false);
   // run B reached it, its A-INB check undetermined (inb=undetermined)
@@ -745,11 +746,16 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
               std::string mb;
               InbCheck hb =
                   absB ? absB->check(targets[h], *sites, mb) : InbCheck::None;
+              // a determined check wins over an undetermined one of an
+              // earlier run B
               if (hb == InbCheck::None || hb == InbCheck::Ok ||
-                  hb == InbCheck::After || hb == InbCheck::Undetermined)
+                  hb == InbCheck::After) {
                 realReach[h] = true;
-              if (hb == InbCheck::Undetermined)
+                realInbUndetermined[h] = false;
+              } else if (hb == InbCheck::Undetermined && !realReach[h]) {
+                realReach[h] = true;
                 realInbUndetermined[h] = true;
+              }
             }
           }
           used.useRun(rp.run);
@@ -805,8 +811,9 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
             memError = true;
             diag::warn("vc.reach-replay-memory-error",
                        "the run with the real exp (--fp-exp=uf, run B) on a "
-                       "reach model's inputs leaves an object before its "
-                       "target (the input program, every access checked: " +
+                       "reach model's inputs leaves an object without "
+                       "reaching its target (the input program, every "
+                       "access checked: " +
                            realMessage +
                            "): the answer rests on A-INB, which the run "
                            "breaks; the program has a memory-safety error",
@@ -896,7 +903,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       rec.str("run", memErrorRun);
       os << " run=" << memErrorRun;
     }
-    if (!inbField.empty()) {
+    // inb= is about run A; a run=real line is run B's memory error
+    if (!inbField.empty() && memErrorRun.empty()) {
       rec.str("inb", inbField);
       os << " inb=" << inbField;
     }
