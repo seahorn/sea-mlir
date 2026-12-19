@@ -44,6 +44,7 @@
         an in-range value only)
     FP_RTI(rm, x)                               FP_TY(e, p)
         (fp.roundToIntegral)
+    FP_SQRT(rm, x)                              FP_TY(e, p)  (fp.sqrt)
 
   The z3 backend (ExprToZ.def) and the Bitwuzla backend (MarshalBitwuzla.cpp:
   FP_TO_BITS as fresh bits with a side constraint, bz_fp_bits; formats
@@ -91,6 +92,7 @@ enum class FpOpKind {
   FP_TO_SBV,
   FP_TO_UBV,
   FP_RTI,
+  FP_SQRT,
 };
 
 namespace typeCheck {
@@ -133,7 +135,7 @@ struct ToBits : public TypeCheckBase {
 };
 
 /// FP_ADD / FP_SUB / FP_MUL / FP_DIV (rm, x, y), FP_FMA (rm, x, y, z), FP_RTI
-/// (rm, x):
+/// / FP_SQRT (rm, x):
 /// the operands' FP sort
 struct Arith : public TypeCheckBase {
   Expr inferType(Expr exp, TypeChecker &tc) override;
@@ -182,6 +184,7 @@ NOP(FP_FROM_UBV, "fp.from_ubv", PREFIX, FpOp, typeCheck::fpType::ToSort)
 NOP(FP_TO_SBV, "fp.to_sbv", PREFIX, FpOp, typeCheck::fpType::ToInt)
 NOP(FP_TO_UBV, "fp.to_ubv", PREFIX, FpOp, typeCheck::fpType::ToInt)
 NOP(FP_RTI, "fp.roundToIntegral", PREFIX, FpOp, typeCheck::fpType::Arith)
+NOP(FP_SQRT, "fp.sqrt", PREFIX, FpOp, typeCheck::fpType::Arith)
 
 namespace fp {
 
@@ -264,6 +267,22 @@ inline Expr fma(Rm m, const Expr &a, const Expr &b, const Expr &c, Format f) {
   ExprVector args{rm(m, a->efac()), fromBits(a, f), fromBits(b, f),
                   fromBits(c, f)};
   Expr r = mknary<FP_FMA>(args);
+  return resultBits(r, f);
+}
+
+/// sea.fp.sqrt over bits (FpMath.md, 7.1)
+inline Expr sqrt(Rm m, const Expr &a, Format f) {
+  Expr r = mk<FP_SQRT>(rm(m, a->efac()), fromBits(a, f));
+  return resultBits(r, f);
+}
+
+/// sea.fp.reciprocal over bits: FP_DIV(rm, 1.0, a) (FpMath.md, 7.1)
+inline Expr reciprocal(Rm m, const Expr &a, Format f) {
+  ExprFactory &efac = a->efac();
+  // 1.0: exponent = bias, trailing significand 0
+  mpz_class one = mpz_class((1UL << (f.e - 1)) - 1) << (f.p - 1);
+  Expr r = mk<FP_DIV>(rm(m, efac), fromBits(bv::bvnum(one, f.width(), efac), f),
+                      fromBits(a, f));
   return resultBits(r, f);
 }
 

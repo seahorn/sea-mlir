@@ -13,6 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "sea/Dialect/Sea/FpMath.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/Semantics.h"
@@ -132,6 +133,14 @@ static FpResult rounded(const APFloat &r, APFloat::opStatus st) {
   return {r.bitcastToAPInt(), st, false};
 }
 
+/// The result of an op computed outside APFloat (FpMath.cpp): its bits,
+/// already canonical if a NaN, and whether it is inexact.
+static FpResult exactBits(const llvm::fltSemantics &sem, const APInt &bits,
+                          bool inexact) {
+  bool nan = APFloat(sem, bits).isNaN();
+  return {bits, inexact ? APFloat::opInexact : APFloat::opOK, nan};
+}
+
 /// e^x correctly rounded to nearest even (FloatingPoint.md, D24):
 /// llvm::exp, LLVM libc's correctly rounded expf / exp (APFloat.cpp), for
 /// f32 and f64; f16 and bf16 through f64: the input is exact in f64, and
@@ -231,6 +240,19 @@ std::optional<FpResult> evalFpOp(Operation *op, ArrayRef<APInt> v) {
         return rounded(llvm::minimumnum(arg(0), arg(1)), APFloat::opOK);
       })
       .Case([&](FpExpOp) { return expNearestEven(arg(0)); })
+      // sqrt / reciprocal (FpMath.md, 6.1): sqrt exactly with integers
+      // (FpMath.cpp), the reciprocal as APFloat's 1 / x
+      .Case([&](FpSqrtOp o) {
+        bool inexact = false;
+        APInt bits = fpSqrtBits(semOf(o.getInput()), v[0],
+                                toAPFloat(o.getRoundingmode()), &inexact);
+        return exactBits(semOf(o.getInput()), bits, inexact);
+      })
+      .Case([&](FpReciprocalOp o) {
+        APFloat r(semOf(o.getInput()), 1);
+        APFloat::opStatus st = r.divide(arg(0), toAPFloat(o.getRoundingmode()));
+        return rounded(r, st);
+      })
       .Case([&](FpFmaOp o) {
         APFloat r = arg(0);
         APFloat::opStatus st =

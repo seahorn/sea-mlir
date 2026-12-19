@@ -26,6 +26,7 @@
 //   fpminmax max|min num|nan <fmt> <a> <b>   sea.fp.maximumnum (max num),
 //                                    maximum (max nan), minimumnum, minimum
 //   fpfma <fmt> <rm> <a> <b> <c>
+//   fpun sqrt|recip <fmt> <rm> <a>   sea.fp.sqrt, sea.fp.reciprocal
 //   fpconv <rm> <src fmt> <dst fmt> <a>
 //   fpfromint s|u <rm> <w> <fmt> <a>                  a: an integer of w bits
 //   fptoint s|u <rm> <fmt> <w> <a>                    result: w bits
@@ -109,7 +110,8 @@ INPUT (one term per line, unsigned decimal values):
   zext|sext <w> <w2> <a>    trunc <w> <w2> <a>    ite <w> <c> <a> <b>
   the sea.fp encodings (z3 and Bitwuzla for the FP nodes, Bitwuzla not
   bf16; fpcmp / fpclass / fpminmax are bit-vector logic):
-  fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpconv, fpfromint, fptoint,
+  fpbin fp.add <fmt> <rm> <a> <b>, fpfma, fpun sqrt|recip, fpconv,
+  fpfromint, fptoint,
   fpcmp <outcomes> <fmt> <a> <b>, fpminmax max|min num|nan <fmt> <a> <b>,
   fpclass <mask> <fmt> <a>  (see the source header)
   an operand ?<name>: a free constant (then use --smt2)
@@ -282,6 +284,17 @@ struct TermBuilder {
       width = F->width();
       return fp::minMaxBits(f[1] == "max", f[2] == "num", num(f[4], width),
                             num(f[5], width), *F);
+    }
+    // sea.fp.sqrt / sea.fp.reciprocal without a bound (FpMath.md, 7.1)
+    if (f.size() == 5 && f[0] == "fpun" &&
+        (f[1] == "sqrt" || f[1] == "recip")) {
+      auto F = fmt(f[2]);
+      auto m = rm(f[3]);
+      if (!F || !m)
+        return Expr();
+      width = F->width();
+      Expr a = num(f[4], width);
+      return f[1] == "sqrt" ? fp::sqrt(*m, a, *F) : fp::reciprocal(*m, a, *F);
     }
     if (f.size() == 6 && f[0] == "fpfma") {
       auto F = fmt(f[1]);

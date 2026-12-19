@@ -176,6 +176,12 @@ Each item is described in full in its entry below.
   and `uf.instance-size-large` (`--uf-instance-size-warn`, 64 ops). An
   application in a `sea.loop` body is refused (`uf-instantiate.region`).
   docs/design/UninterpretedFunctions.md, "As implemented (triggers)".
+- `sea.fp.sqrt` and `sea.fp.reciprocal` (`1 / x`), correctly rounded under
+  the op's rounding mode (all five), f64 / f32 / f16 / bf16: sea-run and
+  the folders compute the square root exactly with integer arithmetic and
+  the reciprocal as APFloat's division; sea-vc encodes them exactly
+  (`fp.sqrt`, `fp.div` of 1.0; z3 and Bitwuzla), counted in
+  `assume.fp-nan-bits` (docs/design/FpMath.md).
 
 ## 0.12.0
 

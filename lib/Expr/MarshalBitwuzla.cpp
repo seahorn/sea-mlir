@@ -273,6 +273,8 @@ Term encode_fp(Expr e, TermManager &tm, bzcache_t &cache, bz_fp_bits *fpBits) {
                       {uint64_t(bv::width(e->arg(2)))});
   case FpOpKind::FP_RTI:
     return tm.mk_term(Kind::FP_RTI, {arg(0), arg(1)});
+  case FpOpKind::FP_SQRT:
+    return tm.mk_term(Kind::FP_SQRT, {arg(0), arg(1)});
   }
   unsupported(e, "unhandled FP node");
 }

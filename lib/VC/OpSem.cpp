@@ -854,6 +854,15 @@ Expr SeaOpSem::fpOpTerm(Operation &op,
             return fp::binary<FP_DIV>(fpRmOf(o.getRoundingmode()), in(0), in(1),
                                       fmt(o.getResult()));
           })
+          // FpMath.md, 7.1: exact, no switch
+          .Case([&](FpSqrtOp o) {
+            return fp::sqrt(fpRmOf(o.getRoundingmode()), in(0),
+                            fmt(o.getResult()));
+          })
+          .Case([&](FpReciprocalOp o) {
+            return fp::reciprocal(fpRmOf(o.getRoundingmode()), in(0),
+                                  fmt(o.getResult()));
+          })
           .Case([&](FpMaximumOp o) {
             return fp::minMaxBits(true, false, in(0), in(1),
                                   fmt(o.getResult()));
@@ -905,8 +914,9 @@ Expr SeaOpSem::fpOpTerm(Operation &op,
   if (!r)
     return r;
   ++numFpOps;
-  if (isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpConvertOp, FpMaximumOp,
-          FpMinimumOp, FpMaximumNumOp, FpMinimumNumOp>(op))
+  if (isa<FpAddOp, FpSubOp, FpMulOp, FpDivOp, FpFmaOp, FpSqrtOp, FpReciprocalOp,
+          FpConvertOp, FpMaximumOp, FpMinimumOp, FpMaximumNumOp,
+          FpMinimumNumOp>(op))
     ++numFpNanOps;
   if (isa<FpToSIOp, FpToUIOp>(op) && !isSaturatingFpToInt(&op))
     ++numFpToIntOps;

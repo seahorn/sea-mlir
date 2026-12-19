@@ -109,6 +109,11 @@ libc and of the host's libm, which is not correctly rounded); edge values,
 inputs around the overflow and underflow thresholds and 0, random values.
 No sea-expr-eval line (the VC refuses exp). --exhaustive-fp checks every
 f16 and bf16 input and 2^16 inputs of f32 and of f64, also against mpmath.
+`sea.fp.sqrt` and `sea.fp.reciprocal` (docs/design/FpMath.md), on every
+format under the five modes, last, from a generator of their own: the
+reference is z3's fp.sqrt / fp.div of 1.0, the VC's encoding checked with
+z3 and Bitwuzla; edge values, squares of random values (exact roots),
+random values.
 `sea.ptr.index` (docs/design/PtrIndex.md) is checked on address bases of
 widths 1..64: its base is made by `sea.addr.from_int` and its result read
 by `sea.addr.to_int`. It has no folder (address-valued ops never fold:
@@ -556,6 +561,8 @@ def build_cases(rng, nrandom, seed=0):
     cases += build_fp_minmax_cases(random.Random(f"minmax-{seed}"), nrandom)
     # exp (FloatingPoint.md, D24)
     cases += build_fp_exp_cases(random.Random(f"exp-{seed}"), nrandom)
+    # sqrt / reciprocal (FpMath.md)
+    cases += build_fp_sqrt_recip_cases(random.Random(f"sqrt-{seed}"), nrandom)
     return cases
 
 
@@ -832,6 +839,8 @@ FP_FLOAT_RESULT = (
     | set(FP_MINMAX)
     | {
         "sea.fp.exp",
+        "sea.fp.sqrt",
+        "sea.fp.reciprocal",
         "sea.fp.fma",
         "sea.fp.convert",
         "sea.fp.from_si",
@@ -846,6 +855,8 @@ FP_NAN_RESULT = (
         "sea.fp.fma",
         "sea.fp.convert",
         "sea.fp.exp",
+        "sea.fp.sqrt",
+        "sea.fp.reciprocal",
     }
 )
 FP_TO_INT = ("sea.fp.to_si", "sea.fp.to_ui")
@@ -1406,6 +1417,56 @@ def build_fp_exp_cases(rng, nrandom):
                     None,
                 )
             )
+    return cases
+
+
+# sea.fp.sqrt / sea.fp.reciprocal (FpMath.md, 4): the SMT-LIB term of each
+FP_SQRT_RECIP = {
+    "sea.fp.sqrt": ("sqrt", lambda rm, A, e, p: f"(fp.sqrt {rm} {A})"),
+    "sea.fp.reciprocal": (
+        "recip",
+        lambda rm, A, e, p: (
+            f"(fp.div {rm} {fp_term(((1 << (e - 1)) - 1) << (p - 1), e, p)} {A})"
+        ),
+    ),
+}
+
+
+def fp_square_input(rng, e, p):
+    """A float whose square root is exact: the square of a random value of
+    at most p // 2 bits, scaled by an even power of two in range."""
+    bias = (1 << (e - 1)) - 1
+    k = rng.randint(1, (1 << (p // 2)) - 1)
+    sq = k * k
+    ex = 2 * rng.randint(-((bias - 1) // 2), (bias - p) // 2)
+    x = Fraction(sq) * Fraction(2) ** ex
+    return fp_round_nearest_even(x, e, p, Fraction(0))
+
+
+def build_fp_sqrt_recip_cases(rng, nrandom):
+    """The sea.fp.sqrt / reciprocal cases of every format under the five
+    modes, last, from a generator of their own: edge values, exact squares,
+    random values; the reference is z3's fp.sqrt / fp.div of 1.0, the
+    sea-expr-eval line the VC's encoding."""
+    cases = []
+    for ft, e, p in FP_FORMATS + (FP_F64,):
+        w = e + p
+        vals = fp_edge_values(e, p)
+        vals += [fp_square_input(rng, e, p) for _ in range(nrandom)]
+        vals += [fp_random(rng, e, p) for _ in range(nrandom)]
+        for mode, rm in FP_MODES.items():
+            for name, (word, term) in FP_SQRT_RECIP.items():
+                for a in vals:
+                    cases.append(
+                        (
+                            name,
+                            w,
+                            [(a, ft)],
+                            f"{mode} {{0}} : {ft}",
+                            fp_bits_ref(term(rm, fp_term(a, e, p), e, p), e, p),
+                            (fp_expr_solvers(ft), f"fpun {word} {ft} {rm} {a}"),
+                        )
+                    )
     return cases
 
 

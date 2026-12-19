@@ -150,6 +150,48 @@ def Sea_FpExpOp : Sea_FpOp<"exp", [SameOperandsAndResultType]> {
   let hasFolder = 1;
 }
 
+// sqrt / reciprocal: IEEE-required, correctly rounded in every mode
+// (docs/design/FpMath.md, section 4).
+def Sea_FpSqrtOp : Sea_FpOp<"sqrt", [SameOperandsAndResultType]> {
+  let summary = "Square root, correctly rounded by the op's mode";
+  let description = [{
+    `R(sqrt F(input))`: the exact square root rounded once by the required
+    mode (IEEE 754 squareRoot). `sqrt(+-0) = +-0`, `sqrt(+inf) = +inf`, a
+    negative input (-inf included) or a NaN gives the environment's NaN.
+    sea-run and the folders compute it exactly with integer arithmetic;
+    sea-vc encodes it as SMT-LIB `fp.sqrt` (docs/design/FpMath.md).
+
+    ```mlir
+    %s = sea.fp.sqrt to_nearest_even %x : f32
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$roundingmode $input attr-dict `:` type($result)";
+  let hasFolder = 1;
+}
+
+def Sea_FpReciprocalOp : Sea_FpOp<"reciprocal", [SameOperandsAndResultType]> {
+  let summary = "Reciprocal 1 / x, correctly rounded by the op's mode";
+  let description = [{
+    `R(1 / F(input))`, the value of `sea.fp.div` of 1.0 by the input:
+    `1 / +-0 = +-inf`, `1 / +-inf = +-0`, a NaN gives the environment's NaN.
+    An op of its own so that a bound can be declared on it (hardware
+    reciprocal units are approximate; docs/design/FpMath.md). sea-vc
+    encodes it as `fp.div rm 1.0 x`.
+
+    ```mlir
+    %r = sea.fp.reciprocal to_nearest_even %x : f16
+    ```
+  }];
+  let arguments = (ins Sea_FpRoundingModeAttr:$roundingmode,
+                   Sea_Float:$input);
+  let results = (outs Sea_Float:$result);
+  let assemblyFormat = "$roundingmode $input attr-dict `:` type($result)";
+  let hasFolder = 1;
+}
+
 def Sea_FpFmaOp : Sea_FpOp<"fma", [SameOperandsAndResultType]> {
   let summary = "Fused multiply-add: a * b + c, rounded once";
   let description = [{

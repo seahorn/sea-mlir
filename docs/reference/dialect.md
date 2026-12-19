@@ -1707,6 +1707,100 @@ Effects: `MemoryEffects::Effect{}`
 
 
 
+### `sea.fp.reciprocal` (::sea::FpReciprocalOp)
+
+_Reciprocal 1 / x, correctly rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.reciprocal` $roundingmode $input attr-dict `:` type($result)
+```
+
+`R(1 / F(input))`, the value of `sea.fp.div` of 1.0 by the input:
+`1 / +-0 = +-inf`, `1 / +-inf = +-0`, a NaN gives the environment's NaN.
+An op of its own so that a bound can be declared on it (hardware
+reciprocal units are approximate; docs/design/FpMath.md). sea-vc
+encodes it as `fp.div rm 1.0 x`.
+
+```mlir
+%r = sea.fp.reciprocal to_nearest_even %x : f16
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
+### `sea.fp.sqrt` (::sea::FpSqrtOp)
+
+_Square root, correctly rounded by the op's mode_
+
+Syntax:
+
+```
+operation ::= `sea.fp.sqrt` $roundingmode $input attr-dict `:` type($result)
+```
+
+`R(sqrt F(input))`: the exact square root rounded once by the required
+mode (IEEE 754 squareRoot). `sqrt(+-0) = +-0`, `sqrt(+inf) = +inf`, a
+negative input (-inf included) or a NaN gives the environment's NaN.
+sea-run and the folders compute it exactly with integer arithmetic;
+sea-vc encodes it as SMT-LIB `fp.sqrt` (docs/design/FpMath.md).
+
+```mlir
+%s = sea.fp.sqrt to_nearest_even %x : f32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `SameOperandsAndResultType`, `Sea_FpEnvDependent`
+
+Interfaces: `ConditionallySpeculatable`, `InferTypeOpInterface`, `NoMemoryEffect (MemoryEffectOpInterface)`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>roundingmode</code></td><td>::sea::FpRoundingModeAttr</td><td>floating-point rounding mode</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `input` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| `result` | 64-bit float or 32-bit float or 16-bit float or bfloat16 type |
+
+
+
 ### `sea.fp.sub` (::sea::FpSubOp)
 
 _Floating-point subtraction, rounded by the op's mode_

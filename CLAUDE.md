@@ -381,7 +381,9 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   (`<pass>.float-value`, `refuseFloatValues`, lib/Transforms/PassUtils.h;
   docs/design/FloatingPoint.md, 7.1 item 8); sea-link requires a side
   file's `sea.fp_env` to be the module's (`link.fp-env-mismatch`).
-  `sea.fp.add` / `sub` / `mul` / `div` / `fma` / `cmp` / `class`, the IEEE
+  `sea.fp.add` / `sub` / `mul` / `div` / `fma` / `cmp` / `class`,
+  `sqrt` / `reciprocal` (every mode; sqrt exactly with APInt,
+  `lib/Dialect/Sea/FpMath.cpp`; docs/design/FpMath.md), the IEEE
   754-2019 `maximum` / `minimum` / `maximumnum` / `minimumnum`, the
   correctly rounded `sea.fp.exp` (`to_nearest_even` only, `llvm::exp`,
   i.e. LLVM libc; f16 / bf16 through f64; sea-vc refuses it,

@@ -1308,6 +1308,12 @@ OpFoldResult FpMulOp::fold(FoldAdaptor a) {
 OpFoldResult FpExpOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }
+OpFoldResult FpSqrtOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
+OpFoldResult FpReciprocalOp::fold(FoldAdaptor a) {
+  return foldFpByEval(*this, a.getOperands());
+}
 OpFoldResult FpDivOp::fold(FoldAdaptor a) {
   return foldFpByEval(*this, a.getOperands());
 }

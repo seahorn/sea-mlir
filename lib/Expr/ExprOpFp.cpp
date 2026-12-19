@@ -62,7 +62,9 @@ Expr ToBits::inferType(Expr exp, TypeChecker &tc) {
 
 Expr Arith::inferType(Expr exp, TypeChecker &tc) {
   // FP_RTI (rm, x); FP_ADD / SUB / MUL (rm, x, y); FP_FMA (rm, x, y, z)
-  unsigned want = isOpX<FP_RTI>(exp) ? 2 : isOpX<FP_FMA>(exp) ? 4 : 3;
+  unsigned want = isOpX<FP_RTI>(exp) || isOpX<FP_SQRT>(exp) ? 2
+                  : isOpX<FP_FMA>(exp)                      ? 4
+                                                            : 3;
   if (exp->arity() != want)
     return tc.fail(exp, "an FP operator with the wrong number of operands");
   if (!isRm(exp->arg(0), tc))

@@ -384,6 +384,8 @@ every NaN replaced by the environment's pattern.
 | `sea.fp.div` | `R(F(a) / F(b))` | `x / 0` is an infinity of the sign of the quotient, `0 / 0` and `inf / inf` NaN |
 | `sea.fp.maximum` / `minimum` | the larger / smaller of `F(a)`, `F(b)`, -0 below +0; NaN if either is NaN | exact: an operand's bits or the canonical NaN (D23) |
 | `sea.fp.maximumnum` / `minimumnum` | the same, but a NaN operand loses to a number; NaN if both are NaN | exact (D23) |
+| `sea.fp.sqrt` | `R(sqrt F(a))` | `sqrt(+-0) = +-0`, a negative input or NaN gives NaN (FpMath.md) |
+| `sea.fp.reciprocal` | `R(1 / F(a))` | the value of `div` of 1.0 (FpMath.md) |
 | `sea.fp.exp` | `R(e^F(a))`, `to_nearest_even` only | correctly rounded; `exp(+-0) = 1`, `exp(-inf) = +0`, `exp(+inf) = +inf`; not in the VC (D24) unless `sea-vc --fp-exp=uf` (an uninterpreted function) |
 | `sea.fp.fma` | `R(F(a) * F(b) + F(c))` | one rounding |
 | `sea.fp.cmp p` | 1 if the outcome of comparing `F(a)` with `F(b)` (less, equal, greater, unordered) is in `p`'s set | +0 equals -0; any NaN gives unordered. `o*` predicates are false on unordered, `u*` true; `false` and `true` are constant |
@@ -415,6 +417,8 @@ unordered): `false` {}, `oeq` {E}, `ogt` {G}, `oge` {G, E}, `olt` {L},
 | `sea.fp.div rm` | `arith.divf` | `fdiv`; `constrained.fdiv` | `fp.div` | `divide` |
 | `sea.fp.maximum` / `minimum` | `arith.maximumf` / `minimumf` | `llvm.maximum` / `minimum` | bit-vector logic (D23) | `maximum` / `minimum` |
 | `sea.fp.maximumnum` / `minimumnum` | none | `llvm.maximumnum` / `minimumnum` | bit-vector logic (D23) | `maximumnum` / `minimumnum` |
+| `sea.fp.sqrt rm` | `math.sqrt` | `llvm.sqrt`; `constrained.sqrt` | `fp.sqrt` | none (exact integer square root, FpMath.md) |
+| `sea.fp.reciprocal rm` | `arith.divf` of 1.0 | `fdiv` of 1.0 | `fp.div rm 1.0 x` | `divide` |
 | `sea.fp.exp to_nearest_even` | `math.exp` | `llvm.exp` | none (refused, D24) | `llvm::exp` |
 | `sea.fp.fma rm` | `math.fma` (optional `roundingmode`) | `llvm.fma`; `constrained.fma` | `fp.fma` | `fusedMultiplyAdd` |
 | `sea.fp.cmp p` | `arith.cmpf p` | `fcmp p` | bit-vector logic on the fields (7.3) | `compare` |
@@ -1048,7 +1052,8 @@ this design does with each.
 | `llvm.maximum` / `minimum` / `maximumnum` / `minimumnum` | `sea.fp.maximum` / `minimum` / `maximumnum` / `minimumnum` (D23) | exact |
 | `llvm.maxnum` / `minnum` (IEEE 754-2008) | no op (D23) | refuse |
 | division | `sea.fp.div` | exact |
-| sqrt, remainder, rounding to integral | no op (O2) | refuse |
+| sqrt | `sea.fp.sqrt` (FpMath.md) | exact |
+| remainder, rounding to integral | no op (O2) | refuse |
 | exp in sea-run | correctly rounded, `to_nearest_even` only (D24) | exact |
 | exp under another rounding mode | `fp.exp-rounding-mode` | refuse |
 | exp in sea-vc | `vc.fp-op-unsupported`; `--fp-exp=uf`: an uninterpreted function (UninterpretedFunctions.md) | refuse; abstract |

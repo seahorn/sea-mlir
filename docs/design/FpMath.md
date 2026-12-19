@@ -1,8 +1,8 @@
 # Floating-point math ops and declared error bounds (proposal)
 
-Status: proposal, for review before any op is implemented. Decisions
-**M1** to **M15** (section 10) each carry a recommendation; nothing here
-is implemented. It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
+Status: accepted, decisions **M1** to **M15** (section 10) as
+recommended. Implemented: step 1 of section 11 (`sea.fp.sqrt`,
+`sea.fp.reciprocal`). It extends docs/design/FloatingPoint.md (D24, `sea.fp.exp`)
 and docs/design/UninterpretedFunctions.md (sections 5 and 6, `--fp-exp=uf`),
 and changes two accepted decisions of the latter (UF D1 and D4; M10 and
 M14 say why).
@@ -405,7 +405,7 @@ arguments, which includes the reference.
 | (b) a `sea.fp_env` key per op kind (`ulp = {exp = 2}`) | one place; an engine property, as `nan` and `denormal` are | one engine per module; a per-site difference needs a new mechanism |
 | (c) both, the op's attribute winning | most flexible | two sources for one fact |
 
-Recommendation: **(a)**, as asked. (b) stays possible later as a default
+Recommendation, accepted: **(a)**, as asked. (b) stays possible later as a default
 the verifier copies onto ops.
 
 ### M2. What "within n ulps" measures
@@ -416,7 +416,7 @@ the verifier copies onto ops.
 | (b) real error over `ulp(exact result)` (libm) | matches vendor documentation | needs a high-precision reference to check every value; awkward at binade edges; no SMT form |
 | (c) real error over `ulp(correctly rounded result)` | between the two | same checking cost as (b) |
 
-Recommendation: **(a)**. A vendor's "max error e ulps" (real-valued, (b))
+Recommendation, accepted: **(a)**. A vendor's "max error e ulps" (real-valued, (b))
 converts to `n = ceil(e + 0.5)` steps away from powers of two and up to
 `ceil(2e + 1)` next to one; `ceil(2e + 1)` is safe everywhere (hypothesis,
 2.1, to check with the step helper's tests).
@@ -429,7 +429,7 @@ converts to `n = ceil(e + 0.5)` steps away from powers of two and up to
 | (b) (a) plus exact results (`log(1)`, `sqrt` of a perfect square, `reciprocal` of a power of two) | tighter | hardware tables do not promise exact results; more cases to define and test |
 | (c) none: the bound everywhere, NaN included | simplest rule | a NaN in place of a number, or a number for `log(-1)`, is not an approximation |
 
-Recommendation: **(a)**.
+Recommendation, accepted: **(a)**.
 
 ### M4. Edges of the bound
 
@@ -438,11 +438,11 @@ Recommendation: **(a)**.
 | (a) the uniform rule of 5.1: infinity is one step past the largest finite, zero one step below the smallest subnormal, the sign fixed | no extra rule; allows saturating and early-overflowing tables alike | allows a finite input to give +inf (when `c` is within n of the largest finite) |
 | (b) finite stays finite, infinite stays infinite | closer to "approximation of a real" | two more rules, a different set for each, and it forbids real saturating tables (a finite result for an overflowing input) |
 
-Recommendation: **(a)**.
+Recommendation, accepted: **(a)**.
 
 ### M5. A bounded op is a function or a choice per execution
 
-Section 5.2. Recommendation: **a function per (op, type, mode, n)**.
+Section 5.2. Recommendation, accepted: **a function per (op, type, mode, n)**.
 
 ### M6. Rounding modes
 
@@ -452,7 +452,7 @@ Section 5.2. Recommendation: **a function per (op, type, mode, n)**.
 | (b) `to_nearest_even` only for all five | fewest tests | `sqrt` under a directed mode is a normal IEEE operation the encoding has |
 | (c) all five for all, other modes refused at run time | uniform syntax | a verifier that accepts what no tool computes |
 
-Recommendation: **(a)**; `rsqrt` under other modes when a use appears.
+Recommendation, accepted: **(a)**; `rsqrt` under other modes when a use appears.
 
 ### M7. sea-run references for sqrt and rsqrt
 
@@ -462,7 +462,7 @@ Recommendation: **(a)**; `rsqrt` under other modes when a use appears.
 | (b) LLVM libc (`sqrt*`, `rsqrtf`, `rsqrtf16`) | existing, tested code | no f64 `rsqrt`; libc's `sqrt` takes the mode from the host's FP environment, so modes other than nearest need `fesetround` around each call |
 | (c) host `std::sqrt` | trivial | the host FP state and only one mode; rejected for the other ops already (D17) |
 
-Recommendation: **(a)**, with `rsqrtf` as a cross-check in the gate.
+Recommendation, accepted: **(a)**, with `rsqrtf` as a cross-check in the gate.
 
 ### M8. Getting LLVM libc's log into sea-mlir
 
@@ -473,7 +473,7 @@ Recommendation: **(a)**, with `rsqrtf` as a cross-check in the gate.
 | (c) an `llvm::log` in APFloat upstream, then a pin bump | the cleanest end state | an LLVM change and a pin bump before sea-run gets `log` |
 | (d) MPFR | any function, any mode | a new LGPL dependency for one function |
 
-Recommendation: **(a)** now, (c) as a follow-up that lets (a) shrink.
+Recommendation, accepted: **(a)** now, (c) as a follow-up that lets (a) shrink.
 
 ### M9. Folding
 
@@ -482,7 +482,7 @@ Recommendation: **(a)** now, (c) as a follow-up that lets (a) shrink.
 | (a) fold without `ulp`, never with | an unsat under `--fp-math=uf` holds for every table within the bound (7.4) | constants under a bounded op stay ops (sccp sees no constant there) |
 | (b) fold to the reference always | more folding | picks the correctly rounded table: the VC no longer covers the hardware |
 
-Recommendation: **(a)**.
+Recommendation, accepted: **(a)**.
 
 ### M10. One switch for the VC
 
@@ -492,7 +492,7 @@ Recommendation: **(a)**.
 | (b) `--fp-math`, `--fp-exp` kept as an alias | no edit to the unreleased entry | two names for one thing from the first release on |
 | (c) a switch per op (`--fp-exp`, `--fp-log`, ...) as UF D1 | per-op control | five switches, all set together in practice |
 
-Recommendation: **(a)**. UF D1 chose per-op switches while exp was the
+Recommendation, accepted: **(a)**. UF D1 chose per-op switches while exp was the
 only use; the maintainer's direction since is that the VC should not
 refuse these programs and that a UF is the default answer where no exact
 encoding exists. A per-op selection can come back as a list value
@@ -506,7 +506,7 @@ encoding exists. A per-op selection can come back as a list value
 | (b) also encode the bound of sqrt / reciprocal with `ulp`: a UF application plus `steps(y, fp.sqrt(x)) <= n` per application | exact for the declared semantics, cheap (bit-vector arithmetic) | a new kind of side constraint per application; not asked |
 | (c) UF for all five whatever the bound | one rule | throws away the exact sqrt and division |
 
-Recommendation: **(a)**; (b) is O-M3.
+Recommendation, accepted: **(a)**; (b) is O-M3.
 
 ### M12. UF names
 
@@ -514,7 +514,7 @@ One function per (op, type, mode, n): `fn.sea.fp.<op>.<type>` without
 `ulp` (unchanged for exp), `fn.sea.fp.<op>.<type>.<mode>.ulp<n>` with one.
 Alternative: one name per (op, type) with the bound checked per site; it
 makes two sites with different bounds share a table, which 5.2 rejects.
-Recommendation: **as stated**.
+Recommendation, accepted: **as stated**.
 
 ### M13. Run B
 
@@ -524,7 +524,7 @@ Recommendation: **as stated**.
 | (b) the reference everywhere (today's run B) | no change | rejects counterexamples the declared semantics allows: unconfirmed answers where the program fails |
 | (c) only check that run A's values are within the bound | cheapest | no fallback when one value is outside |
 
-Recommendation: **(a)**.
+Recommendation, accepted: **(a)**.
 
 ### M14. Table inputs in sea-run
 
@@ -534,7 +534,7 @@ nothing about the function. Here every row is checked against the
 reference and the bound, and the rows are the op's semantics, so the
 reason does not apply. Options: (a) rows in `--input` / `--input-file`
 (6.2); (b) a separate `--fp-table=<file>`; (c) no inputs, only the
-reference in sea-run. Recommendation: **(a)**: one input path, and a sat
+reference in sea-run. Recommendation, accepted: **(a)**: one input path, and a sat
 of sea-vc replays in sea-run with the same file. D4 stays as it is for
 user UFs.
 
@@ -545,7 +545,7 @@ user UFs.
 is refused so that "correctly rounded" has one spelling (absent);
 relaxing it later is cheap. The upper limit only keeps the step
 arithmetic in 64 bits; no bound on n is meaningful beyond the format's
-size. Recommendation: **as stated**.
+size. Recommendation, accepted: **as stated**.
 
 ## 11. Implementation plan
 
