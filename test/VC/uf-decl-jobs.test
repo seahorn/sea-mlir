@@ -109,8 +109,10 @@ OVSR-NOT: fnval:
 OVSR: status: assert-failed
 RUN: sea-opt '--sea-link=files=%t/def.mlir override-uf=true' %t/split.mlir 2>&1 | FileCheck %s --check-prefix=OVROPT
 OVROPT: [link.uf-overridden]
-OVROPT: sea.func @f(%{{.*}}: i32) -> i32 {
-OVROPT-NOT: sea.uf
+// the declaration's sea.uf is dropped; the definition carries the mark
+// that keeps the axioms over @f (sea.uf_overridden)
+OVROPT: sea.func @f(%{{.*}}: i32) -> i32 attributes {sea.uf_overridden} {
+OVROPT-NOT: {sea.uf}
 RUN: not sea-vc --link=%t/plain.mlir %t/split.mlir 2>&1 | FileCheck %s --check-prefix=LINKDECL
 LINKDECL: is declared with and without sea.uf {{.*}}[link.uf-mismatch]
 

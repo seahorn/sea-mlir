@@ -69,5 +69,35 @@ sea.program @call {
 }
 }
 
+
+// -----
+
+// CHECK: Error: {{.*}}a call of @m, which applies g, a trigger function: inline calls first{{.*}}[uf-instantiate.call]
+// A macro whose first application is of @h (no trigger axiom) and whose
+// second is of the trigger function @g: every application counts.
+sea.func private @h(i32) -> i32 attributes {sea.uf}
+sea.func private @g(i32) -> i32 attributes {sea.uf}
+sea.lemma @g_pos axiom trigger requires {
+^bb0(%a: i32):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32):
+  %r = sea.call @g(%a) : (i32) -> i32
+  %z = sea.const 0 : i32
+  %ok = sea.icmp ne, %r, %z : i32
+  sea.yield %ok
+}
+sea.func @m(%a: i32) -> i32 {
+  %u = sea.call @h(%a) : (i32) -> i32
+  %v = sea.call @g(%u) : (i32) -> i32
+  sea.return %v : i32
+}
+sea.program @call {
+  %x = sea.nondet "x" [0] : i32
+  %t = sea.call @m(%x) : (i32) -> i32
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -3729,6 +3729,10 @@ int main(int argc, char **argv) {
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
                   << "\n";
   }
+  // an axiom over a sea.uf the link replaced: no proof of it here
+  // (UninterpretedFunctions.md, section 9, "As implemented (axioms)")
+  if (failed(sea::refuseOverriddenAxioms(*module)))
+    return 1;
   // covers (sea.cover): reach targets of kind covers, otherwise ignored by
   // the query; erased here, before any job or pass sees them, unless the
   // run is a reach run (erased after the reach sites are tagged, so that the

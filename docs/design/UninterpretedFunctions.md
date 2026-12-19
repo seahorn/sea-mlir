@@ -288,9 +288,11 @@ As implemented (user declarations):
   sea-unroll copies it per context, sea-split-asserts and sea-check-inb
   keep it in their parts, whose modules (`--split-asserts`, `--check-inb`,
   the cut query of `--unroll-check-cuts`) get the declarations
-  (`sea::copyUfDecls`). sea-lower-lemmas never sees one: sea-vc and
-  sea-split-lemmas refuse a lemma that mentions one first (`lemma.uf`,
-  `sea::firstUfApplication`, include/sea/Dialect/Sea/Uf.h, with or without `--fp-exp=uf`). sea-seam-export
+  (`sea::copyUfDecls`). A theorem (a lemma with a body) that mentions
+  one is refused by sea-vc and sea-split-lemmas (`lemma.uf`,
+  `sea::firstUfApplication`, include/sea/Dialect/Sea/Uf.h, with or
+  without `--fp-exp=uf`); an axiom over one reaches sea-lower-lemmas
+  (section 9). sea-seam-export
   refuses a call (`export.uf`: its schema has no function application). The declarations sea-summarize-loops `generate=` makes
   have no `sea.uf`: left undefined they stay `call.undefined`.
 - **The VC.** OpSem encodes the call as `FAPP(fn.<symbol>, args)`, each
@@ -535,8 +537,8 @@ in proofs:
   real function (`lemma-violated` as today), so every run, fuzz run and
   replay tests the axioms it applies;
 - run B (section 6) evaluates every axiom on every application it
-  executes and reports a violation as an error: the axiom is wrong, not
-  the program.
+  executes and reports a violation as an error: the axiom is false for
+  the function that run computes.
 
 An unsat has no run, so it rests on the axioms of its instances:
 
@@ -620,6 +622,18 @@ An unsat has no run, so it rests on the axioms of its instances:
   the axioms with the values the run takes (input rows, `--missing`, the
   fuzzer): a value that breaks one is `lemma-violated`, a statement about
   that function, not about which function is meant.
+- **Override.** `--link-override-uf` replaces a `sea.uf` declaration by a
+  definition: the use is to run the program with an implementation. sea-link
+  marks the definition `sea.uf_overridden` (`kUfOverriddenAttrName`), and
+  the axioms over the declaration keep their function: a call of the
+  definition is an application for `sea::ufApplication` (their trigger,
+  the verifier's `lemma.trigger`), not an uninterpreted function
+  (`sea::ufCallee` is null: inlined, no `fn.` in the VC). sea-run checks
+  them on the body's values: manual applies and the triggers at each call
+  of that name. sea-vc refuses such an axiom
+  (`link.uf-axiom-overridden`, also sea-lower-lemmas / sea-split-lemmas):
+  its function has a body, so it is a lemma to prove, and no obligation
+  is built for it (restrict and refuse until there is a use).
 - **Consistency query.** On by default (`--uf-axioms-consistency`, the
   cost is one more encoding and solve, only after an unsat whose encoded
   query has an instance; a sat already shows the facts consistent): the

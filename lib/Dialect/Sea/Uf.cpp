@@ -16,11 +16,14 @@ using namespace mlir;
 namespace sea {
 
 std::optional<UfApplication> ufApplication(Operation *op) {
-  if (!isa<FpExpOp>(op) && !ufCallee(op))
-    return std::nullopt;
   UfApplication a;
   a.op = op;
-  a.fn = ufNameOf(op);
+  if (isa<FpExpOp>(op) || ufCallee(op))
+    a.fn = ufNameOf(op);
+  else if (FuncOp f = ufOverriddenCallee(op))
+    a.fn = f.getSymName().str();
+  else
+    return std::nullopt;
   return a;
 }
 
@@ -47,14 +50,16 @@ Operation *forgedAxiomInstance(Operation *root) {
   return forged;
 }
 
-Operation *firstUfApplication(Operation *root, bool exp) {
+Operation *
+findUfApplication(Operation *root,
+                  llvm::function_ref<bool(const UfApplication &)> pred) {
   SmallVector<Operation *> work{root};
   llvm::DenseSet<Operation *> seen{root};
   while (!work.empty()) {
     Operation *op = work.pop_back_val();
     Operation *found = nullptr;
     op->walk([&](Operation *o) {
-      if ((exp && isa<FpExpOp>(o)) || ufCallee(o)) {
+      if (std::optional<UfApplication> a = ufApplication(o); a && pred(*a)) {
         found = o;
         return WalkResult::interrupt();
       }
@@ -69,6 +74,24 @@ Operation *firstUfApplication(Operation *root, bool exp) {
       return found;
   }
   return nullptr;
+}
+
+Operation *firstUfApplication(Operation *root, bool exp) {
+  return findUfApplication(root, [&](const UfApplication &a) {
+    return isa<FpExpOp>(a.op) ? exp : bool(ufCallee(a.op));
+  });
+}
+
+std::pair<LemmaOp, Operation *> overriddenAxiom(Operation *module) {
+  for (Region &r : module->getRegions())
+    for (Block &b : r)
+      for (auto l : b.getOps<LemmaOp>())
+        if (l.isAxiom())
+          if (Operation *a = findUfApplication(l, [](const UfApplication &a) {
+                return bool(ufOverriddenCallee(a.op));
+              }))
+            return {l, a};
+  return {LemmaOp(), nullptr};
 }
 
 std::optional<UfApplication> triggerOf(LemmaOp axiom) {

@@ -30,6 +30,8 @@ BARE: result: sat
 RUN: sea-vc --lower --program=trig %t/g.mlir | FileCheck %s --check-prefix=TRIG
 RUN: %if yices %{ sea-vc --lower --solver=yices --program=trig %t/g.mlir | FileCheck %s --check-prefix=TRIG %}
 RUN: %if bitwuzla %{ sea-vc --lower --solver=bitwuzla --program=trig %t/g.mlir | FileCheck %s --check-prefix=TRIG %}
+// the instantiation is of the module, before --program picks one: n
+// counts the call of @g in each of manual, bare and trig
 TRIG: uf.instances: lemma=g_le n=3
 TRIG: uf.axiom: g_le instances=1 check=none
 TRIG: result: unsat
@@ -49,6 +51,20 @@ RUNV: status: lemma-violated
 RUNV: message: axiom violated: @g_le (trigger)
 RUN: sea-run --program=trig --input=x=5,y=1,fn.g@5,1=1 %t/g.mlir | FileCheck %s --check-prefix=RUNOK
 RUNOK: status: halted
+
+// --link-override-uf: @g is the body of gdef.mlir, g(a, b) = a. sea-run
+// keeps the axioms and checks them on the body: the trigger axiom
+// g(a, b) <= b fails at x=5, y=1 and holds at x=1, y=5. sea-vc refuses
+// them: the function has a body, a lemma to prove.
+RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=5,y=1 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRV
+OVRV: link.uf-overridden
+OVRV: status: lemma-violated
+OVRV: message: axiom violated: @g_le (trigger)
+RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
+OVROK: status: halted
+RUN: sea-run --program=manual --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
+RUN: not sea-vc --lower --program=trig --link=%t/gdef.mlir --link-override-uf %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRVC
+OVRVC: axiom @g_ge is about @g, a sea.uf declaration a definition replaced{{.*}}[link.uf-axiom-overridden]
 
 // axioms over a sea.uf are allowed by sea-split-lemmas (no part each); a
 // theorem over one stays lemma.uf
@@ -104,6 +120,11 @@ sea.program @trig {
   %ok = sea.icmp ule, %r, %y : i32
   sea.assert %ok
   sea.halt
+}
+
+//--- gdef.mlir
+sea.func @g(%a: i32, %b: i32) -> i32 {
+  sea.return %a : i32
 }
 
 //--- thm.mlir

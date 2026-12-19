@@ -18,6 +18,7 @@
 #define SEA_DIALECT_SEA_UF_H
 
 #include "mlir/IR/Operation.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <optional>
@@ -53,6 +54,9 @@ mlir::Operation *forgedAxiomInstance(mlir::Operation *root);
 /// An application of a function the VC may abstract: \p fn names the
 /// function (sea::ufNameOf: `sea.fp.exp.<type>`, or the sea.uf symbol; the
 /// VC's declaration is `fn.<fn>`), its arguments are the op's operands.
+/// Also a call of a definition that replaced a sea.uf declaration
+/// (sea::ufOverriddenCallee, \p fn its symbol): the function the axioms
+/// over the declaration name, for their trigger and sea-run's checks.
 struct UfApplication {
   mlir::Operation *op = nullptr;
   std::string fn;
@@ -69,9 +73,21 @@ std::optional<UfApplication> ufApplication(mlir::Operation *op);
 std::optional<UfApplication> triggerOf(LemmaOp axiom);
 
 /// The first application in \p root's regions or in a sea.func they call
+/// (transitively) that \p pred accepts; null if none.
+mlir::Operation *
+findUfApplication(mlir::Operation *root,
+                  llvm::function_ref<bool(const UfApplication &)> pred);
+
+/// The first application in \p root's regions or in a sea.func they call
 /// (transitively): a sea.fp.exp when \p exp, a sea.call of a sea.uf
 /// declaration always; null if none (lemma.uf, lemma.axiom-no-uf).
 mlir::Operation *firstUfApplication(mlir::Operation *root, bool exp = true);
+
+/// An axiom of \p module over a function that sea-link replaced by a
+/// definition (an application with ufOverriddenCallee in its regions or the
+/// macros they call): the axiom and that application, or {null, null}.
+/// sea-vc refuses one (link.uf-axiom-overridden): no obligation is built.
+std::pair<LemmaOp, mlir::Operation *> overriddenAxiom(mlir::Operation *module);
 
 } // namespace sea
 

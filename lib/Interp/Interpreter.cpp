@@ -2750,7 +2750,10 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
     setPoison(r, poisonOf(v));
     afterValue(r);
   }
-  return success();
+  // a definition that replaced a sea.uf declaration: the axioms over it,
+  // checked on its body's value (docs/design/UninterpretedFunctions.md,
+  // section 9, "As implemented (axioms)")
+  return checkTriggers(*call, error, at, status);
 }
 
 FailureOr<APInt> Interpreter::evalLemmaFormula(Region &r, ValueRange operands,

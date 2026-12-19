@@ -109,6 +109,12 @@ mlir::FailureOr<AxiomInstanceCounts>
 instantiateAxioms(mlir::ModuleOp module,
                   const AxiomInstantiateOptions &options = {});
 
+/// Error link.uf-axiom-overridden for an axiom of \p module over a function
+/// --link-override-uf replaced by a definition (sea::overriddenAxiom):
+/// failure. The VC has no proof of an axiom about a body (no obligation is
+/// built); sea-run checks such axioms on the body.
+mlir::LogicalResult refuseOverriddenAxioms(mlir::ModuleOp module);
+
 /// The pass sea-instantiate-axioms (options max-instances, max-size);
 /// prints `uf.instances: lemma=<A> n=<n>` per trigger axiom on stderr.
 std::unique_ptr<mlir::Pass> createInstantiateAxiomsPass();

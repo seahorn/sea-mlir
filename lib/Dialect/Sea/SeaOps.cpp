@@ -3693,6 +3693,17 @@ FuncOp sea::ufCallee(Operation *op) {
   return isUfDecl(fn) ? fn : FuncOp();
 }
 
+FuncOp sea::ufOverriddenCallee(Operation *op) {
+  auto call = dyn_cast_or_null<CallOp>(op);
+  if (!call)
+    return FuncOp();
+  auto fn =
+      SymbolTable::lookupNearestSymbolFrom<FuncOp>(call, call.getCalleeAttr());
+  return fn && !fn.isExternal() && fn->hasAttr(kUfOverriddenAttrName)
+             ? fn
+             : FuncOp();
+}
+
 std::string sea::ufNameOf(Operation *op) {
   if (isa<FpExpOp>(op)) {
     std::string name;

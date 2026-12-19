@@ -337,7 +337,28 @@ struct Lowering {
 
 } // namespace
 
+LogicalResult refuseOverriddenAxioms(ModuleOp module) {
+  auto [l, app] = overriddenAxiom(module);
+  if (!l)
+    return success();
+  return diag::error(
+             "link.uf-axiom-overridden",
+             "axiom @" + l.getSymName().str() + " is about @" +
+                 ufApplication(app)->fn +
+                 ", a sea.uf declaration a definition replaced "
+                 "(--link-override-uf): its function now has a body; prove "
+                 "it as a lemma or drop the override (sea-run checks it on "
+                 "the body; docs/design/UninterpretedFunctions.md, section 9, "
+                 "\"As implemented (axioms)\")",
+             l.getLoc()),
+         failure();
+}
+
 static LogicalResult refuseAxiomsWithoutUf(ArrayRef<LemmaOp> lemmas) {
+  if (!lemmas.empty())
+    if (auto m = lemmas.front()->getParentOfType<ModuleOp>())
+      if (failed(refuseOverriddenAxioms(m)))
+        return failure();
   for (LemmaOp l : lemmas)
     if (l.isAxiom() && !firstUfApplication(l))
       return diag::error(

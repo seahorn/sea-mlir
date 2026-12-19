@@ -435,8 +435,21 @@ inline bool isUfSymbol(llvm::StringRef name) {
     return llvm::isAlnum(c) || c == '_' || c == '.' || c == '$' || c == '-';
   });
 }
+/// `sea.uf_overridden`, a unit attribute sea-link puts on a definition
+/// that replaced a sea.uf declaration (--link-override-uf): the function the
+/// axioms over that declaration are about, now computed by its body. Not an
+/// uninterpreted function (ufCallee is null: inlined, no fn.<f> in the VC);
+/// an application for the axioms (sea::ufApplication): sea-run checks them
+/// on the body, sea-vc refuses them (link.uf-axiom-overridden;
+/// docs/design/UninterpretedFunctions.md, section 9, "As implemented
+/// (axioms)").
+inline constexpr llvm::StringLiteral kUfOverriddenAttrName =
+    "sea.uf_overridden";
 /// Whether \p fn is a sea.uf declaration.
 bool isUfDecl(FuncOp fn);
+/// The callee of \p op if it is a sea.call of a definition that replaced a
+/// sea.uf declaration (kUfOverriddenAttrName), else null.
+FuncOp ufOverriddenCallee(mlir::Operation *op);
 /// The callee of \p op if it is a sea.call of a sea.uf declaration, else
 /// null.
 FuncOp ufCallee(mlir::Operation *op);

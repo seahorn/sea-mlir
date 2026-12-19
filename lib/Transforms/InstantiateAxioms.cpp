@@ -80,17 +80,20 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
       if (auto call = dyn_cast<CallOp>(op); call && !app) {
         auto f = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
             op, call.getCalleeAttr());
+        // every application in the macro and the macros it calls, not
+        // only the first
         if (f)
-          if (Operation *a = firstUfApplication(f))
-            if (byFn.count(ufApplication(a)->fn)) {
-              bad = op;
-              badKind = "uf-instantiate.call";
-              badWhy = "a call of @" + f.getSymName().str() +
-                       ", which applies " + ufApplication(a)->fn +
-                       ", a trigger function: inline calls first "
-                       "(sea-inline-calls; sea-vc does)";
-              return WalkResult::interrupt();
-            }
+          if (Operation *a = findUfApplication(f, [&](const UfApplication &u) {
+                return byFn.count(u.fn);
+              })) {
+            bad = op;
+            badKind = "uf-instantiate.call";
+            badWhy = "a call of @" + f.getSymName().str() + ", which applies " +
+                     ufApplication(a)->fn +
+                     ", a trigger function: inline calls first "
+                     "(sea-inline-calls; sea-vc does)";
+            return WalkResult::interrupt();
+          }
         return WalkResult::advance();
       }
       std::optional<UfApplication> a = app;

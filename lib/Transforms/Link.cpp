@@ -187,6 +187,9 @@ FailureOr<unsigned> linkFile(ModuleOp dst, StringRef file, bool overrideUf) {
           // signature, checked above): the attribute goes with it
           FuncOp def = prev.isExternal() ? cur : prev;
           FuncOp decl = prev.isExternal() ? prev : cur;
+          // the axioms over the declaration keep their function
+          // (kUfOverriddenAttrName: sea-run checks them on the body)
+          def->setAttr(kUfOverriddenAttrName, UnitAttr::get(def.getContext()));
           diag::warn("link.uf-overridden",
                      "@" + name.getValue() + ": the definition at " +
                          formatLoc(def.getLoc()) +
