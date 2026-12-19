@@ -139,10 +139,15 @@ struct ReplayResult {
 RunResult replayPrints(ProgramOp program, solver::Model &model, SeaOpSem &sem,
                        OpSemContext &ctx, const RunOptions &options);
 
+/// \p perturbOp (test only, sea-vc --x-replay-perturb): the model's value
+/// of every result of an op of that name has its low bit flipped before it
+/// is compared, so a test shows the comparison fires (a perturbed model
+/// itself would be read by both sides alike).
 ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
                                SeaOpSem &sem, OpSemContext &ctx,
                                bool addr0IsNull = true,
-                               bool memhavocNullNoop = true);
+                               bool memhavocNullNoop = true,
+                               llvm::StringRef perturbOp = {});
 
 /// Run B of a sat under uninterpreted functions
 /// (docs/design/UninterpretedFunctions.md, section 6): `program` on the

@@ -1049,6 +1049,12 @@ static cl::opt<bool> memLimitPlantReplay(
     cl::desc("Test only: the replay hits the memory limit as it starts"),
     cl::init(false), cl::cat(catSlow));
 
+static cl::opt<std::string> replayPerturb(
+    "x-replay-perturb", cl::Hidden,
+    cl::desc("Test only: the replay's validation flips the low bit of the "
+             "model's value of every result of ops of this name"),
+    cl::value_desc("op"), cl::init(""), cl::cat(catReplay));
+
 static cl::opt<bool> modelTrailPlantSkip(
     "x-model-trail-plant-skip", cl::Hidden,
     cl::desc("Test only: the model is not extended by the fold's trail"),
@@ -10092,9 +10098,9 @@ int main(int argc, char **argv) {
     Phase replayPhase("replay");
     if (memLimitPlantReplay && memLimit)
       memLimitHit();
-    sea::ReplayResult replay =
-        sea::replayAndValidate(program, replayModel, sem, ctx, addr0IsNull,
-                               memhavocNull == MemhavocNull::Noop);
+    sea::ReplayResult replay = sea::replayAndValidate(
+        program, replayModel, sem, ctx, addr0IsNull,
+        memhavocNull == MemhavocNull::Noop, replayPerturb);
     SEA_PHASE_END(replayPhase)
         .kv("status", sea::stringifyRunStatus(replay.run.status))
         .kv("checked", replay.checked)
