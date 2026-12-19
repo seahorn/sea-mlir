@@ -83,6 +83,24 @@ bound (special inputs: the reference); the fuzzer draws within the bound
 too. Values other than the reference print as `fnval:` lines, and
 `fp.table: fn= rows= input= random=` counts each function's values.
 
+With `--link=<file> --link-override-uf`, a definition replaces the `sea.uf`
+declaration of its name and the run computes that function by its body. A
+counterexample of sea-vc carries `fnval:` rows of the function; they are
+still accepted: each row of an overridden function is compared with the
+body's value at its argument when the run reaches it, and the run uses the
+body's value. A row that differs warns
+`interp.fn-row-overridden-differs` (the function, the argument, both values;
+with the float forms for float types, as `fnval:` shows them): the
+counterexample relied on a table value the body does not compute. A row that
+agrees is silent. The line `fnrows: overridden=<f>[,<g>...] agree=<n>
+differ=<n> unused=<m>` counts them (`unused`: rows whose argument the run
+did not reach); it is printed when a row of an overridden function was
+given (jsonl kind `fnrows`). Without `--link-override-uf` a row of a
+function that is not a `sea.uf` declaration is `interp.input-fn`, as before.
+Rows of bounded math ops are not affected (they are not overridable). The
+fuzzer does not compare rows (it accepts them and ignores them for an
+overridden function).
+
 ```
 
 A corpus file (`--input-file`, `--corpus`, the files `--fuzz-out` and `--reach-witness` write) holds one input, one assignment per line in the `--input` syntax, or the `nondet:` / `memread:` lines of a saved `sea-run` or `sea-vc` text output: [Corpus files](../../reference/fuzzing.md#corpus-files).

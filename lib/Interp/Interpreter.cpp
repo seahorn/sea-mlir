@@ -20,6 +20,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 
 using namespace mlir;
 using llvm::APInt;
@@ -39,6 +40,16 @@ FailureOr<std::optional<APInt>> NondetSource::ufValue(Operation *,
                                                       std::string &,
                                                       std::string &) {
   return std::optional<APInt>();
+}
+
+std::optional<std::string> NondetSource::ufRow(StringRef, StringRef) {
+  return std::nullopt;
+}
+
+std::optional<std::string> InputSource::ufRow(StringRef fn, StringRef args) {
+  if (auto it = ufRows.find({fn.str(), args.str()}); it != ufRows.end())
+    return it->second;
+  return std::nullopt;
 }
 
 std::string ufArgsKey(ArrayRef<APInt> args) {
@@ -1073,6 +1084,17 @@ private:
   /// function at equal arguments gets one value (cleared per run)
   std::map<std::pair<std::string, std::string>, std::pair<APInt, std::string>>
       ufTableOfRun;
+  /// the calls of definitions that replaced a sea.uf declaration
+  llvm::DenseSet<Operation *> overriddenCalls;
+  /// the (function, ufArgsKey) pairs checkFnRow has met
+  std::set<std::pair<std::string, std::string>> fnRowsSeen;
+  /// After a call of an overridden function (its results defined): the
+  /// source's input row at its arguments, if any, recorded in
+  /// RunResult::fnRows with the body's value; the first call per
+  /// arguments only. Fails when the row is not a value of the result's
+  /// type.
+  LogicalResult checkFnRow(CallOp call, std::string &error, Operation *&at,
+                           RunStatus &status);
   /// A call of a sea.uf declaration: its value from the source
   /// (NondetSource::ufValue; none: an error, the function has a model
   /// only), recorded as a UfRead.
@@ -2819,6 +2841,31 @@ LogicalResult Interpreter::execUfCall(CallOp call, std::string &error,
   return success();
 }
 
+LogicalResult Interpreter::checkFnRow(CallOp call, std::string &error,
+                                      Operation *&at, RunStatus &status) {
+  SmallVector<APInt> args = valuesOf(call.getOperands());
+  const std::string name =
+      ufNameOf(call).empty() ? call.getCallee().str() : ufNameOf(call);
+  const std::string key = ufArgsKey(args);
+  if (!fnRowsSeen.emplace(name, key).second)
+    return success();
+  std::optional<std::string> text = nondets.ufRow(name, key);
+  if (!text)
+    return success();
+  const APInt &body = env.lookup(call.getResult(0));
+  FailureOr<APInt> row = parseBitVector(*text, body.getBitWidth());
+  if (failed(row)) {
+    error = "input 'fn." + name + "@" + key + "=" + *text + "' is not an i" +
+            std::to_string(body.getBitWidth()) + " value";
+    at = call;
+    status = RunStatus::Error;
+    return failure();
+  }
+  result.fnRows.push_back(
+      {call, SmallVector<APInt, 1>(args.begin(), args.end()), *row, body});
+  return success();
+}
+
 LogicalResult Interpreter::execCall(CallOp call, std::string &error,
                                     Operation *&at, RunStatus &status) {
   if (ufCalls.contains(call)) {
@@ -2836,6 +2883,8 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
       error = "sea.call: no sea.func named " + call.getCallee().str();
       return failure();
     }
+    if (fn->hasAttr(kUfOverriddenAttrName))
+      overriddenCalls.insert(call);
     if (isUfDecl(fn)) {
       calleeBodies.erase(call);
       ufCalls.insert(call);
@@ -2880,9 +2929,14 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
     setPoison(r, poisonOf(v));
     afterValue(r);
   }
-  // a definition that replaced a sea.uf declaration: the axioms over it,
-  // checked on its body's value (docs/design/UninterpretedFunctions.md,
-  // section 9, "As implemented (axioms)")
+  // a definition that replaced a sea.uf declaration: an input row of it is
+  // compared with the body's value at these arguments
+  if (overriddenCalls.contains(call) && call.getNumResults() == 1)
+    if (failed(checkFnRow(call, error, at, status)))
+      return failure();
+  // then the axioms over it, checked on its body's value
+  // (docs/design/UninterpretedFunctions.md, section 9, "As implemented
+  // (axioms)")
   return checkTriggers(*call, error, at, status);
 }
 
@@ -3191,6 +3245,7 @@ RunResult Interpreter::run() {
                   "(interp.call-undefined)");
   runCtx.clear();
   ufTableOfRun.clear();
+  fnRowsSeen.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);
   Block *from = nullptr;

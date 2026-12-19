@@ -108,6 +108,14 @@ public:
   virtual mlir::FailureOr<std::optional<llvm::APInt>>
   ufValue(mlir::Operation *op, llvm::ArrayRef<llvm::APInt> args,
           std::string &origin, std::string &error);
+
+  /// The input row (its value text) of the function \p fn at the
+  /// arguments \p args (ufArgsKey), if the source has one. Asked for a
+  /// function a definition replaced (sea.uf_overridden, --link-override-uf):
+  /// the run computes it by its body and compares (RunResult::fnRows). The
+  /// default: none.
+  virtual std::optional<std::string> ufRow(llvm::StringRef fn,
+                                           llvm::StringRef args);
 };
 
 struct UfRead;
@@ -166,6 +174,8 @@ public:
   void setUf(std::string name, std::string args, std::string text) {
     ufRows[{std::move(name), std::move(args)}] = std::move(text);
   }
+  std::optional<std::string> ufRow(llvm::StringRef fn,
+                                   llvm::StringRef args) override;
 
   /// sea-vc --fp-math=uf or sea.uf calls: take the value of each abstracted
   /// op (isFpMathUf, a sea.uf call) from \p reads (a replay of a model: its
@@ -286,6 +296,16 @@ struct UfRead {
   std::string origin;
 };
 
+/// An input row of a function a definition replaced (sea.uf_overridden)
+/// compared with the body's value at the row's arguments, at the first call
+/// of the run with them (docs/reference/fuzzing.md, "Inputs").
+struct FnRowCheck {
+  mlir::Operation *op; // the call
+  llvm::SmallVector<llvm::APInt, 1> args;
+  llvm::APInt row;  // the input row's value
+  llvm::APInt body; // the body's
+};
+
 /// The site of a sea.mem.nondet or sea.memhavoc.
 uint64_t memSiteOf(mlir::Operation *siteOp);
 
@@ -354,6 +374,9 @@ struct RunResult {
   /// (UfRead), with
   /// RunOptions::recordUfReads.
   llvm::SmallVector<UfRead> ufReads;
+  /// The rows of overridden functions the run reached (FnRowCheck), one
+  /// per function and argument tuple, in order of first reach.
+  llvm::SmallVector<FnRowCheck> fnRows;
   /// The FP environment the run computed under (FpEnv::text), set when it
   /// executed an op whose value depends on it (FpEnvDependent;
   /// docs/design/FloatingPoint.md, section 6): the `fp.env:` line.

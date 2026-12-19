@@ -114,6 +114,11 @@ Each item is described in full in its entry below.
   macro call: one that reaches a trigger application is now
   `uf-instantiate.call` (inline calls first), where before the pass made
   no instance inside it. sea-vc inlines such calls first and is unchanged.
+- New in `sea-run` with `--link-override-uf` and rows of the overridden
+  function: the line `fnrows: overridden=<f,...> agree=<n> differ=<n>
+  unused=<m>` (record `fnrows`, fields `overridden`, `agree`, `differ`,
+  `unused`) and the warning kind `interp.fn-row-overridden-differs`.
+  Without the option nothing changes.
 
 ### Changes
 
@@ -141,7 +146,17 @@ Each item is described in full in its entry below.
   with a linked body (`uf-instantiate.call`), and
   the axiom in `sea-split-lemmas` (`split-lemmas.axiom-overridden`;
   docs/design/UninterpretedFunctions.md, section 9, "Override").
-
+- `sea-run --link=<file> --link-override-uf` accepts the rows
+  `fn.<f>@<args>=<v>` (and the `fnval:` lines of a sea-vc counterexample)
+  of a function whose definition replaced a `sea.uf` declaration; before,
+  such a row was `interp.input-fn` and the user stripped them by hand. The
+  run computes the function by its body and compares each row with the
+  body's value when it reaches that argument: a row that differs warns
+  `interp.fn-row-overridden-differs` (function, argument, both values; float
+  forms for float types), the new line `fnrows: overridden= agree= differ=
+  unused=` counts the rows that agree, differ, or were not reached. It
+  shows a counterexample that relied on a table value the body does not
+  compute. Without `--link-override-uf` nothing changes.
 - `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
   harnesses cut long output in the middle): the options of the common
   workflows (`--program`, `--link`, `--solver`, `--timeout`,

@@ -1042,7 +1042,10 @@ both is an error (`interp.input-duplicate`). A row
 the fuzzer draws, mutates and keeps these values as it does a site's (one
 per function and argument tuple in a trial), and writes them in its files;
 a `fnval: fn=<name> arg=<a,...> value=<v>` line of a saved run is the same
-row. A key starting with `fn.` is always a row: a nondet whose callee
+row (for a function a definition replaced under `sea-run --link-override-uf`,
+the run compares the row with the body's value: `fnrows:`,
+`interp.fn-row-overridden-differs`, [sea-run inputs](../agents/sea-run/run.md)).
+A key starting with `fn.` is always a row: a nondet whose callee
 starts with `fn.` is given by its site number.
 The `nondet:`, `memread:` and `fnval:` lines of a
 `sea-run` or `sea-vc` output are read too, and the other `key: value` lines
