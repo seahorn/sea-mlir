@@ -8,7 +8,8 @@
 // (include/sea/Support/AgentGuide.h). A topic is a workflow: the intent, a
 // short session, the flags that combine for a goal, how to read the
 // result, foot-guns, and the docs page to read next. Option mechanics are
-// in --help (one line each) and docs/agents/sea-vc/<category>.md.
+// in --help (one line each), the help pages (--help-page=<category>: also
+// the options --help leaves out) and docs/agents/sea-vc/<category>.md.
 // Budgets (test/Tools/agent-guide.test, Inputs/agent-budget.py): the
 // router <= 3 KB without its DOCS lines, a topic <= 6 KB, as printed. Every
 // option a DECIDE, SESSION or COMBINATIONS section names is in the visible
@@ -57,8 +58,8 @@ STATUS (exit code; full list: --agent=status):
   5 a SeaM rewrite invalid or premise-false: do not trust the verdict
   6-10 job-specific (--agent=status)
 
-OPTIONS: sea-vc --help (--help-hidden: all).
-DOCS PAGES: docs/agents/sea-vc/index.md (per --help category),
+OPTIONS: sea-vc --help, --help-page (more), --help-hidden (all).
+DOCS PAGES: docs/agents/sea-vc/index.md (per category),
 docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
 sea-seam-export --agent, sea-reduce-test --agent (minimize a job).
@@ -122,7 +123,7 @@ INPUT FORM (checked; anything else is an error, never approximated):
   4); every execution falsifying an instance on its path is warning
   uf.axioms-vacuous. `axiom trigger` (requires true, the condition in
   `when`): an instance after each application (--uf-instantiate=unary,
-  uf.instances:).
+  uf.instances:). These options: sea-vc --help-page=uf.
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla

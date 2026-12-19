@@ -1,6 +1,8 @@
 # sea-vc --agent: a router and workflow topics (tools/sea-vc/AgentGuideText.h,
-# include/sea/Support/AgentGuide.h); --help: one line per option, grouped
-# by category, the pointer to --agent first and last. Agent harnesses keep
+# include/sea/Support/AgentGuide.h); --help: one line per main option,
+# grouped by category, the pointer to --agent first and last; help pages
+# (--help-page=<category>, include/sea/Support/HelpPages.h): a category's
+# options, also those --help leaves out. Agent harnesses keep
 # about 7 KB of a tool's output (6.8 KB observed), cutting from the
 # middle: each printed piece stays within its budget, and the pointer
 # survives a cut.
@@ -31,6 +33,71 @@ RUN: %python %S/Inputs/agent-budget.py 3072 %t/router-body.txt
 RUN: %python %S/Inputs/agent-budget.py 6144 %t/topic-*.txt | FileCheck %s --check-prefix=TOPICS
 TOPICS-COUNT-13: agent-budget: topic-
 RUN: %python %S/Inputs/agent-budget.py 13440 %t/help.txt
+
+# Help pages: one per category, each within a topic's budget (6 KB), each
+# ending with the way back to --help. --help names the pages and the ones
+# that hold only options --help leaves out.
+RUN: sea-vc --help-page > %t/pages.txt
+RUN: FileCheck %s --check-prefix=PGLIST < %t/pages.txt
+PGLIST: {{^}}sea-vc help pages (sea-vc --help-page=<page>:
+PGLIST: {{^}}  solve {{.*}}options{{$}}
+PGLIST: {{^}}  uf {{ *}}7 options, 7 not in --help{{$}}
+RUN: mkdir -p %t/pages
+RUN: grep -c '^  [a-z]' %t/pages.txt | FileCheck %s --check-prefix=NPAGES
+NPAGES: {{^}}16{{$}}
+RUN: sea-vc --help-page=solve > %t/pages/page-solve.txt
+RUN: sea-vc --help-page=smt2 > %t/pages/page-smt2.txt
+RUN: sea-vc --help-page=encode > %t/pages/page-encode.txt
+RUN: sea-vc --help-page=lower > %t/pages/page-lower.txt
+RUN: sea-vc --help-page=unroll > %t/pages/page-unroll.txt
+RUN: sea-vc --help-page=memory > %t/pages/page-memory.txt
+RUN: sea-vc --help-page=seam > %t/pages/page-seam.txt
+RUN: sea-vc --help-page=ackermann > %t/pages/page-ackermann.txt
+RUN: sea-vc --help-page=checks > %t/pages/page-checks.txt
+RUN: sea-vc --help-page=split > %t/pages/page-split.txt
+RUN: sea-vc --help-page=reach > %t/pages/page-reach.txt
+RUN: sea-vc --help-page=replay > %t/pages/page-replay.txt
+RUN: sea-vc --help-page=output > %t/pages/page-output.txt
+RUN: sea-vc --help-page=slow > %t/pages/page-slow.txt
+RUN: sea-vc --help-page=config > %t/pages/page-config.txt
+RUN: sea-vc --help-page=uf > %t/pages/page-uf.txt
+RUN: %python %S/Inputs/agent-budget.py 6144 %t/pages/page-*.txt | FileCheck %s --check-prefix=PGBUDGET
+PGBUDGET-COUNT-16: agent-budget: page-
+RUN: tail -n 1 -q %t/pages/page-*.txt | FileCheck %s --check-prefix=PGBACK
+PGBACK-COUNT-16: {{^BACK}}: sea-vc --help (the main options; sea-vc --help-page lists the pages){{$}}
+RUN: head -n 4 %t/help.txt | FileCheck %s --check-prefix=HELPPG
+HELPPG: More options: `sea-vc --help-page=<category>` (a heading below; only there: uf);
+RUN: FileCheck %s --check-prefix=HELPOPT < %t/help.txt
+HELPOPT: {{^}}  --help-page[=<page>] {{.*}}- List the help pages
+
+# The uf page: its options, with their full text, none of them in --help;
+# a visible option of another category is on its page too.
+RUN: FileCheck %s --check-prefix=UF < %t/pages/page-uf.txt
+UF: {{^}}sea-vc --help-page=uf: uninterpreted functions, axioms, FP math ops (docs/agents/sea-vc/uf.md){{$}}
+UF: {{^}}  --fp-math=<value> {{.*}}(exp, log, rsqrt; sqrt / reciprocal with `ulp n`); default refuse
+UF-NEXT: {{^}}    =refuse {{.*}}error vc.fp-op-unsupported (default)
+UF-NEXT: {{^}}    =uf {{.*}}an uninterpreted function per (op, type, mode, n)
+UF: {{^}}  --link-override-uf {{.*}}- With --link
+UF: {{^}}  --uf-axioms-consistency {{.*}}- After an unsat
+UF: {{^}}  --uf-instance-size-warn=
+UF: {{^}}  --uf-instances-warn=
+UF: {{^}}  --uf-instantiate=
+UF: {{^}}  --uf-pairs-warn=
+RUN: not grep -E -e '--(fp-math|link-override-uf|uf-[a-z-]+)' %t/help.txt
+RUN: FileCheck %s --check-prefix=SEAMPG < %t/pages/page-seam.txt
+SEAMPG: {{^}}sea-vc --help-page=seam: SeaM (docs/agents/sea-vc/seam.md){{$}}
+SEAMPG: {{^}}  --seam {{.*}}
+# An internal option (hidden, not marked for a page) is on no page.
+RUN: sea-vc --help-hidden > %t/help-hidden.txt
+RUN: grep -q -e '--x-cut-query-arg' %t/help-hidden.txt
+RUN: not grep -h -e '--x-cut-query-arg' %t/pages/page-*.txt
+
+# An unknown page: an error that lists the pages, status 1.
+RUN: not sea-vc --help-page=nope > %t/out.txt 2> %t/err.txt
+RUN: not grep . %t/out.txt
+RUN: FileCheck %s --check-prefix=PGUNKNOWN < %t/err.txt
+PGUNKNOWN: sea-vc: unknown --help-page 'nope'; the pages (sea-vc --help-page=<page>):
+PGUNKNOWN: {{^}}  uf {{ *}}7 options
 RUN: not %python %S/Inputs/agent-budget.py 100 %t/router.txt | FileCheck %s --check-prefix=OVER
 OVER: agent-budget.over: router.txt
 
@@ -95,9 +162,10 @@ HELP: {{^}}seam: SeaM (docs/agents/sea-vc/seam.md):
 HELP-NOT: General options:
 
 # Every option a DECIDE, SESSION or COMBINATIONS section recommends is in
-# the visible --help, not only in --help-hidden.
+# the visible --help or on a help page (--help names them), not only in
+# --help-hidden.
 RUN: sea-vc --agent=all > %t/all.txt
-RUN: %python %S/Inputs/agent-recommended.py %t/all.txt %t/help.txt | FileCheck %s --check-prefix=REC
+RUN: %python %S/Inputs/agent-recommended.py %t/all.txt %t/help.txt %t/pages/page-*.txt | FileCheck %s --check-prefix=REC
 REC-NOT: agent-recommended.missing
 REC: agent-recommended.checked: {{[1-9][0-9]+}} flags
 RUN: printf 'sea\055vc --agent=x: X\nCOMBINATIONS:\n  a  --shown --gone; utils/reduce-test.py --input-file=f\nFOOT-GUNS:\n  --other\n' > %t/rec-guide.txt
@@ -108,6 +176,11 @@ REC-MISS-NOT: --other
 REC-MISS: agent-recommended.missing: --gone (x COMBINATIONS)
 REC-MISS-NOT: --input-file
 REC-MISS: agent-recommended.checked: 2 flags
+# A flag on a help page counts as visible.
+RUN: printf '  --gone=<n> - x\n' > %t/rec-page.txt
+RUN: %python %S/Inputs/agent-recommended.py %t/rec-guide.txt %t/rec-help.txt %t/rec-page.txt | FileCheck %s --check-prefix=REC-PAGE
+REC-PAGE-NOT: agent-recommended.missing
+REC-PAGE: agent-recommended.checked: 2 flags
 # In the status topic the advice (`->` lines and their continuations) is
 # checked, the condition is not.
 RUN: printf 'sea\055vc --agent=status: X\nSTATUS (code):\n  6  (--cond-only) a condition\n     -> a meaning\n     -> a step (--adv)\n        more (--cont)\n  7  (--cond-two) next\nFOOT-GUNS:\n  --foot\n' > %t/rec-status.txt
@@ -120,7 +193,6 @@ REC-STATUS: agent-recommended.checked: 2 flags
 
 # Every option of sea-vc is in --help-hidden, under the category of a docs
 # page that describes it.
-RUN: sea-vc --help-hidden > %t/help-hidden.txt
 RUN: %python %S/Inputs/agent-options-check.py %sea_src_root %t/help-hidden.txt | FileCheck %s --check-prefix=OPTS
 OPTS-NOT: options.missing
 OPTS: options.checked: {{[1-9][0-9]+}} options

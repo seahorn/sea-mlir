@@ -91,6 +91,19 @@ Each item is described in full in its entry below.
 
 ### Changes
 
+- `sea-vc --help-page[=<category>]`: help pages beside `--help`, which
+  stays the short main option reference (within its size budget). Every
+  `--help` category is a page; `--help-page=<category>` prints its
+  options, also those `--help` leaves out, with their full one-entry
+  description and values; `--help-page` lists the pages, an unknown page
+  is an error that lists them (status 1). `--help` names the pages in its
+  second line. The new category `uf` (docs/agents/sea-vc/uf.md) is on its
+  page only: `--fp-math` (out of `--help`, its full description back),
+  `--uf-axioms-consistency`, `--uf-instantiate`, `--uf-instances-warn`,
+  `--uf-instance-size-warn`, `--uf-pairs-warn` (from `encode`) and
+  `--link-override-uf` (from `solve`); their reference text moved from
+  encode.md and solve.md to uf.md. Internal and test options stay in
+  `--help-hidden` only. No option changed its name, value or default.
 - `sea-vc --fp-math=uf` (default `refuse`, the error
   `vc.fp-op-unsupported` as before): each sea.fp math op without an exact
   encoding (`sea.fp.exp`, `log`, `rsqrt`; `sqrt` and `reciprocal` with a

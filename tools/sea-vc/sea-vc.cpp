@@ -52,6 +52,7 @@
 #include "sea/Support/Assume.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/ExpensiveChecks.h"
+#include "sea/Support/HelpPages.h"
 #include "sea/Support/InstallLayout.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/Output.h"
@@ -158,6 +159,14 @@ static cl::OptionCategory
     catSlow("slow: slow runs and blowups (docs/agents/sea-vc/slow.md)");
 static cl::OptionCategory
     catConfig("config: config files (docs/agents/sea-vc/config.md)");
+static cl::OptionCategory catUf("uf: uninterpreted functions, axioms, FP math "
+                                "ops (docs/agents/sea-vc/uf.md)");
+// the help pages (sea-vc --help-page=<page>, sea/Support/HelpPages.h): every
+// category above; options marked sea::helpPageOnly are on their page only
+static cl::OptionCategory *const helpPageCategories[] = {
+    &catSolve,  &catSmt2,      &catEncode, &catLower, &catUnroll, &catMemory,
+    &catSeam,   &catAckermann, &catChecks, &catSplit, &catReach,  &catReplay,
+    &catOutput, &catSlow,      &catConfig, &catUf};
 static cl::opt<std::string>
     inputFilename(cl::Positional, cl::desc("<input .mlir>"), cl::init("-"));
 
@@ -176,7 +185,7 @@ static cl::opt<bool> linkOverrideUf(
     cl::desc("With --link: a definition replaces a sea.uf declaration of its "
              "name (warning link.uf-overridden); default off: "
              "link.uf-defined"),
-    cl::Hidden, cl::cat(catSolve));
+    sea::helpPageOnly, cl::cat(catUf));
 
 using sea::solver::Backend;
 static cl::opt<Backend>
@@ -957,19 +966,26 @@ static cl::opt<unsigned> ufPairsWarn(
     cl::desc("Warn vc.uf-pairs-large above this many functional-consistency "
              "constraints of uninterpreted functions; default 10000 "
              "(untuned)"),
-    cl::init(10000), cl::Hidden, cl::cat(catEncode));
+    cl::init(10000), sea::helpPageOnly, cl::cat(catUf));
 enum class FpMath { Refuse, Uf };
 static cl::opt<FpMath>
-    fpMath("fp-math", cl::desc("Non-exact math ops"),
-           cl::values(clEnumValN(FpMath::Refuse, "refuse", "error (default)"),
-                      clEnumValN(FpMath::Uf, "uf", "uninterpreted functions")),
-           cl::init(FpMath::Refuse), cl::cat(catEncode));
+    fpMath("fp-math",
+           cl::desc("The sea.fp math ops without an exact encoding (exp, "
+                    "log, rsqrt; sqrt / reciprocal with `ulp n`); default "
+                    "refuse"),
+           cl::values(clEnumValN(FpMath::Refuse, "refuse",
+                                 "error vc.fp-op-unsupported (default)"),
+                      clEnumValN(FpMath::Uf, "uf",
+                                 "an uninterpreted function per (op, type, "
+                                 "mode, n); a sat is replayed with the "
+                                 "model's values and with run B (uf-cex:)")),
+           cl::init(FpMath::Refuse), sea::helpPageOnly, cl::cat(catUf));
 // axioms over uninterpreted functions (UninterpretedFunctions.md, 9.6)
 static cl::opt<bool> ufAxiomsConsistency(
     "uf-axioms-consistency",
     cl::desc("After an unsat with axiom instances: check the axioms "
              "satisfiable there (uf.axioms-vacuous); default on"),
-    cl::init(true), cl::Hidden, cl::cat(catEncode));
+    cl::init(true), sea::helpPageOnly, cl::cat(catUf));
 // unary triggers (UninterpretedFunctions.md, 9.4): the instances of the
 // axioms marked `trigger`, inserted before sea-lower-lemmas
 enum class UfInstantiate { None, Unary };
@@ -980,18 +996,18 @@ static cl::opt<UfInstantiate> ufInstantiate(
     cl::values(clEnumValN(UfInstantiate::Unary, "unary",
                           "after each application (default)"),
                clEnumValN(UfInstantiate::None, "none", "manual only")),
-    cl::init(UfInstantiate::Unary), cl::Hidden, cl::cat(catEncode));
+    cl::init(UfInstantiate::Unary), sea::helpPageOnly, cl::cat(catUf));
 static cl::opt<uint64_t> ufInstancesWarn(
     "uf-instances-warn",
     cl::desc("Warn uf.instances-large above this many triggered instances; "
              "0: never; default 1000 (untuned)"),
-    cl::init(1000), cl::Hidden, cl::cat(catEncode));
+    cl::init(1000), sea::helpPageOnly, cl::cat(catUf));
 static cl::opt<uint64_t> ufInstanceSizeWarn(
     "uf-instance-size-warn",
     cl::desc("Warn uf.instance-size-large for a triggered axiom with more "
              "ops in requires / when / ensures; 0: never; default 64 "
              "(untuned)"),
-    cl::init(64), cl::Hidden, cl::cat(catEncode));
+    cl::init(64), sea::helpPageOnly, cl::cat(catUf));
 
 enum class RoArrays { Array, Uf };
 static cl::opt<RoArrays> roArrays(
@@ -2793,11 +2809,18 @@ static cl::opt<std::string> agent(
         "Print the agent guide (=<topic>: one topic) and exit; default none"),
     cl::ValueOptional, cl::value_desc("topic"), cl::cat(catOutput));
 
-// --help: the pointer to --agent first (the overview) and last
-static const std::string helpOverview =
-    "Verify a sea program with a VC\n\n" + sea::agentPointer("sea-vc") +
-    "\nOption details: docs/agents/sea-vc/<category>.md (the category "
-    "headings below; --help-hidden: every option).\n";
+// --help-page: the list of pages; --help-page=<page>: a category's options,
+// with those --help leaves out (sea/Support/HelpPages.h)
+static cl::opt<std::string>
+    helpPage("help-page",
+             cl::desc("List the help pages (=<category>: print one) and "
+                      "exit; default none"),
+             cl::ValueOptional, cl::value_desc("page"), cl::cat(catOutput));
+
+// --help: the pointer to --agent first (the overview) and last; the
+// overview's second line names the help pages (built in main, once every
+// option is registered)
+static const sea::HelpPages helpPages{"sea-vc", helpPageCategories};
 static const std::string helpEpilogue =
     "\n" + sea::agentPointer("sea-vc") + "\n";
 static cl::extrahelp helpMore(helpEpilogue.c_str());
@@ -3340,6 +3363,9 @@ int main(int argc, char **argv) {
     }
   }
   // a usage error points to the guide as well
+  const std::string helpOverview = "Verify a sea program with a VC\n\n" +
+                                   sea::agentPointer("sea-vc") + "\n" +
+                                   sea::helpPagesLine(helpPages);
   if (!sea::diag::parseCommandLine(args.size(), args.data(), helpOverview,
                                    "sea-vc",
                                    "sea-vc: " + sea::agentPointer("sea-vc") +
@@ -3398,6 +3424,8 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
+  if (helpPage.getNumOccurrences())
+    return sea::runHelpPage(errs(), helpPages, helpPage);
   if (agent.getNumOccurrences()) {
     sea::AgentGuide guide{"sea-vc", seavc::kAgentRouter, seavc::kAgentTopics};
     return sea::runAgentGuide(outs(), errs(), guide, agent, argv[0]);

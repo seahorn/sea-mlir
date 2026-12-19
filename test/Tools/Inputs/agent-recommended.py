@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-"""Every option the guide recommends is in the visible --help.
+"""Every option the guide recommends is in the visible --help or on a help
+page.
 
-usage: agent-recommended.py GUIDE HELP
+usage: agent-recommended.py GUIDE HELP [PAGE...]
 
-GUIDE is the output of `<tool> --agent=all`, HELP that of `<tool> --help`.
+GUIDE is the output of `<tool> --agent=all`, HELP that of `<tool> --help`,
+each PAGE that of `<tool> --help-page=<page>` (sea/Support/HelpPages.h:
+--help names the pages, so an option on one is a command away).
 The recommending sections are the ones headed DECIDE, SESSION and
 COMBINATIONS (a heading line starts in column 0 with capitals; the section
-runs to the next heading). Each `--flag` there must be an option of HELP
+runs to the next heading). Each `--flag` there must be an option of HELP or of a PAGE
 (a line `  --flag ...`, `  --flag=...` or `  --flag[=...`), not only of
 --help-hidden. Flags after another tool's name on the line (sea-run,
 sea-opt, utils/reduce-test.py, ...) are that tool's and not checked; the
@@ -45,12 +48,13 @@ def own(line, self_):
 
 
 def main():
-    guide, help_ = sys.argv[1], sys.argv[2]
+    guide, helps = sys.argv[1], sys.argv[2:]
     visible = set()
-    for line in open(help_):
-        m = re.match(r"^\s+--([a-z][a-z0-9-]*)[ =<\[]", line)
-        if m:
-            visible.add(m.group(1))
+    for help_ in helps:
+        for line in open(help_):
+            m = re.match(r"^\s+--([a-z][a-z0-9-]*)[ =<\[]", line)
+            if m:
+                visible.add(m.group(1))
     topic, section, seen, missing = "router", None, {}, 0
     advice = None
     with open(guide) as f:

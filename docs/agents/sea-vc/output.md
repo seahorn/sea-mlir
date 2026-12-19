@@ -95,5 +95,6 @@ The full descriptions; `sea-vc --help` shows one line each.
     - `=jsonl`: one JSON object per line (see --agent)
 - `--brunch-stats`: Also print BRUNCH\_STAT \<key\> \<value\> lines (brunch's format)
 - `--agent`: Print a terse guide for agents and exit
+- `--help-page[=<category>]`: Print the list of help pages and exit; `=<category>`: print that page, the category's options with their full one-entry description and values, also those `--help` leaves out (the `uf` category has only such options), then exit. `--help` stays the short main reference; `--help-hidden` lists every option, internal and test ones too. An unknown page is an error that lists the pages (status 1)
 - `--log=<pattern[:level],...>`: Select logs: comma-separated \<pattern\>\[:\<level\>\], pattern = a tag, \<prefix\>.\* or \*; level 1-3 (default 1), 0 = off; after SEA\_LOG, later entries win. `--log=help` lists the tags. `--log=warn.<kind>:2` prints every occurrence of a warning kind ([Logging](../../reference/logging.md))
 - `--log-file=<path>`: Append log events to this file instead of stderr (also SEA\_LOG\_FILE)

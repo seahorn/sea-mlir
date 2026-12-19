@@ -27,10 +27,12 @@ sea-vc <file.mlir> [options]
 ```
 
 The input is a module with a `sea.program` in BMC form, or a program that
-`--lower` brings into that form. `sea-vc --help` lists every option in one
-line, grouped in categories; `sea-vc --agent` prints the workflows. Each
-category has a page with the full description of its options, the lines
-they print and the commands that use them:
+`--lower` brings into that form. `sea-vc --help` lists the main options in
+one line each, grouped in categories; `sea-vc --help-page=<category>` prints
+a category's options, also those `--help` leaves out to stay short
+(`sea-vc --help-page` lists the pages); `sea-vc --agent` prints the
+workflows. Each category has a page with the full description of its
+options, the lines they print and the commands that use them:
 
 | category | page | options |
 |---|---|---|
@@ -49,6 +51,7 @@ they print and the commands that use them:
 | `output` | [Output formats](../agents/sea-vc/output.md) | `--format`, `--brunch-stats`, `--log`, `--log-file` |
 | `slow` | [Slow runs and blowups](../agents/sea-vc/slow.md) | `--dag-stats`, `--arith-stats`, `--ite-stats`, `--max-nodes`, `--max-rss`, `--mem-trace`, `--progress`, `--mlir-timing` |
 | `config` | [Config files](../agents/sea-vc/config.md) | `--config` |
+| `uf` | [Uninterpreted functions, axioms, FP math ops](../agents/sea-vc/uf.md) | `--fp-math`, `--uf-*`, `--link-override-uf` (on `--help-page=uf` only) |
 
 The exit status codes are on [Exit status codes](../agents/sea-vc/status.md);
 the output lines and jsonl records on
