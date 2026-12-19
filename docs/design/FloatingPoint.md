@@ -812,7 +812,7 @@ payload. An identity folder would need a z3 proof per environment (O12).
   checked context (`bitwuzla_solver_impl::fp_bits_node_asserted`) reads its
   fresh bits from the model. One whose constraint the check never saw (an
   op the query does not contain: an unused result, a dead application's
-  argument, a term `--simplify` rewrote in the query; or a popped frame) is
+  argument, a term `--simplify` rewrote in the query) is
   completed: its bits are those of its operand's model value
   (`bitwuzla_model_impl::complete`, memoized per model), as z3 completes
   its model. This is a model extension: the fresh bits occur in no checked

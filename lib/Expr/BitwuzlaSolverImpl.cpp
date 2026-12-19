@@ -145,8 +145,8 @@ SolverResult bitwuzla_solver_impl::validate(SolverResult res) {
     return res;
   fp_memo_t memo;
   bool exact = d_defs.joinsExclusive([&](Expr g) {
-    // -- a guard with fresh FP bits the check did not constrain has no
-    // -- value in the model: counted as taken (at worst unknown)
+    // -- a guard with fresh FP bits the check did not constrain is not in
+    // -- the query: counted as taken (at worst unknown)
     if (!fp_bits_asserted(g, memo))
       return true;
     return d_bzla->get_value(marshal_bitwuzla::encode_term(g, d_tm, d_cache))

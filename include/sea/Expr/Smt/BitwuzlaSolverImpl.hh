@@ -126,8 +126,8 @@ public:
   /// address is not reused while the memo lives)
   using fp_memo_t = std::unordered_map<expr::Expr, bool>;
   /// true iff every FP_TO_BITS node of \p e has its side constraint
-  /// asserted in the current context: only then does the model fix the
-  /// value of \p e (a fresh bit-vector without its constraint is free).
+  /// asserted in the current context; else bitwuzla_model_impl::complete
+  /// completes the fresh bits before evaluation.
   /// \p memo is valid while the context is (one model).
   bool fp_bits_asserted(expr::Expr e, fp_memo_t &memo) const;
   /// Is the side constraint of the FP_TO_BITS node \p n itself asserted in

@@ -7,9 +7,10 @@
 // or the default. Every solver answers sat with a confirmed counterexample
 // (docs/design/UninterpretedFunctions.md, 6).
 //
-// Controls (pass on main as well): every z3 and Yices line, Bitwuzla on
-// @calli and @sqrt_bits (no FP term) and on @live without --simplify. On
-// main the other Bitwuzla lines fail: vc.replay-mismatch (exit 2).
+// Controls (they passed also before Bitwuzla's model completed
+// unconstrained FP bits): every z3 and Yices line, Bitwuzla on @calli and
+// @sqrt_bits (no FP term) and on @live without --simplify. Before that
+// completion the other Bitwuzla lines failed: vc.replay-mismatch (exit 2).
 //
 // math ops under --fp-math=uf: log, exp ulp 1, rsqrt, sqrt ulp 1 of x + 1.0
 // RUN: sea-vc --fp-math=uf --program=log %s | FileCheck %s --check-prefix=MATH
@@ -55,8 +56,9 @@
 // live: log's result decides the assert; its argument's term (w xor -1
 // xor -1) is rewritten by --simplify, so the query's form of the argument
 // is not the one the validation evaluates. The application is a table
-// row; every value is compared, the assert condition included (on main
-// with Bitwuzla and --simplify: exit 2)
+// row; every value is compared, the assert condition included (with
+// Bitwuzla and --simplify, exit 2 before Bitwuzla's model completed
+// unconstrained FP bits)
 // RUN: sea-vc --fp-math=uf --program=live --simplify %s | FileCheck %s --check-prefix=LIVE
 // RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=live --simplify --solver=bitwuzla %s | FileCheck %s --check-prefixes=LIVE,LIVEBZ %}
 // RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=live --solver=bitwuzla %s | FileCheck %s --check-prefixes=LIVE,LIVEBZ %}
@@ -78,6 +80,17 @@
 // PAIRBZ-SAME: dontcare=0
 // PAIR: uf-cex: confirmed path=same
 // PAIR: result: sat
+//
+// nan: x assumed a NaN (a payload other than the canonical one), so the
+// unused log's argument x + 1.0 is a NaN: its completed bits are a NaN's,
+// read under the canonical-NaN ite; every value compared
+// RUN: sea-vc --fp-math=uf --program=nan %s | FileCheck %s --check-prefix=NAN
+// RUN: %if bitwuzla %{ sea-vc --fp-math=uf --program=nan --solver=bitwuzla %s | FileCheck %s --check-prefixes=NAN,NANBZ %}
+// NAN: replay: assert-failed
+// NAN: validate: {{.*}}mismatches=0
+// NANBZ-SAME: dontcare=0
+// NAN: uf-cex: confirmed path=same
+// NAN: result: sat
 //
 // a real mismatch still fires: --x-replay-perturb (test only) flips the
 // model's value of an application before the comparison: exit 2. The live
@@ -201,6 +214,22 @@ sea.program @pair {
   %rb = sea.bitcast %r2 : f32 to i32
   %z = sea.const 7 : i32
   %c = sea.icmp eq, %rb, %z : i32
+  sea.assert %c
+  sea.halt
+}
+
+sea.program @nan {
+  %x = sea.nondet "x" [0] : f32
+  %xb = sea.bitcast %x : f32 to i32
+  %qnan = sea.const 2143289345 : i32
+  %isnan = sea.icmp eq, %xb, %qnan : i32
+  sea.assume %isnan
+  %one = sea.const 1.0 : f32
+  %y = sea.fp.add to_nearest_even %x, %one : f32
+  %r = sea.fp.log to_nearest_even %y : f32
+  %w = sea.nondet "w" [1] : i32
+  %z = sea.const 0 : i32
+  %c = sea.icmp eq, %w, %z : i32
   sea.assert %c
   sea.halt
 }

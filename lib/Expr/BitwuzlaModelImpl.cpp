@@ -75,7 +75,7 @@ expr::Expr bitwuzla_model_impl::eval(expr::Expr exp, bool complete) {
   try {
     expr::Expr e = d_solver.inline_defs(exp);
     // a term with FP bits whose side constraint the check did not see
-    // (bz_fp_bits: a term outside the query, or popped): the model is
+    // (bz_fp_bits: a term no formula of this solver contained): the model is
     // extended by bits that satisfy that constraint (complete()), as z3
     // completes its model; those bits occur in no checked formula, so the
     // extension is a model of everything the check saw
