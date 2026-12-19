@@ -24,7 +24,8 @@ the parts' default; 7.3, "As implemented (O17)"); runtime numerics implemented (
 the IEEE 754-2019 max / min, a correctly rounded `sea.fp.exp` in sea-run;
 "As implemented (numerics)"); O13 done in sea-bed; O19 done (an engine
 per lemma, docs/design/LemmaJobs.md);
-S7 dropped (10). An experiment: the first stages aim at a usable sea-run
+S7 dropped (10); proposed: `sea.fp.log` / `sqrt` / `rsqrt` / `reciprocal`
+and a declared error bound per math op (docs/design/FpMath.md). An experiment: the first stages aim at a usable sea-run
 on f32, f16 and bf16 in the fewest days, in a form that later stages
 extend without rework. Every hard case refuses, aborts, is over-defined,
 or rests on a named assumption whose discharge job is designed later.
@@ -1219,7 +1220,8 @@ does; sea-mlir has no exporter of its own for them.
   the four IEEE 754-2019 min / max done (D23, "As implemented
   (numerics)"); sqrt, rem, round to integral and the 2008 maxNum / minNum
   stay open. exp done for runs (D24); in the VC as an uninterpreted
-  function (`--fp-exp=uf`).
+  function (`--fp-exp=uf`). sqrt, log, rsqrt, reciprocal and a declared
+  error bound (`ulp`) per math op: proposal in docs/design/FpMath.md.
 - O3 `fp-nan-propagate`: `nan = x86` / `propagate`. Expressible over bits
   in the VC (the inputs are bits); needs per-engine rules and a reference
   (APFloat implements one rule; Berkeley SoftFloat's specialization
