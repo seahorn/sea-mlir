@@ -34,7 +34,7 @@ NOTRIG: {{^}}uf-cex: confirmed path=same model-only=g
 NOTRIG: {{^}}result: sat
 RUN: sea-run uf-syntax.mlir --input=x=1,y=5,f=0,fn.g@1,5=7 | FileCheck %s --check-prefix=RUNV
 RUNV: {{^}}status: lemma-violated
-RUNV: {{^}}message: axiom violated: @g_le (trigger)
+RUNV: {{^}}message: axiom violated: @g_le. Fix the axiom or drop it
 RUN: sea-run uf-syntax.mlir --input=x=1,y=5,f=0,fn.g@1,5=3 | FileCheck %s --check-prefix=RUNOK
 RUNOK: {{^}}status: halted
 

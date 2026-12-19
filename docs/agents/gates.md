@@ -275,7 +275,7 @@ REFUSED entry names a module (file and member), its refused programs
 (`-` for a module without one) and their refusal kinds: the `[kind]` of
 sea-vc's error, else the `(kind)` of a sea verifier message, else
 `no-kind` (any exit-1 refusal that names none: an MLIR verifier or parse
-error, the lowering's BMC-form error); 46 are listed: the lemma and
+error, the lowering's BMC-form error); 52 are listed: the lemma and
 axiom verifiers' negative tests, a module calling an undefined
 declaration, a loop program that needs `--unroll`, theorems over an
 uninterpreted function (`lemma.uf`), an axiom over none

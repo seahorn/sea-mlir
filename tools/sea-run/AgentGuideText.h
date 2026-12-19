@@ -128,14 +128,15 @@ FOOT-GUNS:
     assume.fp-to-int-in-range: uses=<n> (docs/design/FloatingPoint.md).
     sea.fp.exp / log / rsqrt are correctly rounded (to_nearest_even only),
     sqrt / reciprocal in every mode (sea-vc: uninterpreted functions
-    under --fp-math=uf only).
+    under --fp-math=uf only, no bound, no special values encoded).
 
 UFS AND AXIOMS (sea-vc --agent=uf):
   - A call of a sea.uf takes the row fn.<f>@<a>[,<b>]=<v> (--input,
     --input-file, a run's fnval: lines), else --missing or the fuzzer's
     value; --link=f.mlir --link-override-uf runs f.mlir's body instead.
-  - An op with `ulp n` takes the reference unless a row gives a value
-    within the bound; --missing=random and --fuzz draw one within it.
+  - An op with `ulp n` takes its row, checked (out of bound, or not the
+    reference at a special input: interp.fp-bound), else the reference;
+    --missing=random and --fuzz draw within the bound.
   - Axioms (sea.lemma axiom) are checked at each sea.apply and, marked
     trigger, at every call of their function: a false instance is status
     lemma-violated (message axiom violated: @<A>).

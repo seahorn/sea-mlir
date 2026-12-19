@@ -58,11 +58,11 @@ sea.lemma @g_le axiom trigger when {
   %ok = sea.icmp ule, %r, %b : i32
   sea.yield %ok
 }
-// a wrapper: special inputs exact, the default case the bounded op
+// a wrapper: rsqrt(+0) = +inf exact, the default case the bounded op
 sea.func @rsqrt_s(%x: f32) -> f32 {
   %r = sea.fp.rsqrt to_nearest_even %x ulp 1 : f32
   %pz = sea.fp.class %x [pzero] : f32
-  %inf = sea.const 0x7F800000 : f32    // -0: 0x80000000, min sub: 0x1
+  %inf = sea.const 0x7F800000 : f32    // +inf; -0 is 0x80000000
   %s = sea.select %pz, %inf, %r : f32
   sea.return %s : f32
 }
@@ -135,7 +135,7 @@ DECIDE (goal -> start with):
 STATUS (exit code; full list: --agent=status):
   0 unsat, or sat confirmed by replay: read `result:`, not only the code
   1 error (input, flags, unsupported op): stderr names the kind
-  3 unknown (a --timeout or --mem-limit hit): raise or tune
+  3 unknown (solver, --timeout, --mem-limit): raise or tune
   2 replay disagrees with the model: a VC or interpreter bug
   4 sat leaves an object (A-INB fails): memory-safety error
   5 a SeaM rewrite invalid or premise false: untrusted verdict
@@ -711,7 +711,7 @@ SYNTAX (one module; sea-vc --lower --fp-math=uf proves it):
 functions: no error bound and no special values are encoded. A ulp bound
 is neither monotone nor an exact flush: an axiom stronger than the bound
 (monotonicity, exact +0 on underflow) is a separate claim about the
-hardware; sea-run --fuzz finds counterexamples to such claims quickly.
+hardware; check such claims with sea-run --fuzz.
 
 SESSION:
   1. sea-run p.mlir --fuzz=100000 --link=impl.mlir --link-override-uf
@@ -738,14 +738,15 @@ READ:
   uf.axiom: <A> instances=<n> check=none   the answer rests on A
   uf.axioms-consistency: consistent | vacuous-with-axioms (warning
     uf.axioms-vacuous: the axioms contradict the path, the unsat says
-    nothing) | vacuous | unknown
+    nothing) | vacuous | unknown | skipped
   status 4 uf.axiom-violated: run B found an axiom instance false
 
 SEA-RUN: a sea.uf call takes the row fn.<f>@<a>[,<b>]=<v> (--input,
---input-file, fnval: lines), else --missing=zero|random or the fuzzer's
-value; a `ulp n` op takes the reference unless a row, --missing=random or
---fuzz draws a value within the bound. Axioms are checked at each apply
-and trigger axioms at every call: status lemma-violated.
+--input-file: also fnval: lines), else --missing or the fuzzer's value.
+A `ulp n` op takes its row, checked (out of bound, or not the reference
+at a special input: interp.fp-bound), else the reference; --missing=random
+and --fuzz draw within the bound. Axioms are checked at each apply and
+trigger axioms at every call: status lemma-violated.
 
 FOOT-GUNS:
   - A lemma with a body over a UF is refused (lemma.uf): only axioms.

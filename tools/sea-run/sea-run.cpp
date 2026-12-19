@@ -92,7 +92,8 @@ static cl::list<std::string> linkFiles(
 static cl::opt<bool> linkOverrideUf(
     "link-override-uf",
     cl::desc("With --link: a definition replaces a sea.uf declaration of its "
-             "name (warning link.uf-overridden); default off: "
+             "name (warning link.uf-overridden); axioms over it are "
+             "proved as lemmas against the body (sea-vc); default off: "
              "link.uf-defined"),
     cl::cat(catRun));
 

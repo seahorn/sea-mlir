@@ -27,11 +27,11 @@ sea.lemma @g_le axiom trigger when {
   %ok = sea.icmp ule, %r, %b : i32
   sea.yield %ok
 }
-// a wrapper: special inputs exact, the default case the bounded op
+// a wrapper: rsqrt(+0) = +inf exact, the default case the bounded op
 sea.func @rsqrt_s(%x: f32) -> f32 {
   %r = sea.fp.rsqrt to_nearest_even %x ulp 1 : f32
   %pz = sea.fp.class %x [pzero] : f32
-  %inf = sea.const 0x7F800000 : f32    // -0: 0x80000000, min sub: 0x1
+  %inf = sea.const 0x7F800000 : f32    // +inf; -0 is 0x80000000
   %s = sea.select %pz, %inf, %r : f32
   sea.return %s : f32
 }

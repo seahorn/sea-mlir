@@ -36,11 +36,11 @@ sea.lemma @g_le axiom trigger when {
   %ok = sea.icmp ule, %r, %b : i32
   sea.yield %ok
 }
-// a wrapper: special inputs exact, the default case the bounded op
+// a wrapper: rsqrt(+0) = +inf exact, the default case the bounded op
 sea.func @rsqrt_s(%x: f32) -> f32 {
   %r = sea.fp.rsqrt to_nearest_even %x ulp 1 : f32
   %pz = sea.fp.class %x [pzero] : f32
-  %inf = sea.const 0x7F800000 : f32    // -0: 0x80000000, min sub: 0x1
+  %inf = sea.const 0x7F800000 : f32    // +inf; -0 is 0x80000000
   %s = sea.select %pz, %inf, %r : f32
   sea.return %s : f32
 }
@@ -94,7 +94,7 @@ uf-cex: confirmed path=same model-only=g
 result: sat
 $ sea-run uf-syntax.mlir --input=x=1,y=5,f=0,fn.g@1,5=7
 status: lemma-violated
-message: axiom violated: @g_le (trigger) ...
+message: axiom violated: @g_le. Fix the axiom or drop it: ...
 ```
 
 (Selected lines.) The first run is unsat and rests on the two axioms and on `g` being a function (`assume.*`). Without the trigger instance (`--uf-instantiate=none`), `r <= y` is unknown: the model's `g(0, 1) = 3` is a counterexample for that `g`, marked UF-dependent (`model-only=g`; no side is taken on which `g` is meant). sea-run takes `g`'s values from rows `fn.g@<a>,<b>=<v>` (or `--missing`, or the fuzzer) and checks the axioms on them: `g(1, 5) = 7` breaks `@g_le`. With a body for `g`, `sea-run --link=gdef.mlir --link-override-uf` checks the axioms on that body.

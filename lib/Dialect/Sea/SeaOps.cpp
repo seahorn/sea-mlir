@@ -97,7 +97,8 @@ static bool isTrueFormula(Region &r) {
   auto c = dyn_cast<ConstOp>(r.front().front());
   auto y = dyn_cast<YieldOp>(r.front().getTerminator());
   return c && y && y.getValue() == c.getResult() &&
-         matchPattern(c.getResult(), m_One());
+         matchPattern(c.getResult(), m_One()) &&
+         c->getDiscardableAttrDictionary().empty();
 }
 
 static void printLemmaRegions(OpAsmPrinter &p, Operation *, Region &pre,

@@ -75,6 +75,22 @@ sea.lemma @true_and_more requires {
   sea.yield %ok
 }
 
+// true with an attribute on its constant: printed (the attribute kept)
+// CHECK-LABEL: sea.lemma @true_attr requires {
+// CHECK: sea.const true {note = "kept"}
+sea.lemma @true_attr requires {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1 {note = "kept"}
+  sea.yield %ok
+} body {
+^bb0(%x: i8):
+  sea.lemma.end
+} ensures {
+^bb0(%x: i8):
+  %ok = sea.const 1 : i1
+  sea.yield %ok
+}
+
 // false: printed
 // CHECK-LABEL: sea.lemma @false_pre requires {
 // CHECK: sea.const false
