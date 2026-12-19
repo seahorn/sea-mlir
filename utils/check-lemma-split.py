@@ -46,6 +46,13 @@ Checked, per program:
     lemma applies directly (main: their union), each `engine` the
     lemma's (absent for absent); `sea.lemmas` of each program of main
     the lemmas it applies, of `lemma.<L>` L and the lemmas L applies;
+  - axioms (`sea.lemma @A axiom`; LemmaJobs.md, section 3) have no part: the
+    manifest's top-level `axioms` lists exactly the module's axioms, and
+    `main` and each of its programs list the axioms they apply (the
+    application is an instance, not a `rests_on` entry); main's `sea.axioms`
+    per program is the same list; `lemmas` counts the theorems only. A
+    module with a sea.fp math op runs sea-vc with `--fp-math=uf` (unless
+    --vc-arg sets --fp-math);
   - on every part: a sat answer replays (a `replay: assert-failed` line
     and a `validate:` line with no mismatch), and the
     `assume.lemma-obligations: lemmas=<n>` line names as many lemmas as
@@ -379,8 +386,22 @@ TOP_OP = re.compile(r"^  sea\.(program|lemma|func) @" + SYM + r"(.*)$")
 TOP_END = re.compile(r"^  \}$")
 APPLY = re.compile(r"\bsea\.apply @" + SYM + r"\(")
 ENGINE = re.compile(r'^ engine "([^"]*)"')
+AXIOM = re.compile(r"^ axiom\b")
+# the sea.fp math ops sea-vc refuses without --fp-math=uf
+FP_MATH = re.compile(r"\bsea\.fp\.(?:exp|log|sqrt|rsqrt|reciprocal)\b")
+
+
+def fp_math(args, text):
+    """`--fp-math=uf` for a module with an FP math op, unless the run's
+    --vc-arg already sets --fp-math."""
+    if any(a.startswith("--fp-math") for a in args.vc_arg):
+        return []
+    return ["--fp-math=uf"] if FP_MATH.search(text) else []
+
+
 PART_PROGRAM = re.compile(r"^\s*sea\.program @" + SYM + r"(.*)$", re.M)
 LEMMAS_ATTR = re.compile(r"\bsea\.lemmas = \[([^\]]*)\]")
+AXIOMS_ATTR = re.compile(r"\bsea\.axioms = \[([^\]]*)\]")
 
 
 def unescape(body):
@@ -430,6 +451,9 @@ class Facts:
     def __init__(self, args, src):
         self.run = Run([tool(args, "sea-opt"), src], args.hard_timeout)
         self.programs, self.lemmas, self.engine = {}, {}, {}
+        # the axioms of the module, and per program the axioms it applies
+        # (module order); `programs` and `lemmas` name theorems only
+        self.axioms, self.prog_axioms = [], {}
         self.error = None
         if self.run.code != 0:
             self.error = f"sea-opt {self.run.why()}"
@@ -448,6 +472,8 @@ class Facts:
                 cur = None
                 if kind == "program":
                     cur = self.programs.setdefault(name, [])
+                elif kind == "lemma" and AXIOM.match(m.group(3)):
+                    self.axioms.append(name)
                 elif kind == "lemma":
                     cur = self.lemmas.setdefault(name, [])
                     e = ENGINE.match(m.group(3))
@@ -462,16 +488,29 @@ class Facts:
                     return
                 if f"lemma.{unquote(a)}" not in cur:
                     cur.append(f"lemma.{unquote(a)}")
+        # an application of an axiom is an instance, not a part's premise:
+        # it leaves rests_on and sea.lemmas
+        for table in (self.programs, self.lemmas):
+            for name, applied in table.items():
+                if table is self.programs:
+                    self.prog_axioms[name] = [
+                        a[len("lemma.") :]
+                        for a in applied
+                        if a[len("lemma.") :] in self.axioms
+                    ]
+                applied[:] = [
+                    a for a in applied if a[len("lemma.") :] not in self.axioms
+                ]
 
 
-def part_lemmas(path):
+def part_lemmas(path, attr=LEMMAS_ATTR):
     """{program: [lemma, ...]} of a part file, `sea.lemmas` per program
-    (an absent attribute: [])."""
+    (`sea.axioms` with attr=AXIOMS_ATTR; an absent attribute: [])."""
     with open(path) as f:
         text = f.read()
     out = {}
     for m in PART_PROGRAM.finditer(text):
-        a = LEMMAS_ATTR.search(m.group(2))
+        a = attr.search(m.group(2))
         names = re.findall(r'"((?:[^"\\]|\\.)*)"', a.group(1)) if a else []
         names = [unescape(n) for n in names]
         out[unquote(m.group(1))] = names
@@ -496,7 +535,8 @@ def refused_split(args, label, text, src, r, outcomes):
     names = PROGRAM.findall(text)
     if not r.refused:
         return [f"lemma-split: {label} OPEN split={r.why()}"], {"open": 1}
-    runs = [(n, [f"--program={n}"]) for n in names] or [("-", [])]
+    fpx = fp_math(args, text)
+    runs = [(n, [f"--program={n}"] + fpx) for n in names] or [("-", fpx)]
     mods = [(n, vc(args, src, a, args.hard_timeout)) for n, a in runs]
     if all(m.refused for _, m in mods):
         lines = [
@@ -696,6 +736,23 @@ def check_module_1(args, solvers, label, text, d, outcomes):
     want = sorted(f"lemma.{n}" for n in facts.lemmas)
     if sorted(roles) != want or len(roles) != len(lemmas):
         why.append(f"lemma parts {','.join(sorted(roles))} for lemmas {','.join(want)}")
+    # axioms have no part: the manifest lists them apart (LemmaJobs.md,
+    # section 3), and `lemmas` counts the theorems
+    mf_axioms = manifest.get("axioms", [])
+    if sorted(a.get("lemma") for a in mf_axioms) != sorted(facts.axioms):
+        why.append(
+            f"axioms {sorted(a.get('lemma') for a in mf_axioms)} "
+            f"for axioms {sorted(facts.axioms)}"
+        )
+    for a in mf_axioms:
+        if a.get("role") != "axiom" or a.get("check") != "none":
+            why.append(
+                f"axiom {a.get('lemma')}: role {a.get('role')}, check {a.get('check')}"
+            )
+    if manifest.get("lemmas") != len(facts.lemmas):
+        why.append(f"lemmas {manifest.get('lemmas')} for {len(facts.lemmas)} lemmas")
+    if "axiom" in roles or any(r in roles for r in map("lemma.".__add__, facts.axioms)):
+        why.append("a part for an axiom")
     if sorted(progs) != sorted(facts.programs):
         why.append(f"programs {','.join(progs)} for {','.join(facts.programs)}")
     unknown = sorted({u for u in rests if u not in roles})
@@ -712,6 +769,20 @@ def check_module_1(args, solvers, label, text, d, outcomes):
         rests_differ(f"main {pr['name']}", pr["rests_on"], exp)
         union += [u for u in exp if u not in union]
     rests_differ("main", main["rests_on"], union)
+
+    def axioms_differ(what, got, exp):
+        if set(got) != set(exp) or len(got) != len(set(got)):
+            why.append(f"{what} axioms {got}, applies {exp}")
+
+    ax_union = []
+    for pr in main["programs"]:
+        exp = facts.prog_axioms.get(pr["name"], [])
+        axioms_differ(f"main {pr['name']}", pr.get("axioms", []), exp)
+        ax_union += [u for u in exp if u not in ax_union]
+    axioms_differ("main", main.get("axioms", []), ax_union)
+    for p in lemmas:
+        if p.get("axioms"):
+            why.append(f"{p['role']} lists axioms {p['axioms']}")
     for p in lemmas:
         name = p["role"][len("lemma.") :]
         if p.get("lemma") != name or p.get("program") != p["role"]:
@@ -771,18 +842,31 @@ def check_module_1(args, solvers, label, text, d, outcomes):
             k: sorted(v) for k, v in exp.items()
         }:
             why.append(f"{role}: sea.lemmas {got}, expected {exp}")
+    # the program attribute `sea.axioms` of main's programs: the axioms
+    # each applies (none on a lemma part)
+    try:
+        got_ax = part_lemmas(paths["main"], AXIOMS_ATTR)
+    except ValueError as e:
+        why.append(f"main: sea.axioms: {e}")
+    else:
+        exp_ax = {n: facts.prog_axioms[n] for n in progs}
+        if {k: sorted(v) for k, v in got_ax.items()} != {
+            k: sorted(v) for k, v in exp_ax.items()
+        }:
+            why.append(f"main: sea.axioms {got_ax}, expected {exp_ax}")
     if why:
         return [f"lemma-split: {label} BAD part: " + "; ".join(why)], {
             "bad": 1,
             "parts": counts["parts"],
         }
 
-    solver_arg = [f"--solver={solver}"]
+    solver_arg = [f"--solver={solver}"] + fp_math(args, text)
     part_runs = {}
     bad = []
     for p in lemmas:
         role = p["role"]
         pa = [f"--program={p['program']}", f"--solver={engines[role]}"]
+        pa += fp_math(args, text)
         r = vc(args, paths[role], pa, args.hard_timeout)
         part_runs[role] = r
         bad += [f"{role}: {b}" for b in part_checks(r, p["rests_on"])]

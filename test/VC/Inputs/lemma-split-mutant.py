@@ -14,7 +14,10 @@
 #   engine-set:A:E: the manifest gives part A the engine E;
 #   rename-part:A: part A's program renamed @renamed;
 #   swap:A:B: which=A writes part B and which=B part A;
-#   lemmas-attr:L: every `sea.lemmas` of main is ["L"].
+#   lemmas-attr:L: every `sea.lemmas` of main is ["L"];
+#   axioms-drop: the manifest lists no axiom (which=list: the top-level
+#     `axioms` and those of main and its programs removed);
+#   axioms-part: the manifest gives the axiom A a part (which=list).
 # The asserts and assumes are found by the names of their locations
 # (`apply.<L>.<k>.requires` / `.ensures`), which the split prints with
 # --mlir-print-debuginfo.
@@ -62,6 +65,27 @@ elif mode == "drop-last-part" and which == "list":
     with open(manifest.group(1)) as f:
         m = json.load(f)
     m["parts"] = m["parts"][:-1]
+    with open(manifest.group(1), "w") as f:
+        json.dump(m, f)
+elif mode == "axioms-drop" and which == "list":
+    with open(manifest.group(1)) as f:
+        m = json.load(f)
+    m.pop("axioms", None)
+    for p in [m["parts"][0]] + m["parts"][0]["programs"]:
+        p.pop("axioms", None)
+    with open(manifest.group(1), "w") as f:
+        json.dump(m, f)
+elif mode == "axioms-part" and which == "list":
+    with open(manifest.group(1)) as f:
+        m = json.load(f)
+    m["parts"].append(
+        {
+            "lemma": ab[0],
+            "program": f"lemma.{ab[0]}",
+            "rests_on": [],
+            "role": f"lemma.{ab[0]}",
+        }
+    )
     with open(manifest.group(1), "w") as f:
         json.dump(m, f)
 elif mode == "crash-list" and which == "list":
