@@ -66,19 +66,21 @@ struct ReachReplay {
 ReachReplay replayToTarget(ProgramOp program, solver::Model &model,
                            SeaOpSem &sem, OpSemContext &ctx,
                            const ReachIndex &index, Operation *target,
-                           const ReachOptions &ro) {
+                           const ReachOptions &ro, bool realUf = false) {
   ReachReplay r;
-  const bool plantMismatch = ro.plantMismatch;
+  const bool plantMismatch = ro.plantMismatch && !realUf;
   if (plantMismatch)
     ++r.mismatches;
-  ModelSource source(model, sem, ctx);
+  // realUf (--fp-exp=uf): the real exp instead of the model's table, and
+  // no value compared (UninterpretedFunctions.md, section 6, run B)
+  ModelSource source(model, sem, ctx, /*ufFromModel=*/!realUf);
   RunOptions options;
   options.prints = false;
   options.warnEarlierVersion = false;
   options.addr0IsNull = ro.addr0IsNull;
   options.memhavocNullNoop = ro.memhavocNullNoop;
   options.onValue = [&](Value v, const llvm::APInt &interp) {
-    if (r.reached)
+    if (r.reached || realUf)
       return;
     Expr t = sem.solverTerm(sem.lookup(v, ctx));
     Expr m = t ? model.eval(t, /*complete=*/false) : Expr();
@@ -546,6 +548,20 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
     }
   });
   std::vector<bool> hitByRun(targets.size(), false);
+  // --fp-exp=uf: a reachable answer holds for the model's table of exp
+  // (uf=model) unless a run with the real exp reaches the target too
+  // (uf=real); an unreachable one holds for every function
+  const bool ufMode = sem.fpExpUf();
+  std::vector<bool> realReach(targets.size(), false);
+  unsigned nUfModel = 0;
+  auto ufField = [&](out::Record &rec, raw_ostream &os, bool real) {
+    if (!ufMode)
+      return;
+    if (!real)
+      ++nUfModel;
+    rec.str("uf", real ? "real" : "model");
+    os << " uf=" << (real ? "real" : "model");
+  };
   unsigned nReach = 0, nUnreach = 0, nUnknown = 0, queries = 0;
   // steps of the reach runs that rested on the interpreter's assumptions
   assume::Ledger used;
@@ -572,6 +588,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       raw_string_ostream os(rec.text);
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=model-run by=" << src.id;
+      ufField(rec, os, realReach[i]);
       if (modelInbUndetermined[i]) {
         rec.str("inb", "undetermined");
         os << " inb=undetermined";
@@ -599,6 +616,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       raw_string_ostream os(rec.text);
       os << "reach: " << t.id << " reachable op=" << t.opName
          << " via=run by=" << d.by;
+      // a concrete run computes the real exp
+      ufField(rec, os, true);
       if (d.inbUndetermined) {
         rec.str("inb", "undetermined");
         os << " inb=undetermined";
@@ -686,6 +705,14 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
           ReachReplay rp =
               replayToTarget(program, m, sem, ctx, index, t.op, options);
           mismatches = rp.mismatches;
+          // run B: the model's inputs, the real exp; the targets it
+          // reaches are reachable for the real function
+          if (ufMode && rp.reached && !rp.mismatches) {
+            ReachReplay rb = replayToTarget(program, m, sem, ctx, index, t.op,
+                                            options, /*realUf=*/true);
+            for (size_t h : rb.hit)
+              realReach[h] = true;
+          }
           used.useRun(rp.run);
           std::string inbMessage;
           std::optional<AbstractRun> abs;
@@ -824,6 +851,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
       rec.str("witness", witness);
       os << " witness=" << witness;
     }
+    if (v == Verdict::Reachable)
+      ufField(rec, os, realReach[i]);
     std::string secText = secondsText(sec);
     rec.set("time", out::jtoken(secText));
     os << " time=" << secText << " at=" << at;
@@ -848,6 +877,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
               << " time=" << secondsText(start.seconds());
   if (options.modelRuns)
     out.lines() << " model-runs=" << byModelRuns;
+  if (ufMode)
+    out.lines() << " uf-model=" << nUfModel;
   out.lines() << "\n";
   if (runs)
     out.lines() << "reach.runs: decided=" << byRuns

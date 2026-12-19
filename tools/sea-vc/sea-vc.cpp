@@ -951,12 +951,11 @@ static cl::opt<unsigned> ufPairsWarn(
              "(untuned)"),
     cl::init(10000), cl::Hidden, cl::cat(catEncode));
 enum class FpExp { Refuse, Uf };
-static cl::opt<FpExp> fpExp(
-    "fp-exp", cl::desc("sea.fp.exp in the VC"),
-    cl::values(clEnumValN(FpExp::Refuse, "refuse",
-                          "error (default)"),
-               clEnumValN(FpExp::Uf, "uf", "uninterpreted function")),
-    cl::init(FpExp::Refuse), cl::cat(catEncode));
+static cl::opt<FpExp>
+    fpExp("fp-exp", cl::desc("sea.fp.exp in the VC"),
+          cl::values(clEnumValN(FpExp::Refuse, "refuse", "error (default)"),
+                     clEnumValN(FpExp::Uf, "uf", "uninterpreted function")),
+          cl::init(FpExp::Refuse), cl::cat(catEncode));
 
 enum class RoArrays { Array, Uf };
 static cl::opt<RoArrays> roArrays(
@@ -5202,9 +5201,6 @@ int main(int argc, char **argv) {
                           : !rewriteLog.empty()       ? "--rewrite-log"
                           : backend == Backend::Arena ? "--solver=arena"
                                                       : nullptr;
-      // a reachable target needs a run with the real function, which
-      // --reach does not make yet
-      const char *job = reach ? "--reach" : nullptr;
       if (arena) {
         sea::diag::error(
             "vc.uf-arena",
@@ -5213,16 +5209,6 @@ int main(int argc, char **argv) {
                 arena +
                 " does not take (the arena term format has no functions; "
                 "docs/design/UninterpretedFunctions.md, section 5)",
-            expOp->getLoc());
-        return 1;
-      }
-      if (job) {
-        sea::diag::error(
-            "vc.uf-job",
-            std::string("sea.fp.exp under --fp-exp=uf with ") + job +
-                ": a reachable target would rest on a run with the model's "
-                "values of exp, not the real ones; not supported in the "
-                "first version (docs/design/UninterpretedFunctions.md)",
             expOp->getLoc());
         return 1;
       }
@@ -9249,7 +9235,25 @@ int main(int argc, char **argv) {
         std::unique_ptr<expr::WordsModel> wm;
         if (words && words->stats().chosen)
           wm = std::make_unique<expr::WordsModel>(solved, *words);
-        use(wm ? static_cast<sea::solver::Model &>(*wm) : solved);
+        sea::solver::Model &wordsOrSolved =
+            wm ? static_cast<sea::solver::Model &>(*wm) : solved;
+        // --fp-exp=uf: exp's table outermost, as for a counterexample
+        std::unique_ptr<expr::UfModel> um;
+        if (ufLowered)
+          um = std::make_unique<expr::UfModel>(wordsOrSolved, ufAck);
+        use(um ? static_cast<sea::solver::Model &>(*um) : wordsOrSolved);
+        if (um) {
+          for (size_t f = 0; f < ufAck.functions().size(); ++f)
+            (void)um->function(f);
+          if (um->inconsistent()) {
+            sea::diag::error("vc.uf-inconsistent",
+                             "the model of the lowered query gives an "
+                             "uninterpreted function two values at one "
+                             "argument: a bug in the lowering of "
+                             "--fp-exp=uf");
+            return 2;
+          }
+        }
         if (am && am->inconsistent()) {
           sea::diag::error("vc.ackermann-inconsistent",
                            am->ownBroken()

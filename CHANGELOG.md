@@ -10,8 +10,11 @@ Each item is described in full in its entry below.
   (stat), `vc.uf-model:`, `uf-cex:` (record `uf-cex`, and `uf-cex-at` for
   `uf-cex: assert-at:`), `uf.value:` (record `uf-value`), the `result`
   reason `uf-unconfirmed` (status 10), and the diagnostic kinds
-  `vc.uf-binder`, `vc.uf-arena`, `vc.uf-job`, `vc.uf-inconsistent`,
-  `vc.uf-pairs-large` and `lemma.uf`. Without the option nothing changes.
+  `vc.uf-binder`, `vc.uf-arena`, `vc.uf-inconsistent`,
+  `vc.uf-pairs-large` and `lemma.uf`; under `--reach`, the field
+  `uf=real|model` of a reachable `reach:` line (jsonl `uf`) and
+  `uf-model=` at the end of `reach.summary:`. Without the option nothing
+  changes.
 
 ### Changes
 
@@ -31,9 +34,12 @@ Each item is described in full in its entry below.
   (model value against the real one) and `uf-cex: unconfirmed`, `result:
   unknown`, status 10. Refused: an application under a binder
   (`vc.uf-binder`), `--terms` / `--rewrite-log` / `--solver=arena`
-  (`vc.uf-arena`), `--reach` (`vc.uf-job`), a lemma over exp
-  (`lemma.uf`). `--split-asserts` and `--check-inb` pass the option to
-  their parts (docs/design/UninterpretedFunctions.md).
+  (`vc.uf-arena`), a lemma over exp (`lemma.uf`). Under `--reach` an
+  unreachable answer holds for every function, so vacuity checks stand;
+  a reachable target is `uf=real` when a run with the real exp reaches it
+  too, else `uf=model` (reachable for the model's table of exp only).
+  `--split-asserts` and `--check-inb` pass the option to their parts
+  (docs/design/UninterpretedFunctions.md).
 
 ## 0.12.0
 

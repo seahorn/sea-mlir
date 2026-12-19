@@ -809,6 +809,8 @@ FOOT-GUNS:
     (an assume of true, code after an assume of false) is not listed.
   - Not with --smt2, --vcgen-only, --sink-assumes, --ptr-companion=assume|check.
   - --reach-programs exits without a query; run sea-vc on each R_T.
+  - --fp-exp=uf: unreachable holds for every exp (vacuity stands);
+    reachable uf=model holds only for the model's table of exp.
   - Lemmas: unreachable answers rest on the obligations
     (assume.lemma-obligations); a vacuous lemma is every
     name=lemma.<L>.ensures unreachable (docs/design/Lemmas.md).
@@ -957,7 +959,7 @@ STATUS (code: condition -> meaning -> next step):
      -> no verdict; stderr names the kind (vc.<kind>, unroll.<kind>, ...;
         floats: vc.fp-solver, vc.fp-logic, vc.fp-op-unsupported,
         <pass>.float-value; --fp-exp=uf: vc.uf-binder, vc.uf-arena,
-        vc.uf-job, lemma.uf)
+        lemma.uf)
      -> fix the input or flags; replay-impossible: a memory update
         without inplace (warning vc.update-not-inplace), or the
         replay reached the interpreter step limit

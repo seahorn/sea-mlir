@@ -152,8 +152,8 @@ kinds of targets are a comma list: `checks`, `blocks`, `failures`,
 | line | meaning |
 |---|---|
 | `reach.config: kind=<kinds> solver=incremental|separate rlimit=<n> splits=<n> model-runs=0|1 order=program|deepest [only=<n>/<m>]` | the run's settings; `kind`: the selected kinds (`covers` only when the program has a cover or it is the only kind, so `--reach` on a program without covers prints `kind=checks`); `splits`: blocks split so that each target has a block right before it; `only`: with `--reach-only`, the targets selected of all |
-| `reach: <id> <status> op=<op> [reason=] [replay=] [mismatches=] [witness=] time=<s> at=<where>` | one target, in program order; `status` is `reachable`, `unreachable` or `unknown` |
-| `reach.summary: targets= reachable= unreachable= unknown= queries= time=` | the totals |
+| `reach: <id> <status> op=<op> [reason=] [replay=] [mismatches=] [witness=] [uf=real\|model] time=<s> at=<where>` | one target, in program order; `status` is `reachable`, `unreachable` or `unknown`; `uf` (`--fp-exp=uf`, reachable targets): `real` when a run with the model's inputs and the real exp reaches the target too (or a concrete run did), `model` when only the run with the model's table of exp does ([UninterpretedFunctions.md](../design/UninterpretedFunctions.md), section 6). An `unreachable` answer holds for every function |
+| `reach.summary: targets= reachable= unreachable= unknown= queries= time= [model-runs=] [uf-model=]` | the totals; `uf-model` (`--fp-exp=uf`): the reachable targets marked `uf=model` |
 
 - Targets with `checks`: every `sea.assume`, `sea.assert` and
   `sea.unreachable` (where the lowering leaves an assume of constant
@@ -827,7 +827,6 @@ about floats, and what they refuse:
 | error `vc.fp-op-unsupported` | sea-vc | a `sea.fp` op the VC does not encode, whatever the solver: `sea.fp.exp` (computed by sea-run only) without `--fp-exp=uf` |
 | error `vc.uf-binder` | sea-vc | `--fp-exp=uf`: the query has exp applications and a binder (`--mem=lambda`'s memories left as lambdas): an application under a binder is not lowered ([UninterpretedFunctions.md](../design/UninterpretedFunctions.md), section 5) |
 | error `vc.uf-arena` | sea-vc | `--fp-exp=uf` with `--terms`, `--rewrite-log` or `--solver=arena`: the arena term format has no function applications |
-| error `vc.uf-job` | sea-vc | `--fp-exp=uf` with `--reach`: a reachable target would rest on the model's exp values; not in the first version |
 | error `vc.uf-inconsistent` | sea-vc | `--fp-exp=uf`, `sat`: the model gives an uninterpreted function two values at one argument (a lowering bug), status 2 |
 | warning `vc.uf-pairs-large` | sea-vc | `--fp-exp=uf`: more functional-consistency constraints than `--uf-pairs-warn` (default 10000, an untuned tripwire) |
 | error `lemma.uf` | sea-vc | `--fp-exp=uf` on a module with a lemma that mentions `sea.fp.exp` (in its regions or a macro they call): its obligation would be proved with exp uninterpreted ([UninterpretedFunctions.md](../design/UninterpretedFunctions.md), 9.8). Without `--fp-exp=uf` such a module gets `vc.fp-op-unsupported` |
@@ -972,7 +971,7 @@ The record kinds of `sea-vc`:
 | `replay` | `status`, [`at`, `at_inlined`, `at_name`] (assert-at), [`loc`] (`at:`), [`op`, `op_inlined`, `op_name`] (assert-op), [`assert_ctx`] (a string, `[3,0]`: `assert-ctx:`, the unroll context of the failing assert's copy), [`path`] (an array, most recent first), [`path_inlined`], [`message`]; one record for the `replay:` / `at:` / `message:` lines (its `text` has several lines) |
 | `validate` | `checked`, `mismatches`, `dontcare` |
 | `premise` | `status` (`failed`), `name`, [`size`, `room`] (`null`: not found), `at`, [`at_inlined`, `at_name`] (`premise.failed`), [`part`] (`--check-inb`) |
-| `reach` | `id`, `status`, `op`, [`via`, `by`] (decided by a run), [`reason`], [`replay`], [`inb`], [`mismatches`], [`witness`], `time`, [`at`, `at_inlined`, `at_name`], [`site`, [`of`], [`cond`, `next`]] (`--reach`; `reach.config`, `reach.summary` and `reach.runs` are `stat` records) |
+| `reach` | `id`, `status`, `op`, [`via`, `by`] (decided by a run), [`reason`], [`replay`], [`inb`], [`mismatches`], [`witness`], [`uf`] (`real`\|`model`, `--fp-exp=uf`), `time`, [`at`, `at_inlined`, `at_name`], [`site`, [`of`], [`cond`, `next`]] (`--reach`; `reach.config`, `reach.summary` and `reach.runs` are `stat` records) |
 | `reach.program` | `id`, `op`, `file`, [`at`, `at_inlined`, `at_name`], [`site`], [`of`] (`--reach-programs`; `reach.programs` is a `stat` record) |
 | `mismatch` | `def` (`<op> <loc>`), `type`, `interp`, `model` (`null`: none), [`obj`, `off`] (an address: the object it points into) |
 | `no-clobber-violated` | `loc` (the `file:line:col` of a load or a memmove) |

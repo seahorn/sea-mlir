@@ -167,10 +167,18 @@ As implemented (first version):
 - An array read whose execution condition mentions an application counts
   as executed in the array lowering's model check (the condition is not
   evaluated on the lowered model).
+- `--reach`: an unreachable answer holds for every function, so for exp;
+  that is what a vacuity check needs. A reachable answer holds for the
+  model's table (run A, validated as before). Run B runs per reachable
+  target too: a target it reaches (or a concrete run of `--reach-corpus` /
+  `--reach-fuzz` reaches) is `uf=real`, the others `uf=model`
+  (`reach.summary` counts them, `uf-model=`). Under `--reach` the cut
+  targets of `--unroll-check-cuts` follow the same rule; without
+  `--reach` the cut check is a safety job of its own, and a cut reached
+  only under the model's table is its status 10.
 - Refused: `vc.uf-binder`, `vc.uf-arena` (`--terms`, `--rewrite-log`,
-  `--solver=arena`), `vc.uf-job` (`--reach`: a reachable target would need
-  run B), `lemma.uf` (a lemma that mentions `sea.fp.exp`, only under
-  `--fp-exp=uf`; without it the module is refused as before).
+  `--solver=arena`), `lemma.uf` (a lemma that mentions `sea.fp.exp`, only
+  under `--fp-exp=uf`; without it the module is refused as before).
 - The tripwire `vc.uf-pairs-large` fires above 10000 constraints, a value
   not set from a measurement (hidden `--uf-pairs-warn`).
 
