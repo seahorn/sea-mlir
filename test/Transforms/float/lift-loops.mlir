@@ -4,6 +4,8 @@
 // RUN: sea-run --program=sum '--input=2=0x3F000000' %t.lifted.mlir | FileCheck %s --check-prefix=EXEC
 // RUN: sea-run --program=pair '--input=2=0x40000000' %s | FileCheck %s --check-prefix=PAIR
 // RUN: sea-run --program=pair '--input=2=0x40000000' %t.lifted.mlir | FileCheck %s --check-prefix=PAIR
+// RUN: sea-run --program=expsum '--input=2=0x3F000000' '--input=fn.sea.fp.exp.f32.rne.ulp2@0x3f000000=0x3fd3094d' %s | FileCheck %s --check-prefix=EXP
+// RUN: sea-run --program=expsum '--input=2=0x3F000000' '--input=fn.sea.fp.exp.f32.rne.ulp2@0x3f000000=0x3fd3094d' %t.lifted.mlir | FileCheck %s --check-prefix=EXP
 // RUN: sea-opt --sea-lift-loops --sea-inline-loops %s -o %t.back.mlir
 // RUN: sea-run --program=sum '--input=2=0x3F000000' %t.back.mlir | FileCheck %s --check-prefix=EXEC
 
@@ -18,6 +20,10 @@
 // CHECK: sea.loop.next
 // CHECK-LABEL: sea.program @pair
 // CHECK: sea.loop iter(%{{.*}} : !sea.struct<f32, i8>) ins(%{{.*}} : f32)
+// CHECK-LABEL: sea.program @expsum
+// CHECK: sea.loop iter
+// CHECK: sea.fp.exp to_nearest_even %{{.*}} ulp 2 : f32
+// CHECK: sea.loop.next
 
 // 0 + x + x + x with x = 0.5: 1.5
 // EXEC: print: s = 1.5 : f32 (0x3fc00000)
@@ -25,6 +31,9 @@
 // three times 2.0 from 1.0: 8.0
 // PAIR: print: p = 8 : f32 (0x41000000)
 // PAIR: status: halted
+// a bounded fp op (sea.fp.exp, ulp 2) in the body: three times the table
+// value for exp(0.5) = 0x3fd3094d, same on both forms
+// EXP: print: s = 4.94616413 : f32
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
@@ -67,6 +76,26 @@ sea.program @pair {
   sea.br ^h(%s1 : !sea.struct<f32, i8>)
 ^o(%r: f32):
   sea.print "p" %r : f32
+  sea.halt
+}
+
+sea.program @expsum {
+  %z = sea.const 0 : i32
+  %f0 = sea.const 0.0 : f32
+  %x = sea.nondet "x" [2] : f32
+  sea.br ^h(%z, %f0 : i32, f32)
+^h(%i: i32, %acc: f32):
+  %three = sea.const 3 : i32
+  %lt = sea.icmp ult, %i, %three : i32
+  sea.cond_br %lt, ^b, ^o(%acc : f32)
+^b:
+  %one = sea.const 1 : i32
+  %i1 = sea.add %i, %one : i32
+  %e = sea.fp.exp to_nearest_even %x ulp 2 : f32
+  %a1 = sea.fp.add to_nearest_even %acc, %e : f32
+  sea.br ^h(%i1, %a1 : i32, f32)
+^o(%r: f32):
+  sea.print "s" %r : f32
   sea.halt
 }
 }

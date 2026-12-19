@@ -11,6 +11,11 @@
 // RUN: %if bitwuzla %{ FileCheck %s --check-prefix=BODY < %t.bzbody %}
 // RUN: bash -c 'sea-vc --lower --summarize-loops --program=post %s > %t.post 2>&1; test $? -eq 10'
 // RUN: FileCheck %s --check-prefix=POST < %t.post
+// RUN: sea-opt %s --pass-pipeline='builtin.module(sea-summarize-loops)' | FileCheck %s --check-prefix=SQRTSUM
+// RUN: bash -c 'sea-vc --lower --summarize-loops --fp-math=uf --program=sqrt %s > %t.sqrt 2>&1; test $? -eq 10'
+// RUN: FileCheck %s --check-prefix=SQRT < %t.sqrt
+// RUN: bash -c 'sea-vc --lower --summarize-loops --program=sqrt %s > %t.sqrtno 2>&1; test $? -ne 0'
+// RUN: FileCheck %s --check-prefix=NOUF < %t.sqrtno
 
 // Float loop state under sea-summarize-loops (docs/design/FloatingPoint.md,
 // 7.1 item 8): the summary regions read float state and inputs with sea.fp
@@ -19,6 +24,11 @@
 // acc >= 0 (acc + 0.5 of an ordered acc >= 0 is >= 0, +inf included):
 // proved. @shrink breaks the invariant in a step, @body fails a body
 // assert from a fresh float state, @post fails the Post of the exit.
+
+// A bounded fp op in the loop body (sea.fp.sqrt with ulp 2): the summary
+// keeps it in the cloned body. With --fp-math=uf the body assume pins the
+// result of the UF table, so the cex is confirmed against that table and the
+// summary-cex is not; without it the op is refused.
 
 // SUM-LABEL: sea.program @grow
 // SUM: sea.print.scope "loop.#0.init"
@@ -44,6 +54,12 @@
 // BODY: summary-cex: unconfirmed loops=1
 // POST: name=sea.summary.exit
 // POST: summary-cex: unconfirmed loops=1
+// SQRTSUM-LABEL: sea.program @sqrt
+// SQRTSUM: sea.fp.sqrt to_nearest_even %{{.*}} ulp 2 : f32
+// SQRT: uf-cex: confirmed path=same table=sea.fp.sqrt.f32.rne.ulp2
+// SQRT: summary-cex: unconfirmed loops=1
+// SQRT: result: unknown
+// NOUF: vc.fp-op-unsupported
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
@@ -203,6 +219,44 @@ sea.program @post {
   %want = sea.const 1.0 : f64
   %eq = sea.fp.cmp oeq, %r, %want : f64
   sea.assert %eq
+  sea.halt
+}
+
+sea.program @sqrt {
+  %z = sea.const 0 : i32
+  %f0 = sea.const 4.0 : f32
+  %n = sea.nondet "n" [1] : i32
+  sea.loop iter(%z, %f0 : i32, f32) ins(%n : i32) exits [^done] {
+  ^h(%i: i32, %acc: f32 loc("acc"), %m: i32):
+    %lt = sea.icmp ult, %i, %m : i32
+    sea.cond_br %lt, ^b, ^o
+  ^b:
+    %one = sea.const 1 : i32
+    %i1 = sea.add %i, %one : i32
+    %a1 = sea.fp.sqrt to_nearest_even %acc ulp 2 : f32
+    %two = sea.const 2.0 : f32
+    %lo = sea.const 2.0 : f32
+    %hi = sea.const 2.0000004 : f32
+    %g1 = sea.fp.cmp oge, %a1, %lo : f32
+    %g2 = sea.fp.cmp olt, %a1, %hi : f32
+    %g = sea.and %g1, %g2 : i1
+    sea.assume %g
+    %c = sea.fp.cmp oeq, %a1, %two : f32
+    %four = sea.const 4.0 : f32
+    %c4 = sea.fp.cmp oeq, %acc, %four : f32
+    %t = sea.const true
+    %nc4 = sea.xor %c4, %t : i1
+    %ok = sea.or %nc4, %c : i1
+    sea.assert %ok
+    sea.loop.next %i1, %acc : i32, f32
+  ^o:
+    sea.loop.exit 0 (%acc : f32)
+  } inv {
+  ^bb0(%si: i32, %sa: f32, %sm: i32):
+    %t = sea.const true
+    sea.yield %t
+  }
+^done(%r: f32):
   sea.halt
 }
 }

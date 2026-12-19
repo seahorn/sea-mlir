@@ -258,7 +258,6 @@ Each item is described in full in its entry below.
   that table (as `model-only=` for sea.uf functions; the cut check and
   the job parts mark it `uf=model`). Under `--reach`, a target run B
   reaches after such a value is `uf=model`.
-
 - Floats are scalars in `sea-summarize-loops` (also `sea-vc --lower
   --summarize-loops`): a loop whose state, inputs or exit values are
   floats is summarized (fresh float values at `[*]`, float values in the
