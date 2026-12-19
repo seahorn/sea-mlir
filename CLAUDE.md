@@ -427,8 +427,10 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   ops=<n>`. A z3 model value or simplification with an FP subterm is never
   read back (`z3HasFpTerm`, `Z3.hh`): replay / --reach take it as a
   don't-care, z3 simplification keeps the term (`lambda.simplify.fp-kept`);
-  a Bitwuzla model value is read only if each of its fresh bits had its
-  constraint in the check (`fp_bits_asserted`), else a don't-care too.
+  a Bitwuzla model completes fresh bits whose constraint the check never
+  saw by the bits of their operand's value (`bitwuzla_model_impl::complete`:
+  a model extension, the bits satisfy `to_fp(b) = r`, a NaN's read only
+  under the canonical-NaN ite), so their values are compared, as z3's.
 - Addresses are pointers in the VC: the Expr sort `ptr(w)`, with explicit
   constructors (PTR_INDEX, PTR_FROM_BITS, PTR_FROM_INT) and observations
   (ADDR, PTR_TO_INT, PTR_TO_BITS, PTR_DIFF, PTR_EQ), erased to `bv(w)` at

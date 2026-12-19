@@ -185,6 +185,12 @@ As implemented (first version):
   as the instantiation of 9.3, needs one). An application the rewriting
   removes has no row; run A then reads the default 0 at it (counted in
   `vc.uf-model: defaulted=`, printed on every sat under `--fp-math=uf`).
+  So does an application whose result is unused. Run A's validation
+  evaluates it at its argument's model value (an FP argument the query
+  lacks: Bitwuzla's model completes its bits, FloatingPoint.md, "Model
+  read-back") and compares the table's value there, a row if any
+  application of the query has that argument, else the default, with the
+  run's. Every application's value is compared; none is a don't-care.
 - `--ack-dump-pairs` lists the array reads and pairs only; the UF
   applications and pairs are counted in `vc.ackermann-uf` but not dumped.
 - A constant of the VC whose name has the prefix `fn.` is the error

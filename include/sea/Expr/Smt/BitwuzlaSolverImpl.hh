@@ -130,6 +130,9 @@ public:
   /// value of \p e (a fresh bit-vector without its constraint is free).
   /// \p memo is valid while the context is (one model).
   bool fp_bits_asserted(expr::Expr e, fp_memo_t &memo) const;
+  /// Is the side constraint of the FP_TO_BITS node \p n itself asserted in
+  /// the current context (whatever its operand holds)?
+  bool fp_bits_node_asserted(const expr::Expr &n) const;
 
   const expr::ExprMap &array_defs() const { return d_defs.defs; }
   const expr::ExprSet &live_consts() const { return d_live; }

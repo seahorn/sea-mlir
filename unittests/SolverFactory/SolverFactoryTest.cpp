@@ -29,8 +29,9 @@
 //              check sees: in a pushed frame, at the base after a pop that
 //              dropped the frame it was first asserted in, after reset,
 //              under assumptions; a model reads an asserted one back and
-//              leaves one it never constrained unevaluated (NONDET with
-//              completion); bf16 is refused (bitwuzla.encode)
+//              completes one it never constrained by the bits of its
+//              operand's value (a NaN: a NaN's bits); bf16 is refused
+//              (bitwuzla.encode)
 //  z3 logic    the logic guard (sea/Expr/Smt/LogicGuard.h): which names
 //              parse; a z3 solver made for a logic refuses (add false,
 //              <prefix>z3-logic-mismatch) an array term, a function symbol,
@@ -434,17 +435,28 @@ void testBitwuzlaFp(Terms &T) {
   }
   {
     // -- model read-back: an asserted FP_TO_BITS is fixed; one the check
-    // -- never saw is not (its fresh bits would be free)
+    // -- never saw is completed by the bits of its operand's value (a model
+    // -- extension: they satisfy its constraint), with and without
+    // -- completion; of a NaN: a NaN's bits
     auto s = sea::solver::makeSolver(T.efac, Backend::Bitwuzla);
-    Expr y = T.var("fy", 32);
-    CHECK(s->add(isOne) && s->add(mk<EQ>(y, rne)), "bitwuzla fp add 5");
+    Expr y = T.var("fy", 32), n = T.var("fn", 32);
+    Expr nanIn = T.num(0x7fc00001, 32);
+    CHECK(s->add(isOne) && s->add(mk<EQ>(y, rne)) && s->add(mk<EQ>(n, nanIn)),
+          "bitwuzla fp add 5");
     CHECK(s->check() == SolverResult::SAT, "bitwuzla fp: sat");
     auto m = s->get_model();
     CHECK(m->eval(y, true) == two, "bitwuzla fp: y read back");
     CHECK(m->eval(rne, true) == two, "bitwuzla fp: asserted bits read back");
-    CHECK(m->eval(rtp, false) == rtp, "bitwuzla fp: unconstrained unevaluated");
-    CHECK(isOpX<NONDET>(m->eval(rtp, true)),
-          "bitwuzla fp: unconstrained, completed: nondet");
+    CHECK(m->eval(rtp, false) == two, "bitwuzla fp: unconstrained completed");
+    CHECK(m->eval(rtp, true) == two,
+          "bitwuzla fp: unconstrained completed (complete)");
+    Expr nanBits = m->eval(mk<FP_TO_BITS>(fp::fromBits(n, f32)), false);
+    CHECK(nanBits && op::bv::is_bvnum(nanBits), "bitwuzla fp: NaN completed");
+    if (nanBits && op::bv::is_bvnum(nanBits)) {
+      mpz_class b = op::bv::toMpz(nanBits);
+      CHECK((b & 0x7f800000) == 0x7f800000 && (b & 0x7fffff) != 0,
+            "bitwuzla fp: NaN completed by a NaN");
+    }
     CHECK(isOpX<NONDET>(m->eval(fp::fromBits(y, f32), true)),
           "bitwuzla fp: an FP value is not read back");
   }

@@ -26,9 +26,10 @@ BitwuzlaModelImpl}.cpp`, mirroring the Yices backend.
   them first, `vc.fp-solver`). Bitwuzla has no `fp.to_ieee_bv`: each
   `FP_TO_BITS(r)` is a fresh constant `fp.bits!<n>` with the side
   constraint `to_fp(b) = r` (`bz_fp_bits`), which the solver asserts in
-  every context before a check; a model value whose fresh bits had no
-  constraint in the check is not read back (unevaluated, NONDET with
-  completion), nor is an FP- or rounding-mode-sorted value.
+  every context before a check; a model completes fresh bits whose
+  constraint the check never saw by the bits of their operand's value (a
+  model extension, FloatingPoint.md, "Model read-back"); an FP- or
+  rounding-mode-sorted value is not read back.
 - Bitwuzla reports errors by exceptions, which LLVM builds disable: the
   three Bitwuzla sources are compiled with `-fexceptions -frtti` and catch
   everything at the solver / model boundary. No exception escapes.

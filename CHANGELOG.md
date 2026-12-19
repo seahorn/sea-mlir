@@ -315,6 +315,23 @@ Each item is described in full in its entry below.
   take programs with floats (a float reaches memory only as the integer
   of a `sea.bitcast`). No pass refuses floats any more.
 
+### Fixes
+
+- `sea-vc --solver=bitwuzla`: a `sat` whose replay needs the value of a
+  floating-point term the query does not contain (the argument of an
+  unused `sea.call` of a `sea.uf`, or of an unused `log`, `exp`, `rsqrt`
+  or bounded `sqrt` under `--fp-math=uf`; a live one's argument that
+  `--simplify` rewrote in the query) ended with `vc.replay-mismatch`,
+  status 2, `result: unknown`, where z3 gave a confirmed `sat`.
+  Bitwuzla's model left the fresh bits of such a term unevaluated; it now
+  completes them by the bits of the term's value, a model extension (the
+  bits satisfy their constraint `to_fp(b) = r`; a NaN's are read only
+  under the canonical-NaN ite). Values that were don't-cares under
+  Bitwuzla (`validate: dontcare=`) are now compared, as under z3
+  (docs/design/FloatingPoint.md, "Model read-back"). Test only:
+  `sea-vc --x-replay-perturb=<op>` flips the model's value of an op's
+  results before the comparison, so tests show a mismatch fires.
+
 ## 0.12.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")
