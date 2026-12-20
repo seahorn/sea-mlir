@@ -15,6 +15,20 @@ Each item is described in full in its entry below.
   lists and `blocks_total` of `--fuzz-serve`. Programs without `sea.loop`
   keep their ids and output.
 
+### Changes
+
+- Developer package: `include/sea/Interp/FuzzMap.h`, the program map of
+  the fuzz guidance library (docs/design/FuzzGuidance.md, step 1 of its
+  refactor plan).
+  `sea::FuzzMap::of(program, error)` lists a program's CFG blocks, the
+  edges between them (id 0: the entry), its gates (`blockingOpsOf`), its
+  comparisons and their roles, and its input sites with their static and
+  dynamic contexts; the fuzzer and `--fuzz-serve` take their ids from it.
+  Its postcondition failing is a bug of the map,
+  `fuzz-map.postcondition`. `sea::FuzzServer` is made by
+  `FuzzServer::create(program, options, error)`, which fails only there;
+  its constructor is private. Output does not change.
+
 ### Fixes
 
 - The fuzzer numbered only the blocks of the program body: every block

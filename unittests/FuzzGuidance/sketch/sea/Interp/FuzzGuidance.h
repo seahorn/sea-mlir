@@ -4,8 +4,8 @@
 //===- FuzzGuidance.h - fuzz guidance and strategies ------------*- C++ -*-===//
 //
 // DESIGN SKETCH (docs/design/FuzzGuidance.md): declarations only, not
-// implemented or used yet; outside include/ until step 1 of the refactor
-// plan (FuzzTrace.h says why).
+// implemented or used yet; outside include/ until the steps of the
+// refactor plan that implement them (FuzzTrace.h says why).
 //
 // fuzzWith runs the strategies of sea-run --fuzz (the corpus loop and the
 // MCMC chain) against any FuzzExecutor, replaying its trials in the

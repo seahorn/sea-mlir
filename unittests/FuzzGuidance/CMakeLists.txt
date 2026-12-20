@@ -4,9 +4,10 @@
 # Compiles the design-sketch headers of the fuzz guidance library
 # (sketch/sea/Interp/FuzzTrace.h, FuzzGuidance.h;
 # docs/design/FuzzGuidance.md) so they keep building until they are
-# implemented. They stay out of include/, which the developer package
-# installs, until step 1 of the design's refactor plan. Nothing runs;
-# check-sea depends on it.
+# implemented. Each part stays out of include/, which the developer package
+# installs, until the step of the design's refactor plan that implements it
+# (the program map is include/sea/Interp/FuzzMap.h since step 1). Nothing
+# runs; check-sea depends on it.
 add_library(sea-fuzz-guidance-header-check OBJECT HeaderCheck.cpp)
 llvm_update_compile_flags(sea-fuzz-guidance-header-check)
 target_include_directories(sea-fuzz-guidance-header-check BEFORE PRIVATE

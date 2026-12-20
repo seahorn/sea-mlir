@@ -5,10 +5,11 @@
 //
 // DESIGN SKETCH (docs/design/FuzzGuidance.md): declarations only. Nothing
 // here is implemented or used yet. The sketch lives outside include/ so the
-// developer package does not install it; step 1 of the refactor plan moves
-// it to include/sea/Interp/ with its implementation. Only the trivial
-// inline recorders of FuzzTrace have bodies, because their bodies are the
-// event semantics.
+// developer package does not install it; each part moves to
+// include/sea/Interp/ in the step of the refactor plan that implements it
+// (the program map, FuzzMap, is include/sea/Interp/FuzzMap.h since step 1).
+// Only the trivial inline recorders of FuzzTrace have bodies, because their
+// bodies are the event semantics.
 //
 // An executor runs one trial of a program on the inputs the strategy gives
 // it and records what the guidance needs in a flat per-trial buffer:
@@ -16,7 +17,7 @@
 //   FuzzMap      the ids of the program's blocks, edges, gates (sea.assume,
 //                sea.unreachable), comparisons and input sites, computed
 //                from the program, so an executor that reads the same
-//                program gets the same ids;
+//                program gets the same ids (sea/Interp/FuzzMap.h);
 //   FuzzTrace    the per-trial buffer: edges taken, assumes passed,
 //                comparison buckets, branch distances, the path hash;
 //   FuzzInputs   where the executor reads the trial's input values;
@@ -31,6 +32,7 @@
 #define SEA_INTERP_FUZZTRACE_H
 
 #include "sea/Interp/Fuzz.h"
+#include "sea/Interp/FuzzMap.h"
 #include "sea/Interp/Interpreter.h"
 
 #include "llvm/ADT/APInt.h"
@@ -44,109 +46,6 @@
 #include <vector>
 
 namespace sea {
-
-//===----------------------------------------------------------------------===//
-// The program map
-//===----------------------------------------------------------------------===//
-
-/// The ids of one program, computed from its IR alone (FuzzMap::of): the
-/// same program text gives the same map in every process. Ids are
-/// positions in lists built in a fixed order; nothing is stamped on the
-/// program, and existing sea.block_ids attributes are not read.
-struct FuzzMap {
-  /// A CFG block: a block of the program body or of a sea.loop body
-  /// region, nested ones included. Ids: the order of sea-stamp-block-ids
-  /// (cfgBlocks in lib/Transforms/StampBlockIds.cpp): a block, then the
-  /// blocks of the sea.loop that ends it (recursively), then the next
-  /// block of its region. That is the block order of the program after
-  /// sea-inline-loops, and for a program without sea.loop the position in
-  /// the program body (the ids of today's coverage files and serve
-  /// responses).
-  struct Block {
-    mlir::Block *block = nullptr;
-    /// The sea.loop whose body region holds it; null for a body block.
-    mlir::Operation *loop = nullptr;
-  };
-
-  /// A control transfer between blocks. Id 0 is the entry of the run
-  /// (from = -1, to = 0); then, per block in id order, the transfers of
-  /// its terminator in successor order, each (from, to) pair once:
-  /// sea.br and sea.cond_br to their successors, sea.loop to its head,
-  /// sea.loop.next to its loop's head, sea.loop.exit to the exit block it
-  /// names.
-  struct Edge {
-    int64_t from = -1;
-    unsigned to = 0;
-  };
-
-  /// An op that can block a run: sea.assume or sea.unreachable, in
-  /// blockingOpsOf order (the ids of --fuzz-sites, --fuzz-serve and the
-  /// coverage file).
-  struct Gate {
-    mlir::Operation *op = nullptr;
-    bool assume = false;
-    /// An axiom instance of sea-lower-lemmas: a false condition ends the
-    /// run as RunStatus::LemmaViolated, not AssumeBlocked.
-    bool axiom = false;
-    /// isAssumeBeforeAssertFalse.
-    bool beforeAssertFalse = false;
-    /// The comparison the condition is, through sea.xor with true
-    /// (negated: an odd number of them); none for other conditions and
-    /// for sea.unreachable.
-    std::optional<unsigned> cmp;
-    bool negated = false;
-  };
-
-  /// A sea.icmp or sea.addr.cmp of the program, in the program's walk
-  /// order (the ids of FuzzReport::cmps), those of regions that are no CFG
-  /// blocks included (sea.box.all / sea.box.set bodies, sea.loop inv and
-  /// post regions): listed, never evaluated by a trial.
-  struct Cmp {
-    mlir::Operation *op = nullptr;
-    ICmpPredicate pred = ICmpPredicate::eq;
-    /// The operands' width in bits.
-    unsigned width = 0;
-    /// Assume: the condition of a gate (the executor records its flip
-    /// distance, FuzzTrace::distance); Branch: of a sea.cond_br; Value.
-    CmpRole role = CmpRole::Value;
-  };
-
-  /// An input site (inputSitesOf order).
-  struct Site {
-    InputSite site;
-    /// The context of an unrolled copy (`ctx [3, 0]` on the op), else
-    /// empty.
-    std::vector<int64_t> staticCtx;
-    /// The site is in a CFG cycle of a reducible program or in a sea.loop
-    /// body: its context is the run's iteration indices
-    /// (docs/design/FuzzGuidance.md, "Contexts"), which the executor
-    /// tracks.
-    bool dynamicCtx = false;
-  };
-
-  std::vector<Block> blocks;
-  std::vector<Edge> edges;
-  std::vector<Gate> gates;
-  std::vector<Cmp> cmps;
-  std::vector<Site> sites;
-
-  /// The map of `program`. CFG blocks: the program body and sea.loop body
-  /// regions; the other regions a program may hold (sea.box.all and
-  /// sea.box.set bodies, sea.loop inv and post regions) are single blocks
-  /// that end in sea.yield, never entered as blocks, and are skipped.
-  /// Postcondition, checked: every successor of a listed block's
-  /// terminator and every block of a region a listed op holds is listed or
-  /// skipped. A failure is a bug of the map (an op it does not know yet),
-  /// error kind fuzz-map.postcondition, not an input error: every program
-  /// the fuzzer runs today has a map.
-  static mlir::FailureOr<FuzzMap> of(ProgramOp program, std::string &error);
-
-  /// Lookups (flat indices in the implementation; none: not in the map).
-  std::optional<unsigned> blockId(mlir::Block *block) const;
-  std::optional<unsigned> edgeId(int64_t from, unsigned to) const;
-  std::optional<unsigned> gateId(mlir::Operation *op) const;
-  std::optional<unsigned> cmpId(mlir::Operation *op) const;
-};
 
 //===----------------------------------------------------------------------===//
 // The per-trial buffer

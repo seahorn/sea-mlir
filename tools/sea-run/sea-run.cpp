@@ -1499,7 +1499,12 @@ static int runServe(sea::ProgramOp program) {
   fo.deferMemoryErrors = deferMemoryErrors;
   fo.addr0IsNull = addr0IsNull;
   fo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
-  sea::FuzzServer server(program, fo);
+  std::string mapError;
+  FailureOr<std::unique_ptr<sea::FuzzServer>> created =
+      sea::FuzzServer::create(program, fo, mapError);
+  if (failed(created))
+    return fail(mapError);
+  sea::FuzzServer &server = **created;
   sea::SiteNames siteNames = sea::SiteNames::of(program);
   sea::out::Emitter out(outs(), sea::out::Format::Jsonl);
   uint64_t requests = 0, errors = 0;

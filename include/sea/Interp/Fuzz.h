@@ -677,8 +677,10 @@ class FuzzServerImpl;
 
 class FuzzServer {
 public:
-  /// Uses FuzzOptions::seed, maxSteps and deferMemoryErrors.
-  FuzzServer(ProgramOp program, const FuzzOptions &options);
+  /// Uses FuzzOptions::seed, maxSteps and deferMemoryErrors. Fails only on
+  /// a bug of the program map (FuzzMap.h, fuzz-map.postcondition).
+  static mlir::FailureOr<std::unique_ptr<FuzzServer>>
+  create(ProgramOp program, const FuzzOptions &options, std::string &error);
   ~FuzzServer();
   /// Runs `request`. Fails, without running (coverage unchanged), on a
   /// request that names no input site of the program, sets a memory
@@ -689,6 +691,7 @@ public:
   ServeCoverage coverage() const;
 
 private:
+  explicit FuzzServer(std::unique_ptr<FuzzServerImpl> impl);
   std::unique_ptr<FuzzServerImpl> impl;
 };
 

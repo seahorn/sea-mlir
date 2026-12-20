@@ -1,12 +1,16 @@
 # Fuzz guidance as a library (design)
 
-Status: design only. Nothing here is implemented. The API is sketched in
-`unittests/FuzzGuidance/sketch/sea/Interp/FuzzTrace.h` and `FuzzGuidance.h`
-(declarations; the object library `sea-fuzz-guidance-header-check`
-compiles them). The sketches stay out of `include/`, which the developer
-package installs as a whole, until step 1 of the refactor plan (section 12)
-moves them there with their implementation. Section 13 lists the
-decisions on the questions this design left open.
+Status: steps 0 and 1 of the refactor plan (section 12) are
+implemented: the shared block numbering, and the program map,
+`include/sea/Interp/FuzzMap.h` (`lib/Interp/FuzzMap.cpp`, unit test
+`unittests/FuzzMap`, run by `test/Interp/fuzz/fuzz-map.mlir`), from which
+the fuzzer and `--fuzz-serve` take their ids. The rest of the API is
+sketched in `unittests/FuzzGuidance/sketch/sea/Interp/FuzzTrace.h` and
+`FuzzGuidance.h` (declarations; the object library
+`sea-fuzz-guidance-header-check` compiles them). Each part stays out of
+`include/`, which the developer package installs as a whole, until the
+step that implements it moves it there. Section 13 lists the decisions on
+the questions this design left open.
 
 ## 1. Goal
 
@@ -116,8 +120,9 @@ today, and never evaluated by a trial.
 The edges a run can take are: `sea.br` and `sea.cond_br` to their
 successors, `sea.loop` to its head, `sea.loop.next` to its loop's head,
 `sea.loop.exit` to the exit block it names. `FuzzMap::of` checks, as a
-postcondition, that every successor of a listed block's terminator is
-listed, and that every region of an op in a listed block is a listed
+postcondition, that every listed block ends in one of these terminators or
+in `sea.halt` / `sea.unreachable`, that every successor of a listed block's
+terminator is listed, and that every region of an op in a listed block is a listed
 `sea.loop` body or a skipped region. A failure (`fuzz-map.postcondition`)
 is a bug of the map, an op it does not know yet, not an input error: the
 map refuses nothing that the fuzzer runs today. seaimp ops have no
@@ -642,8 +647,9 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    byte-identical on every program without `sea.loop`; the differences on
    `sea.loop` programs listed.
 1. **FuzzMap.** Implement the map and its postcondition; `Fuzzer` and
-   `FuzzServerImpl` take their ids from it. The sketch headers move to
-   `include/sea/Interp/`. Gate: byte-identical; a unit test of the map on
+   `FuzzServerImpl` take their ids from it. The map moves to
+   `include/sea/Interp/FuzzMap.h`; the rest of the sketch moves with the
+   step that implements it. Gate: byte-identical; a unit test of the map on
    programs with CFG loops, `sea.loop`, unrolled copies, box bodies,
    `inv` / `post` regions and a `sea.cond_br` to one block twice.
 2. **FuzzInputs.** `FuzzSource` becomes `FuzzInputs` plus the
