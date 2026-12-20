@@ -1052,15 +1052,13 @@ static int emitModelCoverage(sea::out::Emitter &out, sea::ProgramOp program,
   std::vector<bool> covered(rep.blocksTotal, false);
   for (unsigned b : rep.coveredBlocks)
     covered[b] = true;
-  llvm::DenseMap<Block *, unsigned> blockId;
-  unsigned nextId = 0;
-  for (Block &b : program.getBody())
-    blockId[&b] = nextId++;
+  // the fuzzer's block ids (sea::cfgBlockIds)
+  llvm::DenseMap<Block *, unsigned> blockId = sea::cfgBlockIds(program);
   unsigned nReach = 0, nCov = 0, nUnreach = 0, nUnknown = 0, nUnlisted = 0,
            nUnknownCov = 0;
   std::vector<size_t> uncovered;
   for (auto [i, t] : llvm::enumerate(reachable.targets)) {
-    bool cov = covered[blockId.lookup(t.op->getBlock())];
+    bool cov = covered[blockId.at(t.op->getBlock())];
     const std::string &st = reachable.status[i];
     if (st.empty()) {
       ++nUnlisted;

@@ -568,7 +568,7 @@ struct FuzzReport {
   assume::Ledger assumptions;
   /// Parallel to FuzzOptions::reachTargets.
   std::vector<ReachHit> reachHits;
-  /// The covered blocks, by id (position in the program body), ascending.
+  /// The covered blocks, by id (position in cfgBlocks), ascending.
   std::vector<unsigned> coveredBlocks;
   /// Per blocking op (blockingOpsOf order).
   std::vector<FuzzGateStats> gates;
@@ -656,8 +656,8 @@ struct ServeCoverage {
   unsigned assumesPassed = 0, assumesTotal = 0;
 };
 
-/// One run and what it reached first. Ids: a block's position in the
-/// program body (the entry is 0); an assume's position in blockingOpsOf.
+/// One run and what it reached first. Ids: a block's position in
+/// cfgBlocks (the entry is 0); an assume's position in blockingOpsOf.
 struct ServeResult {
   RunResult run;
   /// The values the run read, one per site or cell (as in a trial), in

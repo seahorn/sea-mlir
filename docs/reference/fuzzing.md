@@ -218,7 +218,13 @@ path: 0x6da0eba95f4570e7
 path: 0xaf63bc49fd1c5448
 ```
 
-A block's id is its position in the program body (the entry is 0); an
+A block's id is its position in the order of `sea-stamp-block-ids`: the
+blocks of the program body and of every `sea.loop` body, nested ones
+included, a block followed by the body blocks of the `sea.loop` that ends
+it (the entry is 0; a program without `sea.loop` numbers its blocks in
+body order). `blocks-total` counts these blocks. The bodies of
+`sea.box.all` and `sea.box.set` and the `inv` and `post` regions of a
+`sea.loop` have no id: a run never enters them as blocks. An
 edge is `<from> <to>`, `-1` for the entry of the run; an assume's id is
 the one `--fuzz-sites` lists. The ids are the same in every process on
 the same program file, so the files of several runs can be joined.
@@ -337,8 +343,8 @@ fuzz.uncovered: p.mlir:19:3 at=p.mlir:19:3
 ```
 
 The ids are those of `--reach-targets=blocks`. Every id of the file must
-be a block of the program: the output of another program or lowering is
-an error. Run `sea-vc` on the file you fuzz (a program in BMC form, or
+be a block of the program body: the output of another program or lowering
+is an error, and so is a block inside a `sea.loop`, which is no target. Run `sea-vc` on the file you fuzz (a program in BMC form, or
 the lowered one: `sea-opt --sea-vc-lower='reach=true'`, the lowering of
 `sea-vc --lower --reach`; the plain `--sea-vc-lower` is the safety
 lowering, which prunes edges no complete execution takes, so its blocks
@@ -956,7 +962,7 @@ All fields are optional. As in `--fuzz`, a site has one value per run.
 | `id` | the request's `id`, if it has one |
 | `status`, `loc`, `at`, `op`, `assert_ctx`, `path`, `reached`, `reached_at`, `message`, `deferred`, `deferred_kind`, `deferred_at` | the fields of the `status` record of `sea-run --format=jsonl` ([Output formats](output-formats.md)): `loc` is the `at:` line (where the run stopped), `at`, `op`, `assert_ctx` and `path` are `assert-at`, `assert-op`, `assert-ctx` and `assert-path`; the `deferred*` and `reached*` fields come with `--defer-memory-errors` |
 | `blocked`, `blocked_at` | for a blocked run, the id of the blocking `sea.assume` or `sea.unreachable` (the number of its `fuzz.assume` line in `--fuzz-sites`) and its location; join on the id, not on the location, which inlined code can share between several operations and which may carry `inlined-at=` |
-| `new` | what no earlier request reached: `blocks` (a block's position in the program body; the entry is 0), `edges` (`[from, to]`; from `-1` is the entry of the run), `assumes` (`sea.assume` ids that held) |
+| `new` | what no earlier request reached: `blocks` (block ids as in `--fuzz-coverage-out`, [Progress](#progress); the entry is 0), `edges` (`[from, to]`; from `-1` is the entry of the run), `assumes` (`sea.assume` ids that held) |
 | `coverage` | the totals over all requests so far, as in `fuzz.coverage`; `assumes` and `assumes_total` count `sea.assume` ops only, as `assumes=` of `fuzz.sites` |
 | `input` | every value the run read, in corpus syntax: written one per line, they are a corpus file that `sea-run --input-file` replays (with `--defer-memory-errors` for a `memory-error`) |
 | `reads` | with `trace_sites`: each read in order, `{"site", ["addr",] "width", "value", "origin"}`, origin `input`, `zero` or `random` |

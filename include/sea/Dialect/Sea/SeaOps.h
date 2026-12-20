@@ -372,6 +372,16 @@ mlir::ArrayAttr concatBlockIds(mlir::ArrayAttr a, mlir::ArrayAttr b);
 /// terminator of the first such block.
 unsigned countBlocksWithoutIds(ProgramOp program,
                                mlir::Operation **first = nullptr);
+/// The CFG blocks of `program`: the blocks of its region and of every
+/// sea.loop body, nested ones included, in pre-order: a block, then the body
+/// blocks of the sea.loop that ends it, then the next block of its region.
+/// Not the summary regions (inv, post) or box bodies: no run enters them as
+/// blocks. The order of sea-stamp-block-ids and of the fuzzer's block ids;
+/// for a program without sea.loop, the order of its region.
+llvm::SmallVector<mlir::Block *> cfgBlocks(ProgramOp program);
+/// Each block of cfgBlocks(program) -> its position there (the fuzzer's
+/// block ids: coverage file, path hash, --fuzz-serve, --fuzz-reachable).
+llvm::DenseMap<mlir::Block *, unsigned> cfgBlockIds(ProgramOp program);
 
 /// Fresh derived block ids within one program: `<base>` if no block has it,
 /// else `<base>.<k>`, k the least free one.

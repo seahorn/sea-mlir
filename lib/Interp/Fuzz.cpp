@@ -1029,8 +1029,8 @@ public:
     if (options.ranges)
       for (InputRange &r : rs)
         ranges.emplace(r.site, std::move(r));
-    for (Block &b : program.getBody())
-      blockId[&b] = report.blocksTotal++;
+    blockId = cfgBlockIds(program);
+    report.blocksTotal = blockId.size();
     report.dictionarySize = dict.size();
     // the comparisons, by id, and their roles; the gates and their
     // conditions
@@ -1070,6 +1070,7 @@ public:
     runOptions.facts = programFactsOf(program);
     runOptions.prints = false;
     runOptions.onBlock = [this](Block *from, Block *to) {
+      assert(blockId.contains(to) && "a run entered a block cfgBlocks lacks");
       // the path: a hash of the ids of the blocks entered, in order
       pathHash = (pathHash ^ (blockId.lookup(to) + 1)) * 0x100000001b3ULL;
       pathHash ^= pathHash >> 29;
@@ -1500,7 +1501,8 @@ private:
   llvm::DenseSet<Operation *> beforeAssertFalse;
   llvm::DenseMap<Operation *, unsigned> opOrder;
   std::vector<Entry> corpus;
-  /// a block's id: its position in the program body
+  /// a block's id: its position in cfgBlocks (the program body and the
+  /// sea.loop bodies), the only blocks a run enters
   llvm::DenseMap<Block *, unsigned> blockId;
   llvm::DenseSet<Block *> blocks;
   llvm::DenseSet<std::pair<Block *, Block *>> edges;
@@ -2131,9 +2133,7 @@ public:
           return freshValue(w);
         }) {
     source.givenOrigin = "input";
-    unsigned i = 0;
-    for (Block &b : program.getBody())
-      blockId[&b] = i++;
+    blockId = cfgBlockIds(program);
     for (auto [id, op] : llvm::enumerate(blockingOpsOf(program)))
       blockerId[op] = id;
     for (const InputSite &s : inputSitesOf(program))

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- The fuzzer's block ids of a program with `sea.loop` change: the blocks
+  of `sea.loop` bodies get ids of their own, in the order of
+  `sea-stamp-block-ids`, so the blocks after a loop are renumbered and
+  `blocks-total` counts the loop blocks. This changes `fuzz.coverage:`
+  (`blocks=`, `blocks-total=`, `edges=`), the `totals:`, `block:`,
+  `edge:` and `path:` lines of `--fuzz-coverage-out`, and the `new`
+  lists and `blocks_total` of `--fuzz-serve`. Programs without `sea.loop`
+  keep their ids and output.
+
+### Fixes
+
+- The fuzzer numbered only the blocks of the program body: every block
+  inside a `sea.loop` got id 0. `blocks=` could exceed `blocks-total=`,
+  `--fuzz-coverage-out` listed `block: 0` and `edge: 0 0` once per loop
+  block, the path hash did not tell loop paths apart, and `--fuzz-serve`
+  reported loop blocks as block 0. The fuzzer, `--fuzz-serve` and
+  `--fuzz-reachable` now share one numbering (`sea::cfgBlocks`, the
+  order of `sea-stamp-block-ids`): the program body and every `sea.loop`
+  body, nested ones included, a block followed by the body blocks of the
+  loop that ends it. Box bodies and the `inv` / `post` regions get no id;
+  a run never enters them as blocks. `--fuzz-reachable` still takes the
+  blocks of the program body only (the targets of
+  `--reach-targets=blocks`); a file naming a block inside a `sea.loop` is
+  refused as before.
+
 ## 0.13.1
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")
