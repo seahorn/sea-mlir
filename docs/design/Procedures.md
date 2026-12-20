@@ -114,15 +114,34 @@ as the procedures would, with no bound involved.
 With recursion, inlining stops at a bound: `--inline-bound=k` (sea-vc and
 sea-run; a default to be set by use, visible in the output).
 
-- Rule: a call is inlined while the inline stack above it holds fewer
-  than k frames of the same procedure; otherwise it becomes a cut. This
-  is a count on the call string. It is sound with any k (the cut is
-  visible and checked), covers mutual recursion (f -> g -> f counts f),
-  and needs no graph analysis.
-- A weak topological order of the call graph would count only at heads,
-  which cuts at fewer places for mutual recursion. The existing `Wto`
-  (include/sea/Analysis/Wto.h) works on the blocks of a region, so a
-  call-graph WTO is new code; not worth it until a use shows the cost.
+- Rule: the same as for loops. Take a weak topological order of the call
+  graph (procedures as nodes, one edge per call site). Its components are
+  the recursive cycles, nested, each with a head, as a CFG's loops are.
+  Inlining follows the order and counts unfoldings per head, exactly as
+  `sea-unroll` counts iterations per loop head (`Wto::edge` rule): a call
+  into a head at its k-th unfolding becomes a cut; a nested component's
+  count starts again in each unfolding of the enclosing one, as an inner
+  loop's does in each outer iteration.
+- Why the WTO and not a plain count of frames on the call string: the
+  order is deterministic, so the unfolding at bound k is a prefix of the
+  one at k + 1 (the cuts of k are the places where k + 1 goes on), and the
+  copies are named by the same contexts at every bound. The bounds also
+  mean the same thing for loops and recursion: per head (`at=@f=k`, as
+  `at=<head>=k` for loops), and nested components reset like nested
+  loops. A plain frame count is monotone too, but it does not reset per
+  enclosing unfolding, so its bound means something else than a loop
+  bound.
+- Contexts: an inlined copy's sites take the context of its unfolding,
+  as an unrolled block's do (`ctx [...]`, `nd.<site>.<ctx>`), not fresh
+  site ids; section 3's fresh sites apply to stages 1-2, where a site is
+  copied once per call site and needs no context. [OPEN] the context of a
+  copy that is inside a loop of its caller and in a recursive unfolding
+  (both nestings in one context list).
+- The existing `Wto` (include/sea/Analysis/Wto.h) is over the blocks of
+  a region. The call-graph order needs the same algorithm (Bourdoncle)
+  over another graph: make the implementation generic over the node type,
+  or build the call graph as a region of blocks (one per procedure) and
+  reuse it as is. Stage 3 work.
 - The cut reuses the unroll cut: `sea.unreachable {sea.unroll_cut}` in
   place of the call, with its location. So `unroll-bound-reached:`,
   `--unroll-check-cuts` (the cut query: is a cut reachable) and the loops
