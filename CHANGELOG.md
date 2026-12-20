@@ -17,6 +17,10 @@ Each item is described in full in its entry below.
   of `--split-asserts`) show them without that name. Their names in VC
   dumps (`sea/VC/Names.h`: as printed) are numbered, and another value of
   that name may lose a `_<n>` suffix.
+- The loops file (`--unroll-loops-out`, after `--unroll-check-cuts`) gets
+  the per-loop key `reached_uf_model` on a loop with a cut reached only
+  with the model's table of an uninterpreted function (version unchanged:
+  a key only added; `--unroll-bounds` ignores it).
 
 ### Fixes
 
@@ -46,6 +50,12 @@ Each item is described in full in its entry below.
   check's position. A match `xor m, true` of another match m is now
   dropped: the selector names m, whose split has the same cases
   (docs/design/Split.md).
+- `sea-vc --unroll-loops-out` marks the cuts that the cut check reached
+  only with the model's table of an uninterpreted function (`--fp-math=uf`,
+  or a `sea.uf` function), as `unroll-bound-reached: ... uf=model` does:
+  the loop's `reached_uf_model` lists their contexts, a subset of
+  `reached` (docs/reference/loops-file.md). Before, the file did not say
+  which reached cuts depend on the table.
 
 ## 0.13.0
 

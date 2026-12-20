@@ -4,7 +4,7 @@
 // The dump: structure, bounds, and after a cut check the reached cuts.
 // RUN: bash -c 'sea-vc --lower --unroll=2 --unroll-check-cuts --program=two --unroll-loops-out=%t.loops.json %s > %t.first 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=FIRST < %t.first
-// RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); assert f['version']==1; p=f['programs']['two']; assert p['bound']==2; assert p['cut_check']=={'status':'reached','complete':True}; l=p['loops']; assert [x['head'] for x in l]==['1','4']; assert l[0]['reached']==[[2]] and l[1]['reached']==[]; assert all(x['bound']==2 and x['depth']==1 and x['children']==[] for x in l)" %t.loops.json
+// RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); assert f['version']==1; p=f['programs']['two']; assert p['bound']==2; assert p['cut_check']=={'status':'reached','complete':True}; l=p['loops']; assert [x['head'] for x in l]==['1','4']; assert l[0]['reached']==[[2]] and l[1]['reached']==[]; assert all('reached_uf_model' not in x for x in l); assert all(x['bound']==2 and x['depth']==1 and x['children']==[] for x in l)" %t.loops.json
 // The loop a tool runs: raise the bound of every loop with a reached cut
 // (by 2), read the file back, and the bounds cover every execution.
 // RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); [l.update(bound=l['bound']+2) for p in f['programs'].values() for l in p['loops'] if l['reached']]; json.dump(f, open(sys.argv[2],'w'))" %t.loops.json %t.raised.json

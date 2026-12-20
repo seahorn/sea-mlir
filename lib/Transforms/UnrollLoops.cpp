@@ -162,15 +162,24 @@ void addReachedCuts(json::Object &programObj, const ReachedCuts &r) {
       if (!l)
         continue;
       std::optional<StringRef> head = l->getString("head");
-      json::Array reached;
-      for (const UnrollCut &c : r.cuts)
-        if (head && c.head == *head) {
-          json::Array ctx;
+      json::Array reached, ufModel;
+      for (size_t k = 0; k < r.cuts.size(); ++k) {
+        const UnrollCut &c = r.cuts[k];
+        if (!head || c.head != *head)
+          continue;
+        auto ctx = [&] {
+          json::Array a;
           for (int64_t i : c.ctx)
-            ctx.push_back(i);
-          reached.push_back(std::move(ctx));
-        }
+            a.push_back(i);
+          return a;
+        };
+        if (k < r.ufModel.size() && r.ufModel[k])
+          ufModel.push_back(ctx());
+        reached.push_back(ctx());
+      }
       (*l)["reached"] = std::move(reached);
+      if (!ufModel.empty())
+        (*l)["reached_uf_model"] = std::move(ufModel);
       if (json::Array *kids = l->getArray("children"))
         walk(*kids);
     }

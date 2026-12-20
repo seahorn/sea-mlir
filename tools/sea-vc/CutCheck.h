@@ -374,8 +374,11 @@ inline void emitAnswer(llvm::ArrayRef<UnrollCut> cuts,
     answer->complete =
         incomplete.empty() && (st == "unreachable" || st == "reached");
     answer->cuts.clear();
-    for (unsigned i : reached)
+    answer->ufModel.clear();
+    for (unsigned i : reached) {
       answer->cuts.push_back(cuts[i]);
+      answer->ufModel.push_back(llvm::is_contained(ufModel, i));
+    }
   }
 }
 

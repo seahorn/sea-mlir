@@ -25,6 +25,10 @@ RUN: FileCheck %s --check-prefix=CUTR < %t/cutr.txt
 CUTR: reach: {{.*}} reachable op=sea.unreachable {{.*}}uf=model
 CUTR: unroll-bound-reached: head=1 ctx=[6] uf=model
 CUTR: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+// the loops file marks the cut too: reached_uf_model, the contexts of
+// `reached` reached only with the model's table
+RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts --unroll-loops-out=%t/loops.json %t/cut.mlir > /dev/null 2>&1; test $? -eq 9'
+RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); assert f['version']==1; l=f['programs']['cut']['loops'][0]; assert l['reached']==[[6]], l; assert l['reached_uf_model']==[[6]], l" %t/loops.json
 
 // --split-asserts: each part carries the declaration; the first part is
 // unsat by congruence, the second a sat for the model's f (its part line
