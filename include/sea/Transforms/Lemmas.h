@@ -55,7 +55,8 @@ inline constexpr llvm::StringLiteral kLemmaObligationsAttr =
 
 /// The first sea.assert under \p root whose kLemmaAttr names a lemma its
 /// program does not list in kLemmaObligationsAttr (or that is in no
-/// program), else null: a mark no lowering made.
+/// program), or that carries kLemmaEngineAttr or kLemmaZ3ParamsAttr without
+/// kLemmaAttr, else null: a mark no lowering made.
 mlir::Operation *forgedLemmaMark(mlir::Operation *root);
 
 /// On the i1 `sea.nondet "lemma.<L>"` of the dispatch that

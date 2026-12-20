@@ -12,6 +12,8 @@
 #include "sea/VC/Names.h"
 #include "sea/VC/OpSem.h"
 
+#include "mlir/IR/Matchers.h"
+
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
@@ -33,6 +35,20 @@ bool isLeavesType(Type t) {
     return true;
   auto i = dyn_cast<IntegerType>(t);
   return i && i.getWidth() > 1;
+}
+
+/// x when \p v is `xor x, true` (either operand order) of i1 values,
+/// else null.
+static Value negatedBool(Value v) {
+  auto x = v.getDefiningOp<XorOp>();
+  if (!x || !v.getType().isInteger(1))
+    return Value();
+  APInt k;
+  if (matchPattern(x.getRhs(), m_ConstantInt(&k)) && k.isOne())
+    return x.getLhs();
+  if (matchPattern(x.getLhs(), m_ConstantInt(&k)) && k.isOne())
+    return x.getRhs();
+  return Value();
 }
 
 static bool fileMatches(StringRef path, StringRef file) {
@@ -289,8 +305,15 @@ LogicalResult resolveSplitTargets(ProgramOp program,
       });
       for (auto &cls : byClass)
         if (!cls.empty()) {
+          // a match `xor m, true` of another match m is m's split with
+          // the cases swapped: the negation a pass (or an exporter) puts
+          // at the branch's position is dropped, m is the target
+          llvm::DenseSet<Value> inClass;
           for (auto &[r, p] : cls)
-            addValue(r, p);
+            inClass.insert(r);
+          for (auto &[r, p] : cls)
+            if (Value m = negatedBool(r); !m || !inClass.contains(m))
+              addValue(r, p);
           break;
         }
     } else if (s.starts_with("^")) {

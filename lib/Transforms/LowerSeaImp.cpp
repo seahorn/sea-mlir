@@ -25,11 +25,18 @@
 // made once per variable and only if some get reads it, so the lowered
 // program's sites stay unique.
 //
+// A seaimp.proc is lowered by the same steps (lowerSeaImp, which
+// sea-inline-procs calls on each procedure before it copies the body;
+// docs/design/Procedures.md, section 3): its variables become SSA values,
+// a read before any set the variable's initial value at the procedure's
+// entry; its seaimp.return ops stay.
+//
 // Contract.
-//   Accepts: any verified program. The seaimp verifier admits only
-//     variables Mem2Reg promotes (SeaImpOps.cpp): the handle is used only by
-//     get / set in the variable's region, the variable is in the entry
-//     block.
+//   Accepts: any verified program; a program with a seaimp.call is error
+//     lower.proc-call (inline it first: sea-inline-procs). The seaimp verifier
+//     admits only variables Mem2Reg promotes (SeaImpOps.cpp): the handle is
+//     used only by get / set in the variable's region, the variable is in the
+//     entry block.
 //   Produces: no seaimp op (checked: sea-lower-seaimp.postcondition; a
 //     refusal of Mem2Reg on a verified program is a bug, reported, never a
 //     half-lowered program). Programs without seaimp ops are unchanged.
@@ -39,6 +46,7 @@
 #include "PassUtils.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/SeaImp/SeaImpOps.h"
+#include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Builders.h"
@@ -75,9 +83,9 @@ public:
 /// variable's region: the body cannot write memory, so the version before
 /// the box is the one every index reads, and Mem2Reg sees no use in a
 /// nested region.
-static void expandRegionAccesses(ProgramOp program) {
+static void expandRegionAccesses(Operation *program) {
   SmallVector<Operation *> accesses;
-  program.walk([&](Operation *op) {
+  program->walk([&](Operation *op) {
     if (isa<imp::LoadOp, imp::StoreOp, imp::MemSetOp, imp::MemMoveOp,
             imp::MemHavocOp, imp::MemFillOp, imp::IsModifiedOp,
             imp::ResetModifiedOp, imp::PrintMemOp, imp::AllocaOp, imp::MallocOp,
@@ -174,13 +182,15 @@ static void expandRegionAccesses(ProgramOp program) {
   }
 }
 
-void LowerSeaImpPass::runOnOperation() {
-  ProgramOp program = getOperation();
-  expandRegionAccesses(program);
+/// The lowering of `owner`'s body (a sea.program or a seaimp.proc), with
+/// `dominance` over it. Sets `changed` when a variable was there.
+static LogicalResult lowerBody(Operation *owner, DominanceInfo &dominance,
+                               bool &changed) {
+  expandRegionAccesses(owner);
   SmallVector<PromotableAllocationOpInterface> vars;
   bool anyVar = false;
   SmallVector<imp::VarOp> unused;
-  program.walk([&](imp::VarOp v) {
+  owner->walk([&](imp::VarOp v) {
     anyVar = true;
     // upstream tryToPromoteMemorySlots skips slots with no uses
     if (v->use_empty())
@@ -190,23 +200,59 @@ void LowerSeaImpPass::runOnOperation() {
   });
   for (imp::VarOp v : unused)
     v->erase();
+  changed = anyVar;
   if (anyVar) {
-    Block &entry = program.getBody().front();
+    Block &entry = owner->getRegion(0).front();
     OpBuilder builder(&entry, entry.begin());
-    DominanceInfo &dominance = getAnalysis<DominanceInfo>();
-    DataLayout dataLayout = DataLayout::closest(program);
+    DataLayout dataLayout = DataLayout::closest(owner);
     // failure = nothing promoted; the postcondition below tells
     (void)tryToPromoteMemorySlots(vars, builder, dataLayout, dominance);
-  } else {
+  }
+  // a procedure keeps its seaimp.return (sea-inline-procs makes each a
+  // branch to the call's continuation)
+  Operation *left = nullptr;
+  owner->getRegion(0).walk([&](Operation *op) {
+    if (!isa_and_nonnull<imp::SeaImpDialect>(op->getDialect()) ||
+        isa<imp::ReturnOp>(op))
+      return WalkResult::advance();
+    left = op;
+    return WalkResult::interrupt();
+  });
+  if (left)
+    return postconditionFailed("sea-lower-seaimp", "a seaimp op", left);
+  return success();
+}
+
+void LowerSeaImpPass::runOnOperation() {
+  ProgramOp program = getOperation();
+  // a procedure call is inlined first (sea-inline-procs), as sea-vc and
+  // sea-run do right after parsing
+  WalkResult calls = program.walk([](imp::CallOp c) {
+    diag::error("lower.proc-call",
+                "seaimp.call of a procedure: inline it first "
+                "(sea-inline-procs; sea-vc and sea-run do; "
+                "docs/design/Procedures.md)",
+                c.getLoc());
+    return WalkResult::interrupt();
+  });
+  if (calls.wasInterrupted())
+    return signalPassFailure();
+  bool changed = false;
+  if (failed(lowerBody(program, getAnalysis<DominanceInfo>(), changed)))
+    return signalPassFailure();
+  if (!changed)
     markAllAnalysesPreserved();
-  }
-  if (Operation *left = imp::findSeaImpOp(program)) {
-    (void)postconditionFailed("sea-lower-seaimp", "a seaimp op", left);
-    signalPassFailure();
-  }
 }
 
 } // namespace
+
+LogicalResult lowerSeaImp(Operation *owner) {
+  assert((isa<ProgramOp, imp::ProcOp>(owner)) &&
+         "lowerSeaImp of a sea.program or a seaimp.proc");
+  DominanceInfo dominance(owner);
+  bool changed = false;
+  return lowerBody(owner, dominance, changed);
+}
 
 std::unique_ptr<Pass> createLowerSeaImpPass() {
   return std::make_unique<LowerSeaImpPass>();

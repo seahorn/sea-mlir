@@ -19,11 +19,13 @@ def SeaImp_Dialect : Dialect {
     `memmove` / `memhavoc` / `is_modified` / `reset_modified` /
     `print.mem`) and allocation in the region (`seaimp.alloca` / `malloc`
     / `global`). A memory variable has no `get` / `set`: seaimp code never
-    holds a memory version.
+    holds a memory version. Procedures (`seaimp.proc`, called by
+    `seaimp.call`, left by `seaimp.return`) are inlined at every call by
+    elaboration (`sea-inline-procs`; docs/design/Procedures.md).
     It has no runtime semantics of its own: a program means what its
     lowering to sea means (`sea-lower-seaimp`, MLIR's Mem2Reg). The
-    interpreter and the VC generator refuse seaimp ops
-    (docs/design/SeaImp.md).
+    interpreter and the VC generator refuse seaimp ops (sea-run elaborates
+    first: sea-inline-procs, sea-lower-seaimp; docs/design/SeaImp.md).
   }];
   let cppNamespace = "::sea::imp";
   let useDefaultTypePrinterParser = 1;

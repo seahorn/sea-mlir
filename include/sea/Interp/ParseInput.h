@@ -101,9 +101,10 @@ mlir::LogicalResult copyInputPositions(mlir::Operation *top,
                                        llvm::MemoryBufferRef input,
                                        llvm::StringRef chunk);
 
-/// The ops of \p module's body are `sea.program` and `sea.func` only (the
-/// tools select programs and skip macros; anything else would be skipped
-/// in silence): error `input.top-level-op` otherwise.
+/// The ops of \p module's body are `sea.program`, `sea.func`, `sea.lemma`
+/// and `seaimp.proc` only (the tools select programs, skip macros and
+/// inline procedures; anything else would be skipped in silence): error
+/// `input.top-level-op` otherwise.
 mlir::LogicalResult checkTopLevelOps(mlir::ModuleOp module);
 
 /// Refuses a module with a sea.call of a sea.func declaration left without

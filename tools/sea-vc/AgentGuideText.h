@@ -164,9 +164,10 @@ SESSION:
   5. slow or no answer                                   -> --agent=slow
 
 INPUT FORM (checked; anything else is an error, never approximated):
-  top level: sea.program, sea.func and sea.lemma ops only
-  (input.top-level-op); --link=<file> adds a side file's sea.func macros
-  (--agent=solve). Lemmas are lowered first; the run checks every
+  top level: sea.program, sea.func, sea.lemma and seaimp.proc ops only
+  (input.top-level-op; procedures are inlined first,
+  docs/design/Procedures.md); --link=<file> adds a side file's sea.func
+  macros (--agent=solve). Lemmas are lowered next (after procedures); the run checks every
   lemma's obligation too (`lemmas:` line; docs/design/Lemmas.md; not
   --check-inb / --check-align / --check-ptr-index: assume.lemma-obligations).
   loop-free; one sea.halt; exactly one sea.assert right before it; no
@@ -804,7 +805,8 @@ READ (text -> jsonl kind: fields):
                                     unroll-bound-reached: head, ctx, [uf]
   unroll-cuts: unreachable|reached|unknown|error cuts=<m> reached=<r>
                                               unroll-cuts: status, ...
-  summary-cex: unconfirmed loops=<n>          summary-cex: value, loops
+  summary-cex: unconfirmed loops=<n> [uf=model]
+                                      summary-cex: value, loops, [uf]
   Lines of the cut query's job carry the prefix `unroll-cuts.`.
 
 DEFAULTS: no default bound: a program with a loop and no --unroll is an

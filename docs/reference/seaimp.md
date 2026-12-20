@@ -12,11 +12,13 @@ without the memory operand (`seaimp.load` / `store` / `memset` /
 `memmove` / `memhavoc` / `is_modified` / `reset_modified` /
 `print.mem`) and allocation in the region (`seaimp.alloca` / `malloc`
 / `global`). A memory variable has no `get` / `set`: seaimp code never
-holds a memory version.
+holds a memory version. Procedures (`seaimp.proc`, called by
+`seaimp.call`, left by `seaimp.return`) are inlined at every call by
+elaboration (`sea-inline-procs`; docs/design/Procedures.md).
 It has no runtime semantics of its own: a program means what its
 lowering to sea means (`sea-lower-seaimp`, MLIR's Mem2Reg). The
-interpreter and the VC generator refuse seaimp ops
-(docs/design/SeaImp.md).
+interpreter and the VC generator refuse seaimp ops (sea-run elaborates
+first: sea-inline-procs, sea-lower-seaimp; docs/design/SeaImp.md).
 
 [TOC]
 
@@ -71,6 +73,56 @@ Interfaces: `Sea_NondetSiteOpInterface`
 | Result | Description |
 | :----: | ----------- |
 | `result` | pointer |
+
+
+
+### `seaimp.call` (::sea::imp::CallOp)
+
+_Call a procedure_
+
+Syntax:
+
+```
+operation ::= `seaimp.call` $callee `(` $operands `)` prop-dict attr-dict `:`
+              functional-type($operands, results)
+```
+
+Runs the callee's body on the operands and gives its results. It has
+effects (nondet values, it may block, it may fail): never merged,
+moved or dropped. In a block of a `sea.program` only
+(`proc.call-place`; a call in a procedure is `proc.nested-call` in the
+first version); the callee is a `seaimp.proc` (`proc.undefined`,
+`proc.callee`) and the operand and result types are its signature
+(`proc.call-types`). A program with a call carries no
+`sea.block_ids` / `sea.loop_name` (`proc.block-ids`). Elaboration
+(`sea-inline-procs`) replaces every call by a copy of the body.
+
+```mlir
+%r = seaimp.call @clamp(%a, %b) : (i32, i32) -> i32
+```
+
+Interfaces: `ArgAndResultAttrsOpInterface`, `CallOpInterface`, `SymbolUserOpInterface`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>callee</code></td><td>::mlir::FlatSymbolRefAttr</td><td>flat symbol reference attribute</td></tr>
+<tr><td><code>arg_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+<tr><td><code>res_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+</table>
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `operands` | variadic of any non-token type |
+
+#### Results:
+
+| Result | Description |
+| :----: | ----------- |
+| &laquo;unnamed&raquo; | variadic of any non-token type |
 
 
 
@@ -497,6 +549,62 @@ Effects: `MemoryEffects::Effect{MemoryEffects::Write on ::sea::PrintResource}`
 
 
 
+### `seaimp.proc` (::sea::imp::ProcOp)
+
+_A procedure: imperative code with register arguments and results_
+
+A named CFG, like a program's, whose entry block's arguments are the
+parameters. It may make nondet values, assume, assert, branch, loop
+(CFG loops), use register variables (`seaimp.var` / `get` / `set` in
+the entry block) and call macros (`sea.call`). Every exit block ends in
+`seaimp.return` with the results; several blocks may return, or none
+(a procedure that always blocks). A path that blocks is `sea.assume` of
+0 followed by a `seaimp.return`.
+
+```mlir
+seaimp.proc @clamp(%x: i32, %hi: i32) -> i32 {
+  %gt = sea.icmp sgt, %x, %hi : i32
+  sea.cond_br %gt, ^big, ^small
+^big:
+  seaimp.return %hi : i32
+^small:
+  seaimp.return %x : i32
+}
+```
+
+Arguments and results: signless integers, floats and pointers; zero or
+more results. Its nondet sites are unique within the procedure (its
+own namespace); every inlined copy gets fresh program sites.
+
+Refused in the first version, each an error of its own kind: memory
+arguments or results (`proc.memory-arg`), other argument types
+(`proc.signature`), memory variables (`proc.memory-var`), memory ops
+(`proc.memory`), allocations (`proc.alloc`), `sea.halt`
+(`proc.halt`), `sea.unreachable` (`proc.unreachable`), `sea.cover`
+(`proc.cover`), `sea.loop` (`proc.loop`), weak prints
+(`proc.weak-print`), `sea.block_ids` / `sea.loop_name`
+(`proc.block-ids`), a site with a context (`proc.site-context`), a `seaimp.call` (`proc.nested-call`: leaf
+procedures only), any other op (`proc.op`) and a procedure without a
+body (`proc.body`). `sea.apply` is refused by its own verifier
+(`lemma.apply-place`).
+
+Traits: `IsolatedFromAbove`, `SymbolName`, `SymbolVisibility`
+
+Interfaces: `ArgAndResultAttrsOpInterface`, `CallableOpInterface`, `FunctionOpInterface`, `Symbol`
+
+#### Attributes:
+
+<table>
+<tr><th>Attribute</th><th>MLIR Type</th><th>Description</th></tr>
+<tr><td><code>sym_name</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>function_type</code></td><td>::mlir::TypeAttr</td><td>type attribute of function type</td></tr>
+<tr><td><code>sym_visibility</code></td><td>::mlir::StringAttr</td><td>string attribute</td></tr>
+<tr><td><code>arg_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+<tr><td><code>res_attrs</code></td><td>::mlir::ArrayAttr</td><td>Array of dictionary attributes</td></tr>
+</table>
+
+
+
 ### `seaimp.reset_modified` (::sea::imp::ResetModifiedOp)
 
 _Forget that `ptr`'s object in a region was modified_
@@ -522,6 +630,38 @@ seaimp.reset_modified %mem[%p] : !seaimp.var<!m>
 | :-----: | ----------- |
 | `var` | seaimp variable holding a memory |
 | `addr` | pointer |
+
+
+
+### `seaimp.return` (::sea::imp::ReturnOp)
+
+_Leave a procedure with its results_
+
+Syntax:
+
+```
+operation ::= `seaimp.return` ($values^ `:` type($values))? attr-dict
+```
+
+The terminator of every exit block of a `seaimp.proc`; the operand
+types are the procedure's result types (`proc.return-types`).
+Inlining makes it a `sea.br` to the call's continuation.
+
+```mlir
+seaimp.return %x : i32
+```
+
+Traits: `AlwaysSpeculatableImplTrait`, `HasParent<ProcOp>`, `ReturnLike`, `Terminator`
+
+Interfaces: `ConditionallySpeculatable`, `NoMemoryEffect (MemoryEffectOpInterface)`, `RegionBranchTerminatorOpInterface`
+
+Effects: `MemoryEffects::Effect{}`
+
+#### Operands:
+
+| Operand | Description |
+| :-----: | ----------- |
+| `values` | variadic of any non-token type |
 
 
 

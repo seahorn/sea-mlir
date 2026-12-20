@@ -142,6 +142,20 @@ RUN: sea-vc --fp-math=uf --lower --split-asserts %t/diverged.mlir | FileCheck %s
 SPLIT: split-asserts.part: 0 {{.*}}result=sat status=0
 SPLIT: result: sat
 
+// --summarize-loops: a summarized program's sat is unconfirmed for the
+// original (summary-cex:, status 10), also when run B does not confirm it
+// for the real exp; the line marks the model's table (uf=model)
+RUN: bash -c 'sea-vc --fp-math=uf --lower --summarize-loops %t/sum.mlir > %t/sum.txt; test $? -eq 10'
+RUN: FileCheck %s --check-prefix=SUM < %t/sum.txt
+SUM: uf-cex: unconfirmed
+SUM: summary-cex: unconfirmed loops=1 uf=model
+SUM: result: unknown
+RUN: bash -c 'sea-vc --fp-math=uf --lower --summarize-loops --format=jsonl %t/sum.mlir > %t/sum.jsonl; test $? -eq 10'
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/sum.txt --jsonl %t/sum.jsonl
+RUN: FileCheck %s --check-prefix=SUMJ < %t/sum.jsonl
+SUMJ: "kind":"summary-cex"{{.*}}"uf":"model"
+SUMJ: "kind":"result"{{.*}}"reason":"uf-unconfirmed"
+
 //--- lemma.mlir
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
@@ -474,6 +488,37 @@ sea.program @main {
   %m1 = sea.store %m0[%p], %v inplace : !m, i8
   %t = sea.const 1 : i1
   sea.assert %t loc("s.c":4:1)
+  sea.halt
+}
+}
+
+//--- sum.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %n = sea.const 10 : i32
+  %c0 = sea.const 0 : i32
+  sea.loop iter(%c0 : i32) ins(%n : i32) exits [^done] {
+  ^head(%i: i32, %n_: i32):
+    %lt = sea.icmp ult, %i, %n_ : i32
+    sea.cond_br %lt, ^body, ^out
+  ^body:
+    %c1 = sea.const 1 : i32
+    %i1 = sea.add %i, %c1 : i32
+    sea.loop.next %i1 : i32
+  ^out:
+    sea.loop.exit 0 (%i : i32)
+  } inv {
+  ^bb0(%i: i32, %n_: i32):
+    %le = sea.icmp ule, %i, %n_ : i32
+    sea.yield %le
+  }
+^done(%r: i32):
+  %x = sea.nondet "x" [0] : f32
+  %e = sea.fp.exp to_nearest_even %x : f32
+  %z = sea.const 0.0 : f32
+  %ge = sea.fp.cmp uge, %e, %z : f32
+  sea.assert %ge
   sea.halt
 }
 }

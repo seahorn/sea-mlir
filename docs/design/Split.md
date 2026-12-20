@@ -133,7 +133,12 @@ arguments (passes such as sea-merge-asserts, sea-lower-box-all and
 sea-sink-assumes create i1 block arguments with op locations, and the
 fat-pointer, struct and tracking lowerings copy block-argument locations to
 their companions). Only the first non-empty class counts; `:<col>` keeps the
-matches at that column.
+matches at that column. A match `xor m, true` of another match m is
+dropped: splitting on it gives m's cases swapped, and a negation often
+sits on the line of what it negates (sea-prune-edges and
+sea-split-asserts put the negation of a branch condition at the branch's
+position, exporters put it at the check's), so without the rule the
+selector of the compare would be ambiguous.
 Within it, a selector that matches several values is an error that
 lists every match (up to 32, then a count) with its op, type, column,
 block and the ops that use it (`in=^bb2 users=sea.and,sea.assert`: of the

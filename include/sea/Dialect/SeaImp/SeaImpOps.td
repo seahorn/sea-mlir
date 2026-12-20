@@ -9,6 +9,10 @@
 include "sea/Dialect/SeaImp/SeaImpDialect.td"
 include "sea/Dialect/SeaImp/SeaImpTypes.td"
 include "sea/Dialect/Sea/SeaInterfaces.td"
+include "mlir/IR/SymbolInterfaces.td"
+include "mlir/Interfaces/CallInterfaces.td"
+include "mlir/Interfaces/ControlFlowInterfaces.td"
+include "mlir/Interfaces/FunctionInterfaces.td"
 include "mlir/Interfaces/MemorySlotInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
@@ -424,6 +428,134 @@ def SeaImp_GlobalOp : SeaImp_Op<"global", [Pure,
     qualified(type($var)) `->` qualified(type($result))
   }];
   let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// Procedures (docs/design/Procedures.md): named imperative code with
+// register arguments and results, inlined at every call by elaboration
+// (sea-inline-procs). sea has no procedures.
+//===----------------------------------------------------------------------===//
+
+def SeaImp_ProcOp : SeaImp_Op<"proc", [IsolatedFromAbove, SymbolName,
+    FunctionOpInterface, SymbolVisibility]> {
+  let summary = "A procedure: imperative code with register arguments and "
+                "results";
+  let description = [{
+    A named CFG, like a program's, whose entry block's arguments are the
+    parameters. It may make nondet values, assume, assert, branch, loop
+    (CFG loops), use register variables (`seaimp.var` / `get` / `set` in
+    the entry block) and call macros (`sea.call`). Every exit block ends in
+    `seaimp.return` with the results; several blocks may return, or none
+    (a procedure that always blocks). A path that blocks is `sea.assume` of
+    0 followed by a `seaimp.return`.
+
+    ```mlir
+    seaimp.proc @clamp(%x: i32, %hi: i32) -> i32 {
+      %gt = sea.icmp sgt, %x, %hi : i32
+      sea.cond_br %gt, ^big, ^small
+    ^big:
+      seaimp.return %hi : i32
+    ^small:
+      seaimp.return %x : i32
+    }
+    ```
+
+    Arguments and results: signless integers, floats and pointers; zero or
+    more results. Its nondet sites are unique within the procedure (its
+    own namespace); every inlined copy gets fresh program sites.
+
+    Refused in the first version, each an error of its own kind: memory
+    arguments or results (`proc.memory-arg`), other argument types
+    (`proc.signature`), memory variables (`proc.memory-var`), memory ops
+    (`proc.memory`), allocations (`proc.alloc`), `sea.halt`
+    (`proc.halt`), `sea.unreachable` (`proc.unreachable`), `sea.cover`
+    (`proc.cover`), `sea.loop` (`proc.loop`), weak prints
+    (`proc.weak-print`), `sea.block_ids` / `sea.loop_name`
+    (`proc.block-ids`), a site with a context (`proc.site-context`), a `seaimp.call` (`proc.nested-call`: leaf
+    procedures only), any other op (`proc.op`) and a procedure without a
+    body (`proc.body`). `sea.apply` is refused by its own verifier
+    (`lemma.apply-place`).
+  }];
+  let arguments = (ins SymbolNameAttr:$sym_name,
+                   TypeAttrOf<FunctionType>:$function_type,
+                   OptionalAttr<StrAttr>:$sym_visibility,
+                   OptionalAttr<DictArrayAttr>:$arg_attrs,
+                   OptionalAttr<DictArrayAttr>:$res_attrs);
+  let regions = (region AnyRegion:$body);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+  let hasRegionVerifier = 1;
+  let extraClassDeclaration = [{
+    ::mlir::Region *getCallableRegion() {
+      return isExternal() ? nullptr : &getBody();
+    }
+    ::llvm::ArrayRef<::mlir::Type> getArgumentTypes() {
+      return getFunctionType().getInputs();
+    }
+    ::llvm::ArrayRef<::mlir::Type> getResultTypes() {
+      return getFunctionType().getResults();
+    }
+  }];
+}
+
+def SeaImp_ReturnOp : SeaImp_Op<"return", [HasParent<"ProcOp">, ReturnLike,
+                                           Terminator, Pure]> {
+  let summary = "Leave a procedure with its results";
+  let description = [{
+    The terminator of every exit block of a `seaimp.proc`; the operand
+    types are the procedure's result types (`proc.return-types`).
+    Inlining makes it a `sea.br` to the call's continuation.
+
+    ```mlir
+    seaimp.return %x : i32
+    ```
+  }];
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "($values^ `:` type($values))? attr-dict";
+  let hasVerifier = 1;
+}
+
+def SeaImp_CallOp : SeaImp_Op<"call", [CallOpInterface,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "Call a procedure";
+  let description = [{
+    Runs the callee's body on the operands and gives its results. It has
+    effects (nondet values, it may block, it may fail): never merged,
+    moved or dropped. In a block of a `sea.program` only
+    (`proc.call-place`; a call in a procedure is `proc.nested-call` in the
+    first version); the callee is a `seaimp.proc` (`proc.undefined`,
+    `proc.callee`) and the operand and result types are its signature
+    (`proc.call-types`). A program with a call carries no
+    `sea.block_ids` / `sea.loop_name` (`proc.block-ids`). Elaboration
+    (`sea-inline-procs`) replaces every call by a copy of the body.
+
+    ```mlir
+    %r = seaimp.call @clamp(%a, %b) : (i32, i32) -> i32
+    ```
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$callee,
+                   Variadic<AnyType>:$operands,
+                   OptionalAttr<DictArrayAttr>:$arg_attrs,
+                   OptionalAttr<DictArrayAttr>:$res_attrs);
+  let results = (outs Variadic<AnyType>);
+  let assemblyFormat = [{
+    $callee `(` $operands `)` prop-dict attr-dict `:`
+    functional-type($operands, results)
+  }];
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    ::mlir::Operation::operand_range getArgOperands() { return getOperands(); }
+    ::mlir::MutableOperandRange getArgOperandsMutable() {
+      return getOperandsMutable();
+    }
+    ::mlir::CallInterfaceCallable getCallableForCallee() {
+      return getCalleeAttr();
+    }
+    void setCalleeFromCallable(::mlir::CallInterfaceCallable callee) {
+      setCalleeAttr(::llvm::cast<::mlir::FlatSymbolRefAttr>(
+          ::llvm::cast<::mlir::SymbolRefAttr>(callee)));
+    }
+  }];
 }
 
 #endif // SEAIMP_OPS

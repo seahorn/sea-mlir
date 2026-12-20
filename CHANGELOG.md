@@ -1,5 +1,124 @@
 # Changelog
 
+## 0.13.1
+
+A patch release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.13.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. New for users of 0.13.0:
+procedures in seaimp (stages 0 and 1: `seaimp.proc`, `seaimp.call` and
+`seaimp.return`, leaf procedures only, inlined by `sea-vc` and `sea-run`),
+and `sea-run` runs seaimp modules. Fixes: `sea-vc --split=@<file>:<line>`
+failed as ambiguous on a branch with a dead true edge (a regression of
+0.13.0), `sea-vc` refuses an assert with a forged `sea.lemma_engine` or
+`sea.lemma_z3_params`, the loops file has `reached_uf_model`,
+`summary-cex: unconfirmed` is printed for a sat that run B does not
+confirm, and `sea-split-asserts` and `sea-wrap-flags` no longer give the
+ops they build the names of the branch or the flagged op. Verdicts are
+unchanged. Some output formats change; the entries under "Changes that
+affect parsers of the output" list them.
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- sea-vc refuses an input `sea.assert` with `sea.lemma_engine` or
+  `sea.lemma_z3_params` but no `sea.lemma` (error
+  `lemma.obligation-forged`, status 1), where it ignored the attribute in
+  one query and used it for the assert's part under `--split-asserts`.
+- The negations `sea-split-asserts` builds and the overflow tests of
+  `sea-wrap-flags` (in `sea-vc --range-fold=check`) no longer carry the
+  name of the branch or the flagged op: printed programs
+  (`sea-opt --mlir-print-debuginfo`, `sea-vc --print-lowered`, the parts
+  of `--split-asserts`) show them without that name. Their names in VC
+  dumps (`sea/VC/Names.h`: as printed) are numbered, and another value of
+  that name may lose a `_<n>` suffix.
+- The loops file (`--unroll-loops-out`, after `--unroll-check-cuts`) gets
+  the per-loop key `reached_uf_model` on a loop with a cut reached only
+  with the model's table of an uninterpreted function (version unchanged:
+  a key only added; `--unroll-bounds` ignores it).
+- `summary-cex: unconfirmed loops=<n>` is also printed when run B does not
+  confirm the summarized program's sat (`uf-cex: unconfirmed`, reason
+  `uf-unconfirmed`), and, like the existing line of a settled sat, ends
+  with ` uf=model` (jsonl field `uf`) when
+  the sat depends on the model's table of an uninterpreted function.
+- `sea-run` runs a module with seaimp ops instead of refusing it: the
+  error `run.seaimp` is gone, and such a module gives a run report.
+- New diagnostic kinds: the verifier's `proc.*` refusals of procedures
+  (`proc.memory-arg`, `proc.signature`, `proc.body`, `proc.memory-var`,
+  `proc.memory`, `proc.alloc`, `proc.halt`, `proc.unreachable`,
+  `proc.cover`, `proc.loop`, `proc.weak-print`, `proc.block-ids`,
+  `proc.site-context`,
+  `proc.nested-call`, `proc.op`, `proc.return-types`, `proc.call-place`,
+  `proc.undefined`, `proc.callee`, `proc.call-types`), `proc.func-addr`
+  and `lower.proc-call`. `input.top-level-op` and
+  `split-lemmas.top-level-op` admit `seaimp.proc`.
+
+### Changes
+
+- `sea-run` runs seaimp through its elaboration: `sea-lower-seaimp` on
+  every program, then the run of the lowered program (no lcssa or
+  unrolling; loops run with the contexts sea-unroll would give). A
+  counterexample of `sea-vc --lower` on a seaimp program replays in
+  `sea-run --input-file` as it does for sea programs
+  (docs/design/Procedures.md, section 4).
+- Procedures in seaimp (docs/design/Procedures.md, stage 1): `seaimp.proc`
+  (a named CFG with integer, float and pointer arguments and results),
+  `seaimp.call` (from a program block) and `seaimp.return`. Leaf
+  procedures only; memory, allocations, `sea.halt` / `sea.unreachable` /
+  `sea.cover`, `sea.loop`, weak prints, block ids and sites with a
+  context in a procedure are
+  refused, each with its own `proc.*` kind. `sea-inline-procs` inlines
+  every call (each procedure's variables lowered first, its sites fresh
+  program sites numbered after the program's largest, copied ops located
+  `callsite(<procedure op> at <call>)`) and drops the procedures; sea-vc
+  and sea-run run it right after parsing and `--link`, so a failing
+  assert in a procedure reports `assert-at: <position> inlined-at=<call>`
+  and a sea-vc counterexample runs in sea-run. `sea-opt --sea-vc-lower`
+  and `--sea-lower-seaimp` refuse a call left (`lower.proc-call`).
+
+### Fixes
+
+- `sea-vc` ignored `sea.lemma_engine` / `sea.lemma_z3_params` on an input
+  assert without `sea.lemma` in one query, while `--split-asserts` gave
+  that assert's part the attribute's solver or parameters. Only the
+  lowering of lemmas sets them, next to `sea.lemma` on an obligation's
+  asserts; sea-vc now refuses such an assert with
+  `lemma.obligation-forged`, as it refuses a `sea.lemma` mark no lowering
+  made (docs/design/Lemmas.md, "Lowering").
+- `sea-split-asserts` (`sea-vc --split-asserts`) and `sea-wrap-flags`
+  gave ops they build the location of the branch or the flagged op with
+  its names: the negation of a branch condition, and the overflow test
+  of an `nsw` / `nuw` op (the overflow bit, its negation, the shift back
+  of a `shl`), each computing another value than the name's. A weak print
+  of the name could show one of them, or dangle where the op's own value
+  was left (seen: `shl nsw`, after cse kept the test's shift, printed
+  `<dangling: y>` for the i1 test of the same name). They now get the
+  location without names, as `sea-prune-edges` and `sea-recover-asserts`
+  give their negations (docs/design/Print.md); the shift of a `shl` test,
+  which computes the op's value, keeps the name.
+- `sea-vc --split=@<file>:<line>`: since 0.13.0 the negation
+  `sea-prune-edges` assumes for a branch with a dead true edge has the
+  branch's position, so a selector of a line with the branch and its
+  compare matched both and failed as ambiguous (`vc.split-target`) when the
+  compare had another use; so did an input with the negation at the
+  check's position. A match `xor m, true` of another match m is now
+  dropped: the selector names m, whose split has the same cases
+  (docs/design/Split.md).
+- `sea-vc --unroll-loops-out` marks the cuts that the cut check reached
+  only with the model's table of an uninterpreted function (`--fp-math=uf`,
+  or a `sea.uf` function), as `unroll-bound-reached: ... uf=model` does:
+  the loop's `reached_uf_model` lists their contexts, a subset of
+  `reached` (docs/reference/loops-file.md). Before, the file did not say
+  which reached cuts depend on the table.
+- `sea-vc --summarize-loops` prints `summary-cex: unconfirmed` for a sat of
+  the summarized program that run B does not confirm (`--fp-math=uf`,
+  `uf-cex: unconfirmed`); before, the line came only with a confirmed
+  sat, although such a sat is no run of the original either (status 10
+  in both cases). The line ends with ` uf=model` when the sat depends on
+  the model's table of an uninterpreted function (its `uf-cex:` line is
+  `unconfirmed`, or has `model-only=` or `table=`), as the cut and part
+  lines do.
+
 ## 0.13.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

@@ -34,6 +34,7 @@
 #include "sea/Support/Output.h"
 #include "sea/Support/Stats.h"
 #include "sea/Support/Version.h"
+#include "sea/Transforms/InlineProcs.h"
 #include "sea/Transforms/Link.h"
 #include "sea/Transforms/Passes.h"
 
@@ -1746,18 +1747,27 @@ int main(int argc, char **argv) {
   if (!linkFiles.empty() &&
       failed(sea::linkFiles(*module, linkFiles, linkOverrideUf)))
     return 1;
+  // procedures: every seaimp.call inlined, the procedures dropped, before
+  // anything else reads the module, as sea-vc does (the same function, so
+  // the copies' sites are numbered alike; docs/design/Procedures.md)
+  if (failed(sea::inlineProcs(*module)))
+    return 1;
   // a call of an undefined declaration, anywhere in the module: bad input,
   // once, before any run, fuzz trial or served request (sea-vc refuses
   // the same module, call.undefined)
   if (failed(sea::checkUndefinedCalls(*module, "interp.call-undefined")))
     return 1;
-  // seaimp has no runtime semantics: only its lowering to sea runs
-  if (Operation *imp = sea::imp::findSeaImpOp(*module)) {
-    sea::diag::error("run.seaimp",
-                     "seaimp ops have meaning only through their lowering: "
-                     "run sea-opt --sea-lower-seaimp first",
-                     imp->getLoc());
-    return 1;
+  // seaimp runs through its elaboration (docs/design/Procedures.md, section
+  // 4): the procedures inlined above, sea-lower-seaimp on every program,
+  // then the run of the result. No
+  // lcssa / unroll: the interpreter runs loops itself, with the contexts
+  // sea-unroll would give. One program at a time, in module order.
+  if (sea::imp::findSeaImpOp(*module)) {
+    PassManager pm(&context, sea::ProgramOp::getOperationName());
+    pm.addPass(sea::createLowerSeaImpPass());
+    for (auto p : module->getOps<sea::ProgramOp>())
+      if (failed(pm.run(p)))
+        return 1;
   }
   if (printRefs != sea::PrintRefs::AsIs) {
     PassManager pm(&context);

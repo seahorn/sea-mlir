@@ -25,6 +25,10 @@ RUN: FileCheck %s --check-prefix=CUTR < %t/cutr.txt
 CUTR: reach: {{.*}} reachable op=sea.unreachable {{.*}}uf=model
 CUTR: unroll-bound-reached: head=1 ctx=[6] uf=model
 CUTR: unroll-cuts: reached cuts=1 reached=1 uf-model=1
+// the loops file marks the cut too: reached_uf_model, the contexts of
+// `reached` reached only with the model's table
+RUN: bash -c 'sea-vc --lower --unroll=6 --unroll-check-cuts --unroll-loops-out=%t/loops.json %t/cut.mlir > /dev/null 2>&1; test $? -eq 9'
+RUN: %python -c "import json,sys; f=json.load(open(sys.argv[1])); assert f['version']==1; l=f['programs']['cut']['loops'][0]; assert l['reached']==[[6]], l; assert l['reached_uf_model']==[[6]], l" %t/loops.json
 
 // --split-asserts: each part carries the declaration; the first part is
 // unsat by congruence, the second a sat for the model's f (its part line
@@ -53,12 +57,12 @@ SPLITLEM: mark lemma @pos `axiom`{{.*}}@f {{.*}}[lemma.uf]
 
 // --summarize-loops: the invariant applies f; the summarized program's sat
 // is f's model table (model-only=f) and no run of the original
-// (summary-cex: unconfirmed, status 10)
+// (summary-cex: unconfirmed, status 10, uf=model)
 RUN: bash -c 'sea-vc --program=steps --lower --summarize-loops %t/sum.mlir > %t/sum.txt; test $? -eq 10'
 RUN: FileCheck %s --check-prefix=SUM < %t/sum.txt
 SUM: fnval: fn=f arg=0 value={{[0-9]+}} origin=model
 SUM: uf-cex: model model-only=f
-SUM: summary-cex: unconfirmed loops=1
+SUM: summary-cex: unconfirmed loops=1 uf=model
 SUM: result: unknown
 
 // --replay-original and --recover-asserts: the original program and the

@@ -71,6 +71,7 @@ order.
 | `bound` (loop) | the bound the loop gets: head executions per context, inside an outer loop per outer iteration; `null` when no bound is set |
 | `exits` | the ids of the blocks outside the loop that an edge from the loop reaches |
 | `reached` | only after `--unroll-check-cuts`: the contexts of the loop's cuts the check reached, each an array of integers, outermost first (`ctx=[0,3]` is `[0, 3]`), ordered by context; empty when none |
+| `reached_uf_model` | only after `--unroll-check-cuts`, and only on a loop with such a cut: the contexts of `reached` that the check reached only with the model's table of an uninterpreted function (`--fp-math=uf`, or a `sea.uf` function), the cuts whose `unroll-bound-reached:` line ends with ` uf=model`; same form and order as `reached` |
 | `children` | the loops directly inside this one |
 
 Loops that share a head are one loop. An irreducible CFG is described

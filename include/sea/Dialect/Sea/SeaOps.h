@@ -92,6 +92,11 @@ std::string siteKey(NondetSiteOpInterface op);
 /// context, or null: tools that do not look up nondet values by context yet
 /// refuse such programs.
 mlir::Operation *findSiteWithContext(mlir::Operation *program);
+/// The nondet sites (site, context) of the ops of `NondetSiteOpInterface`
+/// in `body` are unique: a sea.program's rule, and a seaimp.proc's in its
+/// own namespace (docs/design/Procedures.md). Emits the error on the second
+/// op of a pair.
+mlir::LogicalResult verifyUniqueSites(mlir::Region &body);
 } // namespace sea
 
 namespace sea {

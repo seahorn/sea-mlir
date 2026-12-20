@@ -131,8 +131,13 @@ inline constexpr llvm::StringLiteral kAssertIdAttr = "sea.assert_id";
 inline constexpr llvm::StringLiteral kAssertCtxAttr = "sea.assert_ctx";
 /// sea-lower-seaimp: seaimp variables -> SSA values by MLIR's Mem2Reg; a
 /// read before any write is the variable's nondet initial value
-/// (docs/design/SeaImp.md). First in the VC lowering.
+/// (docs/design/SeaImp.md). First in the VC lowering. A program with a
+/// seaimp.call is error lower.proc-call (sea-inline-procs first).
 std::unique_ptr<mlir::Pass> createLowerSeaImpPass();
+/// The same lowering on one sea.program or seaimp.proc (a procedure keeps
+/// its seaimp.return ops; docs/design/Procedures.md, section 3). Failure:
+/// sea-lower-seaimp.postcondition, reported.
+mlir::LogicalResult lowerSeaImp(mlir::Operation *programOrProc);
 /// sea-erase-mem-ssa: the Mem-SSA chain of a program's one memory -> a
 /// seaimp memory variable and region accesses (sea -> seaimp; the inverse
 /// of the region part of sea-lower-seaimp; docs/design/SeaImp.md).

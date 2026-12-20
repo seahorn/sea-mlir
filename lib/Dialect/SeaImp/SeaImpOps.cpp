@@ -21,6 +21,7 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 
 #include "mlir/IR/Builders.h"
+#include "mlir/Interfaces/FunctionImplementation.h"
 
 using namespace mlir;
 using namespace sea::imp;
@@ -67,10 +68,13 @@ Type sea::imp::regionCellType(Type varType) {
 //===----------------------------------------------------------------------===//
 
 LogicalResult VarOp::verify() {
-  if (!isa_and_nonnull<sea::ProgramOp>((*this)->getParentOp()))
-    return emitOpError("must be in a sea.program");
+  // a procedure's variables are lowered on their own, before the body is
+  // copied (sea-inline-procs; docs/design/Procedures.md, section 3)
+  if (!isa_and_nonnull<sea::ProgramOp, ProcOp>((*this)->getParentOp()))
+    return emitOpError("must be in a sea.program or a seaimp.proc");
   if (!(*this)->getBlock()->isEntryBlock())
-    return emitOpError("must be in the entry block of its sea.program");
+    return emitOpError(
+        "must be in the entry block of its sea.program or seaimp.proc");
   // the initial value: a site (a nondet input), or a constant memory
   if (getInit()) {
     if (!isa<sea::MemType>(getValueType()))
@@ -364,4 +368,208 @@ LogicalResult GlobalOp::verify() {
   if (failed(verifyAccess(*this, getVar())))
     return failure();
   return verifyObjectPtr(*this, getVar(), getResult().getType());
+}
+
+//===----------------------------------------------------------------------===//
+// Procedures (docs/design/Procedures.md)
+//===----------------------------------------------------------------------===//
+
+ParseResult ProcOp::parse(OpAsmParser &parser, OperationState &result) {
+  auto buildFuncType =
+      [](Builder &b, ArrayRef<Type> args, ArrayRef<Type> results,
+         function_interface_impl::VariadicFlag,
+         std::string &) { return b.getFunctionType(args, results); };
+  return function_interface_impl::parseFunctionOp(
+      parser, result, /*allowVariadic=*/false,
+      getFunctionTypeAttrName(result.name), buildFuncType,
+      getArgAttrsAttrName(result.name), getResAttrsAttrName(result.name));
+}
+
+void ProcOp::print(OpAsmPrinter &p) {
+  function_interface_impl::printFunctionOp(
+      p, *this, /*isVariadic=*/false, getFunctionTypeAttrName(),
+      getArgAttrsAttrName(), getResAttrsAttrName());
+}
+
+/// The kind and the reason when \p op may not stand in a procedure body
+/// (the first version, docs/design/Procedures.md, section 2), or an empty
+/// kind. sea.apply passes: its own verifier refuses it there
+/// (lemma.apply-place).
+static std::pair<StringRef, std::string> procBodyRefusal(Operation *op) {
+  auto isMem = [](Type t) { return isa<sea::MemType>(t); };
+  auto isMemVar = [](Type t) {
+    auto v = dyn_cast<VarType>(t);
+    return v && isa<sea::MemType>(v.getValueType());
+  };
+  if (isa<CallOp>(op))
+    return {"proc.nested-call",
+            "a seaimp.call in a procedure: the first version has leaf "
+            "procedures only"};
+  if (isa<sea::HaltOp>(op))
+    return {"proc.halt", "sea.halt belongs to programs; a procedure "
+                         "returns with seaimp.return"};
+  if (isa<sea::UnreachableOp>(op))
+    return {"proc.unreachable",
+            "sea.unreachable belongs to programs; a path that blocks is "
+            "sea.assume of 0 followed by a seaimp.return"};
+  if (isa<sea::CoverOp>(op))
+    return {"proc.cover", "sea.cover in a procedure is not supported"};
+  if (isa<sea::LoopOp>(op))
+    return {"proc.loop", "sea.loop (the structured loop) in a procedure is "
+                         "not supported: write a CFG loop"};
+  if (op->hasAttr(sea::kBlockIdsAttr) || op->hasAttr(sea::kLoopNameAttr))
+    return {"proc.block-ids",
+            "sea.block_ids / sea.loop_name in a procedure: two copies of a "
+            "procedure would repeat its ids"};
+  if (auto site = dyn_cast<sea::NondetSiteOpInterface>(op);
+      site && site.getCtxAttr())
+    return {"proc.site-context",
+            "a site with a context in a procedure: contexts come from "
+            "unrolling, which runs after inlining"};
+  // the body's ops are not verified yet: no cast on their types
+  if (isa<VarOp>(op) && llvm::any_of(op->getResultTypes(), isMemVar))
+    return {"proc.memory-var",
+            "a memory variable (a region) in a procedure is not supported"};
+  if (isa<sea::AllocaOp, sea::MallocOp, sea::GlobalOp, sea::FreeOp,
+          sea::SegmentOp, AllocaOp, MallocOp, GlobalOp>(op))
+    return {"proc.alloc", "an allocation (or a global, a free) in a "
+                          "procedure is not supported"};
+  if (auto p = dyn_cast<sea::PrintOp>(op); p && p.getRef())
+    return {"proc.weak-print",
+            "a weak print (by name) in a procedure: its names are strings no "
+            "copy renames; print the value as an operand"};
+  if (auto p = dyn_cast<sea::PrintMemOp>(op); p && !p.isStrong())
+    return {"proc.weak-print",
+            "a weak print (by name) in a procedure: its names are strings no "
+            "copy renames"};
+  if (llvm::any_of(op->getOperandTypes(), isMem) ||
+      llvm::any_of(op->getResultTypes(), isMem) ||
+      llvm::any_of(op->getOperandTypes(), isMemVar) ||
+      isa<sea::TrackingOnOp, sea::TrackingOffOp>(op))
+    return {"proc.memory",
+            "a memory op in a procedure is not supported (no memory "
+            "arguments, variables or ops in the first version)"};
+  // admitted: the pure sea ops, nondet values, assume / assert, strong
+  // prints, macro and sea.uf calls, sea.box.all, register variables, the
+  // CFG terminators and seaimp.return
+  if (isa<sea::NondetOp, sea::PtrNondetOp, sea::StructNondetOp, sea::AssumeOp,
+          sea::AssertOp, sea::PrintOp, sea::PrintMemOp, sea::PrintScopeOp,
+          sea::PrintEndOp, sea::BoxAllOp, sea::ApplyOp, VarOp, GetOp, SetOp,
+          ReturnOp>(op))
+    return {};
+  if (isa_and_nonnull<sea::SeaDialect>(op->getDialect()) && isPure(op))
+    return {};
+  return {"proc.op", "'" + op->getName().getStringRef().str() +
+                         "' is not allowed in a procedure body"};
+}
+
+LogicalResult ProcOp::verify() {
+  // arguments and results: registers (integers, floats, pointers)
+  auto check = [&](ArrayRef<Type> ts, StringRef what) -> LogicalResult {
+    for (Type t : ts) {
+      if (t.isSignlessInteger() || sea::isSeaFloat(t) || isa<sea::PtrType>(t))
+        continue;
+      if (isa<sea::MemType>(t))
+        return emitOpError("@")
+               << getSymName() << ": a memory " << what
+               << " is not supported in the first version (proc.memory-arg)";
+      return emitOpError("@")
+             << getSymName() << ": " << what << " type " << t
+             << " is not a signless integer, a float (f64, f32, f16, bf16) "
+                "or a !sea.ptr (proc.signature)";
+    }
+    return success();
+  };
+  if (failed(check(getArgumentTypes(), "argument")) ||
+      failed(check(getResultTypes(), "result")))
+    return failure();
+  if (isExternal())
+    return emitOpError("@") << getSymName()
+                            << " has no body: a procedure is defined where "
+                               "it is declared (proc.body)";
+  // the body's ops, before their own verifiers (a sea.halt's parent check
+  // would otherwise speak first): each refusal its own kind
+  Operation *bad = nullptr;
+  std::pair<StringRef, std::string> why;
+  getBody().walk<WalkOrder::PreOrder>([&](Operation *op) {
+    why = procBodyRefusal(op);
+    if (why.first.empty())
+      return WalkResult::advance();
+    bad = op;
+    return WalkResult::interrupt();
+  });
+  if (bad)
+    return bad->emitOpError()
+           << "in seaimp.proc @" << getSymName() << ": " << why.second << " ("
+           << why.first << "; docs/design/Procedures.md)";
+  return success();
+}
+
+LogicalResult ProcOp::verifyRegions() {
+  // a procedure's sites are its own namespace; each inlined copy gets
+  // fresh program sites
+  return sea::verifyUniqueSites(getBody());
+}
+
+LogicalResult ReturnOp::verify() {
+  auto proc = cast<ProcOp>((*this)->getParentOp());
+  if (getValues().getTypes() != proc.getResultTypes())
+    return emitOpError("operand types must be the result types of @")
+           << proc.getSymName() << " (proc.return-types)";
+  return success();
+}
+
+/// The first op of \p program carrying block ids or a loop name (on a
+/// block's terminator), or null.
+static Operation *findBlockIds(sea::ProgramOp program) {
+  Operation *found = nullptr;
+  program.walk([&](Block *b) {
+    if (b->empty())
+      return WalkResult::advance();
+    Operation *t = &b->back();
+    if (!t->hasAttr(sea::kBlockIdsAttr) && !t->hasAttr(sea::kLoopNameAttr))
+      return WalkResult::advance();
+    found = t;
+    return WalkResult::interrupt();
+  });
+  return found;
+}
+
+LogicalResult CallOp::verify() {
+  Operation *parent = (*this)->getParentOp();
+  if (isa<ProcOp>(parent))
+    return emitOpError("a seaimp.call in a procedure: the first version has "
+                       "leaf procedures only (proc.nested-call)");
+  auto program = dyn_cast<sea::ProgramOp>(parent);
+  if (!program)
+    return emitOpError("must be in a block of a sea.program (not in ")
+           << parent->getName()
+           << "; proc.call-place; docs/design/Procedures.md)";
+  // the split at a call moves a terminator's ids to the continuation, and
+  // two copies of a procedure would repeat its ids: sea-unroll stamps fresh
+  // ids on the inlined program instead. Cost: the program's blocks per call.
+  if (Operation *t = findBlockIds(program)) {
+    InFlightDiagnostic diag = emitOpError(
+        "a seaimp.call in a program with sea.block_ids / sea.loop_name: "
+        "remove them (proc.block-ids; docs/design/Procedures.md)");
+    diag.attachNote(t->getLoc()) << "ids here";
+    return diag;
+  }
+  return success();
+}
+
+LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
+  Operation *sym = symbolTable.lookupNearestSymbolFrom(*this, getCalleeAttr());
+  if (!sym)
+    return emitOpError("no seaimp.proc named ")
+           << getCalleeAttr() << " (proc.undefined)";
+  auto proc = dyn_cast<ProcOp>(sym);
+  if (!proc)
+    return emitOpError() << getCalleeAttr() << " is a " << sym->getName()
+                         << ", not a seaimp.proc (proc.callee)";
+  if (getOperandTypes() != proc.getArgumentTypes() ||
+      getResultTypes() != proc.getResultTypes())
+    return emitOpError("operand and result types must be the signature of ")
+           << getCalleeAttr() << " (proc.call-types)";
+  return success();
 }

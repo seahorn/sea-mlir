@@ -64,6 +64,7 @@
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
+#include "sea/Transforms/InlineProcs.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Lemmas.h"
 #include "sea/Transforms/Link.h"
@@ -1565,17 +1566,28 @@ static uint64_t gSummarized = 0;
 static bool gSummaryProgram = false;
 /// a confirmed sat was reported unconfirmed (exit status 10)
 static bool gSummaryCex = false;
+/// the sat's answer depends on the model's table of an uninterpreted
+/// function: its `uf-cex:` line is `unconfirmed`, or has `model-only=` or
+/// `table=` (the marking ` uf=model` of the job lines)
+static bool gUfModelAnswer = false;
 
 /// The run's settled answer \p v (sat / unsat: status 0; `none`: no
 /// verdict; unknown). A sat of a summarized program is `unknown` with
 /// status 10: its model reads fresh values at c·[*], or fails an
 /// obligation, so it is not a run of the original until confirmed
-/// (docs/design/PureLoops.md, D6).
+/// (docs/design/PureLoops.md, D6). So is its uf-cex that run B does not
+/// confirm (reason uf-unconfirmed, status 10 either way). Either line
+/// ends with ` uf=model` when the sat depends on the model's table.
 static void emitResultRecord(StringRef v) {
-  if (v == "sat" && gSummaryProgram) {
+  if ((v == "sat" || (v == "unknown" && gResultReason == "uf-unconfirmed")) &&
+      gSummaryProgram) {
     sea::out::Record rec("summary-cex");
     rec.str("value", "unconfirmed").num("loops", gSummarized);
     rec.text = "summary-cex: unconfirmed loops=" + std::to_string(gSummarized);
+    if (gUfModelAnswer) {
+      rec.str("uf", "model");
+      rec.text += " uf=model";
+    }
     gOut->emit(rec);
     gSummaryCex = true;
     printResultNow("unknown", 10);
@@ -3779,6 +3791,13 @@ int main(int argc, char **argv) {
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
                   << "\n";
   }
+  // procedures: every seaimp.call inlined, the procedures dropped, before
+  // the axioms, the lemmas, the macros and any copy kept for replay
+  // (--replay-original runs the inlined program); the same function as
+  // sea-run's, so the copies' sites are numbered alike
+  // (docs/design/Procedures.md, section 3)
+  if (failed(sea::inlineProcs(*module)))
+    return 1;
   // covers (sea.cover): reach targets of kind covers, otherwise ignored by
   // the query; erased here, before any job or pass sees them, unless the
   // run is a reach run (erased after the reach sites are tagged, so that the
@@ -3837,6 +3856,21 @@ int main(int argc, char **argv) {
     // mark on another assert would count the obligation as checked here
     // (assume.lemma-obligations) while no assert of it is left
     if (Operation *f = sea::forgedLemmaMark(*module)) {
+      // an engine or z3_params without sea.lemma: the solver or parameters
+      // of an obligation that is not one (its part would run with them)
+      if (!f->hasAttr(sea::kLemmaAttr)) {
+        StringRef attr = f->hasAttr(sea::kLemmaEngineAttr)
+                             ? sea::kLemmaEngineAttr
+                             : sea::kLemmaZ3ParamsAttr;
+        sea::diag::error(
+            "lemma.obligation-forged",
+            "a sea.assert with " + attr +
+                " but no sea.lemma: only the lowering of lemmas sets it, on "
+                "the asserts of an obligation branch; remove the attribute "
+                "(docs/design/Lemmas.md, \"Lowering\")",
+            f->getLoc());
+        return 1;
+      }
       sea::diag::error(
           "lemma.obligation-forged",
           "a sea.assert with sea.lemma = " +
@@ -10735,6 +10769,7 @@ int main(int argc, char **argv) {
            sea::fnvalRecords(replay.run.ufReads, &modelOnlyNames))
         gOut->emit(rec);
     }
+    gUfModelAnswer = !modelOnlyNames.empty();
     auto addModelOnly = [&](sea::out::Record &rec) {
       if (modelOnlyNames.empty())
         return;
@@ -10831,6 +10866,7 @@ int main(int argc, char **argv) {
         if (!tableNames.empty()) {
           rec.str("table", tableNames);
           rec.text += " table=" + tableNames;
+          gUfModelAnswer = true;
         }
         gOut->emit(rec);
         if (!same && runB.run.failLoc)
@@ -10903,6 +10939,7 @@ int main(int argc, char **argv) {
           "(sea.lemma ... axiom) can rule them out, see sea-vc "
           "--help-page=uf");
       gResultReason = "uf-unconfirmed";
+      gUfModelAnswer = true;
       return settleSat(10);
     }
     // a premise assert failed (kPremiseAttr; --symbolic-size=assert): the run

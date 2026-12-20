@@ -180,8 +180,12 @@ is an exception to the project's rule that a new op gets interpreter
 semantics and an oracle entry, on purpose: the lowering is the definition,
 and the lowered program is what runs and what the VC encodes.
 
-- `sea-run` refuses a module with a seaimp op (`run.seaimp`): lower it
-  first with `sea-opt --sea-lower-seaimp`.
+- `sea-run` runs a module with seaimp ops through its elaboration: it
+  inlines every procedure call (`sea-inline-procs`), runs
+  `sea-lower-seaimp` on every program, in module order, and runs the
+  lowered program ([Procedures.md](Procedures.md), section 4). No lcssa or
+  unrolling: the interpreter runs loops itself, with the contexts
+  sea-unroll would give. Its report names the lowered program's sites.
 - `sea-vc` without `--lower` refuses it (`vc.seaimp`). With `--lower`, it
   runs `sea-lower-seaimp` on every program right after parsing, before it
   reads the program for anything else (the pointer mode, the copies kept
@@ -208,7 +212,9 @@ Upstream Mem2Reg (`tryToPromoteMemorySlots`) gives up on a slot without a
 diagnostic when it meets a use it cannot rewrite. The verifier admits only
 variables it promotes:
 
-- `seaimp.var` is in the entry block of a `sea.program`. The initial value
+- `seaimp.var` is in the entry block of a `sea.program` or of a
+  `seaimp.proc` (a procedure's variables are lowered on their own before
+  its body is copied, [Procedures.md](Procedures.md)). The initial value
   is made at the start of that block and dominates every use.
 - The handle is used only as the variable operand of seaimp ops (`get`,
   `set`, the region ops, the allocations; no block argument, no select,
@@ -372,6 +378,13 @@ with one memory through the pass and compares the queries with
 with a memory (at the time of writing), 88 erase (identical queries, but one whose
 placement fails on both sides), 10 are non-linear, 4 have several
 memories.
+
+## Procedures
+
+`seaimp.proc` / `seaimp.call` / `seaimp.return`: named imperative code
+with register arguments and results, inlined at every call by
+`sea-inline-procs` right after parsing in sea-vc and sea-run; sea has no
+procedures. [Procedures.md](Procedures.md).
 
 ## Not supported
 

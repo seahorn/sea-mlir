@@ -52,10 +52,15 @@ mlir::FailureOr<llvm::json::Object> loopsOf(ProgramOp program,
 /// array of integers, outermost first; in the order of \p r, sorted by
 /// the cut check), and the program `"cut_check": {"status", "complete"}`
 /// (complete: unreachable or reached, and no round stopped the check).
+/// A loop with cuts reached only with the model's table of an
+/// uninterpreted function (` uf=model` on `unroll-bound-reached:`) also
+/// gets `"reached_uf_model"`, those contexts (a subset of `"reached"`).
 struct ReachedCuts {
   std::string status;
   bool complete = true;
   std::vector<UnrollCut> cuts;
+  /// per entry of cuts: reached only with the model's table (uf=model)
+  std::vector<bool> ufModel;
 };
 void addReachedCuts(llvm::json::Object &programObj, const ReachedCuts &r);
 

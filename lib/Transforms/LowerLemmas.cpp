@@ -97,6 +97,7 @@
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/Uf.h"
+#include "sea/Dialect/SeaImp/SeaImpOps.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
 #include "sea/Support/WriteFile.h"
@@ -413,8 +414,14 @@ Operation *forgedLemmaMark(Operation *root) {
   Operation *forged = nullptr;
   root->walk([&](AssertOp a) {
     auto l = a->getAttrOfType<StringAttr>(kLemmaAttr);
-    if (!l)
-      return WalkResult::advance();
+    if (!l) {
+      // an engine or z3_params of no obligation: the lowering sets them
+      // only next to kLemmaAttr (Lowering::tag)
+      if (!a->hasAttr(kLemmaEngineAttr) && !a->hasAttr(kLemmaZ3ParamsAttr))
+        return WalkResult::advance();
+      forged = a;
+      return WalkResult::interrupt();
+    }
     auto p = a->getParentOfType<ProgramOp>();
     auto listed =
         p ? p->getAttrOfType<ArrayAttr>(kLemmaObligationsAttr) : ArrayAttr();
@@ -854,8 +861,10 @@ LogicalResult splitLemma(ModuleOp module, ArrayRef<LemmaOp> lemmas,
                          f->getLoc()),
              failure();
   // the module: the kept macros, the lemmas until the branch is built
+  // (procedures are called from programs only: none is kept)
   for (Operation &op : llvm::make_early_inc_range(*module.getBody()))
-    if (isa<ProgramOp>(op) || (isa<FuncOp>(op) && !keep.contains(&op)))
+    if (isa<ProgramOp, imp::ProcOp>(op) ||
+        (isa<FuncOp>(op) && !keep.contains(&op)))
       op.erase();
   SymbolTable left(module);
   Lowering low{left};
@@ -909,11 +918,11 @@ public:
       return refuse("split-lemmas.option",
                     "manifest= is written by which=list only");
     for (Operation &op : *module.getBody())
-      if (!isa<ProgramOp, FuncOp, LemmaOp>(op))
+      if (!isa<ProgramOp, FuncOp, LemmaOp, imp::ProcOp>(op))
         return refuse("split-lemmas.top-level-op",
                       Twine("a top-level '") + op.getName().getStringRef() +
-                          "': a module holds sea.program, sea.func and "
-                          "sea.lemma",
+                          "': a module holds sea.program, sea.func, "
+                          "sea.lemma and seaimp.proc",
                       op.getLoc());
     for (ProgramOp p : module.getOps<ProgramOp>())
       if (p->hasAttr(kLemmasAttr))
