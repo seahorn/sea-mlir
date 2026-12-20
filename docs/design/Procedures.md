@@ -45,69 +45,114 @@ sea.program @main {
 ```
 
 - `seaimp.proc`: a top-level symbol (`IsolatedFromAbove`, `Symbol`,
-  `FunctionOpInterface`), next to `sea.program` and `sea.func`. Arguments
-  and results: integers, floats, pointers, structs (the register types of
-  `seaimp.var`, without memory); zero or more results.
-- Body: a CFG region of `sea.br` / `sea.cond_br` blocks, as a program's.
-  Admitted: the sea ops a program admits except `sea.halt`, memory ops
-  and allocations; `sea.nondet`, `sea.assume`, `sea.assert`, prints,
-  `sea.call` of macros, `seaimp.var` / `get` / `set` of register type
-  (in the entry block, as in a program), `seaimp.call`. Loops are
-  admitted: elaboration inlines before unrolling, so the unroller sees
-  them as program loops.
+  `FunctionOpInterface`), next to `sea.program` and `sea.func`; the entry
+  block's arguments are the parameters. Arguments and results: integers,
+  floats and pointers (structs and memory: not until a use); zero or more
+  results.
+- Body: a CFG region of `sea.br` / `sea.cond_br` blocks, as a program's,
+  CFG loops included (elaboration inlines before unrolling, so the
+  unroller sees them as program loops). Admitted: the pure sea ops,
+  `sea.nondet` / `sea.ptr.nondet`, `sea.assume`, `sea.assert`, strong
+  prints, `sea.call` of macros and `sea.uf` functions, `sea.box.all`,
+  `seaimp.var` / `get` / `set` of register type (in the entry block, as
+  in a program), and in stage 2 `seaimp.call`. A path that blocks is
+  `sea.assume` of 0 followed by a `seaimp.return` (`sea.unreachable` and
+  `sea.halt` belong to programs).
 - `seaimp.return %v...`: the terminator of every exit block, with the
-  result types. Several blocks may return.
+  result types. Several blocks may return; none may (a procedure that
+  always blocks), and then the call's continuation has no predecessor.
 - `seaimp.call @p(args)`: from a program block or a procedure block only
   (not a box body, an `inv` / `post` region, a `sea.loop` body or a
   macro). It has effects (nondet, may block, may fail): never merged,
   moved or dropped. `verifySymbolUses`: the callee is a `seaimp.proc`,
   the types match.
-- Sites: a procedure's nondet and variable sites are unique within the
-  procedure (its own namespace, checked by its verifier as a program's
-  are).
+- Sites: a procedure's site ops are unique within the procedure (its own
+  namespace, checked by its verifier as a program's are).
 
-Refused in the first version (each its own verifier error): memory
-arguments, memory variables, allocations, loads and stores, `sea.halt`,
-`sea.loop` with summaries, `sea.func_addr` of a procedure.
+Refused in the first version, each a verifier error of its own: memory
+arguments, memory variables, allocations, loads and stores; `sea.halt`,
+`sea.unreachable`, `sea.cover`; `sea.apply` (already refused outside a
+program block or a lemma body, `lemma.apply-place`); `sea.loop` (the
+structured loop, with or without summaries: no interaction with
+sea-inline-loops, sea-summarize-loops or loop names); weak prints (their
+`nd.<site>` names are strings that no pass renumbers); `sea.block_ids` /
+`sea.loop_name` in a procedure body, and in a program that has a
+`seaimp.call` (`proc.block-ids`: the split at a call moves a
+terminator's ids to the continuation, and two copies of a procedure
+would repeat its ids; sea-unroll stamps fresh ids on the inlined program
+instead); `seaimp.proc` in a `--link` side file (side files stay
+`sea.func` only, `link.side-op`). `sea.func_addr @p` of a procedure is
+refused by sea-inline-procs (the sea dialect cannot name a seaimp op).
+
+Top-level lists: the input check of sea-run / sea-vc
+(`sea::checkTopLevelOps`, `input.top-level-op`) and sea-split-lemmas'
+list admit `seaimp.proc`.
 
 ## 3. Elaboration: inlining
 
 `sea-inline-procs` (module pass, seaimp level): every `seaimp.call` in a
 program becomes a copy of the callee's body, until none is left.
 
-- The call's block is split at the call. The copy's entry takes the
-  arguments; each `seaimp.return` becomes a branch to the continuation
-  block, whose block arguments are the results.
+- Callee first: each procedure is lowered on its own by
+  `sea-lower-seaimp` before it is copied (the pass and `seaimp.var`'s
+  verifier admit a `seaimp.proc` as well as a `sea.program`). Its
+  variables become SSA values, and a read of an unset variable becomes
+  the variable's initial value by type (SeaImp.md: `sea.nondet` /
+  `sea.struct.nondet` with its site, `sea.ptr.null`), made at the
+  procedure's entry and only if some read needs it. A copy therefore
+  carries no variables: each call makes its own initial values, a call
+  in a loop gets one per iteration (unrolling gives them contexts), and
+  no new rule is needed. This is what sea-vc already does for the looped
+  original kept for replay.
+- The call's block is split at the call. The copy's entry block is
+  merged in with its arguments mapped to the call's operands (no block
+  arguments); each `seaimp.return` becomes a `sea.br` to the continuation
+  block, whose block arguments are the results. Copied blocks go right
+  after the call's block, in the callee's order, then the continuation.
 - Locations: `callsite(<callee op> at <call>)`, as `sea-inline-calls`
   does for macros, so reports print `assert-at: <callee position>
   inlined-at=<call>` with no new reporting code.
-- Variables: a callee's `seaimp.var` moves to the program's entry block
-  (the seaimp verifier wants it there), one variable per copy. Its
-  initial value must be fresh per call, not per program: a copy inside a
-  loop otherwise sees the previous iteration's value where the procedure
-  reads an unset variable. So the copy's entry block sets each moved
-  variable to a fresh `sea.nondet` with the variable's name. This is the
-  one rule here that is not a plain clone.
-- Sites: each copied nondet and variable gets a fresh program site; the
-  callee's site is kept in the location (`callsite`) and in an attribute
-  naming the procedure and its site, so a counterexample value can be
-  traced to the procedure.
-- Order in sea-vc (`--lower`) and in `sea-opt --sea-vc-lower`: first, before
-  `sea-lcssa` / `sea-unroll` / `sea-lower-seaimp`, where `sea-unroll`
-  already works at the seaimp level. Mem2Reg then builds the joins of the
-  inlined variables and results on the loop-free program.
-- Postcondition: no `seaimp.call` left (or only cut calls, section 5).
-  Leftover procedures are dropped from the module after inlining.
+- Sites: every copied site op (`NondetSiteOpInterface`: `sea.nondet`,
+  `sea.ptr.nondet`, `sea.struct.nondet`) gets a fresh program site,
+  numbered after the program's largest site as sea-lower-lemmas numbers
+  its selectors: calls in block order, a copy's ops in the callee's
+  order, nested calls (stage 2) depth first. The numbering is a function
+  of the module, so sea-vc and sea-run number alike, and a sea-vc
+  counterexample's `nondet: site=` values feed sea-run. Adding or
+  removing a call renumbers the later copies (`sea-run --fuzz-sites`
+  lists the sites). The callsite location already names the procedure's
+  position; no extra attribute.
+- Order: sea-vc and sea-run run sea-inline-procs right after parsing and
+  `--link`, before sea-instantiate-axioms, sea-lower-lemmas,
+  sea-inline-calls and any copy kept for replay (`--replay-original`
+  must run an inlined program). Both call one shared function. A macro
+  call or a `sea.uf` application inside a procedure is then an ordinary
+  program call for those steps. `sea-opt --sea-vc-lower` does not
+  inline: it refuses a leftover `seaimp.call` (`lower.proc-call`), as it
+  refuses `sea.call` (`lower.call-op`), so a missed call is a named
+  error, not a `sea-lower-seaimp.postcondition`.
+- Postcondition: no `seaimp.call` left. The procedures are then dropped
+  from the module (unlike macros, which stay): a module with a
+  `seaimp.proc` would still count as seaimp input (`vc.seaimp`).
 
-## 4. sea-run
+## 4. sea-run (stage 0)
 
-seaimp is executable through its elaboration: sea-run elaborates a module
-with seaimp ops (the passes sea-vc runs first) and runs the result,
-instead of refusing it (`run.seaimp` today). The run reports the
+A decision of its own, needed before procedures and useful without
+them: seaimp is executable through its elaboration. sea-run runs
+`sea-inline-procs` (from stage 1) and `sea-lower-seaimp` on a module with
+seaimp ops and runs the result, instead of refusing it (`run.seaimp`
+today). Only these two: sea-run runs loops itself, with the contexts
+sea-unroll would give, so no lcssa / unroll. The run reports the
 elaborated program: nondet names are its sites, positions follow the
-`callsite` locations. No interpreter change: the interpreter never sees a
-procedure. Without recursion (stages 1-2) the elaborated program behaves
-as the procedures would, with no bound involved.
+`callsite` locations. The interpreter never sees a procedure. Without
+recursion the elaborated program behaves as the procedures would, with no
+bound involved.
+
+What pins the refusal today and changes: test/VC/seaimp.mlir
+(`run.seaimp`), the sea-run agent guide (tools/sea-run/AgentGuideText.h,
+budget test test/Tools/sea-run-agent-guide.test), docs/agents/sea-run/run.md,
+docs/design/SeaImp.md ("No runtime semantics"), the seaimp paragraph of
+CLAUDE.md, docs/design/Unroll.md ("Functions").
 
 ## 5. Recursion: bounded inlining (planned, not implemented)
 
@@ -156,18 +201,24 @@ sea-run; a default to be set by use, visible in the output).
 
 ## 6. Stages
 
+0. sea-run elaborates seaimp (section 4), a commit of its own: the
+   existing seaimp tests run through sea-run and agree with sea-vc's
+   replay.
 1. Leaf procedures: the ops and their verifier (no `seaimp.call` in a
-   procedure body yet), `sea-inline-procs`, sea-run elaborating seaimp.
-   Tests: roundtrip / invalid, inlining (several returns, a call in a
-   loop: a fresh variable value per iteration, callsite locations), VC
-   proof and sat with `assert-at` in the procedure, sea-run on a
-   procedure call. Oracle: sea-run on the elaborated module vs a
-   hand-inlined program over sampled inputs.
+   procedure body), the refusals of section 2, sea-lower-seaimp on a
+   procedure, `sea-inline-procs`, the order of section 3, the top-level
+   lists. Tests: roundtrip / invalid (each refusal), inlining (several
+   returns, no return, a call in a loop and in a loop head, a callee with
+   a loop, site numbering, callsite locations), VC proof and sat with
+   `assert-at` in the procedure and `--replay-original`, sea-run on a
+   procedure call with inputs taken from a sea-vc counterexample. Oracle:
+   sea-run on the elaborated module vs a hand-inlined program over
+   sampled inputs.
 2. Calls between procedures without recursion: `seaimp.call` admitted in
    bodies; the verifier refuses a cycle (`proc.recursive`, the walk
-   `sea.call` uses for macros); inlining to the end.
-3. Recursion, only with a use: the cycle refusal lifted, `--inline-bound`, the cut, the
-   sea-run status.
+   `sea.call` uses for macros); inlining to the end, nested calls depth
+   first.
+3. Recursion, only with a use: section 5.
 
 ## 7. Read-only memory (later, stage 2b)
 
@@ -177,7 +228,10 @@ and the body reads it with `seaimp.load` / `is_modified`. Elaboration
 inlines the reads as region reads of `%r` at the call: under every VC
 encoding they are ordinary program reads. A read that can fail is no
 problem here (a procedure may fail). Pointer arguments become useful
-with it. Small, but deferred until a use: only data memories at first
+with it. An earlier sketch (Unroll.md) passed a `!seaimp.var<T>` handle
+as a parameter, so that after inlining the callee uses the caller's
+variable; for a region that is the same as naming it on the call, and
+either form fits. Small, but deferred until a use: only data memories at first
 (a shadow memory's role is computed per program).
 
 ## 8. Open decisions

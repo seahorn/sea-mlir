@@ -505,28 +505,12 @@ The cut query's own job is a safety job: `--x-cut-query-arg` (test only)
 cannot bring a job into it, and under `--reach`, which has no cut query
 job, it is an error.
 
-## Functions (after loops)
+## Functions
 
-Proposed: functions live in seaimp. They mean their inlining, as seaimp
-ops mean their lowering; sea-run refuses them. Ops: `seaimp.func` with a
-CFG region and block arguments as parameters, `seaimp.call` with a site id
-(a stable integer, unique in the program, like a nondet site), and
-`seaimp.return`. A parameter may be a `!seaimp.var<T>` handle, passed
-directly to the callee's uses: after inlining it is the caller's variable,
-so a memory region passed by reference costs nothing.
-
-Inlining:
-
-- MLIR's inliner step (`InlinerInterface`, `DialectInlinerInterface` with
-  `isLegalToInline` on the sea and seaimp ops) clones the callee, maps the
-  arguments, and splits the caller's block for several blocks and returns.
-- The driver is ours: a call is inlined unless its callee already occurs
-  k times in the call's context (the recursion bound, `--inline-bound`,
-  separate from the loop bound); such a call goes to a cut, checked as
-  above. Recursion is found with `llvm::scc_iterator` over the call graph
-  only to report it; no head choice is needed.
-- Order: inline first, then unroll; a loop in a function inlined twice is
-  unrolled once per inlined copy.
+Procedures in seaimp, inlined before unrolling, and recursion unfolded
+by a weak topological order of the call graph with the loop bound's
+rules: [Procedures.md](Procedures.md). (An earlier sketch here proposed a
+frame count per callee as the recursion bound; replaced there.)
 
 ## Names
 
