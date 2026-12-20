@@ -1,6 +1,6 @@
 # Build and install
 
-sea-mlir 0.12.0 is a research prototype. The text format of the dialect and
+sea-mlir 0.13.0 is a research prototype. The text format of the dialect and
 the command-line options can change between releases. Linux on x86-64 is
 the platform the release gates run on. From 0.6.1 on, sea-mlir also builds
 on macOS (arm64) and passes `check-sea` there.
@@ -42,6 +42,7 @@ The rest of this page builds from source.
 | Ninja, a C++17 compiler | | tested with clang 18 and lld |
 | lit, FileCheck | from the LLVM install or `pip install lit` | tests only |
 | Python 3, PyYAML | | tests, the installed scripts (standard library only), benchmarks (PyYAML) |
+| mpmath | `pip install mpmath` | only for the FP exhaustive gate (`just fp-exhaustive`) |
 
 ## Configure, build, test, install
 
@@ -86,7 +87,7 @@ pin, z3, Bitwuzla and Yices at their pins, sea-mlir with `check-sea`
 
 ```console
 $ sea-vc --version
-sea-vc (sea-mlir 0.12.0 (...))
+sea-vc (sea-mlir 0.13.0 (...))
   LLVM/MLIR 24.0.0git at 3ef8b8cd3ba3
   build: Release, assertions on
   z3 5.5.0.0
