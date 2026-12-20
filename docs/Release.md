@@ -1,27 +1,21 @@
-# sea-mlir 0.13.0
+# sea-mlir 0.13.1
 
 This release freezes the functionality of sea-mlir so that applications can
 build on a fixed version instead of the development branch. It is a
 research prototype. Expect bugs. There is no promise that the text format of
-the dialect or the options stay compatible across releases. 0.13.0 is a
-minor release with the pins of 0.12.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0,
+the dialect or the options stay compatible across releases. 0.13.1 is a
+patch release with the pins of 0.13.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0,
 Bitwuzla 0.11.1 and Yices 2.8.0; in the bundle, SeaHorn stays dev18
-`4c54ad2` (sea-dsa `7ac3bc8`). It adds uninterpreted functions (the unit
-attribute `sea.uf` on a declaration, `sea-vc --fp-math=uf`, the `sea.fp`
-math ops `exp`, `log`, `sqrt`, `rsqrt` and `reciprocal` with declared ulp
-bounds, axioms and lemmas over them, `sea-run` executing them,
-`--link-override-uf`, the `fnval` rows in the output and `sea-vc
---agent=uf`), floats in more passes (`sea-summarize-loops`,
-`sea-lift-loops`, `sea-instantiate-assumes`, `sea-promote-allocas`,
-`sea-isolate-allocas` and `sea-erase-mem-ssa`), `sea-qfabv`, a certified
-QF_ABV driver on `sea-terms --arrays-stage` (it works with sea-arena-lean
-0.2.0), and `sea-vc --help` as a short main page with the other options on
-`--help-page=<page>`. Bitwuzla completes its model for unused
-uninterpreted-function and floating-point applications (a `sat` ended in
-`vc.replay-mismatch` where z3 gave a confirmed `sat`),
-`sea-prune-edges` gives the negation it assumes the branch's position, and
-`sea-vc --mem-limit` reports once, with the status of the first fault, and
-sea-vc refuses a `sea.lemma` mark that no lowering made.
+`4c54ad2` (sea-dsa `7ac3bc8`). It adds procedures in seaimp (`seaimp.proc`,
+`seaimp.call` and `seaimp.return`, leaf procedures only, inlined by
+`sea-vc` and `sea-run`) and lets `sea-run` run seaimp modules. It fixes
+`sea-vc --split=@<file>:<line>`, which failed as ambiguous on a branch
+with a dead true edge (a regression of 0.13.0), and refuses an assert with
+a forged `sea.lemma_engine` or `sea.lemma_z3_params`. The loops file has
+`reached_uf_model`, `summary-cex: unconfirmed` is printed for a sat that
+run B does not confirm, and `sea-split-asserts` and `sea-wrap-flags` no
+longer give the ops they build the names of the branch or the flagged op.
+Verdicts are unchanged.
 Some output formats change; the changelog lists them under "Changes that
 affect parsers of the output" ([CHANGELOG.md](../CHANGELOG.md)).
 Linux (x86-64) is the platform the release gates run on. On macOS (arm64), sea-mlir builds from source
@@ -48,7 +42,10 @@ include it (see [Reporting a bug](#reporting-a-bug)).
   structured loops (`sea.loop`) with summaries and the loop write rules
   (`sea-summarize-loops`), cover goals (`sea.cover`, targets of
   `sea-vc --reach`), and user-declared uninterpreted functions (`sea.uf`,
-  with axioms over them as `sea.lemma ... axiom`) ([design/PureFunctions.md](design/PureFunctions.md),
+  with axioms over them as `sea.lemma ... axiom`), and leaf procedures in
+  seaimp (`seaimp.proc` / `seaimp.call`, inlined before anything else)
+  ([design/PureFunctions.md](design/PureFunctions.md),
+  [design/Procedures.md](design/Procedures.md),
   [design/Lemmas.md](design/Lemmas.md),
   [design/UninterpretedFunctions.md](design/UninterpretedFunctions.md),
   [design/PureLoops.md](design/PureLoops.md),
@@ -100,9 +97,9 @@ is part of SeaHorn, not of this release.
 
 ## Getting the binaries
 
-0.13.0 publishes the two Linux x86-64 tarballs below (the standalone
+0.13.1 publishes the two Linux x86-64 tarballs below (the standalone
 `sea-mlir` tarball and the bundle with SeaHorn), each with its `.sha256`
-and `.json` manifest, as assets of the GitHub release `v0.13.0`
+and `.json` manifest, as assets of the GitHub release `v0.13.1`
 ([github.com/seahorn/sea-mlir/releases](https://github.com/seahorn/sea-mlir/releases)).
 The Homebrew tap `seahorn/homebrew-seahorn` carries the formulae with
 Linux x86-64 bottles. There is no macOS tarball; macOS (arm64) bottles of
@@ -229,7 +226,7 @@ LLVM 24 on, the major version of sea-mlir is the LLVM major it builds on:
 `v24.0.0` is pinned to `llvmorg-24.1.0`, minor versions add features
 within one LLVM major, and patch versions fix bugs or move to a later
 24.1.x. The text format of the dialect can change with each major. Until
-then, the 0.x releases (this one is 0.13.0) are previews pinned to a commit
+then, the 0.x releases (this one is 0.13.1) are previews pinned to a commit
 of LLVM `main`. Between releases the pin moves to a newer LLVM commit about
 once a month.
 `just llvm-drift` prints the pin's age (with an llvm-project checkout,

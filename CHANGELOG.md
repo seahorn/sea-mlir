@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.13.1
+
+A patch release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.13.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. New for users of 0.13.0:
+procedures in seaimp (stages 0 and 1: `seaimp.proc`, `seaimp.call` and
+`seaimp.return`, leaf procedures only, inlined by `sea-vc` and `sea-run`),
+and `sea-run` runs seaimp modules. Fixes: `sea-vc --split=@<file>:<line>`
+failed as ambiguous on a branch with a dead true edge (a regression of
+0.13.0), `sea-vc` refuses an assert with a forged `sea.lemma_engine` or
+`sea.lemma_z3_params`, the loops file has `reached_uf_model`,
+`summary-cex: unconfirmed` is printed for a sat that run B does not
+confirm, and `sea-split-asserts` and `sea-wrap-flags` no longer give the
+ops they build the names of the branch or the flagged op. Verdicts are
+unchanged. Some output formats change; the entries under "Changes that
+affect parsers of the output" list them.
 
 ### Changes that affect parsers of the output
 
