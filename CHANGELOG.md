@@ -23,7 +23,8 @@ Each item is described in full in its entry below.
   a key only added; `--unroll-bounds` ignores it).
 - `summary-cex: unconfirmed loops=<n>` is also printed when run B does not
   confirm the summarized program's sat (`uf-cex: unconfirmed`, reason
-  `uf-unconfirmed`), and ends with ` uf=model` (jsonl field `uf`) when
+  `uf-unconfirmed`), and, like the existing line of a settled sat, ends
+  with ` uf=model` (jsonl field `uf`) when
   the sat depends on the model's table of an uninterpreted function.
 
 ### Fixes

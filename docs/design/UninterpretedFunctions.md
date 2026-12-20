@@ -228,7 +228,8 @@ As implemented (first version):
   change it.
 - The cut check of `--unroll-check-cuts`, with or without `--reach`: a
   cut reached only with the model's table is reported reached and marked
-  (`unroll-bound-reached: ... uf=model`, `unroll-cuts: ... uf-model=<n>`),
+  (`unroll-bound-reached: ... uf=model`, `unroll-cuts: ... uf-model=<n>`,
+  and the loops file's `reached_uf_model`),
   status 9 (Unroll.md, "Composition with a job").
 - Run B is the only place that computes the real function: the
   interpreter's `NondetSource::ufValue` default (compute it) and
@@ -360,6 +361,8 @@ As implemented (user declarations):
   taking a sea.uf value from its table is `uf=model`, one before any
   `uf=real` (`ReachHit::ufDependent`, `FuzzSource::ufTaken`). A cut job whose sat depends on the table marks the cut
   `uf=model`: the cut is reached for that function (status 9 as before).
+  A summarized program's sat that depends on the table ends its
+  `summary-cex: unconfirmed` line with `uf=model`.
 - **Parts.** A `--split-asserts` / `--check-inb` part line ends with
   `uf=model` when the part's sat depends on the table (`model-only=`, or
   unconfirmed under `--fp-math=uf`); `--split-asserts` relays the part's
