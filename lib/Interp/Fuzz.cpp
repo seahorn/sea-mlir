@@ -176,7 +176,11 @@ FailureOr<unsigned> ufRowWidth(ProgramOp program, const Assignment &a,
     return w;
   }
   auto fn = module ? module.lookupSymbol<FuncOp>(a.fn) : FuncOp();
-  if (!fn || !isUfDecl(fn)) {
+  // a definition that replaced a sea.uf declaration (--link-override-uf)
+  // takes rows too: sea-run compares them with the body's values
+  const bool overridden =
+      fn && !fn.isExternal() && fn->hasAttr(kUfOverriddenAttrName);
+  if (!fn || !(isUfDecl(fn) || overridden)) {
     error = "'" + formatAssignment(a) +
             "': the module has no sea.uf "
             "declaration @" +

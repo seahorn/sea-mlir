@@ -94,6 +94,13 @@ the loop write rules instead of unrolled
 ([Proving what loops write](../guide/loop-rules.md);
 `sea-vc --agent=loop-rules`).
 
+Code that calls a function sea-vc does not interpret (an external or
+hardware operator, a client callback, `exp` / `log` / `rsqrt` or an op
+with `ulp n`) is verified against a `sea.uf` declaration or the math op
+under `--fp-math=uf`, with axioms and wrappers stating what the proof
+needs of the function ([Uninterpreted functions, axioms, FP math
+ops](sea-vc/uf.md); `sea-vc --agent=uf`).
+
 ### 4. Save the verification package
 
 Save the harness, its property and assumptions, the source revision, the

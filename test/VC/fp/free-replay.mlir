@@ -13,10 +13,10 @@
 // RUN: FileCheck %s --check-prefix=LAMBDA < %t.stored
 // RUN: sea-vc %s --program=stored --lower --mem=lambda --lambda-final-simplify 2>&1 | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --program=stored --lower 2>&1 | FileCheck %s --check-prefix=SAT
-// RUN: %if bitwuzla %{ sea-vc %s --program=arith --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=SAT %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=arith --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=SATBZ %}
 // RUN: %if bitwuzla %{ sea-vc %s --program=arith --reach --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=REACH %}
 // RUN: %if bitwuzla %{ sea-vc %s --program=conv --reach --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=REACH %}
-// RUN: %if bitwuzla %{ sea-vc %s --program=stored --lower --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=SAT %}
+// RUN: %if bitwuzla %{ sea-vc %s --program=stored --lower --solver=bitwuzla 2>&1 | FileCheck %s --check-prefix=SATBZ %}
 
 // A sat answer whose model leaves the inputs of an FP op free: z3's
 // evaluation of the op's term is partial and holds FP forms (an fp numeral
@@ -27,12 +27,17 @@
 // written value whose result has an FP subterm keeps the value as written
 // (lambda.simplify.fp-kept). Under Bitwuzla, whose model completes every
 // input, the result bits of an op the query does not contain are fresh
-// bits without their side constraint: free in the model, a don't-care too
-// (MarshalBitwuzla.hh, bz_fp_bits).
+// bits the check never constrained: the model is completed by the bits of
+// the op's value (MarshalBitwuzla.hh, bz_fp_bits), so every value is
+// compared, no don't-care.
 // SAT-NOT: Error
 // SAT: replay: assert-failed
 // SAT: validate: checked={{[0-9]+}} mismatches=0 dontcare={{[1-9][0-9]*}}
 // SAT: result: sat
+// SATBZ-NOT: Error
+// SATBZ: replay: assert-failed
+// SATBZ: validate: checked={{[0-9]+}} mismatches=0 dontcare=0
+// SATBZ: result: sat
 // REACH-NOT: Error
 // REACH: reach: {{.*}} reachable op=sea.assert replay=reached
 // REACH: reach.summary: targets=1 reachable=1

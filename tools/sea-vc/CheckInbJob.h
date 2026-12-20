@@ -2779,7 +2779,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                   << "\n";
     if (o.ufAxiomInstances)
       out.lines() << "assume.uf-axiom: lemmas=" << o.ufAxiomLemmas
-                  << " instances=" << o.ufAxiomInstances << "\n";
+                  << " instances=" << o.ufAxiomInstances << " scope=program\n";
     if (o.pairIterationAsserts)
       out.lines() << "assume.pair-iteration: program=" << o.pairIterationProgram
                   << " asserts=" << o.pairIterationAsserts << "\n";

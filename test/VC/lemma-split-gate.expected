@@ -57,6 +57,9 @@ fp/exp-uf-trigger.test:loop.mlir program=main OPEN module=error:exit1 split-asse
 ../Dialect/Sea/lemma-invalid.mlir:21 REFUSED lemma.label programs=- -- guide label requires
 ../Dialect/Sea/lemma-invalid.mlir:22 REFUSED lemma.label programs=- -- guide label apply.k.requires
 ../Dialect/Sea/lemma-invalid.mlir:23 REFUSED lemma.label programs=- -- guide label assert0
+../Dialect/Sea/lemma-invalid.mlir:24 REFUSED lemma.signature programs=- -- requires left out, a body with other arguments than ensures
+../Dialect/Sea/lemma-invalid.mlir:25 REFUSED lemma.region programs=- -- requires left out and an empty ensures
+../Dialect/Sea/lemma-invalid.mlir:26 REFUSED no-kind programs=- -- a written requires that is empty (the ODS region constraint names no kind)
 ../Dialect/Sea/lemma-axiom-invalid.mlir:0 REFUSED lemma.region programs=- -- an axiom with a body
 ../Dialect/Sea/lemma-axiom-invalid.mlir:1 REFUSED lemma.region programs=- -- a lemma without a body
 ../Dialect/Sea/lemma-axiom-invalid.mlir:2 REFUSED lemma.axiom-engine programs=- -- an axiom with engine / z3_params
@@ -81,6 +84,7 @@ split-asserts-unroll-ctx.mlir REFUSED no-kind programs=fails,main -- a loop prog
 fp/exp-uf-trigger.test:trigreq.mlir REFUSED lemma.trigger-requires programs=main -- a trigger axiom with a requires
 fp/exp-uf-trigger.test:sealoop.mlir REFUSED uf-instantiate.region programs=main -- a trigger function applied in a sea.loop body; main keeps the axiom, so its run refuses alike
 fp/exp-uf-axioms.test:theorem.mlir REFUSED lemma.uf programs=main -- a theorem over sea.fp.exp
+../Transforms/instantiate-axioms-box.mlir REFUSED uf-instantiate.region programs=p -- a trigger function applied in a sea.box.set body; main keeps the axiom, so its run refuses alike
 fp/exp-uf-jobs.test:lemma.mlir REFUSED lemma.uf programs=main -- a theorem over sea.fp.exp through a macro
 uf-decl-axioms.test:thm.mlir REFUSED lemma.uf programs=main -- a theorem over a sea.uf declaration
 uf-decl-jobs.test:lemma.mlir REFUSED lemma.uf programs=main -- a theorem over a sea.uf declaration

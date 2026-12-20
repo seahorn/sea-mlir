@@ -6,6 +6,10 @@
 
 Each item is described in full in its entry below.
 
+- `sea.lemma` prints no `requires` region when it is the constant true
+  (`sea.const 1 : i1; sea.yield`): `sea-opt` output and the parts
+  `sea-split-lemmas` writes. Scripts that read lemmas from printed IR
+  take an absent `requires` as true.
 - `sea-vc --help` lists only the main options (and the help pages); the
   others are on `sea-vc --help-page=<page>`. Scripts that look up an
   option read `--help-hidden` (unchanged: every option) or the pages.
@@ -26,6 +30,17 @@ Each item is described in full in its entry below.
   `uf.value:` lines end with ` ulp=<n> [steps=<d>]` for an op with a
   declared bound; the jsonl `uf-value` field `fn` is the op's short name
   (`exp`, `log`, `rsqrt`, `sqrt`, `reciprocal`), with `ulp` and `steps`.
+- Message texts of the `sea.uf` / axiom diagnostics changed (the kinds
+  stay; new kinds `func.signature`, `func.result`, `uf.visibility`,
+  `func.visibility` for verifier errors that had none, and the warning
+  `uf.cex-unconfirmed`): the fix comes first and no text names an
+  internal pass or run. Additive output fields: `uf.value:` lines end
+  with ` floats=<op>(<x>)=<m> real_floats=<r>` (jsonl `uf-value` fields
+  `floats`, `real_floats`); `uf.instances:` and `lemmas:` (axioms) end
+  with ` scope=module`, `uf.axiom:` and `assume.uf-axiom:` with
+  ` scope=program` (jsonl field `scope` on `lemmas`): the counts are over
+  the module, or per program. Added, not renamed, so consumers that match
+  the old fields (utils/check-lemma-split.py) keep working.
 - New with `sea.uf` declarations only (no option): `vc.ackermann-uf:` lines
   for `fn.<symbol>`, the ledger line `assume.uf-function: funcs=<n>
   calls=<n> names=<list>`, `vc.uf-model:`, the line `fnval: fn=<f>
@@ -91,9 +106,77 @@ Each item is described in full in its entry below.
 - The error kind `summarize.float-value` is gone; the summary manifest of
   a program with floats lists float arguments (`"type": "f32"`) in a
   function's `args`.
+- The error `link.uf-axiom-overridden` is gone: sea-vc and
+  `sea-lower-lemmas` prove an axiom over a function that
+  `--link-override-uf` gave a body as a lemma (warning
+  `link.uf-axiom-proved`; its obligation `lemma.<A>`, in `sea.lemmas`,
+  `lemmas: count=` and `assume.lemma-obligations`, not in `axioms=`,
+  `uf.axiom:` or `assume.uf-axiom`). New error kinds
+  `link.uf-axiom-mixed` and `split-lemmas.axiom-overridden`.
+- `sea-opt --sea-instantiate-axioms` (standalone) treats a call of a
+  definition marked `sea.uf_overridden` that is no trigger function as a
+  macro call: one that reaches a trigger application is now
+  `uf-instantiate.call` (inline calls first), where before the pass made
+  no instance inside it. sea-vc inlines such calls first and is unchanged.
+- New in `sea-run` with `--link-override-uf` and rows of the overridden
+  function: the line `fnrows: overridden=<f,...> agree=<n> differ=<n>
+  unused=<m>` (record `fnrows`, fields `overridden`, `agree`, `differ`,
+  `unused`) and the warning kind `interp.fn-row-overridden-differs`.
+  Without the option nothing changes.
 
 ### Changes
 
+- `bin/sea-qfabv` (`utils/sea-qfabv`): decides a QF_ABV query
+  (one-dimensional arrays of bit-vectors indexed by bit-vectors) by two
+  certified stages joined by a hash: `sea-terms --arrays-stage=<p>` (new:
+  a fragment check before any work, the array and bit-vector rules of
+  `sea-vc --simplify --simplify-arrays` and the Ackermann reduction, with
+  the rewrite log of the layer arrays, checked by `sea-arena-elab` and
+  `sea-arena-vcheck`), then the path of `sea-qfbv --mode=cert` on its
+  output, whose log names that file by SHA-256. Outside the fragment the
+  answer is `unknown` with a reason (`array-bool-elem`, `array-ext` for an
+  equation of arrays: no extensionality, and others). Needs the Lean tools.
+  The SMT-LIB conversion and the driver are not verified
+  (docs/design/QfbvDriver.md, "QF_ABV").
+- An axiom over a `sea.uf` declaration that `--link-override-uf` replaced
+  by a definition is proved on that body instead of refused: sea-lower-lemmas
+  makes it the theorem with requires R and ensures `!when | E` (obligation
+  `R & when -> E`, a branch of the run; each application `assert R; assume
+  !when | E`), and its answers rest on that obligation, not on an axiom.
+  Trigger axioms keep their instances, applications of the theorem: sea-vc
+  instantiates them before the body is inlined. Refused: such an axiom
+  that also mentions an uninterpreted function (`link.uf-axiom-mixed`), a
+  linked body of a trigger function that applies another trigger function
+  with a linked body (`uf-instantiate.call`), and
+  the axiom in `sea-split-lemmas` (`split-lemmas.axiom-overridden`;
+  docs/design/UninterpretedFunctions.md, section 9, "Override").
+- `sea-run --link=<file> --link-override-uf` accepts the rows
+  `fn.<f>@<args>=<v>` (and the `fnval:` lines of a sea-vc counterexample)
+  of a function whose definition replaced a `sea.uf` declaration; before,
+  such a row was `interp.input-fn` and the user stripped them by hand. The
+  run computes the function by its body and compares each row with the
+  body's value when it reaches that argument: a row that differs warns
+  `interp.fn-row-overridden-differs` (function, argument, both values; float
+  forms for float types), the new line `fnrows: overridden= agree= differ=
+  unused=` counts the rows that agree, differ, or were not reached. It
+  shows a counterexample that relied on a table value the body does not
+  compute. Without `--link-override-uf` nothing changes.
+- `requires` is optional on `sea.lemma`: left out, it is the constant
+  true, as `when` is (docs/design/Lemmas.md, "Syntax"). The parser builds
+  the true region over ensures' arguments; no pass changes.
+- `sea-vc --agent=uf`: a workflow topic for uninterpreted functions
+  (`sea.uf`), axioms and `--fp-math=uf` (when to use a UF, an axiom or a
+  wrapper; the syntax; commands; the output lines; the sea-run side); the
+  `verify` topic points to it. `sea-vc --help-page=uf` ends with the same
+  syntax block, one module that `sea-vc --lower --fp-math=uf` proves
+  (test/Tools/uf-syntax.test). The `--fp-math=uf` help says that the
+  bound and the special values are not encoded. docs/agents/sea-vc/uf.md
+  starts with a worked example and the wrapper pattern for special
+  values and known cases (a `sea.func` that selects the exact value at
+  those inputs and applies the op or UF otherwise), which closes
+  FpMath.md O-M4 `fp-special-in-uf` without an encoding change.
+  `sea-run --agent=run` describes sea.uf rows, bounded-op draws and the
+  axiom checks.
 - `sea-vc --help` is a short main page (under 6 KB, was 13.4 KB: agent
   harnesses cut long output in the middle): the options of the common
   workflows (`--program`, `--link`, `--solver`, `--timeout`,
@@ -302,6 +385,23 @@ Each item is described in full in its entry below.
 - `sea-promote-allocas`, `sea-isolate-allocas` and `sea-erase-mem-ssa`
   take programs with floats (a float reaches memory only as the integer
   of a `sea.bitcast`). No pass refuses floats any more.
+
+### Fixes
+
+- `sea-vc --solver=bitwuzla`: a `sat` whose replay needs the value of a
+  floating-point term the query does not contain (the argument of an
+  unused `sea.call` of a `sea.uf`, or of an unused `log`, `exp`, `rsqrt`
+  or bounded `sqrt` under `--fp-math=uf`; a live one's argument that
+  `--simplify` rewrote in the query) ended with `vc.replay-mismatch`,
+  status 2, `result: unknown`, where z3 gave a confirmed `sat`.
+  Bitwuzla's model left the fresh bits of such a term unevaluated; it now
+  completes them by the bits of the term's value, a model extension (the
+  bits satisfy their constraint `to_fp(b) = r`; a NaN's are read only
+  under the canonical-NaN ite). Values that were don't-cares under
+  Bitwuzla (`validate: dontcare=`) are now compared, as under z3
+  (docs/design/FloatingPoint.md, "Model read-back"). Test only:
+  `sea-vc --x-replay-perturb=<op>` flips the model's value of an op's
+  results before the comparison, so tests show a mismatch fires.
 
 ## 0.12.0
 

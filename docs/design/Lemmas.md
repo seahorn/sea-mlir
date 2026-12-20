@@ -64,6 +64,11 @@ sea.program @main {
 - `requires` and `ensures`: one block of pure integer ops (the rule of a
   `sea.func` body: no effect, no control flow, no `nsw` / `nuw`; macro calls
   allowed) ending in `sea.yield` of an i1. They mention only the arguments.
+- `requires` is optional. Left out, it is the constant true: the parser
+  builds the region `%t = sea.const 1 : i1; sea.yield %t` over ensures'
+  block arguments, so every lemma has a requires region and the passes
+  see no difference. The printer leaves out a requires of exactly that
+  form (a true requires with any other op in its block is printed).
 - `body`: a loop-free CFG of pure integer ops, `sea.assert` (a guide),
   `sea.apply` of another lemma, `sea.br` / `sea.cond_br` (case splits) and
   `sea.lemma.end`, the end of a proof path. An empty proof is a body of one
@@ -82,7 +87,7 @@ sea.program @main {
   uninterpreted functions (section "Axioms" below). `trigger` (unit, on
   an axiom only): instantiate it at every application of its trigger
   function (UninterpretedFunctions.md, 9.4).
-- `when` (optional, axioms only, between `requires` and `ensures`): the
+- `when` (optional, axioms only, after `requires` and before `ensures`): the
   guard of an axiom's fact, a region of the form of requires. Absent, the
   guard is true. On a theorem it is `lemma.when-theorem`: a theorem's
   condition is its requires.
@@ -104,11 +109,7 @@ function a `sea.uf` stands for is the user's: an axiom narrows the
 functions an answer holds for, and the tools take no side.
 
 ```mlir
-sea.lemma @exp_pos axiom requires {
-^bb0(%x: f32):
-  %ok = sea.const 1 : i1
-  sea.yield %ok
-} when {
+sea.lemma @exp_pos axiom when {           // requires left out: true
 ^bb0(%x: f32):
   %ok = sea.fp.cmp ord, %x, %x : f32     // x is not NaN
   sea.yield %ok
@@ -179,6 +180,13 @@ sea.lemma @exp_pos axiom requires {
   requires is true, so it has nothing to assert).
 - No `engine` or `z3_params` (`lemma.axiom-engine`): there is nothing to
   prove.
+- An axiom over a `sea.uf` declaration that `--link-override-uf` replaced
+  by a definition is a claim about that body: sea-lower-lemmas proves it
+  as a theorem with requires R and ensures `!G | E` (obligation `assume
+  R; assert !G | E`, i.e. `R & G -> E`; application `assert R; assume
+  !G | E`), in `sea.lemmas`, not in the axiom ledger; its triggers stay,
+  as theorem applications (UninterpretedFunctions.md, section 9,
+  "Override").
 - `sea.lemma @A axiom trigger ...`: instantiated automatically. The
   trigger is the application in requires / when / ensures whose operands
   are the axiom's arguments in order (`lemma.trigger` if there is none);

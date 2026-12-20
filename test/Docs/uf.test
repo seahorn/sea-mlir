@@ -1,0 +1,77 @@
+# docs/agents/sea-vc/uf.md runs as written (Inputs/doc-source-check.py):
+# the page shows Inputs/uf-syntax.mlir (also printed by sea-vc
+# --help-page=uf and --agent=uf: test/Tools/uf-syntax.test),
+# Inputs/rsqrt-special.mlir and Inputs/mod-wrap.mlir verbatim, every `$ `
+# command of the page is a RUN line below, and the checks pin the lines
+# the page explains. The wrapper pattern (the page's "Special values and
+# known cases"): a claim that needs rsqrt(+0) = +inf or x mod n for
+# x < 2n is unsat through the wrapper and unknown / sat on the bare op or
+# UF; the wrapper agrees with sea-run's reference at every special input.
+REQUIRES: z3
+
+RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/uf-syntax.mlir %S/Inputs/rsqrt-special.mlir %S/Inputs/mod-wrap.mlir %t/
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/agents/sea-vc/uf.md uf-syntax.mlir %S/Inputs/uf-syntax.mlir | FileCheck %s --check-prefix=SRC1
+SRC1: doc-source: uf-syntax.mlir ok
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/agents/sea-vc/uf.md rsqrt-special.mlir %S/Inputs/rsqrt-special.mlir | FileCheck %s --check-prefix=SRC2
+SRC2: doc-source: rsqrt-special.mlir ok
+RUN: %python %S/Inputs/doc-source-check.py source %sea_src_root/docs/agents/sea-vc/uf.md mod-wrap.mlir %S/Inputs/mod-wrap.mlir | FileCheck %s --check-prefix=SRC3
+SRC3: doc-source: mod-wrap.mlir ok
+RUN: %python %S/Inputs/doc-source-check.py commands %sea_src_root/docs/agents/sea-vc/uf.md %s | FileCheck %s --check-prefix=CMDS
+CMDS: doc-commands: 7 ok
+RUN: cd %t
+
+# Worked example: unsat on the axioms; without the trigger instance a
+# counterexample for the model's g; sea-run checks the trigger axiom
+RUN: sea-vc uf-syntax.mlir --lower --fp-math=uf | FileCheck %s --check-prefix=SYN
+SYN: {{^}}uf.instances: lemma=g_le n=1
+SYN: {{^}}assume.uf-axiom: lemmas=2 instances=2
+SYN: {{^}}assume.uf-function: funcs=1 calls=1 names=g
+SYN: {{^}}uf.axioms-consistency: consistent
+SYN: {{^}}result: unsat
+RUN: sea-vc uf-syntax.mlir --lower --fp-math=uf --uf-instantiate=none 2>/dev/null | FileCheck %s --check-prefix=NOTRIG
+NOTRIG: {{^}}fnval: fn=g arg={{[0-9]+}},{{[0-9]+}} value={{[0-9]+}} origin=model
+NOTRIG: {{^}}uf-cex: confirmed path=same model-only=g
+NOTRIG: {{^}}result: sat
+RUN: sea-run uf-syntax.mlir --input=x=1,y=5,f=0,fn.g@1,5=7 | FileCheck %s --check-prefix=RUNV
+RUNV: {{^}}status: lemma-violated
+RUNV: {{^}}message: axiom violated: @g_le. Fix the axiom or drop it
+RUN: sea-run uf-syntax.mlir --input=x=1,y=5,f=0,fn.g@1,5=3 | FileCheck %s --check-prefix=RUNOK
+RUNOK: {{^}}status: halted
+
+# rsqrt: unsat through the wrapper; the bare op's model needs a value
+# outside its declaration at +0, so run B does not confirm it: unknown
+RUN: sea-vc rsqrt-special.mlir --lower --fp-math=uf --program=wrapped | FileCheck %s --check-prefix=UNSAT
+RUN: not sea-vc rsqrt-special.mlir --lower --fp-math=uf --program=bare | FileCheck %s --check-prefix=RBARE
+UNSAT: {{^}}result: unsat
+RBARE: {{^}}uf.value: rsqrt(0) = {{[0-9]+}} real=2139095040 type=f32 ulp=1
+RBARE: {{^}}uf-cex: unconfirmed
+RBARE: {{^}}result: unknown
+
+# the wrapper's cases are the reference: in sea-run (which computes
+# rsqrt) the wrapper's result equals the op's at +0, -0, +inf, -inf, a
+# quiet and a signaling NaN, a negative normal and a negative subnormal
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0x00000000 | FileCheck %s --check-prefix=AGREE
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0x80000000 | FileCheck %s --check-prefix=AGREE
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0x7F800000 | FileCheck %s --check-prefix=AGREE
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0xFF800000 | FileCheck %s --check-prefix=AGREE
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0x7FC00000 | FileCheck %s --check-prefix=AGREE
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0x7F800001 | FileCheck %s --check-prefix=AGREE
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0xBF800000 | FileCheck %s --check-prefix=AGREE
+RUN: sea-run rsqrt-special.mlir --program=wrapped --trace --input=0=0x80000001 | FileCheck %s --check-prefix=AGREE
+AGREE: {{^}}value: sea.fp.rsqrt {{.*}} = [[R:[0-9]+]]{{$}}
+AGREE: {{^}}value: sea.call {{.*}} = [[R]]{{$}}
+AGREE: {{^}}status: halted
+
+# x mod n: unsat through the wrapper; the bare UF: a counterexample for
+# the model's uf_mod
+RUN: sea-vc mod-wrap.mlir --lower --program=wrapped | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc mod-wrap.mlir --lower --program=bare | FileCheck %s --check-prefix=MBARE
+MBARE: {{^}}fnval: fn=uf_mod arg={{[0-9]+}},{{[0-9]+}} value={{[0-9]+}} origin=model
+MBARE: {{^}}uf-cex: model model-only=uf_mod
+MBARE: {{^}}result: sat
+# the wrapper is x mod n where it is exact: run with uf_mod's row
+RUN: sea-run mod-wrap.mlir --program=wrapped --input=x=13,n=7,fn.uf_mod@13,7=6 | FileCheck %s --check-prefix=MEXEC
+MEXEC: {{^}}status: halted
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

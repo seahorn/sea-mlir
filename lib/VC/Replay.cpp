@@ -306,7 +306,8 @@ private:
 
 ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
                                SeaOpSem &sem, OpSemContext &ctx,
-                               bool addr0IsNull, bool memhavocNullNoop) {
+                               bool addr0IsNull, bool memhavocNullNoop,
+                               llvm::StringRef perturbOp) {
   ReplayResult result;
   ModelSource source(model, sem, ctx);
   RunOptions options;
@@ -322,6 +323,9 @@ ReplayResult replayAndValidate(ProgramOp program, solver::Model &model,
     Expr t = sem.solverTerm(sem.lookup(v, ctx));
     Expr m = t ? model.eval(t, /*complete=*/false) : Expr();
     std::optional<llvm::APInt> mv = numeralToAPInt(m, interp.getBitWidth());
+    if (mv && !perturbOp.empty() && v.getDefiningOp() &&
+        v.getDefiningOp()->getName().getStringRef() == perturbOp)
+      mv->flipBit(0);
     // a term rather than a value: the model leaves it unconstrained (the
     // value does not matter): nothing to compare
     if (!mv && m && !isOpX<NONDET>(m)) {

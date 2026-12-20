@@ -184,7 +184,8 @@ static cl::list<std::string> linkFiles(
 static cl::opt<bool> linkOverrideUf(
     "link-override-uf",
     cl::desc("With --link: a definition replaces a sea.uf declaration of its "
-             "name (warning link.uf-overridden); default off: "
+             "name (warning link.uf-overridden); axioms over it are "
+             "proved as lemmas against the body (sea-vc); default off: "
              "link.uf-defined"),
     sea::helpPageOnly, cl::cat(catUf));
 
@@ -980,7 +981,8 @@ static cl::opt<FpMath>
                                  "error vc.fp-op-unsupported (default)"),
                       clEnumValN(FpMath::Uf, "uf",
                                  "an uninterpreted function per (op, type, "
-                                 "mode, n); a sat is replayed with the "
+                                 "mode, n): bound and special values not "
+                                 "encoded; a sat is replayed with the "
                                  "model's values and with run B (uf-cex:)")),
            cl::init(FpMath::Refuse), sea::helpMain, cl::cat(catUf));
 // axioms over uninterpreted functions (UninterpretedFunctions.md, 9.6)
@@ -1048,6 +1050,12 @@ static cl::opt<bool> memLimitPlantReplay(
     "x-mem-limit-plant-replay", cl::Hidden,
     cl::desc("Test only: the replay hits the memory limit as it starts"),
     cl::init(false), cl::cat(catSlow));
+
+static cl::opt<std::string> replayPerturb(
+    "x-replay-perturb", cl::Hidden,
+    cl::desc("Test only: the replay's validation flips the low bit of the "
+             "model's value of every result of ops of this name"),
+    cl::value_desc("op"), cl::init(""), cl::cat(catReplay));
 
 static cl::opt<bool> modelTrailPlantSkip(
     "x-model-trail-plant-skip", cl::Hidden,
@@ -2828,8 +2836,11 @@ static cl::opt<std::string>
 
 // --help: the pointer to --agent first (the overview) and last; the
 // overview's second line names the help pages (built in main, once every
-// option is registered)
-static const sea::HelpPages helpPages{"sea-vc", helpPageCategories};
+// option is registered); the uf page ends with the syntax of UFs and axioms
+// (AgentGuideText.h)
+static const sea::HelpPageText helpPageTexts[] = {{&catUf, seavc::kUfHelpText}};
+static const sea::HelpPages helpPages{"sea-vc", helpPageCategories,
+                                      helpPageTexts};
 static const std::string helpEpilogue =
     "\n" + sea::agentPointer("sea-vc") + "\n";
 static cl::extrahelp helpMore(helpEpilogue.c_str());
@@ -3768,10 +3779,6 @@ int main(int argc, char **argv) {
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
                   << "\n";
   }
-  // an axiom over a sea.uf the link replaced: no proof of it here
-  // (UninterpretedFunctions.md, section 9, "As implemented (axioms)")
-  if (failed(sea::refuseOverriddenAxioms(*module)))
-    return 1;
   // covers (sea.cover): reach targets of kind covers, otherwise ignored by
   // the query; erased here, before any job or pass sees them, unless the
   // run is a reach run (erased after the reach sites are tagged, so that the
@@ -3839,7 +3846,22 @@ int main(int argc, char **argv) {
                       "axioms marked `trigger` and --uf-instantiate=none: "
                       "only their sea.apply instances are used");
     if (hasTriggers && ufInstantiate == UfInstantiate::Unary) {
-      if (failed(sea::inlineCalls(*module)))
+      // the calls of a trigger function with a linked body (a sea.uf
+      // declaration --link-override-uf replaced) stay until after the
+      // lowering of lemmas: they are applications for the triggers, whose
+      // instances are then applications of a theorem; every other macro,
+      // linked bodies included, is inlined here
+      // (UninterpretedFunctions.md, section 9, "Override")
+      llvm::StringSet<> keep;
+      for (sea::LemmaOp l : module->getOps<sea::LemmaOp>())
+        if (l.getTrigger())
+          if (std::optional<sea::UfApplication> t = sea::triggerOf(l);
+              t && sea::ufOverriddenCallee(t->op))
+            keep.insert(t->fn);
+      if (failed(sea::inlineCalls(*module, [&](sea::FuncOp f) {
+            return f->hasAttr(sea::kUfOverriddenAttrName) &&
+                   keep.contains(f.getSymName());
+          })))
         return 1;
       sea::AxiomInstantiateOptions io;
       io.maxInstances = ufInstancesWarn;
@@ -3849,7 +3871,8 @@ int main(int argc, char **argv) {
       if (failed(n))
         return 1;
       for (const auto &[l, k] : n->perAxiom)
-        vout() << "uf.instances: lemma=" << l << " n=" << k << "\n";
+        vout() << "uf.instances: lemma=" << l << " n=" << k
+               << " scope=module\n";
     }
     // a theorem over an uninterpreted function (a math op under
     // --fp-math=uf, isFpMathUf; a sea.uf call) would have its obligation in the
@@ -3861,19 +3884,8 @@ int main(int argc, char **argv) {
       if (Operation *e = lemma.isAxiom() ? nullptr
                                          : sea::firstUfApplication(
                                                lemma, fpMath == FpMath::Uf)) {
-        const std::string what =
-            sea::isFpMathUf(e)
-                ? e->getName().getStringRef().str()
-                : "@" + sea::ufNameOf(e) + " (a sea.uf declaration)";
-        sea::diag::error(
-            "lemma.uf",
-            "lemma @" + lemma.getSymName().str() + " mentions " + what +
-                " (in its regions or a macro they call): its obligation "
-                "would be proved with the function uninterpreted; only "
-                "axioms (`axiom`, no obligation) may mention an "
-                "uninterpreted function (a math op under --fp-math=uf or "
-                "a sea.uf call; docs/design/UninterpretedFunctions.md, 9.1)",
-            e->getLoc());
+        sea::diag::error("lemma.uf", sea::lemmaUfMessage(lemma.getSymName(), e),
+                         e->getLoc());
         return 1;
       }
     FailureOr<sea::LemmaCounts> lc =
@@ -3920,6 +3932,14 @@ int main(int argc, char **argv) {
     if (lc->lemmas) {
       // each obligation is a branch ending in its own sea.halt: only the
       // lowering gives the BMC form
+      if (!lower && lc->axioms == lc->lemmas) {
+        sea::diag::error("lemma.lower",
+                         "the input has axioms: add --lower, which turns each "
+                         "axiom application (a sea.apply, or a trigger's "
+                         "instance) into an assumption of the program "
+                         "(docs/design/UninterpretedFunctions.md, section 9)");
+        return 1;
+      }
       if (!lower) {
         sea::diag::error("lemma.lower",
                          "the input has lemmas: they need --lower (each "
@@ -3936,8 +3956,10 @@ int main(int argc, char **argv) {
       // application an instance
       if (lc->axioms) {
         rec.num("axioms", lc->axioms).num("instances", lc->instances);
+        rec.str("scope", "module");
         rec.text += " axioms=" + std::to_string(lc->axioms) +
-                    " instances=" + std::to_string(lc->instances);
+                    " instances=" + std::to_string(lc->instances) +
+                    " scope=module";
       }
       gOut->emit(rec);
       // z3_params: warned about once the program is chosen (below), on
@@ -5379,13 +5401,8 @@ int main(int argc, char **argv) {
       mathOp = nullptr;
     }
     if (mathOp) {
-      sea::diag::error(
-          "vc.fp-op-unsupported",
-          mathOp->getName().getStringRef().str() +
-              (sea::fpUlpOf(mathOp) ? " with a declared bound (ulp)" : "") +
-              " is computed by sea-run only; sea-vc encodes it only as an "
-              "uninterpreted function, --fp-math=uf (docs/design/FpMath.md)",
-          mathOp->getLoc());
+      sea::diag::error("vc.fp-op-unsupported",
+                       sea::fpOpUnsupportedMessage(mathOp), mathOp->getLoc());
       return 1;
     }
   }
@@ -7550,10 +7567,11 @@ int main(int argc, char **argv) {
       if (ufAck.applicationTerms() && ufAck.binders()) {
         sea::diag::error(
             "vc.uf-binder",
-            "the query has uninterpreted function applications "
-            "(math ops under --fp-math=uf, sea.uf calls) and a "
-            "quantifier or lambda (e.g. --mem=lambda's memories): an "
-            "application under a binder is not lowered in the first version "
+            "use the default memory encoding (--mem=array), or drop the "
+            "uninterpreted functions: the query has uninterpreted function "
+            "applications (math ops under --fp-math=uf, sea.uf calls) and a "
+            "quantifier or lambda (--mem=lambda memories use them), and an "
+            "application under a binder is not lowered "
             "(docs/design/UninterpretedFunctions.md, section 5)");
         return 1;
       }
@@ -7593,8 +7611,10 @@ int main(int argc, char **argv) {
                 " functional-consistency constraints of uninterpreted "
                 "functions (vc.ackermann-uf), above --uf-pairs-warn=" +
                 Twine(unsigned(ufPairsWarn)) +
-                " (an untuned tripwire): many distinct arguments, each pair "
-                "a w-bit equality and an implication");
+                " (--uf-pairs-warn): raise the option to silence this, or "
+                "reduce the number of distinct arguments the functions are "
+                "applied to (many distinct arguments make many pairs, each a "
+                "w-bit equality and an implication)");
       lap("uf-ackermann");
       SEA_PHASE_END(ufPhase)
           .kv("apps", t.apps)
@@ -8595,11 +8615,13 @@ int main(int argc, char **argv) {
       if (axiomInstanceCount) {
         vcAssumes.site(Name::UfAxiom, "lemmas", axiomInstances.size());
         vcAssumes.site(Name::UfAxiom, "instances", axiomInstanceCount);
+        vcAssumes.site(Name::UfAxiom, "scope", llvm::StringRef("program"));
         for (const auto &[l, n] : axiomInstances)
           r.line("uf.axiom")
               .value(l)
               .kv("instances", n)
               .kv("check", "none")
+              .kv("scope", "program")
               .brunch(sea::stats::Brunch::Off);
       }
       // a pair program: the iteration program's asserts it assumes
@@ -10092,9 +10114,9 @@ int main(int argc, char **argv) {
     Phase replayPhase("replay");
     if (memLimitPlantReplay && memLimit)
       memLimitHit();
-    sea::ReplayResult replay =
-        sea::replayAndValidate(program, replayModel, sem, ctx, addr0IsNull,
-                               memhavocNull == MemhavocNull::Noop);
+    sea::ReplayResult replay = sea::replayAndValidate(
+        program, replayModel, sem, ctx, addr0IsNull,
+        memhavocNull == MemhavocNull::Noop, replayPerturb);
     SEA_PHASE_END(replayPhase)
         .kv("status", sea::stringifyRunStatus(replay.run.status))
         .kv("checked", replay.checked)
@@ -10754,12 +10776,10 @@ int main(int argc, char **argv) {
           sea::axiomInstanceOf(runB.run.at)) {
         gOut->flush();
         sea::diag::error("uf.axiom-violated",
-                         "run B (--fp-math=uf, the values the ops' "
-                         "declarations allow) on the model's inputs: " +
-                             runB.run.message +
-                             "; the answer rests on the axiom, and the "
-                             "axiom is false for the function this run "
-                             "computes",
+                         runB.run.message +
+                             " (found on the model's inputs, with the values "
+                             "the ops' declarations allow; the answer rests "
+                             "on this axiom)",
                          runB.run.at->getLoc());
         gResultReason = "uf-axiom-violated";
         return settleSat(4);
@@ -10842,6 +10862,12 @@ int main(int argc, char **argv) {
           if (bounds[i].steps)
             os << " steps=" << *bounds[i].steps;
         }
+        // the float forms of the argument, the model's value and the
+        // reference (the bits above are unsigned decimal)
+        std::string fl = sea::ufCallText(u, opName, u.value);
+        std::string realFl = sea::ufValueText(u, bounds[i].ref);
+        rec.str("floats", fl).str("real_floats", realFl);
+        os << " floats=" << fl << " real_floats=" << realFl;
         gOut->emit(rec);
       }
       sea::out::Record rec("uf-cex");
@@ -10853,6 +10879,12 @@ int main(int argc, char **argv) {
       addModelOnly(rec);
       gOut->emit(rec);
       gOut->flush();
+      sea::diag::warn(
+          "uf.cex-unconfirmed",
+          "the counterexample needs values the declarations of the ops do "
+          "not allow (the uf.value: lines show them); an axiom "
+          "(sea.lemma ... axiom) can rule them out, see sea-vc "
+          "--help-page=uf");
       gResultReason = "uf-unconfirmed";
       return settleSat(10);
     }
@@ -10925,11 +10957,10 @@ int main(int argc, char **argv) {
       gOut->flush();
       sea::diag::warn(
           "uf.axioms-vacuous",
-          "the query's facts with the axiom instances are unsat, and sat "
-          "without them: every execution of the program falsifies an "
-          "instance on its path (the axioms contradict each other or the "
-          "program's facts there); the unsat holds for every function that "
-          "satisfies the axioms, and says nothing of the property "
+          "check that the axioms do not contradict each other or the "
+          "program's assumes: the query is unsat with the axiom instances "
+          "and sat without them, so the axioms rule out every execution and "
+          "the proof says nothing about the property "
           "(docs/design/UninterpretedFunctions.md, 9.6)");
     }
     if (StringRef(answer) == "unknown")

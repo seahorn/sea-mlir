@@ -46,6 +46,7 @@ DECIDE (goal -> start with):
                                                              (--agent=reach)
   script the output            --format=jsonl                (--agent=output)
   pick inputs from a script    --fuzz-serve                  (--agent=serve)
+  sea.uf values, check axioms  fn.<f>@<args>=<v> rows, --fuzz (--agent=run)
 
 STATUS (exit code; full list: --agent=status):
   0 the run ended: read `status:` (assert-failed is 0 too); --fuzz: the
@@ -126,7 +127,19 @@ FOOT-GUNS:
     range saturates: warning interp.fp-to-int-saturated, counted in
     assume.fp-to-int-in-range: uses=<n> (docs/design/FloatingPoint.md).
     sea.fp.exp / log / rsqrt are correctly rounded (to_nearest_even only),
-    sqrt / reciprocal in every mode; exp / log / rsqrt are sea-run only.
+    sqrt / reciprocal in every mode (sea-vc: uninterpreted functions
+    under --fp-math=uf only, no bound, no special values encoded).
+
+UFS AND AXIOMS (sea-vc --agent=uf):
+  - A call of a sea.uf takes the row fn.<f>@<a>[,<b>]=<v> (--input,
+    --input-file, a run's fnval: lines), else --missing or the fuzzer's
+    value; --link=f.mlir --link-override-uf runs f.mlir's body instead.
+  - An op with `ulp n` takes its row, checked (out of bound, or not the
+    reference at a special input: interp.fp-bound), else the reference;
+    --missing=random and --fuzz draw within the bound.
+  - Axioms (sea.lemma axiom) are checked at each sea.apply and, marked
+    trigger, at every call of their function: a false instance is status
+    lemma-violated (message axiom violated: @<A>).
 
 MORE: docs/agents/sea-run/run.md (inputs, contexts, keys),
 docs/agents/sea-run/memory.md, docs/reference/semantics.md;
@@ -436,6 +449,7 @@ LINES (text, stable order -> jsonl kind):
   status: at: assert-at: assert-op: assert-ctx: assert-path:
   box-all-false: reached: message: deferred:          status (one record)
   steps:, interp.shadow-outside:, assume.*:, fuzz.*:  stat
+  fnrows: overridden= agree= differ= unused=          fnrows
   reach: <id> ...                                     reach
   `jq -r .text` gives back the text output.
 

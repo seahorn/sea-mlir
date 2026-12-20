@@ -92,7 +92,8 @@ static cl::list<std::string> linkFiles(
 static cl::opt<bool> linkOverrideUf(
     "link-override-uf",
     cl::desc("With --link: a definition replaces a sea.uf declaration of its "
-             "name (warning link.uf-overridden); default off: "
+             "name (warning link.uf-overridden); axioms over it are "
+             "proved as lemmas against the body (sea-vc); default off: "
              "link.uf-defined"),
     cl::cat(catRun));
 
@@ -419,6 +420,85 @@ static std::string locText(Location l) {
 }
 
 static sea::out::Record statusRecord(const sea::RunResult &r);
+
+/// A row of an overridden function (--link-override-uf: its definition
+/// replaced a sea.uf declaration) the body does not compute: the warning
+/// interp.fn-row-overridden-differs, with the float forms for float types.
+static void warnDifferingFnRows(const sea::RunResult &r) {
+  for (const sea::FnRowCheck &c : r.fnRows) {
+    if (c.row == c.body)
+      continue;
+    auto call = llvm::cast<sea::CallOp>(c.op);
+    const std::string fn = call.getCallee().str();
+    auto dec = [](const llvm::APInt &v) {
+      return llvm::toString(v, 10, /*Signed=*/false);
+    };
+    std::string msg = "drop the input row fn." + fn + "@" +
+                      sea::ufArgsKey(c.args) + "=" + dec(c.row) +
+                      " or change the body of @" + fn +
+                      ": the row differs from the body, which computes " +
+                      dec(c.body) + " at argument " + sea::ufArgsKey(c.args) +
+                      ", and the run uses the body's value, so a "
+                      "counterexample that relied on the row is not "
+                      "reproduced";
+    sea::UfRead u{c.op, c.args, c.row, ""};
+    bool hasFloat = false;
+    std::string rowF = sea::ufCallText(u, fn, c.row, &hasFloat);
+    if (hasFloat) {
+      std::string bodyF = sea::ufCallText(u, fn, c.body);
+      msg += " (row " + rowF + ", body " + bodyF + ")";
+      // two NaNs print alike: their bits tell them apart
+      if (StringRef(rowF).ends_with("=nan") &&
+          StringRef(bodyF).ends_with("=nan"))
+        msg += " bits 0x" + llvm::toString(c.row, 16, false) + " vs 0x" +
+               llvm::toString(c.body, 16, false);
+    }
+    sea::diag::warn("interp.fn-row-overridden-differs", msg, c.op->getLoc());
+  }
+}
+
+/// The `fnrows:` line: `overridden=<f>[,<g>...] agree=<n> differ=<n>
+/// unused=<n>`, for the functions of \p given (rows from --input /
+/// --input-file) that a definition replaced (--link-override-uf); none
+/// when no such row was given. agree and differ count the rows the run
+/// reached (RunResult::fnRows), unused the others.
+static void emitFnRowsSummary(sea::out::Emitter &out, sea::ProgramOp program,
+                              const sea::RunResult &r,
+                              llvm::ArrayRef<sea::Assignment> given) {
+  auto module = program->getParentOfType<ModuleOp>();
+  if (!module)
+    return;
+  std::string names;
+  std::set<std::pair<std::string, std::string>> reached;
+  for (const sea::FnRowCheck &c : r.fnRows)
+    reached.emplace(llvm::cast<sea::CallOp>(c.op).getCallee().str(),
+                    sea::ufArgsKey(c.args));
+  unsigned agree = 0, differ = 0, unused = 0;
+  std::set<std::string> fns;
+  std::set<std::pair<std::string, std::string>> counted;
+  for (const sea::Assignment &a : given) {
+    auto f = module.lookupSymbol<sea::FuncOp>(a.fn);
+    if (!f || f.isExternal() || !f->hasAttr(sea::kUfOverriddenAttrName) ||
+        !counted.emplace(a.fn, a.cell).second)
+      continue;
+    if (fns.insert(a.fn).second)
+      names += (names.empty() ? "" : ",") + a.fn;
+    unused += !reached.count({a.fn, a.cell});
+  }
+  for (const sea::FnRowCheck &c : r.fnRows)
+    (c.row == c.body ? agree : differ) += 1;
+  if (fns.empty())
+    return;
+  sea::out::Record rec("fnrows");
+  rec.str("overridden", names)
+      .num("agree", agree)
+      .num("differ", differ)
+      .num("unused", unused);
+  rec.text = "fnrows: overridden=" + names + " agree=" + std::to_string(agree) +
+             " differ=" + std::to_string(differ) +
+             " unused=" + std::to_string(unused);
+  out.emit(rec);
+}
 
 /// The `assume.<name>: uses=<n>` lines of \p used (no BRUNCH_STAT lines).
 static void printAssumptions(sea::out::Emitter &out,
@@ -1719,6 +1799,9 @@ int main(int argc, char **argv) {
   };
   // memread records of a placed run keyed by obj= (parseCorpusText)
   unsigned placedReads = 0;
+  // the rows of sea.uf functions given (fnRowsSummary: those of overridden
+  // functions are compared with the body's values)
+  std::vector<sea::Assignment> givenFnRows;
   if (!inputFile.empty()) {
     if (sys::fs::is_directory(inputFile))
       return fail("--input-file '" + inputFile +
@@ -1751,6 +1834,9 @@ int main(int argc, char **argv) {
       given[key] = {!a.record, true};
     }
     sea::addAssignments(source, entries.front().assignments);
+    for (const sea::Assignment &a : entries.front().assignments)
+      if (!a.fn.empty())
+        givenFnRows.push_back(a);
     placedReads = entries.front().placedReads;
   }
   // --input takes a comma-separated list; a comma inside a context
@@ -1804,6 +1890,8 @@ int main(int argc, char **argv) {
       }
       given[{a.site, a.ctx, a.cell, a.fn}] = {true, false};
       sea::addAssignments(source, a);
+      if (!a.fn.empty())
+        givenFnRows.push_back(a);
     }
   }
 
@@ -1889,7 +1977,9 @@ int main(int argc, char **argv) {
 
   sea::RunResult r = sea::interpret(program, source, options);
 
+  warnDifferingFnRows(r);
   printRun(out, program, r);
+  emitFnRowsSummary(out, program, r, givenFnRows);
   if (reachTargets.any()) {
     for (sea::ReachHit &h : hits)
       if (h.trial) {

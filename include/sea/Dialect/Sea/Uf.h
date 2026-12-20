@@ -89,10 +89,19 @@ findUfApplication(mlir::Operation *root,
 /// sea.uf declaration always; null if none (lemma.uf, lemma.axiom-no-uf).
 mlir::Operation *firstUfApplication(mlir::Operation *root, bool math = true);
 
+/// The message of vc.fp-op-unsupported for the math op \p op.
+std::string fpOpUnsupportedMessage(mlir::Operation *op);
+
+/// The message of lemma.uf, shared by sea-vc and sea-split-lemmas: lemma
+/// \p lemmaName (a theorem) mentions the uninterpreted function applied by
+/// \p e.
+std::string lemmaUfMessage(llvm::StringRef lemmaName, mlir::Operation *e);
+
 /// An axiom of \p module over a function that sea-link replaced by a
 /// definition (an application with ufOverriddenCallee in its regions or the
 /// macros they call): the axiom and that application, or {null, null}.
-/// sea-vc refuses one (link.uf-axiom-overridden): no obligation is built.
+/// sea-lower-lemmas proves such axioms as theorems (proveOverriddenAxioms);
+/// sea-split-lemmas refuses one (split-lemmas.axiom-overridden).
 std::pair<LemmaOp, mlir::Operation *> overriddenAxiom(mlir::Operation *module);
 
 } // namespace sea

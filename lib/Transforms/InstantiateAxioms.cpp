@@ -20,9 +20,14 @@
 //   Accepts: a verified module, calls inlined (sea-vc runs sea-inline-calls
 //     first when there is a trigger): a sea.call in a program whose callee
 //     reaches an application of a trigger function is refused,
-//     uf-instantiate.call; an application of a trigger function outside a
-//     program block (a sea.loop body, a box body) is refused,
-//     uf-instantiate.region (sea.apply is allowed in program blocks only).
+//     uf-instantiate.call (a call of a definition that replaced a sea.uf
+//     declaration, sea.uf_overridden, counts as a macro call unless it is
+//     a trigger function); a call of a trigger function with such a
+//     definition (an application, kept by sea-vc's inlining) whose body
+//     reaches an application of another one is refused too; an application of a
+//     trigger function outside a program block (a sea.loop body, a box body) is
+//     refused, uf-instantiate.region (sea.apply is allowed in program blocks
+//     only).
 //   Produces: the applies; nothing else changes. Checked:
 //     sea-instantiate-axioms.postcondition (each inserted apply in its
 //     application's block, after it).
@@ -81,6 +86,11 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
     std::string badKind, badWhy;
     p.walk([&](Operation *op) {
       std::optional<UfApplication> app = ufApplication(op);
+      // a call of a definition that replaced a sea.uf declaration is an
+      // application only for a trigger function; otherwise it is a macro
+      // call like any other
+      if (app && ufOverriddenCallee(op) && !byFn.count(app->fn))
+        app.reset();
       if (auto call = dyn_cast<CallOp>(op); call && !app) {
         auto f = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
             op, call.getCalleeAttr());
@@ -100,24 +110,54 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
           }
         return WalkResult::advance();
       }
+      // a kept call of a trigger function with a linked body (sea-vc keeps
+      // it for this pass): an application of another such function in the
+      // body would get no instance once the body is inlined (one of a
+      // sea.uf or math op is link.uf-axiom-mixed in sea-lower-lemmas: the
+      // body is in the regions of the axiom over the kept function)
+      if (FuncOp f = app ? ufOverriddenCallee(op) : FuncOp())
+        if (Operation *a = findUfApplication(f, [&](const UfApplication &u) {
+              return ufOverriddenCallee(u.op) && byFn.count(u.fn);
+            })) {
+          bad = op;
+          badKind = "uf-instantiate.call";
+          badWhy = "a call of @" + f.getSymName().str() +
+                   ", whose body (linked by --link-override-uf) applies " +
+                   ufApplication(a)->fn +
+                   ", a trigger function: no instance is made inside a "
+                   "linked body. Pass --uf-instantiate=none and write the "
+                   "sea.apply instances by hand outside the body, or drop "
+                   "the `trigger` of one of the two axioms";
+          return WalkResult::interrupt();
+        }
       std::optional<UfApplication> a = app;
       if (!a || !byFn.count(a->fn))
         return WalkResult::advance();
       if (!isa<ProgramOp>(op->getParentOp())) {
         bad = op;
         badKind = "uf-instantiate.region";
-        badWhy = "an application of " + a->fn + ", a trigger function, in a '" +
-                 op->getParentOp()->getName().getStringRef().str() +
-                 "' region: an instance (sea.apply) is in a program block "
-                 "only";
+        const std::string parent =
+            op->getParentOp()->getName().getStringRef().str();
+        const std::string fn =
+            std::string(StringRef(a->fn).starts_with("sea.fp.") ? "" : "@") +
+            a->fn;
+        badWhy =
+            fn + " is applied in a '" + parent +
+            "' body, where an axiom instance cannot be placed (instances go "
+            "in a program block). " +
+            (isa<LoopOp>(op->getParentOp())
+                 ? "Lower the loop to a CFG loop first (sea-opt "
+                   "--sea-inline-loops), or pass --uf-instantiate=none and "
+                   "write the sea.apply instances by hand outside the loop"
+                 : "Pass --uf-instantiate=none and write the sea.apply "
+                   "instances by hand outside the body");
         return WalkResult::interrupt();
       }
       apps.emplace_back(op, a->fn);
       return WalkResult::advance();
     });
     if (bad) {
-      (void)diag::error(badKind, "sea-instantiate-axioms: " + badWhy,
-                        bad->getLoc());
+      (void)diag::error(badKind, badWhy, bad->getLoc());
       return failure();
     }
     for (auto &[op, fn] : apps) {
@@ -142,10 +182,14 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
   // the tripwires (untuned values)
   if (options.maxInstances && counts.total > options.maxInstances)
     diag::warn("uf.instances-large",
-               Twine(counts.total) + " axiom instances from triggers, above " +
+               "raise --uf-instances-warn (sea-opt max-instances) to silence "
+               "this, or drop the `trigger` of an axiom that is not needed "
+               "everywhere: " +
+                   Twine(counts.total) +
+                   " axiom instances from triggers, above " +
                    Twine(options.maxInstances) +
-                   " (an untuned tripwire): each copies its axiom's "
-                   "when / ensures into the query");
+                   ", each copies its axiom's when / ensures into the "
+                   "query");
   if (options.maxSize)
     for (LemmaOp l : module.getOps<LemmaOp>()) {
       if (!l.getTrigger())
@@ -158,8 +202,10 @@ instantiateAxioms(ModuleOp module, const AxiomInstantiateOptions &options) {
                    "axiom @" + l.getSymName().str() + " has " + Twine(n) +
                        " ops in requires / when / ensures, above " +
                        Twine(options.maxSize) +
-                       " (an untuned tripwire), copied at each of its " +
-                       Twine(countOf(l.getSymName())) + " instances",
+                       " (--uf-instance-size-warn, sea-opt max-size), copied "
+                       "at each of its " +
+                       Twine(countOf(l.getSymName())) +
+                       " instances; shorten the axiom, or raise the option",
                    l.getLoc());
     }
   return counts;
@@ -189,7 +235,8 @@ public:
     if (failed(n))
       return signalPassFailure();
     for (const auto &[l, k] : n->perAxiom)
-      llvm::errs() << "uf.instances: lemma=" << l << " n=" << k << "\n";
+      llvm::errs() << "uf.instances: lemma=" << l << " n=" << k
+                   << " scope=module\n";
   }
 
   Option<uint64_t> maxInstances{

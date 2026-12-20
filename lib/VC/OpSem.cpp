@@ -1267,12 +1267,7 @@ LogicalResult SeaOpSem::exec(Block &b, OpSemContext &ctx) {
       continue;
     }
     if (isFpMathUf(&op)) {
-      diag::error("vc.fp-op-unsupported",
-                  op.getName().getStringRef().str() +
-                      (fpUlpOf(&op) ? " with a declared bound (ulp)" : "") +
-                      " is computed by sea-run only; the VC encodes it only "
-                      "as an uninterpreted function, --fp-math=uf "
-                      "(docs/design/FpMath.md)",
+      diag::error("vc.fp-op-unsupported", fpOpUnsupportedMessage(&op),
                   op.getLoc());
       return failure();
     }

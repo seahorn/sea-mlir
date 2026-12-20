@@ -1,0 +1,179 @@
+// sea-run --link --link-override-uf: a definition replaced the sea.uf
+// declaration @f, so the run computes f by its body. The rows of f in an
+// --input-file (the fnval: lines of a sea-vc counterexample, which took
+// them from its model) are compared with the body's value when the run
+// reaches their argument: a row that agrees is silent, one that differs
+// warns interp.fn-row-overridden-differs; the line fnrows: counts them.
+RUN: rm -rf %t && split-file %s %t
+
+// the counterexample: the model gives f(0) = 7
+RUN: sea-vc --lower --program=main %t/p.mlir > %t/cex.txt
+RUN: FileCheck %s --check-prefix=CEX < %t/cex.txt
+CEX: fnval: fn=f arg=0 value=7 origin=model
+CEX: result: sat
+
+// a body that agrees (f = 7 everywhere): no warning, the row counted
+RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/same.mlir --link-override-uf %t/p.mlir 2>&1 | FileCheck %s --check-prefix=AGREE
+AGREE-NOT: interp.fn-row-overridden-differs
+AGREE: status: assert-failed
+AGREE: fnrows: overridden=f agree=1 differ=0 unused=0
+
+// a body that disagrees (f(a) = a + 1): the warning names the function,
+// the argument and both values; the run uses the body's, so the assert holds
+RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/inc.mlir --link-override-uf %t/p.mlir 2>&1 | FileCheck %s --check-prefix=DIFFER
+DIFFER: drop the input row fn.f@0=7 or change the body of @f: the row differs from the body, which computes 1 at argument 0
+DIFFER-SAME: [interp.fn-row-overridden-differs]
+DIFFER: status: halted
+DIFFER: fnrows: overridden=f agree=0 differ=1 unused=0
+RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/inc.mlir --link-override-uf %t/p.mlir 2>&1 | FileCheck %s --check-prefix=DIFFER-WARNS
+DIFFER-WARNS-COUNT-1: interp.fn-row-overridden-differs
+
+// a row at an argument the run never reaches is unused
+RUN: sea-run --program=main --input=x=3,fn.f@3=7,fn.f@99=1 --link=%t/same.mlir --link-override-uf %t/p.mlir 2>&1 | FileCheck %s --check-prefix=UNUSED
+UNUSED-NOT: interp.fn-row-overridden-differs
+UNUSED: fnrows: overridden=f agree=1 differ=0 unused=1
+
+// jsonl: a record for the warning and one for the summary
+RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/inc.mlir --link-override-uf --format=jsonl %t/p.mlir > %t/run.jsonl 2>&1
+RUN: FileCheck %s --check-prefix=JSONL < %t/run.jsonl
+JSONL: "kind":"diag","level":"warning","tag":"interp.fn-row-overridden-differs"
+JSONL: "kind":"fnrows","overridden":"f","agree":0,"differ":1,"unused":0
+
+// two calls at one argument count one row
+RUN: sea-run --program=twice --input=x=3,fn.f@3=7 --link=%t/same.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=TWICE
+TWICE: fnrows: overridden=f agree=1 differ=0 unused=0
+
+// an n-ary row
+RUN: sea-run --program=nary --input=fn.k@5,3=9 --link=%t/kdef.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=NARY
+NARY: drop the input row fn.k@5,3=9 or change the body of @k: the row differs from the body, which computes 5 at argument 5,3
+NARY: fnrows: overridden=k agree=0 differ=1 unused=0
+
+// a nested overridden call: g's body calls f; both rows are compared
+RUN: sea-run --program=nest --input=x=3,fn.g@3=4,fn.f@3=9 --link=%t/nest.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=NEST
+NEST: fn.f@3=9 or change the body of @f: the row differs from the body, which computes 4 at argument 3
+NEST: fnrows: overridden=g,f agree=1 differ=1 unused=0
+
+// two NaNs differ: the warning gives the bits
+RUN: sea-run --program=nan --input=fn.n@0x3F800000=0x7FC00001 --link=%t/ndef.mlir --link-override-uf %t/q.mlir 2>&1 | FileCheck %s --check-prefix=NAN
+NAN: (row n(1)=nan, body n(1)=nan) bits 0x7FC00001 vs 0x7FC00000
+
+// the fuzzer accepts the rows of an overridden function
+RUN: sea-run --program=main --fuzz=5 --corpus=%t/cex.txt --link=%t/same.mlir --link-override-uf %t/p.mlir 2>&1 | FileCheck %s --check-prefix=FUZZ
+FUZZ-NOT: interp.input-fn
+FUZZ: fuzz.corpus: 1 seeds=1
+
+// the text and the jsonl output of one run say the same
+RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/inc.mlir --link-override-uf 2>/dev/null %t/p.mlir > %t/run.txt
+RUN: sea-run --program=main --input-file=%t/cex.txt --link=%t/inc.mlir --link-override-uf --format=jsonl 2>/dev/null %t/p.mlir > %t/run2.jsonl
+RUN: %python %sea_src_root/utils/jsonl-check.py --text %t/run.txt --jsonl %t/run2.jsonl
+
+// a float function: the warning has the float forms
+RUN: sea-run --program=fl --input=fn.h@0x3C00=0x40000000 --link=%t/hdef.mlir --link-override-uf %t/fl.mlir 2>&1 | FileCheck %s --check-prefix=FLOAT
+FLOAT: the row differs from the body, which computes 1065353216 at argument 15360
+FLOAT-SAME: (row h(1)=2, body h(1)=1)
+FLOAT: fnrows: overridden=h agree=0 differ=1 unused=0
+
+// without --link-override-uf nothing changes: the row is the value of the
+// sea.uf function and the run has no fnrows: line; a row of the function
+// is an error once its declaration is replaced by a definition without
+// the option (link.uf-defined)
+RUN: sea-run --program=main --input-file=%t/cex.txt %t/p.mlir 2>&1 | FileCheck %s --check-prefix=PLAIN
+PLAIN: fnval: fn=f arg=0 value=7 origin=input
+PLAIN: status: assert-failed
+PLAIN-NOT: fnrows:
+RUN: not sea-run --program=main --input-file=%t/cex.txt --link=%t/same.mlir %t/p.mlir 2>&1 | FileCheck %s --check-prefix=NOOVR
+NOOVR: [link.uf-defined]
+
+//--- p.mlir
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %r = sea.call @f(%x) : (i32) -> i32
+  %c = sea.const 7 : i32
+  %ok = sea.icmp ne, %r, %c : i32
+  sea.assert %ok
+  sea.halt
+}
+//--- same.mlir
+sea.func private @f(%a: i32) -> i32 {
+  %c = sea.const 7 : i32
+  sea.return %c : i32
+}
+//--- inc.mlir
+sea.func private @f(%a: i32) -> i32 {
+  %one = sea.const 1 : i32
+  %r = sea.add %a, %one : i32
+  sea.return %r : i32
+}
+//--- fl.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @h(f16) -> f32 attributes {sea.uf}
+sea.program @fl {
+  %x = sea.const 1.0 : f16
+  %r = sea.call @h(%x) : (f16) -> f32
+  sea.halt
+}
+}
+//--- hdef.mlir
+sea.func private @h(%a: f16) -> f32 {
+  %one = sea.const 1.0 : f32
+  sea.return %one : f32
+}
+
+//--- q.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @f(i32) -> i32 attributes {sea.uf}
+sea.func private @g(i32) -> i32 attributes {sea.uf}
+sea.func private @k(i32, i8) -> i32 attributes {sea.uf}
+sea.func private @n(f32) -> f32 attributes {sea.uf}
+sea.program @twice {
+  %x = sea.nondet "x" [0] : i32
+  %a = sea.call @f(%x) : (i32) -> i32
+  %b = sea.call @f(%x) : (i32) -> i32
+  sea.halt
+}
+sea.program @nary {
+  %x = sea.const 5 : i32
+  %y = sea.const 3 : i8
+  %a = sea.call @k(%x, %y) : (i32, i8) -> i32
+  sea.halt
+}
+sea.program @nest {
+  %x = sea.nondet "x" [0] : i32
+  %a = sea.call @g(%x) : (i32) -> i32
+  sea.halt
+}
+sea.program @nan {
+  %x = sea.const 1.0 : f32
+  %a = sea.call @n(%x) : (f32) -> f32
+  sea.halt
+}
+}
+//--- kdef.mlir
+sea.func private @k(%a: i32, %b: i8) -> i32 {
+  sea.return %a : i32
+}
+//--- nest.mlir
+sea.func private @f(%a: i32) -> i32 {
+  %one = sea.const 1 : i32
+  %r = sea.add %a, %one : i32
+  sea.return %r : i32
+}
+sea.func private @g(%a: i32) -> i32 {
+  %r = sea.call @f(%a) : (i32) -> i32
+  sea.return %r : i32
+}
+//--- ndef.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.func private @n(%a: f32) -> f32 {
+  %z = sea.const 0.0 : f32
+  %r = sea.fp.div to_nearest_even %z, %z : f32
+  sea.return %r : f32
+}
+}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

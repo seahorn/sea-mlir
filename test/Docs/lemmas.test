@@ -50,7 +50,7 @@ CHANGE: doc-variant: div-mono-bad.mlir ok
 RUN: sea-run div-mono-bad.mlir --input=0=5 --input=1=5 --input=2=9 | FileCheck %s --check-prefix=RUN1
 RUN1: {{^}}status: lemma-violated
 RUN1-NEXT: {{^}}at: loc("div-mono-bad.mlir":31:3)
-RUN1-NEXT: {{^}}message: lemma ensures violated: @div_mono (its requires holds on these values, its ensures does not)
+RUN1-NEXT: {{^}}message: lemma ensures violated: @div_mono. Fix the lemma{{.*}}arguments (5, 5){{.*}}
 
 RUN: sea-run div-mono-bad.mlir --fuzz=1000 | FileCheck %s --check-prefix=FUZZ
 FUZZ: {{^}}status: lemma-violated

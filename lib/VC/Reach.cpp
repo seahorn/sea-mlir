@@ -788,9 +788,9 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
                 axiomInstanceOf(rb.run.at)) {
               axiomViolated = true;
               diag::error("uf.axiom-violated",
-                          "run B (--fp-math=uf, the values the ops' "
-                          "declarations allow) on a reach model's inputs: " +
-                              rb.run.message,
+                          rb.run.message +
+                              " (found on a reach model's inputs, with the "
+                              "values the ops' declarations allow)",
                           rb.run.at->getLoc());
             }
             std::optional<AbstractRun> absB;
@@ -858,9 +858,8 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
             memErrorRun = "real";
             memError = true;
             diag::warn("vc.reach-replay-memory-error",
-                       "run B (--fp-math=uf, the values the ops' "
-                       "declarations allow) on a "
-                       "reach model's inputs leaves an object without "
+                       "a reach model's inputs, run with values the ops' "
+                       "declarations allow, leave an object without "
                        "reaching its target (the input program, every "
                        "access checked: " +
                            realMessage +

@@ -52,6 +52,12 @@ void bitwuzla_solver_impl::assert_fp_bits() {
   d_fpLost = false;
 }
 
+bool bitwuzla_solver_impl::fp_bits_node_asserted(const Expr &n) const {
+  auto it = d_fpBits.byNode.find(n);
+  return it != d_fpBits.byNode.end() && it->second < d_fpLevel.size() &&
+         d_fpLevel[it->second] >= 0;
+}
+
 bool bitwuzla_solver_impl::fp_bits_asserted(Expr root, fp_memo_t &memo) const {
   // post order over the DAG: a node's answer once its kids have theirs
   std::vector<std::pair<Expr, bool>> stack{{root, false}};
@@ -72,11 +78,8 @@ bool bitwuzla_solver_impl::fp_bits_asserted(Expr root, fp_memo_t &memo) const {
     bool ok = true;
     for (const ENode *a : llvm::make_range(n->args_begin(), n->args_end()))
       ok = ok && memo.at(Expr(const_cast<ENode *>(a)));
-    if (ok && isOpX<FP_TO_BITS>(n)) {
-      auto it = d_fpBits.byNode.find(n);
-      ok = it != d_fpBits.byNode.end() && it->second < d_fpLevel.size() &&
-           d_fpLevel[it->second] >= 0;
-    }
+    if (ok && isOpX<FP_TO_BITS>(n))
+      ok = fp_bits_node_asserted(n);
     memo[n] = ok;
   }
   return memo.at(root);
@@ -142,8 +145,8 @@ SolverResult bitwuzla_solver_impl::validate(SolverResult res) {
     return res;
   fp_memo_t memo;
   bool exact = d_defs.joinsExclusive([&](Expr g) {
-    // -- a guard with fresh FP bits the check did not constrain has no
-    // -- value in the model: counted as taken (at worst unknown)
+    // -- a guard with fresh FP bits the check did not constrain is not in
+    // -- the query: counted as taken (at worst unknown)
     if (!fp_bits_asserted(g, memo))
       return true;
     return d_bzla->get_value(marshal_bitwuzla::encode_term(g, d_tm, d_cache))

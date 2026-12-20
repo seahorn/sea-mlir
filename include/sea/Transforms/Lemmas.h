@@ -61,6 +61,9 @@ struct LemmaCounts {
   uint64_t lemmas = 0, applies = 0;
   bool z3Params = false;
   uint64_t axioms = 0, instances = 0;
+  /// axioms over a function with a linked body, proved as theorems
+  /// (proveOverriddenAxioms): counted in lemmas, not in axioms
+  uint64_t provedAxioms = 0;
 };
 
 /// How sea-lower-lemmas lowers (docs/design/Lemmas.md, "Lowering").
@@ -119,11 +122,19 @@ mlir::FailureOr<AxiomInstanceCounts>
 instantiateAxioms(mlir::ModuleOp module,
                   const AxiomInstantiateOptions &options = {});
 
-/// Error link.uf-axiom-overridden for an axiom of \p module over a function
-/// --link-override-uf replaced by a definition (sea::overriddenAxiom):
-/// failure. The VC has no proof of an axiom about a body (no obligation is
-/// built); sea-run checks such axioms on the body.
-mlir::LogicalResult refuseOverriddenAxioms(mlir::ModuleOp module);
+/// The axioms of \p module over a function --link-override-uf replaced by a
+/// definition (sea::overriddenAxiom) made theorems, in place: the function
+/// has a body, so such an axiom is a claim about it, proved rather than
+/// trusted (docs/design/UninterpretedFunctions.md, section 9, "Override").
+/// Axiom A with requires R, guard G (`when`) and ensures E becomes the
+/// theorem with requires R, ensures `!G | E` (E without a guard), body one
+/// `sea.lemma.end`, no `trigger`: its obligation `assume R; assert !G | E`
+/// is `R & G -> E`, an application `assert R; assume !G | E`. Warning
+/// link.uf-axiom-proved per axiom; error link.uf-axiom-mixed (failure) when
+/// one also mentions an uninterpreted function (a sea.uf declaration or a
+/// math op without an exact encoding), in its regions or the macros they
+/// call. Returns the number made theorems. lowerLemmas calls it first.
+mlir::FailureOr<unsigned> proveOverriddenAxioms(mlir::ModuleOp module);
 
 /// The pass sea-instantiate-axioms (options max-instances, max-size);
 /// prints `uf.instances: lemma=<A> n=<n>` per trigger axiom on stderr.

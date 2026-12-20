@@ -808,16 +808,26 @@ payload. An identity folder would need a z3 proof per environment (O12).
   asserted formulas: the fresh constants are declared and their
   constraints asserted, so the file is self-contained (z3 and the
   Bitwuzla binary read it; no `fp.to_ieee_bv`).
-- Model read-back: a model value is read only if every `FP_TO_BITS` in the
-  term has its constraint asserted in the checked context
-  (`bitwuzla_solver_impl::fp_bits_asserted`, memoized per model); else the
-  fresh bits are free in the model and the term is returned unevaluated
-  (`NONDET` with completion), as z3's model returns a term it does not fix.
-  Replay and `--reach` count such a value as a don't-care: the result bits
-  of an op the query does not contain (`test/VC/fp/free-replay.mlir`). A
-  term of FP or rounding-mode sort is never read back (the same answer).
-  Bitwuzla completes every input, so values the query contains are read
-  back and compared (`dontcare=0` in `nan-replay.mlir`).
+- Model read-back: an `FP_TO_BITS` whose constraint is asserted in the
+  checked context (`bitwuzla_solver_impl::fp_bits_node_asserted`) reads its
+  fresh bits from the model. One whose constraint the check never saw (an
+  op the query does not contain: an unused result, a dead application's
+  argument, a term `--simplify` rewrote in the query) is
+  completed: its bits are those of its operand's model value
+  (`bitwuzla_model_impl::complete`, memoized per model), as z3 completes
+  its model. This is a model extension: the fresh bits occur in no checked
+  formula, and the chosen bits satisfy the constraint `to_fp(b) = r` they
+  would have had, so the extended model satisfies the query and every
+  constraint. The bits are unique unless `r` is a NaN; then they are
+  Bitwuzla's NaN, which satisfies the constraint like any NaN encoding,
+  and the VC reads them only under the canonical-NaN ite of every float
+  result (`op::fp::resultBits`), which takes the canonical NaN instead. So
+  replay and `--reach` compare every such value (`dontcare=0` in
+  `test/VC/fp/free-replay.mlir` and `test/VC/fp/uf-unused-app.mlir`); until
+  2026-12 they were don't-cares, which hid values from the comparison and
+  made an application at such an argument a false mismatch (exit 2). A
+  term of FP or rounding-mode sort is never read back (a don't-care, as
+  z3's).
 - bf16 (`(_ FloatingPoint 8 8)`): Bitwuzla 0.11.1 refuses it unless built
   with `--fpexp` (checked: `mk_fp_sort(8, 8)` throws, naming the option).
   sea-vc refuses a program with an op encoded with FP terms whose operand

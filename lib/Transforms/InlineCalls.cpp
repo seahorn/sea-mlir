@@ -28,7 +28,11 @@
 // Contract.
 //   Accepts: any verified module.
 //   Produces: no sea.call in a sea.program but calls of sea.uf
-//     declarations. Checked (sea-inline-calls.postcondition). sea.func
+//     declarations (and the calls of the callees `keep` accepts, not
+//     inlined: sea-vc keeps the calls of a definition marked
+//     sea.uf_overridden that is a trigger function, for the instantiation
+//     of triggers before sea-lower-lemmas). Checked
+//     (sea-inline-calls.postcondition). sea.func
 //     bodies keep their calls.
 //   Errors: call.undefined, a call anywhere in the module (any program or
 //     macro) of a sea.func declaration without sea.uf that no side file
@@ -68,7 +72,8 @@ Operation *findCallOp(ProgramOp program) {
   return found;
 }
 
-FailureOr<uint64_t> inlineCalls(ModuleOp module) {
+FailureOr<uint64_t> inlineCalls(ModuleOp module,
+                                llvm::function_ref<bool(FuncOp)> keep) {
   if (failed(checkUndefinedCalls(module, "call.undefined")))
     return failure();
   SymbolTable symbols(module);
@@ -84,6 +89,10 @@ FailureOr<uint64_t> inlineCalls(ModuleOp module) {
                                        "a call names no sea.func", call),
              failure();
     if (isUfDecl(fn)) // an uninterpreted function: the call stays
+      continue;
+    // a callee the caller keeps (sea-vc: a linked body of a sea.uf that is
+    // a trigger function, inlined after sea-lower-lemmas)
+    if (keep && keep(fn))
       continue;
     Block &body = fn.getBody().front();
     IRMapping map;
@@ -102,11 +111,23 @@ FailureOr<uint64_t> inlineCalls(ModuleOp module) {
     call.erase();
     ++n;
   }
-  for (ProgramOp p : module.getOps<ProgramOp>())
-    if (Operation *left = findCallOp(p))
+  for (ProgramOp p : module.getOps<ProgramOp>()) {
+    Operation *left = nullptr;
+    p.walk([&](CallOp c) {
+      if (ufCallee(c))
+        return WalkResult::advance();
+      if (auto fn = SymbolTable::lookupNearestSymbolFrom<FuncOp>(
+              c, c.getCalleeAttr());
+          keep && fn && keep(fn))
+        return WalkResult::advance();
+      left = c;
+      return WalkResult::interrupt();
+    });
+    if (left)
       return (void)postconditionFailed("sea-inline-calls", "a sea.call is left",
                                        left),
              failure();
+  }
   return n;
 }
 

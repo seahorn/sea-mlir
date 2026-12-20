@@ -29,7 +29,7 @@
 // FOLD: %[[E:.*]] = sea.const 2.71828175 : f32
 // FOLD: sea.print "e" %[[E]] : f32
 
-// VC: sea.fp.exp is computed by sea-run only{{.*}}[vc.fp-op-unsupported]
+// VC: add --fp-math=uf to verify sea.fp.exp{{.*}}[vc.fp-op-unsupported]
 
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {

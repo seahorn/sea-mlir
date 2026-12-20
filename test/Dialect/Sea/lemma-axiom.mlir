@@ -3,22 +3,17 @@
 
 // Axioms (docs/design/UninterpretedFunctions.md, section 9): `axiom`, no
 // body, requires / ensures over an uninterpreted function (sea.fp.exp),
-// an optional guard `when`; `trigger` on an axiom whose ensures applies
-// exp to its argument. Both forms roundtrip, and the generic form (an
+// an optional guard `when`; requires left out (the constant true) or
+// written true, which prints left out; `trigger` on an axiom whose
+// ensures applies exp to its argument. Both forms roundtrip, and the generic form (an
 // empty body region, an empty or one-block guard region) parses back to
 // the custom one.
 
-// CHECK-LABEL: sea.lemma @exp_nonneg axiom trigger requires
-// CHECK-NOT: body
-// CHECK: ensures
+// CHECK-LABEL: sea.lemma @exp_nonneg axiom trigger ensures {
 // CHECK: sea.fp.exp
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
                                  fp_to_int = "saturate"}} {
-sea.lemma @exp_nonneg axiom trigger requires {
-^bb0(%x: f32):
-  %ok = sea.const 1 : i1
-  sea.yield %ok
-} ensures {
+sea.lemma @exp_nonneg axiom trigger ensures {
 ^bb0(%x: f32):
   %e = sea.fp.exp to_nearest_even %x : f32
   %z = sea.const 0.0 : f32
@@ -26,9 +21,7 @@ sea.lemma @exp_nonneg axiom trigger requires {
   sea.yield %ok
 }
 
-// CHECK-LABEL: sea.lemma @exp_one axiom requires
-// CHECK-NOT: trigger
-// CHECK: } when {
+// CHECK-LABEL: sea.lemma @exp_one axiom when {
 // CHECK: sea.fp.cmp oeq
 // CHECK-NOT: body
 // CHECK: } ensures {

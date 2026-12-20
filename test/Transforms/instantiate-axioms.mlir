@@ -29,7 +29,7 @@
 // COUNT: uf.instances: lemma=nonneg n=2
 // COUNT-NEXT: uf.instances: lemma=mono_one n=2
 // COUNT-NOT: manual
-// TRIP: Warning: 4 axiom instances from triggers, above 1 {{.*}}[uf.instances-large]
+// TRIP: Warning: {{.*}}--uf-instances-warn{{.*}}4 axiom instances from triggers, above 1{{.*}}[uf.instances-large]
 // TRIP: Warning: axiom @nonneg has 4 ops in requires / when / ensures, above 2{{.*}}[uf.instance-size-large]
 // QUIET-NOT: Warning
 // LOWER-LABEL: sea.program @main

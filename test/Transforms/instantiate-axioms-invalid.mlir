@@ -3,7 +3,7 @@
 // sea-instantiate-axioms refuses what it cannot instantiate
 // (docs/design/UninterpretedFunctions.md, 9.4).
 
-// CHECK: Error: {{.*}}an application of sea.fp.exp.f32, a trigger function, in a 'sea.loop' region{{.*}}[uf-instantiate.region]
+// CHECK: Error: {{.*}}sea.fp.exp.f32 is applied in a 'sea.loop' body, where an axiom instance cannot be placed{{.*}}[uf-instantiate.region]
 // An application in a sea.loop body: an instance (sea.apply) is in a
 // program block only; refused.
 module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",

@@ -1,0 +1,35 @@
+# The syntax block of UFs and axioms (tools/sea-vc/AgentGuideText.h,
+# SEAVC_UF_SYNTAX) is one module, printed by `sea-vc --help-page=uf` and
+# `sea-vc --agent=uf`: both print the same text, it parses and
+# roundtrips, and sea-vc proves it as the block says (unsat, resting on
+# its two axioms and the sea.uf). It is test/Docs/Inputs/uf-syntax.mlir,
+# which docs/agents/sea-vc/uf.md shows and test/Docs/uf.test runs.
+REQUIRES: z3
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: sea-vc --help-page=uf | sed -n '/^SYNTAX/,/^--fp-math=uf:/p' | sed '1d;$d' > %t/page.mlir
+RUN: sea-vc --agent=uf | sed -n '/^SYNTAX/,/^--fp-math=uf:/p' | sed '1d;$d' > %t/topic.mlir
+RUN: diff %t/page.mlir %t/topic.mlir
+RUN: grep -v SPDX %S/../Docs/Inputs/uf-syntax.mlir > %t/doc.mlir
+RUN: diff %t/page.mlir %t/doc.mlir
+RUN: FileCheck %s --check-prefix=TEXT < %t/page.mlir
+TEXT: {{^}}sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+TEXT: {{^}}sea.lemma @g_ge axiom requires {
+TEXT: {{^}}sea.lemma @g_le axiom trigger when {
+TEXT: sea.fp.rsqrt to_nearest_even %x ulp 1 : f32
+TEXT: sea.apply @g_ge(
+
+RUN: sea-opt %t/page.mlir | sea-opt > /dev/null
+RUN: sea-vc --lower --fp-math=uf %t/page.mlir | FileCheck %s --check-prefix=VC
+VC: uf.instances: lemma=g_le n=1
+VC: assume.uf-axiom: lemmas=2 instances=2
+VC: assume.uf-function: funcs=1 calls=1 names=g
+VC: uf.axioms-consistency: consistent
+VC: result: unsat
+
+# without --fp-math=uf the bounded rsqrt is refused
+RUN: not sea-vc --lower %t/page.mlir 2>&1 | FileCheck %s --check-prefix=REFUSE
+REFUSE: [vc.fp-op-unsupported]
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

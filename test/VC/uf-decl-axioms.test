@@ -54,23 +54,26 @@ PASS-NEXT: sea.apply @g_le(%[[X]], %[[Y]] : i32, i32)
 RUN: sea-run --program=trig --input=x=5,y=1,fn.g@5,1=3 %t/g.mlir | FileCheck %s --check-prefix=RUNV
 RUNV: fnval: fn=g arg=5,1 value=3 origin=input
 RUNV: status: lemma-violated
-RUNV: message: axiom violated: @g_le (trigger)
+RUNV: message: axiom violated: @g_le. Fix the axiom or drop it{{.*}} at g{{.*}}
 RUN: sea-run --program=trig --input=x=5,y=1,fn.g@5,1=1 %t/g.mlir | FileCheck %s --check-prefix=RUNOK
 RUNOK: status: halted
 
 // --link-override-uf: @g is the body of gdef.mlir, g(a, b) = a. sea-run
 // keeps the axioms and checks them on the body: the trigger axiom
-// g(a, b) <= b fails at x=5, y=1 and holds at x=1, y=5. sea-vc refuses
-// them: the function has a body, a lemma to prove.
+// g(a, b) <= b fails at x=5, y=1 and holds at x=1, y=5. sea-vc proves
+// them as lemmas on the body (test/VC/uf-axiom-body.test): g_le's
+// obligation fails.
 RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=5,y=1 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRV
 OVRV: link.uf-overridden
 OVRV: status: lemma-violated
-OVRV: message: axiom violated: @g_le (trigger)
+OVRV: message: axiom violated: @g_le. Fix the axiom or drop it{{.*}} at g{{.*}}
 RUN: sea-run --program=trig --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
 OVROK: status: halted
 RUN: sea-run --program=manual --link=%t/gdef.mlir --link-override-uf --input=x=1,y=5 %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVROK
-RUN: not sea-vc --lower --program=trig --link=%t/gdef.mlir --link-override-uf %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRVC
-OVRVC: axiom @g_ge is about @g, a sea.uf declaration a definition replaced{{.*}}[link.uf-axiom-overridden]
+RUN: sea-vc --lower --program=trig --link=%t/gdef.mlir --link-override-uf %t/g.mlir 2>&1 | FileCheck %s --check-prefix=OVRVC
+OVRVC: [link.uf-axiom-proved]
+OVRVC: replay: assert-op: {{.*}} name=lemma.g_le.ensures
+OVRVC: result: sat
 
 // axioms over a sea.uf are allowed by sea-split-lemmas (no part each); a
 // theorem over one stays lemma.uf
@@ -78,7 +81,7 @@ RUN: sea-opt %t/g.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null |
 SPLIT: "role": "axiom"
 RUN: not sea-opt %t/thm.mlir --sea-split-lemmas='which=list manifest=-' -o /dev/null 2>&1 | FileCheck %s --check-prefix=THM
 RUN: not sea-vc --lower %t/thm.mlir 2>&1 | FileCheck %s --check-prefix=THM
-THM: lemma @t mentions @g (a sea.uf declaration{{.*}}only axioms{{.*}}[lemma.uf]
+THM: mark lemma @t `axiom`{{.*}}@g (a sea.uf declaration{{.*}}[lemma.uf]
 
 //--- g.mlir
 sea.func private @g(i32, i32) -> i32 attributes {sea.uf}

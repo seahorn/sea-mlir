@@ -47,9 +47,9 @@ INB: check-inb.discharges: none under={{.*}}uf-function
 // a lemma that mentions a sea.uf function: its obligation would be proved
 // with the function uninterpreted (9.8); sea-split-lemmas refuses it too
 RUN: not sea-vc --lower %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=LEMMA
-LEMMA: Error: lemma @pos mentions @f (a sea.uf declaration) {{.*}}[lemma.uf]
+LEMMA: Error: mark lemma @pos `axiom`{{.*}}@f (a sea.uf declaration){{.*}}[lemma.uf]
 RUN: not sea-opt --mlir-print-debuginfo '--sea-split-lemmas=which=main' %t/lemma.mlir 2>&1 | FileCheck %s --check-prefix=SPLITLEM
-SPLITLEM: lemma @pos mentions @f {{.*}}[lemma.uf]
+SPLITLEM: mark lemma @pos `axiom`{{.*}}@f {{.*}}[lemma.uf]
 
 // --summarize-loops: the invariant applies f; the summarized program's sat
 // is f's model table (model-only=f) and no run of the original

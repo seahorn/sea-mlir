@@ -24,12 +24,94 @@
 
 namespace seavc {
 
+// The syntax of uninterpreted functions and axioms: one module that
+// `sea-vc --lower --fp-math=uf` proves (unsat), printed by the help page
+// `--help-page=uf` and the topic `--agent=uf`; test/Tools/uf-syntax.test
+// runs it as printed.
+#define SEAVC_UF_SYNTAX                                                        \
+  R"(module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+// a function the module does not define: integer or float arguments (at
+// least one), one result; every sea.call of it is an application
+sea.func private @g(i32, i32) -> i32 attributes {sea.uf}
+// axiom: the fact R & G -> E for all arguments, not proved;
+// requires R and when G optional (absent: true); ensures E names a UF
+sea.lemma @g_ge axiom requires {
+^bb0(%a: i32, %b: i32):
+  %ok = sea.icmp ult, %a, %b : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp uge, %r, %a : i32
+  sea.yield %ok
+}
+// trigger: an instance after every call @g(a, b); no requires
+sea.lemma @g_le axiom trigger when {
+^bb0(%a: i32, %b: i32):
+  %z = sea.const 0 : i32
+  %ok = sea.icmp ne, %b, %z : i32
+  sea.yield %ok
+} ensures {
+^bb0(%a: i32, %b: i32):
+  %r = sea.call @g(%a, %b) : (i32, i32) -> i32
+  %ok = sea.icmp ule, %r, %b : i32
+  sea.yield %ok
+}
+// a wrapper: rsqrt(+0) = +inf exact, the default case the bounded op
+sea.func @rsqrt_s(%x: f32) -> f32 {
+  %r = sea.fp.rsqrt to_nearest_even %x ulp 1 : f32
+  %pz = sea.fp.class %x [pzero] : f32
+  %inf = sea.const 0x7F800000 : f32    // +inf; -0 is 0x80000000
+  %s = sea.select %pz, %inf, %r : f32
+  sea.return %s : f32
+}
+sea.program @main {
+  %x = sea.nondet "x" [0] : i32
+  %y = sea.nondet "y" [1] : i32
+  %lt = sea.icmp ult, %x, %y : i32
+  sea.assume %lt
+  %r = sea.call @g(%x, %y) : (i32, i32) -> i32
+  sea.apply @g_ge(%x, %y : i32, i32)  // assert R; assume R & G -> E
+  %ge = sea.icmp uge, %r, %x : i32
+  %le = sea.icmp ule, %r, %y : i32
+  %f = sea.nondet "f" [2] : f32
+  %q = sea.call @rsqrt_s(%f) : (f32) -> f32
+  %fz = sea.fp.class %f [pzero] : f32
+  %qi = sea.fp.class %q [pinf] : f32
+  %t = sea.const 1 : i1
+  %nz = sea.xor %fz, %t : i1
+  %qok = sea.or %nz, %qi : i1         // f = +0 -> rsqrt_s(f) = +inf
+  %a = sea.and %ge, %le : i1
+  %ok = sea.and %a, %qok : i1
+  sea.assert %ok
+  sea.halt
+}
+}
+)"
+
+/// The UF page's text after its options (sea-vc.cpp, sea::HelpPageText).
+inline constexpr llvm::StringLiteral kUfHelpText =
+    // clang-format off
+    "SYNTAX (one module; sea-vc --lower --fp-math=uf proves it):\n"
+    SEAVC_UF_SYNTAX
+    // clang-format on
+    R"(
+--fp-math=uf: exp, log, rsqrt and the ops with `ulp n` are bare
+uninterpreted functions of the argument's bits: no error bound and no
+special values are encoded (rsqrt(+0) = +inf is unknown to the solver).
+State what a proof needs: a wrapper sea.func that selects the exact value
+at the special inputs and calls the op (or a sea.uf) elsewhere, as
+@rsqrt_s does, or axioms. sea-run computes the ops. Workflow: sea-vc
+--agent=uf; worked example: docs/agents/sea-vc/uf.md.
+)";
+
 inline constexpr llvm::StringLiteral kAgentRouter =
     R"(sea-vc agent guide (a map: workflows here, details in DOCS)
 
 WHAT: proves or refutes the one assertion of a sea.program (BMC form: loop-free,
-one assert before one halt; --lower and --unroll make it so). A sat is replayed
-in the interpreter, every value checked: a counterexample is a concrete run.
+one assert, then halt; --lower and --unroll make it so). A sat is replayed
+in the interpreter: a counterexample is a concrete run.
 unsat holds for all nondet values, under the assume.* lines it prints.
 
 DECIDE (goal -> start with):
@@ -42,6 +124,7 @@ DECIDE (goal -> start with):
   nonlinear mul / div / rem   sea-vc p.mlir --config=seam-wide --config=nla
   hard query, try cases       --agent=split
   hard fact, proved once      --agent=lemma
+  UFs, axioms, FP math ops    --agent=uf
   what a loop writes, any n   --agent=loop-rules
   lemma chain from sasserts   sea-vc p.mlir --lower --recover-asserts
                               --split-asserts (--agent=checks)
@@ -52,17 +135,17 @@ DECIDE (goal -> start with):
 STATUS (exit code; full list: --agent=status):
   0 unsat, or sat confirmed by replay: read `result:`, not only the code
   1 error (input, flags, unsupported op): stderr names the kind
-  3 unknown (--timeout, --mem-limit): not a tool failure, raise or tune
-  2 replay disagrees with the model: a bug in the VC or interpreter
-  4 sat leaves an object (A-INB fails): a memory-safety error
-  5 a SeaM rewrite invalid or premise-false: do not trust the verdict
-  6-10 job-specific (--agent=status)
+  3 unknown (solver, --timeout, --mem-limit): raise or tune
+  2 replay disagrees with the model: a VC or interpreter bug
+  4 sat leaves an object (A-INB fails): memory-safety error
+  5 a SeaM rewrite invalid or premise false: untrusted verdict
+  6-10 job-specific
 
 OPTIONS: sea-vc --help, --help-page (more), --help-hidden (all).
 DOCS PAGES: docs/agents/sea-vc/index.md (per category),
 docs/agents/index.md (every agent page).
 SISTER TOOLS: sea-run --agent (interpreter, fuzzing), sea-opt --agent (passes),
-sea-seam-export --agent, sea-reduce-test --agent (minimize a job).
+sea-seam-export --agent, sea-reduce-test --agent (minimize).
 )";
 
 inline const sea::AgentTopic kAgentTopics[] = {
@@ -101,29 +184,10 @@ INPUT FORM (checked; anything else is an error, never approximated):
   conversions need z3 or --solver=bitwuzla (not bf16): Yices and --terms
   refuse them (vc.fp-solver); --seam / --simplify keep them opaque.
   sqrt / reciprocal are exact. exp, log, rsqrt and ops with `ulp n` are
-  refused (vc.fp-op-unsupported: sea-run only) unless --fp-math=uf: an
-  uninterpreted function per (op, type, mode, n), Ackermann-lowered; a
-  sat is replayed with the model's values and with run B, the model's
-  value where the op's bound allows it, else the reference (uf-cex:
-  confirmed path=same|diverged, a run of the program, status 0, ending
-  [table=<f,...>] when run B took in-bound values other than the
-  reference: printed as fnval: rows sea-run --input-file replays, the
-  answer marked as depending on those tables, no side taken;
-  unconfirmed: the uf.value: lines, status 10). A call of a `sea.uf`
-  declaration (a function the module does not define, e.g. one the
-  client supplies) is an uninterpreted function, always: a sat is a
-  counterexample for the model's function, marked UF-dependent, no sides
-  (fnval: lines, which sea-run --input-file replays; uf-cex: model
-  model-only=<f>, status 0); assume.uf-function counts the trust
-  (docs/design/UninterpretedFunctions.md, section 7). Axioms (sea.lemma
-  axiom, no body) state facts of a math op or a sea.uf: each sea.apply
-  asserts its requires R (the call site's obligation) and is an instance
-  R & G -> E (G its guard `when`), a local assume at the application
-  (assume.uf-axiom); run B finding one false is uf.axiom-violated (status
-  4); every execution falsifying an instance on its path is warning
-  uf.axioms-vacuous. `axiom trigger` (requires true, the condition in
-  `when`): an instance after each application (--uf-instantiate=unary,
-  uf.instances:). These options: sea-vc --help-page=uf.
+  refused (vc.fp-op-unsupported: sea-run only) unless --fp-math=uf: bare
+  uninterpreted functions, as a call of a `sea.uf` declaration (a function
+  the module does not define) always is; axioms state their facts
+  (--agent=uf).
 
 COMBINATIONS (goal -> flags):
   another solver, same query     --solver=yices | --solver=bitwuzla
@@ -555,7 +619,7 @@ many sites. Pure integer facts only: no memory, pointers or quantifiers.
 
 WRITE (module level; full example: docs/guide/lemmas.md):
   sea.lemma @L [engine "z3"|"yices"|"bitwuzla"] [z3_params ["k=v", ...]]
-    requires {...} body {...} ensures {...}
+    [requires {...}] body {...} ensures {...}    (requires absent: true)
   engine: the solver that proves L (default: the run's --solver);
     z3_params only with no engine or engine "z3"
   requires / ensures: one block of pure integer ops, sea.yield of an i1
@@ -617,7 +681,83 @@ FOOT-GUNS:
     named for it; sea-gen-straddle-lemmas generates such modules.
 
 MORE: docs/guide/lemmas.md (worked example, refusals), docs/design/Lemmas.md
-(semantics, lowering, limits); sea-run --agent (lemma-violated).
+(semantics, lowering, limits); sea-run --agent (lemma-violated); axioms
+(facts of uninterpreted functions, no body): --agent=uf.
+)"},
+    {"uf", "UFs, axioms, --fp-math=uf",
+     R"(INTENT: prove a property of code that calls a function the VC does not
+interpret: an external or hardware operator, a client callback (a sea.uf
+declaration), or an FP math op without an exact encoding (exp, log,
+rsqrt, sqrt / reciprocal with `ulp n`, under --fp-math=uf). The answer
+holds for every function that satisfies what the module states of it.
+
+DECIDE (need -> write):
+  any function, congruence only     a sea.uf declaration; sea.call it
+  a fact the proof needs            sea.lemma @A axiom; sea.apply @A(..)
+  the fact at every call            axiom trigger (no requires; the
+                                    condition goes in `when`)
+  exact values at known inputs      a wrapper sea.func: select the exact
+    (special values; x mod N is x   value there, the op or UF elsewhere
+    for 0 <= x < N)                 (@rsqrt_s below)
+  an external or hardware function  sea.uf plus axioms; check the axioms:
+                                    sea-run --link-override-uf with a body,
+                                    sea-run --fuzz (trigger axioms are
+                                    checked at every call)
+  a fact of the program's own ops   a lemma with a body (--agent=lemma)
+
+SYNTAX (one module; sea-vc --lower --fp-math=uf proves it):
+)" SEAVC_UF_SYNTAX R"(
+--fp-math=uf: exp, log, rsqrt and ops with `ulp n` are bare uninterpreted
+functions: no error bound and no special values are encoded. A ulp bound
+is neither monotone nor an exact flush: an axiom stronger than the bound
+(monotonicity, exact +0 on underflow) is a separate claim about the
+hardware; check such claims with sea-run --fuzz.
+
+SESSION:
+  1. sea-run p.mlir --fuzz=100000 --link=impl.mlir --link-override-uf
+       the axioms on impl.mlir's body for the sea.uf (without one, any
+       values: lemma-violated only says an axiom is not true of every
+       function); `ulp n` ops draw within their bound
+  2. sea-vc p.mlir --lower --fp-math=uf
+  3. sat: sea-run p.mlir --input-file=<sea-vc output> replays the fnval:
+     rows; the answer is for the model's function
+
+COMBINATIONS (goal -> flags; sea-vc --help-page=uf):
+  manual instances only             --uf-instantiate=none
+  the sea.uf is a linked body       --link=f.mlir --link-override-uf
+  skip the vacuity check            --uf-axioms-consistency=false
+
+READ:
+  fnval: fn=<f> arg=<a>[,<b>] value=<v> origin=model   a value used
+  uf-cex: model model-only=<f>   sat for a model of the sea.uf (status 0)
+  uf-cex: confirmed path=same|diverged [table=<f>]   run B (the declared
+    semantics of the math ops) fails the assert too: sat (status 0)
+  uf-cex: unconfirmed + uf.value: <op>(<a>) = <v> real= type= [ulp= steps=]
+    the model needs a value the op does not allow: unknown (status 10);
+    state the missing fact (wrapper or axiom)
+  uf.axiom: <A> instances=<n> check=none   the answer rests on A
+  uf.axioms-consistency: consistent | vacuous-with-axioms (warning
+    uf.axioms-vacuous: the axioms contradict the path, the unsat says
+    nothing) | vacuous | unknown | skipped
+  status 4 uf.axiom-violated: run B found an axiom instance false
+
+SEA-RUN: a sea.uf call takes the row fn.<f>@<a>[,<b>]=<v> (--input,
+--input-file: also fnval: lines), else --missing or the fuzzer's value.
+A `ulp n` op takes its row, checked (out of bound, or not the reference
+at a special input: interp.fp-bound), else the reference; --missing=random
+and --fuzz draw within the bound. Axioms are checked at each apply and
+trigger axioms at every call: status lemma-violated.
+
+FOOT-GUNS:
+  - A lemma with a body over a UF is refused (lemma.uf): only axioms.
+  - A trigger axiom whose requires is not true: lemma.trigger-requires.
+  - --terms / --solver=arena refuse UFs (vc.uf-arena).
+  - --uf-instantiate=none is sea-vc only: sea-run checks trigger axioms
+    at every call, so replaying such a sat can be lemma-violated.
+
+MORE: docs/agents/sea-vc/uf.md (worked example, options),
+docs/design/UninterpretedFunctions.md, docs/design/FpMath.md;
+sea-vc --help-page=uf.
 )"},
     {"unroll", "loops: bounds, cut checks, summaries",
      R"(INTENT: verify a program with loops by bounded unrolling, and find out

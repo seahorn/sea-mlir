@@ -85,7 +85,7 @@ tools that elaborate and replay the log.
 Connection to sea-mlir: the term files and arena logs come from the arena
 rewriter of sea-mlir, together with its reference checker `arena-check.py`.
 The release installs the arena rewriter's tools (`sea-terms`,
-`sea-arena-check`, `sea-arena-certify`, `sea-qfbv`;
+`sea-arena-check`, `sea-arena-certify`, `sea-qfbv`, `sea-qfabv`;
 [Release.md](../Release.md#certified-workflow)); checking their
 certificates with the Lean checker needs the separate sea-arena-lean
 binary release. No `sea-vc` option runs this check yet.

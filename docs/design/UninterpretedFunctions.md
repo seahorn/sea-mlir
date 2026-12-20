@@ -185,6 +185,13 @@ As implemented (first version):
   as the instantiation of 9.3, needs one). An application the rewriting
   removes has no row; run A then reads the default 0 at it (counted in
   `vc.uf-model: defaulted=`, printed on every sat under `--fp-math=uf`).
+  So does an application whose result is unused, unless a live
+  application of the query has the same argument value (then its row).
+  Run A's validation evaluates it at its argument's model value (an FP
+  argument the query lacks: Bitwuzla's model completes its bits,
+  FloatingPoint.md, "Model read-back") and compares the table's value
+  there, a row if any application of the query has that argument, else
+  the default, with the run's. Every application's value is compared; none is a don't-care.
 - `--ack-dump-pairs` lists the array reads and pairs only; the UF
   applications and pairs are counted in `vc.ackermann-uf` but not dumped.
 - A constant of the VC whose name has the prefix `fn.` is the error
@@ -371,7 +378,8 @@ As implemented (user declarations):
   missing-input policy (`--missing=error` stops the run,
   `interp.uf-value`; `zero`; `random`, seeded); the fuzzer draws, mutates
   and keeps them as it does nondet values (its dictionary, its corpus
-  files). A row naming no sea.uf declaration, of another arity, or with
+  files). A row naming no sea.uf declaration (nor a definition that
+  replaced one, `--link-override-uf`), of another arity, or with
   an argument wider than its type is `interp.input-fn`. The run prints
   `fnval:` per function and tuple (origin `input`, `zero`, `random`,
   `fuzz`), and `--input-file` reads the lines back, so a run, a fuzz
@@ -382,7 +390,12 @@ As implemented (user declarations):
   a definition of the same signature replaces the declaration and the
   attribute goes with it (warning `link.uf-overridden` per function): the
   function is its body from then on, inlined by sea-vc and run by
-  sea-run, so a user swaps a function for an implementation. The text's
+  sea-run, so a user swaps a function for an implementation. sea-run
+  accepts rows `fn.<f>@<args>=<v>` of the replaced function (the `fnval:`
+  lines of a sea-vc counterexample) and compares each with the body's value
+  when the run reaches that argument: a row that differs warns
+  `interp.fn-row-overridden-differs`, and `fnrows: overridden= agree=
+  differ= unused=` counts them. The text's
   "keeps the attribute" (the body as run B) is not implemented.
 
 ## 8. Not in the first version
@@ -395,7 +408,11 @@ As implemented (user declarations):
 - Lemmas over UFs beyond what the first version must allow for:
   section 9.
 - Special values of `exp` (NaN, infinities, zeros) as constraints at each
-  read.
+  read: closed without an encoding change. The program wraps
+  the op in a `sea.func` that selects the exact value at the special
+  inputs and applies the op otherwise (FpMath.md, O-M4;
+  docs/agents/sea-vc/uf.md, "Special values and known cases: a
+  wrapper").
 - Further pair reductions: drop components with equal linear forms from
   an n-ary premise; calls in mutually exclusive blocks (hypothesis, needs
   a proof, by analogy with the stride-idle argument); calls of a macro on
@@ -676,10 +693,58 @@ An unsat has no run, so it rests on the axioms of its instances:
   the verifier's `lemma.trigger`), not an uninterpreted function
   (`sea::ufCallee` is null: inlined, no `fn.` in the VC). sea-run checks
   them on the body's values: manual applies and the triggers at each call
-  of that name. sea-vc refuses such an axiom
-  (`link.uf-axiom-overridden`, also sea-lower-lemmas / sea-split-lemmas):
-  its function has a body, so it is a lemma to prove, and no obligation
-  is built for it (restrict and refuse until there is a use).
+  of that name. In the VC such an axiom is no longer a fact to trust: the
+  function has a body, so the axiom is a claim about it, and
+  sea-lower-lemmas proves it as a theorem (`sea::proveOverriddenAxioms`,
+  warning `link.uf-axiom-proved`): a discharged premise with a ledger,
+  never a trusted mark.
+  - The theorem. Axiom A with requires R, guard G (`when`) and ensures E
+    becomes the theorem with requires R and ensures `!G | E` (E when there
+    is no guard), body one `sea.lemma.end`, no `trigger`. A theorem has
+    no `when` (`lemma.when-theorem`), so G moves into the ensures; it
+    cannot move into the requires, which an application asserts at the
+    call site, where nothing establishes G.
+  - Meaning kept. The axiom's fact is `R & G -> E`. The obligation is
+    `assume R; assert !G | E`, which fails on exactly the arguments where
+    `assume R & G; assert E` fails (R, G and not E): it proves `R & G ->
+    E` on the body, a branch `lemma.<A>` of the run as for any theorem.
+    An application is `assert R; assume !G | E`; the axiom's was `assert
+    R; assume !R | !G | E`, the same assume on every execution that
+    passes the assert. In mode assume-implication both are the assume of
+    `!R | !G | E`.
+  - Ledger. The applications rest on the obligation: the program's
+    `sea.lemmas` names A, `--check-inb` and the other jobs that drop the
+    asserts report it in `assume.lemma-obligations`, `--split-asserts`
+    gives its obligation a part. It is no longer an axiom of the run:
+    no instance, not in `sea.axioms`, `assume.uf-axiom` or the
+    consistency query.
+  - Triggers. A trigger axiom keeps its instances, now applications of
+    the theorem, sound because the obligation is checked. sea-vc
+    instantiates the triggers before the lowering of lemmas with the
+    calls of a linked body kept only when its function is a trigger
+    function (`sea::inlineCalls(module, keep)`), so each call of it is
+    still an application, and inlines the body after the lowering. Every
+    other macro, linked bodies of other functions included, is inlined
+    before the instantiation, as without an override: a trigger function
+    applied in such a body gets its instances (test: a linked body that
+    calls a `sea.uf` with a trigger axiom). In sea-instantiate-axioms a
+    call of a linked body of a function that is no trigger function is a
+    macro call (`uf-instantiate.call` when it reaches a trigger
+    application: inline first). A kept call whose body applies another
+    trigger function with a linked body is refused (`uf-instantiate.call`):
+    inlined after the instantiation, that application would get no
+    instance, while sea-run checks the trigger there. One whose body
+    applies a `sea.uf` or math op is `link.uf-axiom-mixed` below (the body
+    is in the regions of the kept function's axiom).
+  - Refused: such an axiom that also mentions a function the VC does not
+    interpret (a `sea.uf` declaration or a math op without an exact
+    encoding, in its regions or a macro they call, the linked body
+    included), `link.uf-axiom-mixed`: no obligation proves a fact about
+    it. sea-split-lemmas refuses such an axiom,
+    `split-lemmas.axiom-overridden`, until there is a use for it: it would
+    have to give the theorem a part and leave it out of the manifest's
+    `axioms`, which changes what the oracle `utils/check-lemma-split.py`
+    accepts (LemmaJobs.md, section 4).
 - **Consistency query.** On by default (`--uf-axioms-consistency`, the
   cost is one more encoding and solve, only after an unsat whose encoded
   query has an instance; a sat already shows the facts consistent): the

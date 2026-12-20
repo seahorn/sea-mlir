@@ -20,6 +20,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 
 using namespace mlir;
 using llvm::APInt;
@@ -39,6 +40,16 @@ FailureOr<std::optional<APInt>> NondetSource::ufValue(Operation *,
                                                       std::string &,
                                                       std::string &) {
   return std::optional<APInt>();
+}
+
+std::optional<std::string> NondetSource::ufRow(StringRef, StringRef) {
+  return std::nullopt;
+}
+
+std::optional<std::string> InputSource::ufRow(StringRef fn, StringRef args) {
+  if (auto it = ufRows.find({fn.str(), args.str()}); it != ufRows.end())
+    return it->second;
+  return std::nullopt;
 }
 
 std::string ufArgsKey(ArrayRef<APInt> args) {
@@ -1073,6 +1084,17 @@ private:
   /// function at equal arguments gets one value (cleared per run)
   std::map<std::pair<std::string, std::string>, std::pair<APInt, std::string>>
       ufTableOfRun;
+  /// the calls of definitions that replaced a sea.uf declaration
+  llvm::DenseSet<Operation *> overriddenCalls;
+  /// the (function, ufArgsKey) pairs checkFnRow has met
+  std::set<std::pair<std::string, std::string>> fnRowsSeen;
+  /// After a call of an overridden function (its results defined): the
+  /// source's input row at its arguments, if any, recorded in
+  /// RunResult::fnRows with the body's value; the first call per
+  /// arguments only. Fails when the row is not a value of the result's
+  /// type.
+  LogicalResult checkFnRow(CallOp call, std::string &error, Operation *&at,
+                           RunStatus &status);
   /// A call of a sea.uf declaration: its value from the source
   /// (NondetSource::ufValue; none: an error, the function has a model
   /// only), recorded as a UfRead.
@@ -1095,6 +1117,67 @@ private:
   /// one round: not inside the formulas themselves).
   LogicalResult checkTriggers(Operation &op, std::string &error, Operation *&at,
                               RunStatus &status);
+  /// \p v's value as a message shows it: a float as a float, else unsigned
+  /// decimal.
+  std::string valueText(Value v) {
+    const APInt &x = env.lookup(v);
+    return isSeaFloat(v.getType()) ? floatValueText(v.getType(), x)
+                                   : llvm::toString(x, 10, /*Signed=*/false);
+  }
+  /// `f(a,b)=r` for the application \p app executed (values from the
+  /// environment).
+  std::string appText(const UfApplication &app) {
+    std::string t = app.fn + "(";
+    for (unsigned i = 0; i < app.op->getNumOperands(); ++i)
+      t += (i ? "," : "") + valueText(app.op->getOperand(i));
+    t += ")";
+    if (app.op->getNumResults())
+      t += "=" + valueText(app.op->getResult(0));
+    return t;
+  }
+  /// Where an axiom is false, for a message: the application of an
+  /// uninterpreted function \p site is, else the arguments of a sea.apply
+  /// \p site; empty when neither is known.
+  std::string axiomWhere(Operation *site, ValueRange args) {
+    if (std::optional<UfApplication> a = ufApplication(site))
+      return appText(*a);
+    if (args.empty())
+      return "";
+    std::string t = "arguments (";
+    for (size_t i = 0; i < args.size(); ++i)
+      t += (i ? ", " : "") + valueText(args[i]);
+    return t + ")";
+  }
+  /// The instance sea-lower-lemmas made (an assume named
+  /// `apply.<A>.<k>.implication` at the application's location): its name
+  /// and source, as the lowered program has no argument values to show.
+  static std::string instanceWhere(AssumeOp assume) {
+    std::string name;
+    Location src = assume.getLoc();
+    if (auto n = dyn_cast<NameLoc>(src)) {
+      name = n.getName().str();
+      src = n.getChildLoc();
+      StringRef base = name;
+      base.consume_back(".implication");
+      name = base.str();
+    }
+    std::string t = "instance " + (name.empty() ? "of the axiom" : name);
+    if (std::string l = formatLoc(src); !l.empty())
+      t += " (" + l + ")";
+    return t;
+  }
+  /// The message of a false axiom: the same for an axiom checked at an
+  /// apply or a trigger, and for the instance the lowering made (\p note:
+  /// where the values are, when the message has none).
+  static std::string axiomViolatedText(StringRef name, const std::string &where,
+                                       StringRef note = "") {
+    return "axiom violated: @" + name.str() +
+           ". Fix the axiom or drop it: its ensures does not hold" +
+           (where.empty() ? "" : " at " + where) +
+           " while its requires and when do, so the axiom is false for the "
+           "function this run computes" +
+           (note.empty() ? "" : "; " + note.str());
+  }
   /// The trigger axioms of the module by function (built at the first
   /// application).
   std::optional<llvm::StringMap<SmallVector<LemmaOp, 1>>> triggerAxioms;
@@ -2758,6 +2841,31 @@ LogicalResult Interpreter::execUfCall(CallOp call, std::string &error,
   return success();
 }
 
+LogicalResult Interpreter::checkFnRow(CallOp call, std::string &error,
+                                      Operation *&at, RunStatus &status) {
+  SmallVector<APInt> args = valuesOf(call.getOperands());
+  const std::string name =
+      ufNameOf(call).empty() ? call.getCallee().str() : ufNameOf(call);
+  const std::string key = ufArgsKey(args);
+  if (!fnRowsSeen.emplace(name, key).second)
+    return success();
+  std::optional<std::string> text = nondets.ufRow(name, key);
+  if (!text)
+    return success();
+  const APInt &body = env.lookup(call.getResult(0));
+  FailureOr<APInt> row = parseBitVector(*text, body.getBitWidth());
+  if (failed(row)) {
+    error = "input 'fn." + name + "@" + key + "=" + *text + "' is not an i" +
+            std::to_string(body.getBitWidth()) + " value (interp.input-fn)";
+    at = call;
+    status = RunStatus::Error;
+    return failure();
+  }
+  result.fnRows.push_back(
+      {call, SmallVector<APInt, 1>(args.begin(), args.end()), *row, body});
+  return success();
+}
+
 LogicalResult Interpreter::execCall(CallOp call, std::string &error,
                                     Operation *&at, RunStatus &status) {
   if (ufCalls.contains(call)) {
@@ -2775,6 +2883,8 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
       error = "sea.call: no sea.func named " + call.getCallee().str();
       return failure();
     }
+    if (ufOverriddenCallee(call))
+      overriddenCalls.insert(call);
     if (isUfDecl(fn)) {
       calleeBodies.erase(call);
       ufCalls.insert(call);
@@ -2819,9 +2929,14 @@ LogicalResult Interpreter::execCall(CallOp call, std::string &error,
     setPoison(r, poisonOf(v));
     afterValue(r);
   }
-  // a definition that replaced a sea.uf declaration: the axioms over it,
-  // checked on its body's value (docs/design/UninterpretedFunctions.md,
-  // section 9, "As implemented (axioms)")
+  // a definition that replaced a sea.uf declaration: an input row of it is
+  // compared with the body's value at these arguments
+  if (overriddenCalls.contains(call) && call.getNumResults() == 1)
+    if (failed(checkFnRow(call, error, at, status)))
+      return failure();
+  // then the axioms over it, checked on its body's value
+  // (docs/design/UninterpretedFunctions.md, section 9, "As implemented
+  // (axioms)")
   return checkTriggers(*call, error, at, status);
 }
 
@@ -2921,15 +3036,17 @@ LogicalResult Interpreter::checkLemmaAt(LemmaOp lemma, ValueRange args,
     at = site;
     status = RunStatus::LemmaViolated;
     const std::string name = lemma.getSymName().str();
-    error = lemma.isAxiom()
-                ? "axiom violated: @" + name +
-                      (isa<ApplyOp>(site) ? "" : " (trigger)") +
-                      " (its ensures is false on these values, which meet "
-                      "its guard: the axiom is false for the function this "
-                      "run computes)"
-                : "lemma ensures violated: @" + name +
-                      " (its requires holds on these values, its ensures "
-                      "does not)";
+    if (lemma.isAxiom()) {
+      error = axiomViolatedText(name, axiomWhere(site, args));
+    } else {
+      std::string vals;
+      for (size_t i = 0; i < args.size(); ++i)
+        vals += (i ? ", " : "") + valueText(args[i]);
+      error = "lemma ensures violated: @" + name +
+              ". Fix the lemma, or the code it states a fact about: its "
+              "requires holds at arguments (" +
+              vals + ") and its ensures does not";
+    }
     return failure();
   }
   return success();
@@ -3128,6 +3245,7 @@ RunResult Interpreter::run() {
                   "(interp.call-undefined)");
   runCtx.clear();
   ufTableOfRun.clear();
+  fnRowsSeen.clear();
   if (wto)
     runCtx.assign(wto->depth(block), 0);
   Block *from = nullptr;
@@ -3214,9 +3332,10 @@ RunResult Interpreter::run() {
         if (StringAttr axiom = axiomInstanceOf(assume);
             axiom && env.lookup(assume.getCond()).isZero())
           return finish(RunStatus::LemmaViolated, &op,
-                        "axiom violated: @" + axiom.getValue().str() +
-                            " (its instance here is false: the axiom is "
-                            "false for the function this run computes)");
+                        axiomViolatedText(
+                            axiom.getValue(), instanceWhere(assume),
+                            "run sea-run on the unlowered module to see the "
+                            "argument values"));
         if (env.lookup(assume.getCond()).isZero())
           return finish(RunStatus::AssumeBlocked, &op);
         if (options.onAssume)

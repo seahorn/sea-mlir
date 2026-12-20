@@ -21,10 +21,10 @@
 
 // HALT: status: halted
 // VIOL: status: lemma-violated
-// VIOL: message: axiom violated: @exp_pos {{.*}}the axiom is false for the function this run computes
+// VIOL: message: axiom violated: @exp_pos. Fix the axiom or drop it: {{.*}}at {{.*}}
 // LOWVIOL: status: lemma-violated
 // LOWVIOL: at: {{.*}}"apply.exp_pos.0.implication"
-// LOWVIOL: message: axiom violated: @exp_pos (its instance here is false
+// LOWVIOL: message: axiom violated: @exp_pos. Fix the axiom or drop it{{.*}}instance apply.exp_pos.0 ({{.*}}){{.*}}sea-run on the unlowered module
 // REQ: status: assert-failed
 // LOWREQ: status: assert-failed
 // LOWREQ: at: {{.*}}"apply.exp_pos_req.0.requires"

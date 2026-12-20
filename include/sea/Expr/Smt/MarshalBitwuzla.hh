@@ -31,7 +31,10 @@ struct bitwuzla_unsupported : std::runtime_error {
 /// NaN encoding for a NaN r, whose bits op::fp::resultBits never reads):
 /// asserted in any context, the constraint changes no answer about the
 /// other symbols and fixes b where it is read. The solver asserts every
-/// one before each check (bitwuzla_solver_impl::assert_fp_bits).
+/// one before each check (bitwuzla_solver_impl::assert_fp_bits). A model
+/// completes a b whose constraint the check never saw by the bits of r's
+/// value (bitwuzla_model_impl::complete): b is in no checked formula and
+/// those bits satisfy its constraint, so the extended model is a model.
 struct bz_fp_bits {
   struct Def {
     expr::Expr node;     ///< the FP_TO_BITS node
@@ -72,8 +75,9 @@ public:
   /// z3's model completion, which Bitwuzla applies unconditionally. A value
   /// of FP or rounding-mode sort is not read back (as z3's, Z3.hh
   /// z3HasFpTerm): `expr` itself, or NONDET when \p complete. An
-  /// FP_TO_BITS node not in the cache is unsupported: the caller checks
-  /// that every one in `expr` was asserted (bitwuzla_model_impl::eval).
+  /// FP_TO_BITS node not in the cache is unsupported: the caller replaces
+  /// every one whose constraint was not asserted by its completed bits
+  /// first (bitwuzla_model_impl::eval).
   static expr::Expr eval(expr::Expr expr, expr::ExprFactory &efac,
                          bitwuzla::TermManager &tm, bzcache_t &cache,
                          bool complete, bitwuzla::Bitwuzla &bzla);

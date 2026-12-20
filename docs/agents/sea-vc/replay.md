@@ -100,3 +100,4 @@ The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<c
     - `=asis`: as written (default)
     - `=weak`: by name (sea-print-weaken): nothing kept alive; a value optimized away prints \<dangling: name\>
     - `=strong`: SSA operands (sea-print-strengthen): the values are kept through the lowering
+- `--x-replay-perturb=<op>`: Test only: the validation of a sat replay flips the low bit of the model's value of every result of ops of this name (e.g. `sea.fp.exp`, `sea.call`) before comparing it with the interpreter's, so a test shows that a disagreement is caught (`vc.replay-mismatch`, status 2). The model itself is not changed: a changed model would be read by the run and by the comparison alike

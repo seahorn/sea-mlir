@@ -18,6 +18,15 @@ class bitwuzla_model_impl : public Model {
   bitwuzla_solver_impl::fp_memo_t d_fpMemo;
 
   expr::ExprFactory &d_efac;
+  /// complete(): node -> its image, per model
+  std::unordered_map<expr::Expr, expr::Expr> d_completed;
+
+  /// \p e with every FP_TO_BITS node whose side constraint the check did
+  /// not see replaced by the bits of its operand's model value: the
+  /// completion of the model by a value of the fresh bits that satisfies
+  /// their constraint to_fp(b) = r (bz_fp_bits). Unique unless r is a NaN,
+  /// whose bits are then Bitwuzla's NaN (any NaN satisfies it).
+  expr::Expr complete(expr::Expr e);
 
 public:
   bitwuzla_model_impl(bitwuzla_solver_impl &solver, expr::ExprFactory &efac);

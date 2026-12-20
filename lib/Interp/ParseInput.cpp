@@ -404,8 +404,10 @@ LogicalResult checkUndefinedCalls(Operation *module, StringRef kind) {
     return success();
   diag::error(kind,
               "sea.call of @" + c.getCallee().str() +
-                  ", a declaration without a definition (link one: "
-                  "--link=<side file>; docs/design/PureFunctions.md)",
+                  ", a declaration without a definition: link one "
+                  "(--link=<side file>), or to leave it an uninterpreted "
+                  "function mark the declaration `attributes {sea.uf}` "
+                  "(docs/design/PureFunctions.md)",
               c.getLoc());
   return failure();
 }

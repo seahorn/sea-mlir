@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+"""sea-qfabv: a certified driver for QF_ABV queries (one-dimensional arrays
+of bit-vectors indexed by bit-vectors): the arrays removed by a checked
+rewrite log, then the certified QF_BV path of sea-qfbv.
+docs/design/QfbvDriver.md, "QF_ABV". Run with --agent for the guide."""
+
+import argparse
+import errno
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import urllib.parse
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def load_qfbv():
+    """sea-qfbv, next to this script (source tree and install alike): its
+    stage runner, tool lookup and solve-verdict reading are shared."""
+    path = os.path.join(HERE, "sea-qfbv")
+    loader = importlib.machinery.SourceFileLoader("sea_qfbv", path)
+    spec = importlib.util.spec_from_loader("sea_qfbv", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+Q = load_qfbv()
+
+AGENT = """sea-qfabv agent guide (plain, terse)
+
+WHAT: decides one QF_ABV query (SMT-LIB, z3's parser, or a sea-terms term
+file): every rewrite and the solve are checked by the Lean tools. Fragment: Booleans, bit-vectors and
+one-dimensional arrays (Array (_ BitVec I) (_ BitVec E)). Not an SMT-LIB
+solver: the asserts only, no models. The SMT-LIB -> term file converter is
+not verified (as in sea-qfbv).
+STAGES (each answer is certified end to end):
+  1 arrays  sea-terms --arrays-stage: fragment check (before any work),
+            the rules of sea-vc --simplify --simplify-arrays and the
+            Ackermann reduction of the base arrays, logged (layer arrays);
+            sea-arena-elab + sea-arena-vcheck check the log. Claim:
+            exists cells . s1.out <=> exists arrays . s1.in.
+  2 bv      sea-terms --bv-only --rewrite=dag --arena-log-input-ref on
+            s1.out.terms: the log names s1.out.terms by its SHA-256, and
+            sea-arena-vcheck reads s1.out.terms as the input (it checks the
+            hash: the link). Claim: s1.out <=> s2.out. Then sea-arena-solve
+            on s2.out.terms (CaDiCaL, LRAT check or model evaluation).
+            --bv-rewrite=off: no stage-2 rewrite, s1.out.terms is solved.
+  unsat of s2.out => unsat of s1.out => unsat of the input; sat of s2.out
+  => sat of the input (the arrays rebuilt from the cells; no model given).
+OPTIONS: --rewrite-effort=full|fast (fast, stage 2), --bv-rewrite=on|off,
+  --timeout S (overall wall, 300), --stage1-timeout / --check-timeout /
+  --rewrite-timeout / --solve-timeout S (default what is left),
+  --keep DIR (intermediate files), --bin DIR / $SEA_BIN (sea-terms),
+  --lean-bin DIR / $SEA_ARENA_LEAN (the Lean tools; never PATH).
+OUTPUT: four lines on stdout:
+  sat|unsat|unknown
+  stage1: time= check= nodes-before= nodes-after= arrays= selects= cells=
+    pairs= lemmas= unclassed= log-bytes= claim=exists-hidden|equivalence
+  stage2: rewrite= check= solve= nodes-before= nodes-after= check-path=
+    direct|elab|none claim=equivalence|none link=sha256:<16 hex>
+    cnf-vars= cnf-clauses=
+  stats: mode=cert total= lean-bin= reason=<r>
+  A stage that did not run prints its line with the keys it has.
+  reason (unknown): quantifier, uf, array-nested, array-bool-elem (Bool
+  elements: not supported), array-sort, array-op, not-bv (the fragment
+  check of stage 1, before any work), sort (an ill-sorted term);
+  array-ext (an equation of arrays the rules leave: extensionality is not
+  supported), array-kept, name-clash (a fresh cell's name is taken),
+  plain-form (stage 1's output does not read back the same: a bug);
+  unsupported:<op>, parse-error; rejected:<stage>:<why> (a checker did
+  not accept; link-mismatch: stage 2's log names another input);
+  timeout:<stage>; solver-unknown:<why>; error:<stage>:<what>
+  (error:driver:<errno>: a file or tool missing). ok
+  otherwise. Exit 0 for any answer, 2 for usage.
+"""
+
+# the fragment refusals of sea-terms --arrays-stage: [terms.<reason>]
+GATE_REASONS = (
+    "quantifier",
+    "uf",
+    "array-nested",
+    "array-bool-elem",
+    "array-sort",
+    "array-op",
+    "not-bv",
+    "sort",
+    "array-ext",
+    "array-kept",
+    "name-clash",
+    "plain-form",
+)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return "sha256:" + h.hexdigest()
+
+
+def stage1_failure(st):
+    if st.timed_out:
+        return "timeout:stage1"
+    m = re.search(r"\[terms\.([\w-]+)\]", st.err)
+    if m and m.group(1) in GATE_REASONS:
+        return m.group(1)
+    return Q.sea_terms_failure(st).replace("error:rewrite:", "error:stage1:")
+
+
+def claim_kind(claim, out, inp):
+    """The claim of a checked log about the output file out and the input
+    file inp (named as the checker was given them): exists-hidden (ack:
+    hidden atoms on both sides; or drop-def), equivalence (either order:
+    the direct path names the input first); None for any other claim."""
+    forms = (
+        (
+            "exists-hidden",
+            "exists hidden-out . %s is equivalent to exists hidden . %s (" % (out, inp),
+        ),
+        ("exists-hidden", "%s is equivalent to exists hidden . %s (" % (out, inp)),
+        ("equivalence", "%s is equivalent to %s (" % (out, inp)),
+        ("equivalence", "%s is equivalent to %s (" % (inp, out)),
+    )
+    for kind, text in forms:
+        if claim.startswith(text):
+            return kind
+    return None
+
+
+class Driver:
+    def __init__(self, a):
+        self.a = a
+        self.t0 = time.monotonic()
+        self.s1 = {}
+        self.s2 = {}
+        self.extra = {"lean-bin": urllib.parse.quote(a.lean_bin)}
+
+    def left(self, limit):
+        rest = self.a.timeout - (time.monotonic() - self.t0)
+        return rest if limit is None else min(rest, limit)
+
+    def finish(self, answer, reason):
+        total = time.monotonic() - self.t0
+
+        def fmt(d):
+            return " ".join(
+                "%s=%s" % (k, ("%.3f" % v) if isinstance(v, float) else v)
+                for k, v in d.items()
+            )
+
+        print(answer)
+        print("stage1: " + fmt(self.s1))
+        print("stage2: " + fmt(self.s2))
+        print(
+            "stats: mode=cert total=%.3f %s reason=%s"
+            % (total, fmt(self.extra), reason)
+        )
+        sys.stdout.flush()
+        return 0
+
+    def lean(self, tool):
+        return os.path.join(self.a.lean_bin, tool)
+
+    def check_elab(self, log, inp, out, elab, stats):
+        """sea-arena-elab, then sea-arena-vcheck on the elaborated log (the
+        layer arrays is read only there). The claim kind, or (None, why)."""
+        files = ["--input", inp, "--output", out]
+        el = Q.Stage(
+            "check",
+            [self.lean("sea-arena-elab")] + files + [log, "-o", elab],
+            self.left(self.a.check_timeout),
+        ).run()
+        stats["check"] = stats.get("check", 0.0) + el.secs
+        if el.timed_out:
+            return None, "timeout:elab"
+        if el.rc != 0:
+            m = re.search(r"^error: \[([\w.-]+)\]", el.out, re.M)
+            return None, "elab:%s" % (
+                m.group(1) if m else Q.line_value(el.out, "verdict")
+            )
+        st = Q.Stage(
+            "check",
+            [self.lean("sea-arena-vcheck")] + files + [elab],
+            self.left(self.a.check_timeout),
+        ).run()
+        stats["check"] += st.secs
+        return self.verdict(st, out, inp)
+
+    def check_direct(self, log, inp, out, elab, stats):
+        """sea-arena-vcheck --arena; exit 5: the elaborated path."""
+        files = ["--input", inp, "--output", out]
+        st = Q.Stage(
+            "check",
+            [self.lean("sea-arena-vcheck"), "--arena", log] + files,
+            self.left(self.a.check_timeout),
+        ).run()
+        stats["check"] = st.secs
+        if not st.timed_out and st.rc == 5:
+            stats["check-path"] = "elab"
+            return self.check_elab(log, inp, out, elab, stats)
+        stats["check-path"] = "direct"
+        return self.verdict(st, out, inp)
+
+    def verdict(self, st, out, inp):
+        if st.timed_out:
+            return None, "timeout:check"
+        verdict = Q.line_value(st.out, "verdict")
+        if st.rc != 0 or verdict != "checked":
+            m = re.search(r"^error: \[([\w.-]+)\]", st.out, re.M)
+            return None, "%s:%s" % (st.rc, m.group(1) if m else verdict)
+        kind = claim_kind(Q.line_value(st.out, "claim") or "", out, inp)
+        if kind is None:
+            return None, "claim"
+        return kind, None
+
+    def run(self, work):
+        a = self.a
+        p1 = os.path.join(work, "s1")
+        st = Q.Stage(
+            "stage1",
+            [os.path.join(a.bin, "sea-terms"), a.file, "--arrays-stage=" + p1],
+            self.left(a.stage1_timeout),
+        ).run()
+        self.s1["time"] = st.secs
+        kv = Q.key_values(st.out, "arrays-stage")
+        for k in (
+            "nodes-before",
+            "nodes-after",
+            "arrays",
+            "selects",
+            "cells",
+            "pairs",
+            "lemmas",
+            "unclassed",
+        ):
+            if k in kv:
+                self.s1[k] = kv[k]
+        if st.timed_out or st.rc != 0:
+            return self.finish("unknown", stage1_failure(st))
+        self.s1["log-bytes"] = os.path.getsize(p1 + ".log")
+        kind, why = self.check_elab(
+            p1 + ".log", p1 + ".in.terms", p1 + ".out.terms", p1 + ".elab", self.s1
+        )
+        if why:
+            return self.finish(
+                "unknown",
+                why if why.startswith("timeout") else "rejected:stage1:" + why,
+            )
+        self.s1["claim"] = kind
+        s1out = p1 + ".out.terms"
+        link = sha256_file(s1out)
+        solve_in = s1out
+        if a.bv_rewrite == "on":
+            p2 = os.path.join(work, "s2")
+            st = Q.Stage(
+                "rewrite",
+                [
+                    os.path.join(a.bin, "sea-terms"),
+                    s1out,
+                    "--from=terms",
+                    "--bv-only",
+                    "--rewrite=dag",
+                    "--rewrite-effort=" + a.rewrite_effort,
+                    "--arena-log=" + p2,
+                    "--arena-log-input-ref",
+                ],
+                self.left(a.rewrite_timeout),
+            ).run()
+            self.s2["rewrite"] = st.secs
+            rw = Q.key_values(st.out, "rewrite")
+            for k in ("nodes-before", "nodes-after"):
+                if k in rw:
+                    self.s2[k] = rw[k]
+            if st.timed_out or st.rc != 0:
+                why = Q.sea_terms_failure(st)
+                return self.finish(
+                    "unknown", why.replace("error:rewrite:", "error:stage2:")
+                )
+            # the link: stage 2's log names stage 1's output by hash. The
+            # checker below reads s1.out.terms as the input and checks the
+            # hash itself; this test only names a mismatch early.
+            try:
+                with open(p2 + ".log") as f:
+                    head = json.loads(f.readline())
+            except (OSError, ValueError):
+                head = {}
+            self.s2["link"] = link[:23]
+            if head.get("input-hash") != link:
+                return self.finish("unknown", "rejected:stage2:link-mismatch")
+            kind, why = self.check_direct(
+                p2 + ".log", s1out, p2 + ".out.terms", p2 + ".elab", self.s2
+            )
+            if why:
+                return self.finish(
+                    "unknown",
+                    why if why.startswith("timeout") else "rejected:stage2:" + why,
+                )
+            if kind != "equivalence":
+                return self.finish("unknown", "rejected:stage2:claim")
+            self.s2["claim"] = kind
+            solve_in = p2 + ".out.terms"
+        else:
+            self.s2["check-path"] = "none"
+            self.s2["claim"] = "none"
+        sv = Q.Stage(
+            "solve",
+            [self.lean("sea-arena-solve"), solve_in],
+            self.left(a.solve_timeout),
+        ).run()
+        self.s2["solve"] = sv.secs
+        size = Q.key_values(sv.out, "solve.size")
+        for k in ("cnf-vars", "cnf-clauses"):
+            if k in size:
+                self.s2[k] = size[k]
+        if sv.timed_out:
+            return self.finish("unknown", "timeout:solve")
+        verdict = Q.line_value(sv.out, "verdict")
+        if sv.rc == 10 and verdict == "sat":
+            return self.finish("sat", "ok")
+        if sv.rc == 20 and verdict == "unsat":
+            return self.finish("unsat", "ok")
+        if sv.rc == 11 and verdict == "uninterpreted-sat":
+            # stage 2's input is pure bit-vector: not expected
+            return self.finish("unknown", "solver-unknown:uninterpreted-sat")
+        if sv.rc == 0:
+            code = Q.line_value(sv.out, "solve.sat-exit")
+            if code not in (None, "0"):
+                return self.finish("unknown", "error:solve:sat-exit-" + code)
+            return self.finish("unknown", "solver-unknown:sat-limit")
+        return self.finish("unknown", "rejected:solve:%s:%s" % (sv.rc, verdict))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("file", nargs="?")
+    ap.add_argument("--mode", choices=["cert"], default="cert")
+    ap.add_argument("--rewrite-effort", choices=["full", "fast"], default="fast")
+    ap.add_argument("--bv-rewrite", choices=["on", "off"], default="on")
+    ap.add_argument("--timeout", type=float, default=300.0)
+    ap.add_argument("--stage1-timeout", type=float)
+    ap.add_argument("--rewrite-timeout", type=float)
+    ap.add_argument("--check-timeout", type=float)
+    ap.add_argument("--solve-timeout", type=float)
+    ap.add_argument("--keep")
+    ap.add_argument("--bin", default=os.environ.get("SEA_BIN"))
+    ap.add_argument("--lean-bin", default=os.environ.get("SEA_ARENA_LEAN"))
+    ap.add_argument("--agent", action="store_true")
+    a = ap.parse_args()
+    if a.agent:
+        print(AGENT, end="")
+        return 0
+    if not a.file:
+        ap.error("give an input file")
+    if a.rewrite_effort != "fast" and a.bv_rewrite == "off":
+        ap.error("--rewrite-effort needs --bv-rewrite=on")
+    if not a.bin:
+        a.bin = Q.default_bin()
+    if not a.bin:
+        ap.error(
+            "no sea-terms next to %s and not a source tree; --bin DIR or "
+            "SEA_BIN names its directory" % HERE
+        )
+    if not Q.is_exe(os.path.join(a.bin, "sea-terms")):
+        ap.error(
+            "no executable %s (--bin / SEA_BIN)" % os.path.join(a.bin, "sea-terms")
+        )
+    if not a.lean_bin:
+        ap.error(
+            "sea-qfabv needs the Lean tools (%s): %s"
+            % (", ".join(Q.LEAN_TOOLS), Q.LEAN_HOW)
+        )
+    for t in Q.LEAN_TOOLS:
+        if not Q.is_exe(os.path.join(a.lean_bin, t)):
+            ap.error(
+                "no executable %s (--lean-bin / SEA_ARENA_LEAN); %s"
+                % (os.path.join(a.lean_bin, t), Q.LEAN_HOW)
+            )
+    if not os.path.isfile(a.file):
+        ap.error("no file %s" % a.file)
+    d = Driver(a)
+
+    def run(work):
+        # a file a stage should have written is missing, a tool cannot
+        # start: unknown with the reason, not a traceback
+        try:
+            return d.run(work)
+        except OSError as e:
+            what = errno.errorcode.get(e.errno, "oserror") if e.errno else "oserror"
+            return d.finish("unknown", "error:driver:" + what)
+
+    if a.keep:
+        os.makedirs(a.keep, exist_ok=True)
+        return run(a.keep)
+    work = tempfile.mkdtemp(prefix="sea-qfabv-")
+    try:
+        return run(work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

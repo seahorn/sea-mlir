@@ -351,6 +351,7 @@ each on the maintainer's word:
 | `bin/sea-seam-trail` | `utils/seam-trail.py`, queries the rule trail of `sea-vc --seam-trail` |
 | `bin/sea-terms` | the driver of the arena term format: SMT-LIB or term file in, arena rewrite with a certificate log (`--arena-log`), term file / SMT-LIB out, or a solver run ([design/ArenaFormat.md](design/ArenaFormat.md), "Tools") |
 | `bin/sea-qfbv` | `utils/sea-qfbv`, the QF_BV driver: `--mode=z3` (`sea-terms` and z3), `--mode=cert` (with the Lean checker and back end) ([design/QfbvDriver.md](design/QfbvDriver.md)) |
+| `bin/sea-qfabv` | `utils/sea-qfabv`, the QF_ABV driver (bit-vector arrays): the arrays removed by a checked log, then the path of `sea-qfbv --mode=cert`; needs the Lean tools and `sea-qfbv` next to it ([design/QfbvDriver.md](design/QfbvDriver.md), "QF_ABV") |
 | `bin/sea-arena-check` | `utils/arena-check.py`, the Python reference checker of certificate logs ([design/Arena.md](design/Arena.md), "Checkers") |
 | `bin/sea-arena-certify` | `utils/arena-certify.py`, checks a certificate log with the Lean checker, `sea-arena-check`, or both |
 | `share/sea-mlir/python/` | `arena_arrays.py`, the arrays layer of `sea-arena-check` (a module, not a program) |
@@ -379,8 +380,8 @@ The following are not installed:
 `sea-run`, `sea-opt` and `sea-reduce` need only the C/C++ runtime, zlib
 and zstd. LLVM and MLIR are linked statically. `sea-reduce-test`,
 `sea-gen-straddle-lemmas`, `sea-fuzz-par`, `sea-fuzz-driver`,
-`sea-seam-trail`, `sea-qfbv`, `sea-arena-check` and `sea-arena-certify`
-are Python 3 scripts that use the standard library only
+`sea-seam-trail`, `sea-qfbv`, `sea-qfabv`, `sea-arena-check` and
+`sea-arena-certify` are Python 3 scripts that use the standard library only
 (`apt-get install python3`; the standalone tarball's requirements leave
 it out, so these scripts need it installed separately).
 
@@ -430,6 +431,11 @@ sea-mlir side:
 - `sea-qfbv q.smt2`: decides a QF_BV query through the rewriter, the Lean
   checker and the Lean SAT back end (`--mode=cert`, the default), or
   through z3 (`--mode=z3`, no Lean tools needed).
+- `sea-qfabv q.smt2`: decides a QF_ABV query (one-dimensional arrays of
+  bit-vectors): the array rules and the Ackermann reduction with a log the
+  Lean checker checks, then the path of `sea-qfbv --mode=cert`. Every
+  rewrite and the solve are checked; the SMT-LIB conversion and the
+  driver are not verified.
 
 The Lean checker (`sea-arena-vcheck`, `sea-arena-elab`, and
 `sea-arena-solve` with CaDiCaL), whose soundness theorems are proved in

@@ -67,6 +67,10 @@ NEG: expected fn.<name>@<arg>[,<arg>...]=<value>
 RUN: not sea-seam-export %t/one.mlir 2>&1 | FileCheck %s --check-prefix=EXPORT
 EXPORT: @f, a sea.uf declaration {{.*}}[export.uf]
 
+// nor has it one for an FP math op that is an uninterpreted function
+RUN: not sea-seam-export %t/exp.mlir 2>&1 | FileCheck %s --check-prefix=EXPORTFP
+EXPORTFP: sea.fp.exp is a math op that sea-vc handles as an uninterpreted function {{.*}}[export.uf]
+
 //--- uf.mlir
 sea.func private @f(i32, i8) -> i32 attributes {sea.uf}
 sea.program @congr {
@@ -115,6 +119,19 @@ sea.program @main {
   %ok = sea.icmp ne, %y, %x : i32
   sea.assert %ok
   sea.halt
+}
+
+//--- exp.mlir
+module attributes {sea.fp_env = {nan = "canonical", denormal = "ieee",
+                                 fp_to_int = "saturate"}} {
+sea.program @main {
+  %x = sea.const 1.0 : f32
+  %r = sea.fp.exp to_nearest_even %x : f32
+  %two = sea.const 2.0 : f32
+  %lt = sea.fp.cmp olt, %r, %two : f32
+  sea.assert %lt
+  sea.halt
+}
 }
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

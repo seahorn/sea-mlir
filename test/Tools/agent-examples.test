@@ -98,6 +98,20 @@ RUN: sea-vc lemma-p.mlir --lower --split-asserts | FileCheck %s --check-prefix=L
 LEMMAS: {{^}}lemmas: count=1 applies=2
 LEMMAS: {{^}}result: unsat
 
+# uf (the syntax module of the topic, test/Docs/Inputs/uf-syntax.mlir;
+# uf-impl.mlir a body for its sea.uf that meets both axioms)
+RUN: cp %S/../Docs/Inputs/uf-syntax.mlir uf-p.mlir
+RUN: sea-run uf-p.mlir --fuzz=100000 --link=uf-impl.mlir --link-override-uf 2>/dev/null | FileCheck %s --check-prefix=UFFUZZ
+UFFUZZ: {{^}}fuzz.status: halted={{[1-9][0-9]*}} assert-failed=0 {{.*}} error=0{{$}}
+RUN: sea-vc uf-p.mlir --lower --fp-math=uf | FileCheck %s --check-prefix=UNSAT
+RUN: sea-vc uf-p.mlir --lower --fp-math=uf --uf-instantiate=none > uf-out.txt 2>/dev/null
+RUN: FileCheck %s --check-prefix=UFSAT < uf-out.txt
+UFSAT: {{^}}fnval: fn=g {{.*}} origin=model
+UFSAT: {{^}}result: sat
+RUN: sea-run uf-p.mlir --input-file=uf-out.txt | FileCheck %s --check-prefix=UFREPLAY
+UFREPLAY: {{^}}fnval: fn=g {{.*}} origin=input
+UFREPLAY: {{^}}status: lemma-violated
+
 # loop-rules (the example of docs/guide/loop-rules.md)
 RUN: cp %S/../Docs/Inputs/fill.mlir fill.mlir
 RUN: cp %S/../Docs/Inputs/fill-defs.mlir defs.mlir

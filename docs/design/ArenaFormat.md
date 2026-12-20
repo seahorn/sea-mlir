@@ -545,6 +545,9 @@ checker=<c>`, a rejection is the error `terms.certify`), and writes it
 (`--out-terms`, `--out-smt2` with `--smt2-dialect`) or solves it
 (`--solve=z3|yices|bitwuzla`, `--rlimit` for z3, `--timeout`, `--model`).
 `sea-terms --agent` lists the flags, the output lines and the model file.
+`sea-terms --arrays-stage=<p>` is stage 1 of `sea-qfabv` instead: the Expr rewriter
+and the Ackermann reduction of bit-vector arrays with the rewrite log of
+the layer arrays, no arena rewrite (QfbvDriver.md, "QF_ABV").
 When one output file is `-` (stdout), the `key: value` lines go to stderr,
 so `sea-terms q.terms --out-smt2=- | z3 -in` works.
 
