@@ -261,6 +261,27 @@ LogicalResult ProgramOp::verifyRegions() {
   // Nondet sites name the program's inputs (scalars, initial memories,
   // havocked ranges, objects; the variables of dialects lowered to sea);
   // (site, context) must be unique (unrolled copies share a site).
+  if (failed(verifyUniqueSites(body)))
+    return failure();
+
+  // All uses of a global denote one object: size and alignment must agree
+  // (sea.global and the global forms of dialects lowered to sea).
+  llvm::DenseMap<StringAttr, GlobalObjectOpInterface> globals;
+  WalkResult res = body.walk([&](GlobalObjectOpInterface g) {
+    auto [it, inserted] = globals.try_emplace(g.getNameAttr().getAttr(), g);
+    if (inserted || (it->second.getSize() == g.getSize() &&
+                     it->second.getAlign() == g.getAlign()))
+      return WalkResult::advance();
+    InFlightDiagnostic diag =
+        g->emitOpError("size or alignment differs from another use of ")
+        << g.getNameAttr();
+    diag.attachNote(it->second->getLoc()) << "other use here";
+    return WalkResult::interrupt();
+  });
+  return failure(res.wasInterrupted());
+}
+
+LogicalResult sea::verifyUniqueSites(Region &body) {
   llvm::DenseMap<std::pair<uint64_t, Attribute>, Operation *> sites;
   WalkResult res = body.walk([&](NondetSiteOpInterface op) {
     std::optional<uint64_t> s = op.getSite();
@@ -283,23 +304,6 @@ LogicalResult ProgramOp::verifyRegions() {
       diag << "]";
     }
     diag.attachNote(it->second->getLoc()) << "previous use here";
-    return WalkResult::interrupt();
-  });
-  if (res.wasInterrupted())
-    return failure();
-
-  // All uses of a global denote one object: size and alignment must agree
-  // (sea.global and the global forms of dialects lowered to sea).
-  llvm::DenseMap<StringAttr, GlobalObjectOpInterface> globals;
-  res = body.walk([&](GlobalObjectOpInterface g) {
-    auto [it, inserted] = globals.try_emplace(g.getNameAttr().getAttr(), g);
-    if (inserted || (it->second.getSize() == g.getSize() &&
-                     it->second.getAlign() == g.getAlign()))
-      return WalkResult::advance();
-    InFlightDiagnostic diag =
-        g->emitOpError("size or alignment differs from another use of ")
-        << g.getNameAttr();
-    diag.attachNote(it->second->getLoc()) << "other use here";
     return WalkResult::interrupt();
   });
   return failure(res.wasInterrupted());

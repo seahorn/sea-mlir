@@ -10,6 +10,7 @@
 #include "sea/Interp/ParseInput.h"
 
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Dialect/SeaImp/SeaImpOps.h"
 #include "sea/Interp/Interpreter.h"
 #include "sea/Support/Diag.h"
 
@@ -414,11 +415,11 @@ LogicalResult checkUndefinedCalls(Operation *module, StringRef kind) {
 
 LogicalResult checkTopLevelOps(ModuleOp module) {
   for (Operation &op : *module.getBody())
-    if (!isa<ProgramOp, FuncOp, LemmaOp>(op)) {
+    if (!isa<ProgramOp, FuncOp, LemmaOp, imp::ProcOp>(op)) {
       diag::error("input.top-level-op",
                   "'" + op.getName().getStringRef() +
                       "' at the top level: an input holds sea.program, "
-                      "sea.func and sea.lemma ops only",
+                      "sea.func, sea.lemma and seaimp.proc ops only",
                   op.getLoc());
       return failure();
     }
