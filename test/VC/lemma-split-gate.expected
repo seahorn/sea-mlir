@@ -73,6 +73,10 @@ fp/exp-uf-trigger.test:loop.mlir program=main OPEN module=error:exit1 split-asse
 ../Dialect/Sea/lemma-axiom-invalid.mlir:10 REFUSED lemma.region programs=- -- a `when` region yielding a non-i1
 ../Dialect/Sea/lemma-axiom-invalid.mlir:11 REFUSED lemma.region programs=- -- an empty `when` region
 
+# REFUSED: the procedure verifier's negative tests (seaimp.proc refuses a
+# lemma application in its body in the first version)
+../Dialect/SeaImp/proc-invalid.mlir:21 REFUSED lemma.apply-place programs=- -- an apply in a seaimp.proc body
+
 # REFUSED: valid modules outside sea-vc's input without options
 ../Transforms/split-lemmas.mlir REFUSED call.undefined programs=main,other -- lemma g calls a declaration with no definition; the split confines it to lemma.g's part, sea-vc refuses the module
 split-asserts-unroll-ctx.mlir REFUSED no-kind programs=fails,main -- a loop program: BMC form needs --unroll (lemma-split-oracle.test runs it with --vc-arg=--unroll=3)
