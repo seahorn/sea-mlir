@@ -120,8 +120,10 @@ postcondition, that every successor of a listed block's terminator is
 listed, and that every region of an op in a listed block is a listed
 `sea.loop` body or a skipped region. A failure (`fuzz-map.postcondition`)
 is a bug of the map, an op it does not know yet, not an input error: the
-map refuses nothing that the fuzzer runs today. seaimp ops, the one other
-source of regions, are refused by sea-run before any run.
+map refuses nothing that the fuzzer runs today. seaimp ops have no
+semantics at run time (docs/design/SeaImp.md); sea-run refuses a module
+with any (`run.seaimp`, in `tools/sea-run/sea-run.cpp`), not `fuzz()`, so
+`fuzzWith` refuses them itself (`findSeaImpOp`) before the map is built.
 
 ### Block numbering, and a bug it fixes
 
@@ -175,10 +177,16 @@ must read the same text.
 **The fuzzed program is the one the executor runs.** An executor that
 lowers the program before compiling it (its own passes) fuzzes the
 lowered program: `prepare` gets that program, the map is computed from
-it, and the replays run it. The driver writes the program it fuzzes as
-text (with `--mlir-print-debuginfo`) next to the corpus, so that `sea-run
-<that file> --input-file=<a finding>` reproduces every finding. sea-run
-itself transforms nothing before fuzzing except `--link` (side files of
+it, and the replays run it. An external driver writes the program it
+fuzzes as text (with `--mlir-print-debuginfo`) to a path of its own,
+outside every corpus directory and outside the `--fuzz-out` directory, so
+that `sea-run <that file> --input-file=<a finding>` reproduces every
+finding. Not inside them: `readCorpus` takes every regular file of a
+directory whose name does not start with `.` (`lib/Interp/Fuzz.cpp`), so
+the program would be read as a corpus file and fail, and the `--fuzz-out`
+directory must be empty when a run starts. This is for external drivers
+only: sea-run fuzzes the file it was given and writes nothing new. sea-run
+transforms nothing before fuzzing except `--link` (side files of
 `sea.func` ops) and `--print-refs` (print ops only).
 
 There is no digest of the map. An executor built ahead of time for one
@@ -253,11 +261,15 @@ computes is a set or a count.
 ### Status values
 
 `RunStatus`: `Halted`, `AssertFailed`, `AssumeBlocked` (with the gate),
-`StepLimit` and `Error` from any executor; `LemmaViolated` from an
-executor that implements axiom instances (else it refuses programs with
-them in `prepare`); `MemoryError` from the interpreter only, since
-deferred memory errors are interpreter-only. `FuzzTrialEnd::at` is
-required for `Error`: errors are grouped by that op.
+`StepLimit` and `Error` from any executor. `LemmaViolated` comes from an
+executor that implements lemmas: a false axiom instance (`sea.assume`
+marked `sea.axiom`), or an `ensures` that is 0 at a `sea.apply` or at a
+trigger axiom's application; a `requires` that is 0 there is
+`AssertFailed` at the applying op (section "Steps" has the order). An
+executor that does not implement them refuses such programs in `prepare`.
+`MemoryError` comes from the interpreter only, since deferred memory
+errors are interpreter-only. `FuzzTrialEnd::at` is required for `Error`:
+errors are grouped by that op.
 
 ### Steps
 
@@ -269,16 +281,30 @@ interpreter's, exactly, and an executor stops at the same op. The rule
   included, except print ops and `sea.cover`;
 - a `sea.call` of a macro also counts each op of the body it runs, except
   the terminator (`execCall`);
-- a `sea.apply` also counts each op of the lemma formulas it evaluates
-  (`requires`, `ensures`, the guard), except the terminator
-  (`evalLemmaFormula`);
+- a `sea.apply` also counts each op of the lemma formulas it evaluates,
+  except the terminator (`evalLemmaFormula` from `checkLemmaAt`). The
+  formulas are evaluated in order with short-circuit: `requires` first
+  (0: the run ends `AssertFailed` at the applying op, nothing more is
+  evaluated); then the guard `when`, if any (0: the application holds,
+  `ensures` is not evaluated); then `ensures` (0: `LemmaViolated`);
+- trigger axioms: after every op that applies a function some `trigger`
+  axiom of the module is about (`ufApplication`; `checkTriggers`, called
+  after such an op in a CFG block, after a nested op, and after a
+  `sea.call` of a `sea.uf` declaration or of a definition that replaced
+  one), each such axiom is checked at the op's operands as a `sea.apply`
+  is, with the same steps and order; no trigger fires for ops inside a
+  formula being evaluated (`formulaDepth`);
 - a `sea.box.all` also counts one step per index of the box and each body
   op per index, except the terminator (`execBoxAll`);
 - a `sea.box.set` also counts one step per cell and each body op per cell,
   except the terminator.
 
 The count is checked before each step: the run whose next step would be
-step `maxSteps + 1` stops with `StepLimit` before that op. A compiled
+step `maxSteps + 1` stops with `StepLimit` before that op, and its
+`FuzzTrialEnd::steps` is `maxSteps + 1` (the interpreter increments, then
+compares; the fuzzer sums that number into `steps=`). An executor may
+refuse modules with lemmas or trigger axioms in `prepare`; if it accepts
+them, the rule above, order included, is exact for it too. A compiled
 executor can add a block's static count at block entry and fall back to
 counting per op in a block where the limit falls (or one with calls and
 boxes, whose counts depend on values).
@@ -375,8 +401,10 @@ events as sections 4 and 5 say, and give `at` for an `Error` end.
 
 ### Replays
 
-The interpreter is the reference. With an executor other than the
-interpreter, `fuzzWith` runs these trials again in the interpreter:
+The interpreter is the reference. `fuzzWith` runs these trials of its
+executor, whatever the executor, again in the interpreter; there is no
+switch to turn the replays off and no field by which an executor declares
+its trials reference runs:
 
 - every trial with any first hit: a new block, edge, passed assume,
   comparison bucket, or a deeper frontier than any trial before,
@@ -384,15 +412,26 @@ interpreter, `fuzzWith` runs these trials again in the interpreter:
   comparison bucket is replayed under `--fuzz-keep=blocks` too), and
   whether or not it joins the corpus (a kept trial dropped for a full
   corpus included);
-- every kept trial, whatever its status (`step-limit` included);
+- every kept trial, whatever its status (`step-limit` included); a kept
+  trial is replayed before its file goes to `--fuzz-out` (where peers
+  read it by `--fuzz-sync`), so no peer reads an unchecked entry;
 - the first failing trial (`assert-failed`, `lemma-violated`) at each op,
   and the first `error` trial at each op.
 
-`step-limit` trials that are not kept, and the later failing and erring
-trials of an op, are not replayed. Their counts (the `count` of a
-`fuzz.failure` or `fuzz.limit` line) are the executor's, and the report
-says so. With `--keep-going` a failing op is replayed once, not once per
-trial.
+`step-limit` trials that are not kept, the trials with no first hit, and
+the later failing and erring trials of an op are not replayed. With
+`--keep-going` a failing op is replayed once, not once per trial.
+
+What the report prints from trials that were not replayed is the
+executor's: the totals of `fuzz.trials` (`steps=`), `fuzz.status` (the
+status totals), `paths=` of `fuzz.coverage` and the `path:` lines of the
+coverage file, the per-gate `passed`, `blocked`, `distance` and
+`measured` counts (`fuzz.gate`, `gate:` lines), the `fuzz.blocked` counts,
+`mean=` of `fuzz.frontier`, the comparison bucket counts (`counts=` of
+`cmp:` lines; which buckets are covered is replayed, being first hits),
+`blocked-before-assert-false`, the `count` of each `fuzz.failure` and
+`fuzz.limit` line beyond the first trial, and the `fuzz.mcmc` totals. The
+`fuzz.executor` line names these fields (`executor-counts=`).
 
 A replay draws no fresh values: its preset is exactly the values the
 executor read, and a key the interpreter reads that is not among them
@@ -410,10 +449,12 @@ and the first difference, and writes the input to `--fuzz-out` so that
 the answer; the fuzzer does not go on past it. A finding's report (its
 op, message, location, the assumptions it used) comes from its replay.
 
-The replays check every claim the guidance acts on: every first hit
-(coverage), every corpus entry (the inputs later trials mutate) and every
-finding. A trial that reaches nothing new is not checked; the guidance
-takes nothing from it but counts and, for the MCMC chain, its cost.
+The replays check the coverage claims (every first hit), the corpus
+(every entry later trials mutate) and every finding. They do not check
+everything the strategy acts on: the MCMC chain accepts or rejects a
+proposal by its cost, and a proposal that reached nothing new is not
+replayed, so a wrong executor can steer the chain. That misguides the
+search only; it cannot make a finding, since findings are replayed.
 
 The same principle as for external passes (docs/guide/extending.md,
 "The text boundary") holds: what the report calls a finding is a run of
@@ -421,7 +462,9 @@ the interpreter. The executor only decides which inputs are tried.
 
 The assumption ledger (`assume.*` lines, `FuzzReport::assumptions`) of a
 run with an external executor counts the replayed runs only, and the
-report says so (`fuzz.executor: name=<n> replays=<n> ledger=replays`).
+report says so (`fuzz.executor: name=<n> replays=<n> ledger=replays
+executor-counts=<fields>`). sea-run prints no `fuzz.executor` line: its
+trials are interpreter runs (section 8).
 Deferred memory errors are interpreter-only, so `deferredStatusCount` and
 the deferred lines need nothing from an external executor.
 
@@ -458,13 +501,23 @@ The functions are today's: `cmpBucket`, `bucketOutcome`, `inversePred`,
 over an executor: the seeds, then per trial the corpus strategy
 (`nextEntry`: a corpus entry or the empty one with 1, 2, 4 or 8
 mutations) or an MCMC step (`mcmcStep`), the range draws, the dictionary,
-corpus sync, `--fuzz-out` files and progress. `fuzz(program, seeds,
-options)` becomes `fuzzWith` with `InterpreterExecutor`, so sea-run's
-output is unchanged (the gates of section 12).
+corpus sync, `--fuzz-out` files and progress, with the replays of
+section 6 for every executor.
 
-`fuzzWith` refuses, before any trial, `reachTargets` and
-`deferMemoryErrors` with an executor other than the interpreter, and
-anything the executor's `prepare` refuses.
+`fuzz(program, seeds, options)`, sea-run's entry point (`Fuzz.h`), runs
+the same strategies on the interpreter through a library-private path:
+an interpreter executor and a strategy runner declared in a header under
+`lib/Interp/`, which the developer package does not install. That path
+knows its trials are interpreter runs, so it replays nothing, keeps the
+full `RunResult` of each trial for the report, and serves the
+interpreter-only options (`reachTargets`, `deferMemoryErrors`). sea-run's
+output is unchanged (the gates of section 12). Soundness rests on no
+mark an executor could set: the public interface has none, and an
+external executor reaches the strategies only through `fuzzWith`.
+
+`fuzzWith` refuses, before any trial, a module with seaimp ops
+(`findSeaImpOp`, as sea-run does), `reachTargets`, `deferMemoryErrors`,
+and anything the executor's `prepare` refuses.
 
 The report printer (the `fuzz.*` lines, now in `tools/sea-run/sea-run.cpp`)
 moves into the library, so an external driver prints the same report and
@@ -484,7 +537,7 @@ user.
 | `outDir`, `coverageOut`, `corpusMax`, `syncDirs`, `syncSeconds` | strategy |
 | `cmpCoverage`, `keep` | guidance (and `FuzzTrace::allocate`: no comparison events when off) |
 | `maxSteps`, `addr0IsNull`, `memhavocNullNoop` | `FuzzSemantics`, given to `prepare`; an executor refuses what it does not implement |
-| `deferMemoryErrors`, `reachTargets` | `InterpreterExecutor` only; refused with any other executor |
+| `deferMemoryErrors`, `reachTargets` | the private interpreter path of `fuzz()` only; refused by `fuzzWith` |
 
 ## 9. Threading and determinism
 
@@ -499,8 +552,8 @@ seeded run.
 The strategy owns all randomness; the guidance draws none; the executor
 has none. With a deterministic executor that reads in execution order, the
 same program, seed, corpus and options give the same trials and output
-(docs/reference/fuzzing.md, "Reproducibility"), and with the interpreter's
-executor the same output as today.
+(docs/reference/fuzzing.md, "Reproducibility"), and `fuzz()` (sea-run) gives
+the same output as today.
 
 ## 10. Performance
 
@@ -520,7 +573,7 @@ bucket and flip-distance functions get an inline 64-bit fast path
 
 The strategy's own cost per trial (input preparation, `absorb`, keep
 decisions, the corpus) is a ceiling on the speed any executor can reach.
-Step 4 measures it with a null executor (section 12).
+Step 4 measures it with a null executor on the private path (section 12).
 
 The replays cost one interpreter run per trial with a first hit, per kept
 trial and per failing or erring op. First hits are rare after the first
@@ -547,10 +600,10 @@ The input representation (`Key`, `Entry` and its strings), the fresh
 value and mutation code (`freshValue`, `mutate`, `rangeValue`,
 `dictValue`), the dictionary, the acceptance thresholds (`acceptAt`), the
 interpreter's `NondetSource` wrapper (origins, bounded math), file
-writing and corpus sync, `FuzzServerImpl`. Public are the map, the trace,
+writing and corpus sync, `FuzzServerImpl`, the interpreter executor
+and the strategy runner of `fuzz()`. Public are the map, the trace,
 the inputs (as an interface for the executor; only the strategy creates
-them), the executor interface, `fuzzWith`, the interpreter's executor and
-the report printer; `FuzzGuidance` is declared but not an entry point
+them), the executor interface, `fuzzWith` and the report printer; `FuzzGuidance` is declared but not an entry point
 (section 1).
 
 ## 12. Refactor plan
@@ -572,8 +625,15 @@ fuzz-defer sea-run: --fuzz=300 --seed=6 --defer-memory-errors --keep-going
 plus the existing fuzz lit tests and `--fuzz-serve` tests.
 
 0. **Block ids of `sea.loop` programs.** One numbering in the order of
-   `sea-stamp-block-ids` (share `cfgBlocks`), used by `Fuzzer`,
-   `FuzzServerImpl` and `--fuzz-reachable` in sea-run. Gate: new lit tests
+   `sea-stamp-block-ids`, used by `Fuzzer`, `FuzzServerImpl` and
+   `--fuzz-reachable` in sea-run. `cfgBlocks` is a static function of
+   `lib/Transforms/StampBlockIds.cpp`; sharing it means exporting it (a
+   declaration in a header of the transforms library, or a copy in
+   `lib/Interp` with a test that the two orders agree). The comments that
+   state the old rule change with it: `FuzzReport::coveredBlocks` and
+   `ServeResult` in `include/sea/Interp/Fuzz.h` ("position in the program
+   body") and the coverage section of docs/reference/fuzzing.md ("A
+   block's id is its position in the program body"). Gate: new lit tests
    on a `sea.loop` program (blocks hit at most `blocks-total`, distinct
    `block:` ids; a served run's `new.blocks` distinct; a
    `--fuzz-reachable` file naming a loop block), failing on the base;
@@ -593,9 +653,9 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    on five programs of `test/Interp` and two of the bench corpus, three
    runs each on a Release build, base and head; a slowdown is explained or
    fixed before merge.
-4. **FuzzExecutor and fuzzWith.** `InterpreterExecutor`; `fuzz` calls
-   `fuzzWith`; the replays and `fuzz.executor-mismatch`; the report
-   printer moves into the library. Gates:
+4. **FuzzExecutor and fuzzWith.** `fuzzWith` with the replays and
+   `fuzz.executor-mismatch`; the private interpreter path of `fuzz()`; the
+   report printer moves into the library. Gates:
    - byte-identical;
    - a test executor outside the interpreter (a test driver that runs the
      interpreter but exposes only `FuzzTrace` and `FuzzTrialEnd`, so
@@ -604,11 +664,14 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      and the ledger;
    - deliberately wrong test executors, each stopping with
      `fuzz.executor-mismatch`: one that reports `halted` for a failing
-     run, one that skips a `compare` event, one that reads a key out of
-     order, one that miscounts steps;
-   - the strategy ceiling: trials/s with a null executor (one `enter(0)`,
-     status `halted`, no reads) next to the interpreter's, on the same
-     programs as step 3.
+     run, one that skips a `compare` event, one that reads a key the run
+     does not reach, one that miscounts steps;
+   - the strategy ceiling: an in-tree unit test (`unittests/`) that runs
+     the strategies on the private path with a null executor (one
+     `enter(0)`, status `halted`, no reads, nothing replayed) and prints
+     trials/s next to the interpreter's on the same programs as step 3. A
+     measurement, not a pass/fail threshold; it needs no public switch to
+     turn the replays off, and none is added.
 5. **Dev-package example.** `test/DevPackage/Inputs/fuzz-ext`: a small
    executor for a fragment (constants, integer arithmetic through
    `evalPureOp`, comparisons, `sea.nondet` outside loops, `sea.assume`,
@@ -627,6 +690,11 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
   executor run on another program.
 - **FuzzGuidance.** A class, declared, used by the strategies; only
   `fuzzWith` is documented and tested as an entry point.
+- **Reference runs.** No public mark: `FuzzTrialEnd` has no field that
+  makes a trial a reference run, and `fuzzWith` has no switch that turns
+  the replays off. Only the library-private path of `fuzz()` runs
+  unreplayed interpreter trials (section 8); the null-executor ceiling is
+  measured on that path by an in-tree unit test.
 - **Contexts.** No library tracker; the rules are documented (section 5)
   so that an executor can handle sites in loops.
 - **Steps.** The interpreter's count, exactly (section 4); no block
