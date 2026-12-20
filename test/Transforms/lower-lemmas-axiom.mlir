@@ -14,7 +14,7 @@
 // the constant true: lower-lemmas-axiom-requires.mlir.
 
 // CHECK-NOT: sea.lemma @
-// OBL-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
+// OBL-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemma_obligations = ["small"], sea.lemmas = ["small"]}
 // IMP-LABEL: sea.program @main attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
 // CHECK: %[[X:.*]] = sea.nondet "x" [0] : f32
 // CHECK-NOT: sea.assert
@@ -33,7 +33,7 @@
 
 // a program that applies only axioms gets the theorems' obligations as
 // any program does
-// OBL-LABEL: sea.program @only_axioms attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
+// OBL-LABEL: sea.program @only_axioms attributes {sea.axioms = ["exp_nonneg"], sea.lemma_obligations = ["small"], sea.lemmas = ["small"]}
 // IMP-LABEL: sea.program @only_axioms attributes {sea.axioms = ["exp_nonneg"], sea.lemmas = ["small"]}
 // CHECK: {sea.axiom = "exp_nonneg"} loc("apply.exp_nonneg.0.implication"(
 

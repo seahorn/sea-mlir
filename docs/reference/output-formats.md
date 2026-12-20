@@ -855,6 +855,7 @@ about floats, and what they refuse:
 | warning `uf.cex-unconfirmed` | sea-vc | `--fp-math=uf`, with `uf-cex: unconfirmed`: the counterexample needs values the ops' declarations do not allow; axioms can rule them out |
 | warning `uf.axioms-vacuous` | sea-vc | after an `unsat`, the query's facts are unsat with the axiom instances and sat without them (the axioms contradict each other or the program's facts); the unsat stands |
 | error `lemma.axiom-forged` | sea-vc | an input `sea.assume` with `sea.axiom` whose program does not list the axiom in `sea.axioms` (only sea-lower-lemmas makes instances) |
+| error `lemma.obligation-forged` | sea-vc | an input `sea.assert` with `sea.lemma` whose program does not list the lemma in `sea.lemma_obligations` (only sea-lower-lemmas and sea-split-lemmas mark obligation asserts); status 1 |
 | warning `uf.axioms-consistency-unknown` | sea-vc | the consistency query is unknown; the `unsat` stands |
 | warning `uf.trigger-unused` | sea-vc | axioms marked `trigger` under `--uf-instantiate=none` |
 | warning `uf.instances-large` | sea-vc, sea-opt (`sea-instantiate-axioms`) | more triggered instances than `--uf-instances-warn` / `max-instances` (untuned) |

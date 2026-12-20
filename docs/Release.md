@@ -1,30 +1,29 @@
-# sea-mlir 0.12.0
+# sea-mlir 0.13.0
 
 This release freezes the functionality of sea-mlir so that applications can
 build on a fixed version instead of the development branch. It is a
 research prototype. Expect bugs. There is no promise that the text format of
-the dialect or the options stay compatible across releases. 0.12.0 is a
-minor release with the pins of 0.11.x: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0,
+the dialect or the options stay compatible across releases. 0.13.0 is a
+minor release with the pins of 0.12.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0,
 Bitwuzla 0.11.1 and Yices 2.8.0; in the bundle, SeaHorn stays dev18
-`4c54ad2` (sea-dsa `7ac3bc8`). It adds floating point as an experiment
-(`f64`, `f32`, `f16` and `bf16` values, the `sea.fp` ops with a required
-rounding mode, the module attribute `sea.fp_env`, `sea-run` and `sea-vc`
-on programs with floats, with z3 and Bitwuzla), an `engine` per
-`sea.lemma` and `sea-opt --sea-split-lemmas`, which writes the programs
-and each lemma's obligation as separate parts with a manifest, the
-installed tools of the certified workflow of the arena rewriter
-(`sea-terms`, `sea-qfbv`, `sea-arena-check`, `sea-arena-certify`), the
-developer package `SeaMLIR` for projects that extend sea-mlir
-(`-DSEA_INSTALL_DEV=ON`), and rewrite logs of `--simplify` with
-pointer and array layers in the arena formats. The solver back ends read
-every argument of an n-ary term or refuse it (z3 read two arguments of
-`xor` and others: a 3-argument `xor` could turn unsat into sat),
-`bvredand` and `bvredor` are bv1, `sea-opt` keeps the input position of
-name-only locations, `sea-link` refuses side-file module attributes that
-differ from the main module's, `sea-split-asserts` refuses lemma
-applications, and `bench.py` stops a run's whole process group. Some
-output formats change; the changelog lists them under "Changes that affect
-parsers of the output" ([CHANGELOG.md](../CHANGELOG.md)).
+`4c54ad2` (sea-dsa `7ac3bc8`). It adds uninterpreted functions (the unit
+attribute `sea.uf` on a declaration, `sea-vc --fp-math=uf`, the `sea.fp`
+math ops `exp`, `log`, `sqrt`, `rsqrt` and `reciprocal` with declared ulp
+bounds, axioms and lemmas over them, `sea-run` executing them,
+`--link-override-uf`, the `fnval` rows in the output and `sea-vc
+--agent=uf`), floats in more passes (`sea-summarize-loops`,
+`sea-lift-loops`, `sea-instantiate-assumes`, `sea-promote-allocas`,
+`sea-isolate-allocas` and `sea-erase-mem-ssa`), `sea-qfabv`, a certified
+QF_ABV driver on `sea-terms --arrays-stage` (it works with sea-arena-lean
+0.2.0), and `sea-vc --help` as a short main page with the other options on
+`--help-page=<page>`. Bitwuzla completes its model for unused
+uninterpreted-function and floating-point applications (a `sat` ended in
+`vc.replay-mismatch` where z3 gave a confirmed `sat`),
+`sea-prune-edges` gives the negation it assumes the branch's position, and
+`sea-vc --mem-limit` reports once, with the status of the first fault, and
+sea-vc refuses a `sea.lemma` mark that no lowering made.
+Some output formats change; the changelog lists them under "Changes that
+affect parsers of the output" ([CHANGELOG.md](../CHANGELOG.md)).
 Linux (x86-64) is the platform the release gates run on. On macOS (arm64), sea-mlir builds from source
 ([BuildMacOS.md](BuildMacOS.md)) and as a Homebrew bottle, whose build runs
 `check-sea`. The binary artifacts are in
@@ -47,9 +46,11 @@ include it (see [Reporting a bug](#reporting-a-bug)).
 - **Program structure**: `sea.func` macros and `sea.call` (side files
   with `--link`), pure integer lemmas (`sea.lemma` / `sea.apply`),
   structured loops (`sea.loop`) with summaries and the loop write rules
-  (`sea-summarize-loops`), and cover goals (`sea.cover`, targets of
-  `sea-vc --reach`) ([design/PureFunctions.md](design/PureFunctions.md),
+  (`sea-summarize-loops`), cover goals (`sea.cover`, targets of
+  `sea-vc --reach`), and user-declared uninterpreted functions (`sea.uf`,
+  with axioms over them as `sea.lemma ... axiom`) ([design/PureFunctions.md](design/PureFunctions.md),
   [design/Lemmas.md](design/Lemmas.md),
+  [design/UninterpretedFunctions.md](design/UninterpretedFunctions.md),
   [design/PureLoops.md](design/PureLoops.md),
   [design/LoopWriteRules.md](design/LoopWriteRules.md)).
 - **The interpreter** (`sea-run`): the reference semantics of the dialect.
@@ -82,14 +83,14 @@ include it (see [Reporting a bug](#reporting-a-bug)).
   modules), `sea-fuzz-par` and `sea-fuzz-driver` (fuzzing with
   `sea-run`), `sea-seam-trail` (the SeaM rule trail). The other `utils/`
   scripts work in a source checkout only.
-- **The arena term tools** (`sea-terms`, `sea-qfbv`, `sea-arena-check`,
-  `sea-arena-certify`): the arena rewriter on SMT-LIB and term files with
-  certificate logs, and their checkers
+- **The arena term tools** (`sea-terms`, `sea-qfbv`, `sea-qfabv`,
+  `sea-arena-check`, `sea-arena-certify`): the arena rewriter on SMT-LIB
+  and term files with certificate logs, and their checkers
   ([Certified workflow](#certified-workflow)).
 - **Machine-readable output**: `--format=jsonl` (`sea-vc`, `sea-run`) and
   `--agent` (a terse guide to each tool; `sea-vc --agent` and
   `sea-run --agent` are maps of workflows and exit codes,
-  `--agent=<topic>` one workflow, and the option details are in `--help`,
+  `--agent=<topic>` one workflow, and the option details are in `--help` and `sea-vc --help-page=<page>`,
   [docs/agents/sea-vc/](agents/sea-vc/index.md) and
   [docs/agents/sea-run/](agents/sea-run/index.md)).
 - `sea-opt`: an `mlir-opt` driver with the sea dialect and its passes.
@@ -99,9 +100,9 @@ is part of SeaHorn, not of this release.
 
 ## Getting the binaries
 
-0.12.0 publishes the two Linux x86-64 tarballs below (the standalone
+0.13.0 publishes the two Linux x86-64 tarballs below (the standalone
 `sea-mlir` tarball and the bundle with SeaHorn), each with its `.sha256`
-and `.json` manifest, as assets of the GitHub release `v0.12.0`
+and `.json` manifest, as assets of the GitHub release `v0.13.0`
 ([github.com/seahorn/sea-mlir/releases](https://github.com/seahorn/sea-mlir/releases)).
 The Homebrew tap `seahorn/homebrew-seahorn` carries the formulae with
 Linux x86-64 bottles. There is no macOS tarball; macOS (arm64) bottles of
@@ -228,7 +229,7 @@ LLVM 24 on, the major version of sea-mlir is the LLVM major it builds on:
 `v24.0.0` is pinned to `llvmorg-24.1.0`, minor versions add features
 within one LLVM major, and patch versions fix bugs or move to a later
 24.1.x. The text format of the dialect can change with each major. Until
-then, the 0.x releases (this one is 0.12.0) are previews pinned to a commit
+then, the 0.x releases (this one is 0.13.0) are previews pinned to a commit
 of LLVM `main`. Between releases the pin moves to a newer LLVM commit about
 once a month.
 `just llvm-drift` prints the pin's age (with an llvm-project checkout,

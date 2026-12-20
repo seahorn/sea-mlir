@@ -110,7 +110,7 @@
 // LG-NOT: @unused
 // LG: sea.func private @decl
 // LG-NOT: sea.program @main
-// LG: sea.program @lemma.g attributes {sea.lemmas = ["g", "f"]} {
+// LG: sea.program @lemma.g attributes {sea.lemma_obligations = ["g"], sea.lemmas = ["g", "f"]} {
 // LG-NEXT: sea.nondet "lemma.g.arg0" [0] : i8
 // LG: sea.assume %{{.*}} loc("lemma.g.requires"(
 // LG: sea.call @deep
@@ -128,7 +128,7 @@
 // LF: sea.func private @bound
 // LF: sea.func private @deep
 // LF-NOT: @decl
-// LF: sea.program @lemma.f attributes {sea.lemmas = ["f"]} {
+// LF: sea.program @lemma.f attributes {sea.lemma_obligations = ["f"], sea.lemmas = ["f"]} {
 // LF-NEXT: sea.nondet "lemma.f.arg0" [0] : i8
 // LF: sea.call @deep
 // LF: sea.assume %{{.*}} loc("lemma.f.requires"(

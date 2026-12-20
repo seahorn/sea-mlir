@@ -53,8 +53,17 @@ The rewrite, at the first dead edge of each path from the entry: a cond_br
 with one dead edge becomes `sea.assume` of the other edge's condition
 (`xor c, 1` for the false side) followed by a `sea.br`; a branch with no
 live edge becomes `sea.unreachable`. The new assume has the branch's
-location; the br and the unreachable keep the branch's location and
-discardable attributes (block ids).
+location, the negation its source position without names (as the
+exporter places a negation at the check it guards); the br and the
+unreachable keep the branch's location and discardable attributes (block
+ids). The negation has a position because canonicalize turns `xor c, 1`
+of a single-use comparison c into the inverse comparison
+(docs/design/FactFolds.md, K8), which takes the xor's position and
+otherwise c's: the op computing `!c` would then stand at c's position.
+When the branch itself has no source position (withoutNames of an unknown
+location stays unknown), the inverse comparison falls back to the
+comparison's position as before (K8); exported and parsed programs always
+have one.
 
 ## Rounds
 

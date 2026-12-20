@@ -43,6 +43,21 @@ inline constexpr llvm::StringLiteral kLemmaEngineAttr = "sea.lemma_engine";
 /// L's obligation is in the part.
 inline constexpr llvm::StringLiteral kLemmasAttr = "sea.lemmas";
 
+/// On every program in which a lowering built obligation branches
+/// (sea-lower-lemmas in mode obligations: every theorem; a part
+/// `lemma.<L>` of sea-split-lemmas: L): the names of those lemmas (an
+/// array of strings). sea-vc refuses an input assert whose kLemmaAttr its
+/// program does not list (lemma.obligation-forged, forgedLemmaMark): such
+/// a mark would count the lemma's obligation as checked in this run
+/// (assume.lemma-obligations) while the assert is not the obligation.
+inline constexpr llvm::StringLiteral kLemmaObligationsAttr =
+    "sea.lemma_obligations";
+
+/// The first sea.assert under \p root whose kLemmaAttr names a lemma its
+/// program does not list in kLemmaObligationsAttr (or that is in no
+/// program), else null: a mark no lowering made.
+mlir::Operation *forgedLemmaMark(mlir::Operation *root);
+
 /// On the i1 `sea.nondet "lemma.<L>"` of the dispatch that
 /// LemmaLowering::Obligations puts at a program's new entry (true: L's
 /// obligation branch): a unit attribute. sea-vc's consistency query of the

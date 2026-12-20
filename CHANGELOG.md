@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
+
+A minor release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.12.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. New for users of 0.12.0:
+uninterpreted functions (`sea.uf` declarations, `sea-vc --fp-math=uf`,
+the `sea.fp` math ops `exp`, `log`, `sqrt`, `rsqrt` and `reciprocal` with
+declared ulp bounds, axioms and lemmas over them, `sea-run` executing
+them, `--link-override-uf`, the `fnval` rows, `sea-vc --agent=uf`);
+floats accepted by more passes (`sea-summarize-loops`, `sea-lift-loops`,
+`sea-instantiate-assumes`, `sea-promote-allocas`, `sea-isolate-allocas`,
+`sea-erase-mem-ssa`); `sea-qfabv`, a certified QF_ABV driver on
+`sea-terms --arrays-stage`; and `sea-vc --help` as a short main page with
+the other options on `--help-page=<page>`. Fixes: Bitwuzla completes its
+model for unused uninterpreted-function and floating-point applications
+(a `sat` ended in `vc.replay-mismatch` where z3 gave a confirmed `sat`),
+`sea-prune-edges` gives the negation it assumes the branch's
+position, and `sea-vc --mem-limit` reports once, with the status of the
+first fault, and sea-vc refuses a `sea.lemma` mark that no lowering made. Some output formats change; the entries under "Changes that
+affect parsers of the output" list them.
 
 ### Changes that affect parsers of the output
 
@@ -123,6 +142,10 @@ Each item is described in full in its entry below.
   unused=<m>` (record `fnrows`, fields `overridden`, `agree`, `differ`,
   `unused`) and the warning kind `interp.fn-row-overridden-differs`.
   Without the option nothing changes.
+- New diagnostic kind `lemma.obligation-forged` (sea-vc), and the new
+  program attribute `sea.lemma_obligations` in the IR that sea-opt prints
+  (`sea-lower-lemmas`, `sea-split-lemmas`). sea-vc now refuses lowered
+  inputs with `sea.lemma` marks written by an older sea-opt (see Fixes).
 
 ### Changes
 
@@ -135,7 +158,7 @@ Each item is described in full in its entry below.
   `sea-arena-vcheck`), then the path of `sea-qfbv --mode=cert` on its
   output, whose log names that file by SHA-256. Outside the fragment the
   answer is `unknown` with a reason (`array-bool-elem`, `array-ext` for an
-  equation of arrays: no extensionality, and others). Needs the Lean tools.
+  equation of arrays: no extensionality, and others). Needs the Lean tools; checked with sea-arena-lean 0.2.0's tools.
   The SMT-LIB conversion and the driver are not verified
   (docs/design/QfbvDriver.md, "QF_ABV").
 - An axiom over a `sea.uf` declaration that `--link-override-uf` replaced
@@ -402,6 +425,39 @@ Each item is described in full in its entry below.
   (docs/design/FloatingPoint.md, "Model read-back"). Test only:
   `sea-vc --x-replay-perturb=<op>` flips the model's value of an op's
   results before the comparison, so tests show a mismatch fires.
+- `sea-prune-edges` (in `sea-vc --lower` and `sea-vc-lower`): the
+  negation it assumes for a branch whose true edge is dead had an
+  unknown location, so the inverse comparison canonicalize makes of it took the
+  position of the comparison it negates, and the lowered program
+  computed `!c` at c's position. `utils/fuzz-vc.py`, which compares a
+  program with its lowering value by position, failed on such a program
+  (seed 1, program 172). The negation now has the branch's position
+  (docs/design/PruneEdges.md); the queries are the same.
+- `sea-vc` on a lowered program counted a lemma's obligation as checked
+  (left it out of `assume.lemma-obligations`) when any assert carried
+  `sea.lemma` with its name, also an assert the lowering did not mark: a
+  `sea.lemma` attribute added to a program assert of a `sea-split-lemmas`
+  part made the line disappear while the obligation was checked
+  nowhere. The lowering now lists the lemmas whose obligation branch it
+  built in the program attribute `sea.lemma_obligations` (every theorem
+  under `sea-lower-lemmas`; L in the part `lemma.<L>`), and sea-vc
+  refuses an input assert whose `sea.lemma` its program does not list,
+  error `lemma.obligation-forged`, status 1, as it refuses a forged
+  `sea.axiom` (docs/design/Lemmas.md, "Lowering"). Modules lowered by an
+  older `sea-opt --sea-lower-lemmas` and its `lemma.<L>` parts have no
+  such attribute and are refused: lower or split again (a `main` part has
+  no marks and is accepted).
+- `sea-vc --mem-limit`: a fault inside the limit's report (seen: Yices's
+  out-of-memory callback once the address space is used up) entered the
+  report again: `mem-limit: hit` and the phase printed twice and the run
+  exited 0 after `result: unknown`. Each line now prints once and the
+  status is that of the first entry (3).
+- macOS: the Homebrew build of 0.12.0 failed eight `check-sea` tests.
+  macOS `killpg` returns EPERM for a group of zombies, which crashed
+  `utils/bench.py` and the timeout kill of `sea-reduce-test` (and
+  `utils/check-lemma-split.py`); on macOS it now counts as a group that
+  is gone. `VC/loop-rules-offset-source.test` used GNU-only sed
+  alternation. (#369)
 
 ## 0.12.0
 

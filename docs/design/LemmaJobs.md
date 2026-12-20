@@ -238,7 +238,8 @@ Options:
     (`lemma.L.ensures`) and `sea.halt` at each end. Every assert carries
     `sea.lemma`, and `sea.lemma_engine` / `sea.lemma_z3_params` when L has
     them (section 5). The program carries `sea.lemmas` (section 3) and
-    no other attribute. No axiom is kept: no obligation has an instance of
+    `sea.lemma_obligations = ["L"]` (Lemmas.md, "Lowering"), no other
+    attribute. No axiom is kept: no obligation has an instance of
     its own (an axiom is applied in a program only,
     `lemma.axiom-apply-place`; the triggers walk the programs before the
     lowering builds the branches; nor do the module's instances reach an
