@@ -3837,6 +3837,21 @@ int main(int argc, char **argv) {
     // mark on another assert would count the obligation as checked here
     // (assume.lemma-obligations) while no assert of it is left
     if (Operation *f = sea::forgedLemmaMark(*module)) {
+      // an engine or z3_params without sea.lemma: the solver or parameters
+      // of an obligation that is not one (its part would run with them)
+      if (!f->hasAttr(sea::kLemmaAttr)) {
+        StringRef attr = f->hasAttr(sea::kLemmaEngineAttr)
+                             ? sea::kLemmaEngineAttr
+                             : sea::kLemmaZ3ParamsAttr;
+        sea::diag::error(
+            "lemma.obligation-forged",
+            "a sea.assert with " + attr +
+                " but no sea.lemma: only the lowering of lemmas sets it, on "
+                "the asserts of an obligation branch; remove the attribute "
+                "(docs/design/Lemmas.md, \"Lowering\")",
+            f->getLoc());
+        return 1;
+      }
       sea::diag::error(
           "lemma.obligation-forged",
           "a sea.assert with sea.lemma = " +

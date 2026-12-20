@@ -26,6 +26,15 @@
 // RUN: awk '!done && sub(/sea.lemma = "inc"/, "sea.lemma = \"pos\"") { done = 1 } 1' %t.inc.mlir > %t.inc.forged.mlir
 // RUN: grep -q 'sea.lemma = "pos"' %t.inc.forged.mlir
 // RUN: not sea-vc %t.inc.forged.mlir --lower 2>&1 | FileCheck %s --check-prefix=FORGED-POS
+// An engine or z3_params without sea.lemma on main's program assert: the
+// lowering sets them only next to sea.lemma; ignored, they would give a
+// non-obligation the lemma's solver or parameters.
+// RUN: sed 's/sea.assert \(%[0-9]*\) loc/sea.assert \1 {sea.lemma_engine = "z3"} loc/' %t.main.mlir > %t.main.engine.mlir
+// RUN: grep -q 'sea.lemma_engine' %t.main.engine.mlir
+// RUN: not sea-vc %t.main.engine.mlir --lower 2>&1 | FileCheck %s --check-prefix=ENGINE
+// RUN: sed 's/sea.assert \(%[0-9]*\) loc/sea.assert \1 {sea.lemma_z3_params = ["smt.arith.solver=2"]} loc/' %t.main.mlir > %t.main.params.mlir
+// RUN: grep -q 'sea.lemma_z3_params' %t.main.params.mlir
+// RUN: not sea-vc %t.main.params.mlir --lower 2>&1 | FileCheck %s --check-prefix=PARAMS
 
 // A program with sea.lemmas and a marked assert but without
 // sea.lemma_obligations (no lemma ops left): the module as an older sea-opt
@@ -50,6 +59,11 @@
 // FORGED-NOT: result:
 // FORGED-POS: a sea.assert with sea.lemma = pos that no lowering of lemmas made {{.*}}[lemma.obligation-forged]
 // FORGED-POS-NOT: result:
+
+// ENGINE: a sea.assert with sea.lemma_engine but no sea.lemma{{.*}}[lemma.obligation-forged]
+// ENGINE-NOT: result:
+// PARAMS: a sea.assert with sea.lemma_z3_params but no sea.lemma{{.*}}[lemma.obligation-forged]
+// PARAMS-NOT: result:
 
 // OLD: a sea.assert with sea.lemma = {{pos|inc}} that no lowering of lemmas made {{.*}}lower or split it again with this one{{.*}}[lemma.obligation-forged]
 // OLD-NOT: result:

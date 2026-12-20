@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- sea-vc refuses an input `sea.assert` with `sea.lemma_engine` or
+  `sea.lemma_z3_params` but no `sea.lemma` (error
+  `lemma.obligation-forged`, status 1), where it ignored the attribute.
+
+### Fixes
+
+- `sea-vc` ignored `sea.lemma_engine` / `sea.lemma_z3_params` on an input
+  assert without `sea.lemma` in one query, while `--split-asserts` gave
+  that assert's part the attribute's solver or parameters. Only the
+  lowering of lemmas sets them, next to `sea.lemma` on an obligation's
+  asserts; sea-vc now refuses such an assert with
+  `lemma.obligation-forged`, as it refuses a `sea.lemma` mark no lowering
+  made (docs/design/Lemmas.md, "Lowering").
+
 ## 0.13.0
 
 A minor release (docs/Release.md, "Version numbers of the 0.x preview")

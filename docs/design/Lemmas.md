@@ -299,8 +299,11 @@ Only the lowering marks obligation asserts. P gets the program attribute
 `sea.lemma_obligations`, the lemmas whose branch was added to it (every
 theorem here; L alone in the part `lemma.<L>` of sea-split-lemmas,
 LemmaJobs.md, section 4), and sea-vc refuses an input `sea.assert` whose
-`sea.lemma` its program does not list (`lemma.obligation-forged`). The
-mark decides `assume.lemma-obligations` (section "sea-vc": a lemma with no
+`sea.lemma` its program does not list (`lemma.obligation-forged`), and
+one with `sea.lemma_engine` or `sea.lemma_z3_params` but no `sea.lemma`
+(the same kind: they are part of the obligation's mark, and would give an
+assert that is no obligation the lemma's solver or parameters under
+`--split-asserts`). The mark decides `assume.lemma-obligations` (section "sea-vc": a lemma with no
 marked assert left is counted as unchecked), so a mark on another assert
 would hide an obligation the run does not check. This is the same check
 as `lemma.axiom-forged` for `sea.axiom` (section "Axioms").

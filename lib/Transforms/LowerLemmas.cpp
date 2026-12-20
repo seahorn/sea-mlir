@@ -413,8 +413,14 @@ Operation *forgedLemmaMark(Operation *root) {
   Operation *forged = nullptr;
   root->walk([&](AssertOp a) {
     auto l = a->getAttrOfType<StringAttr>(kLemmaAttr);
-    if (!l)
-      return WalkResult::advance();
+    if (!l) {
+      // an engine or z3_params of no obligation: the lowering sets them
+      // only next to kLemmaAttr (Lowering::tag)
+      if (!a->hasAttr(kLemmaEngineAttr) && !a->hasAttr(kLemmaZ3ParamsAttr))
+        return WalkResult::advance();
+      forged = a;
+      return WalkResult::interrupt();
+    }
     auto p = a->getParentOfType<ProgramOp>();
     auto listed =
         p ? p->getAttrOfType<ArrayAttr>(kLemmaObligationsAttr) : ArrayAttr();
