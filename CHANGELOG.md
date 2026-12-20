@@ -38,6 +38,14 @@ Each item is described in full in its entry below.
   location without names, as `sea-prune-edges` and `sea-recover-asserts`
   give their negations (docs/design/Print.md); the shift of a `shl` test,
   which computes the op's value, keeps the name.
+- `sea-vc --split=@<file>:<line>`: since 0.13.0 the negation
+  `sea-prune-edges` assumes for a branch with a dead true edge has the
+  branch's position, so a selector of a line with the branch and its
+  compare matched both and failed as ambiguous (`vc.split-target`) when the
+  compare had another use; so did an input with the negation at the
+  check's position. A match `xor m, true` of another match m is now
+  dropped: the selector names m, whose split has the same cases
+  (docs/design/Split.md).
 
 ## 0.13.0
 
