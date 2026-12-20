@@ -421,6 +421,11 @@ static std::pair<StringRef, std::string> procBodyRefusal(Operation *op) {
     return {"proc.block-ids",
             "sea.block_ids / sea.loop_name in a procedure: two copies of a "
             "procedure would repeat its ids"};
+  if (auto site = dyn_cast<sea::NondetSiteOpInterface>(op);
+      site && site.getCtxAttr())
+    return {"proc.site-context",
+            "a site with a context in a procedure: contexts come from "
+            "unrolling, which runs after inlining"};
   // the body's ops are not verified yet: no cast on their types
   if (isa<VarOp>(op) && llvm::any_of(op->getResultTypes(), isMemVar))
     return {"proc.memory-var",

@@ -17,8 +17,8 @@ holds a memory version. Procedures (`seaimp.proc`, called by
 elaboration (`sea-inline-procs`; docs/design/Procedures.md).
 It has no runtime semantics of its own: a program means what its
 lowering to sea means (`sea-lower-seaimp`, MLIR's Mem2Reg). The
-interpreter and the VC generator refuse seaimp ops
-(docs/design/SeaImp.md).
+interpreter and the VC generator refuse seaimp ops (sea-run elaborates
+first: sea-inline-procs, sea-lower-seaimp; docs/design/SeaImp.md).
 
 [TOC]
 
@@ -583,7 +583,7 @@ arguments or results (`proc.memory-arg`), other argument types
 (`proc.halt`), `sea.unreachable` (`proc.unreachable`), `sea.cover`
 (`proc.cover`), `sea.loop` (`proc.loop`), weak prints
 (`proc.weak-print`), `sea.block_ids` / `sea.loop_name`
-(`proc.block-ids`), a `seaimp.call` (`proc.nested-call`: leaf
+(`proc.block-ids`), a site with a context (`proc.site-context`), a `seaimp.call` (`proc.nested-call`: leaf
 procedures only), any other op (`proc.op`) and a procedure without a
 body (`proc.body`). `sea.apply` is refused by its own verifier
 (`lemma.apply-place`).

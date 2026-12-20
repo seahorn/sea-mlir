@@ -15,7 +15,9 @@ a pass stays anchored on `sea.program` (its command-line form nests under
 the module); the lowering it runs is `sea::lowerSeaImp`, which takes a
 `sea.program` or a `seaimp.proc`, and which sea-inline-procs calls on
 each procedure. A standalone `sea-lower-seaimp` on a program with a
-`seaimp.call` is `lower.proc-call` too. See also [SeaImp.md](SeaImp.md) and [PureFunctions.md](PureFunctions.md) (macros). Decided: the ops are seaimp ops (`seaimp.proc`,
+`seaimp.call` is `lower.proc-call` too.
+
+See also [SeaImp.md](SeaImp.md) and [PureFunctions.md](PureFunctions.md) (macros). Decided: the ops are seaimp ops (`seaimp.proc`,
 `seaimp.call`, `seaimp.return`); seaimp is the imperative subset that
 elaborates to sea, and elaboration removes every procedure. There is no
 current application: this note designs only what is small and clearly
@@ -95,7 +97,8 @@ sea-inline-loops, sea-summarize-loops or loop names); weak prints (their
 `seaimp.call` (`proc.block-ids`: the split at a call moves a
 terminator's ids to the continuation, and two copies of a procedure
 would repeat its ids; sea-unroll stamps fresh ids on the inlined program
-instead); `seaimp.proc` in a `--link` side file (side files stay
+instead); a site with a context in a procedure body (`proc.site-context`:
+contexts come from unrolling, which runs after inlining); `seaimp.proc` in a `--link` side file (side files stay
 `sea.func` only, `link.side-op`). `sea.func_addr @p` of a procedure is
 refused by sea-inline-procs (the sea dialect cannot name a seaimp op).
 
@@ -217,8 +220,10 @@ sea-run; a default to be set by use, visible in the output).
 ## 6. Stages
 
 0. sea-run elaborates seaimp (section 4), a commit of its own: the
-   existing seaimp tests run through sea-run and agree with sea-vc's
-   replay.
+   agreement with sea-vc's replay (sea-run on sea-vc's counterexample
+   fails at the same assert) is tested on `test/VC/seaimp.mlir` and
+   `test/VC/seaimp-mem.mlir`; the other seaimp tests run through sea-vc
+   only.
 1. Leaf procedures: the ops and their verifier (no `seaimp.call` in a
    procedure body), the refusals of section 2, sea-lower-seaimp on a
    procedure, `sea-inline-procs`, the order of section 3, the top-level

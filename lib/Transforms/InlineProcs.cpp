@@ -39,7 +39,8 @@
 //        site (as sea-lower-lemmas numbers its selectors), in call order,
 //        and within a copy in the callee's pre-order (blocks in order, ops
 //        in order). The numbering is a function of the module, so sea-vc
-//        and sea-run number alike; a site context is kept as it was.
+//        and sea-run number alike (a procedure's sites have no context:
+//        the verifier's proc.site-context).
 //   4. Erase the procedures.
 //
 // Meaning. The callee's body is a CFG whose only exits are seaimp.return;

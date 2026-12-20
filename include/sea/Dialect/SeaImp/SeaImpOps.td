@@ -471,7 +471,7 @@ def SeaImp_ProcOp : SeaImp_Op<"proc", [IsolatedFromAbove, SymbolName,
     (`proc.halt`), `sea.unreachable` (`proc.unreachable`), `sea.cover`
     (`proc.cover`), `sea.loop` (`proc.loop`), weak prints
     (`proc.weak-print`), `sea.block_ids` / `sea.loop_name`
-    (`proc.block-ids`), a `seaimp.call` (`proc.nested-call`: leaf
+    (`proc.block-ids`), a site with a context (`proc.site-context`), a `seaimp.call` (`proc.nested-call`: leaf
     procedures only), any other op (`proc.op`) and a procedure without a
     body (`proc.body`). `sea.apply` is refused by its own verifier
     (`lemma.apply-place`).

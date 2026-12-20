@@ -146,6 +146,14 @@ seaimp.proc @loop_name() {
 
 // -----
 
+seaimp.proc @site_ctx() -> i8 {
+  // expected-error@+1 {{contexts come from unrolling, which runs after inlining (proc.site-context;}}
+  %a = sea.nondet "nd" [0] ctx [1] : i8
+  seaimp.return %a : i8
+}
+
+// -----
+
 seaimp.proc @leaf() {
   seaimp.return
 }

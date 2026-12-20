@@ -32,6 +32,7 @@ Each item is described in full in its entry below.
   (`proc.memory-arg`, `proc.signature`, `proc.body`, `proc.memory-var`,
   `proc.memory`, `proc.alloc`, `proc.halt`, `proc.unreachable`,
   `proc.cover`, `proc.loop`, `proc.weak-print`, `proc.block-ids`,
+  `proc.site-context`,
   `proc.nested-call`, `proc.op`, `proc.return-types`, `proc.call-place`,
   `proc.undefined`, `proc.callee`, `proc.call-types`), `proc.func-addr`
   and `lower.proc-call`. `input.top-level-op` and
@@ -49,7 +50,8 @@ Each item is described in full in its entry below.
   (a named CFG with integer, float and pointer arguments and results),
   `seaimp.call` (from a program block) and `seaimp.return`. Leaf
   procedures only; memory, allocations, `sea.halt` / `sea.unreachable` /
-  `sea.cover`, `sea.loop`, weak prints and block ids in a procedure are
+  `sea.cover`, `sea.loop`, weak prints, block ids and sites with a
+  context in a procedure are
   refused, each with its own `proc.*` kind. `sea-inline-procs` inlines
   every call (each procedure's variables lowered first, its sites fresh
   program sites numbered after the program's largest, copied ops located
