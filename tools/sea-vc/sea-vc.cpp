@@ -3832,6 +3832,23 @@ int main(int argc, char **argv) {
           f->getLoc());
       return 1;
     }
+    // an assert's sea.lemma mark is made by the lowering that built that
+    // lemma's obligation branch in its program (kLemmaObligationsAttr); a
+    // mark on another assert would count the obligation as checked here
+    // (assume.lemma-obligations) while no assert of it is left
+    if (Operation *f = sea::forgedLemmaMark(*module)) {
+      sea::diag::error(
+          "lemma.obligation-forged",
+          "a sea.assert with sea.lemma = " +
+              f->getAttrOfType<StringAttr>(sea::kLemmaAttr).getValue() +
+              " that no lowering of lemmas made (its program does not list "
+              "the lemma in sea.lemma_obligations): remove the attribute; if "
+              "the input was lowered or split by an older sea-opt, lower or "
+              "split it again with this one; or give sea-vc the module with "
+              "the sea.lemma ops (docs/design/Lemmas.md, \"Lowering\")",
+          f->getLoc());
+      return 1;
+    }
     // unary triggers (UninterpretedFunctions.md, 9.4): a sea.apply of each
     // axiom marked `trigger` after each application of its function in a
     // program, one round, before the lowering of lemmas, so that the

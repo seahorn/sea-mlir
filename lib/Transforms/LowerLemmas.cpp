@@ -291,8 +291,20 @@ struct Lowering {
     p->setAttr(kLemmasAttr, ArrayAttr::get(p.getContext(), names));
   }
 
-  /// L's obligation as a branch of `region`; its first block.
+  /// L's obligation as a branch of `region`; its first block. The
+  /// program lists L in kLemmaObligationsAttr: only its asserts may carry
+  /// L's kLemmaAttr (forgedLemmaMark).
   Block *addObligation(Region &region, LemmaOp l, uint64_t &nextSite) {
+    if (auto p = dyn_cast<ProgramOp>(region.getParentOp())) {
+      SmallVector<Attribute> names;
+      if (auto old = p->getAttrOfType<ArrayAttr>(kLemmaObligationsAttr))
+        names.assign(old.begin(), old.end());
+      if (!llvm::is_contained(names, Attribute(l.getSymNameAttr()))) {
+        names.push_back(l.getSymNameAttr());
+        p->setAttr(kLemmaObligationsAttr,
+                   ArrayAttr::get(p.getContext(), names));
+      }
+    }
     std::string prefix = ("lemma." + l.getSymName() + ".").str();
     Location loc = l.getLoc();
     Block *ob = new Block();
@@ -396,6 +408,23 @@ struct Lowering {
 };
 
 } // namespace
+
+Operation *forgedLemmaMark(Operation *root) {
+  Operation *forged = nullptr;
+  root->walk([&](AssertOp a) {
+    auto l = a->getAttrOfType<StringAttr>(kLemmaAttr);
+    if (!l)
+      return WalkResult::advance();
+    auto p = a->getParentOfType<ProgramOp>();
+    auto listed =
+        p ? p->getAttrOfType<ArrayAttr>(kLemmaObligationsAttr) : ArrayAttr();
+    if (listed && llvm::is_contained(listed.getValue(), Attribute(l)))
+      return WalkResult::advance();
+    forged = a;
+    return WalkResult::interrupt();
+  });
+  return forged;
+}
 
 /// The axioms of \p module over a function --link-override-uf replaced by
 /// a definition (sea::overriddenAxiom), in module order.

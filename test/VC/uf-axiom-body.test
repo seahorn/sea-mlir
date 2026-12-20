@@ -85,7 +85,7 @@ NOREQ: result: sat
 // the lowering: assert R; assume !G | E at the application, the obligation
 // a branch, sea.lemmas, no axiom mark
 RUN: sea-opt --mlir-print-debuginfo '--sea-link=files=%t/sel.mlir override-uf=true' --sea-lower-lemmas %t/rg.mlir 2>/dev/null | FileCheck %s --check-prefix=LOW
-LOW-LABEL: sea.program @uses attributes {sea.lemmas = ["lt"]}
+LOW-LABEL: sea.program @uses attributes {sea.lemma_obligations = ["lt"], sea.lemmas = ["lt"]}
 LOW-NOT: sea.axiom
 LOW: sea.assert %{{.*}} loc(#[[REQ:loc[0-9]+]])
 LOW: %[[G:.*]] = sea.icmp ult

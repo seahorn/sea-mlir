@@ -123,6 +123,10 @@ Each item is described in full in its entry below.
   unused=<m>` (record `fnrows`, fields `overridden`, `agree`, `differ`,
   `unused`) and the warning kind `interp.fn-row-overridden-differs`.
   Without the option nothing changes.
+- New diagnostic kind `lemma.obligation-forged` (sea-vc), and the new
+  program attribute `sea.lemma_obligations` in the IR that sea-opt prints
+  (`sea-lower-lemmas`, `sea-split-lemmas`). sea-vc now refuses lowered
+  inputs with `sea.lemma` marks written by an older sea-opt (see Fixes).
 
 ### Changes
 
@@ -410,6 +414,20 @@ Each item is described in full in its entry below.
   program with its lowering value by position, failed on such a program
   (seed 1, program 172). The negation now has the branch's position
   (docs/design/PruneEdges.md); the queries are the same.
+- `sea-vc` on a lowered program counted a lemma's obligation as checked
+  (left it out of `assume.lemma-obligations`) when any assert carried
+  `sea.lemma` with its name, also an assert the lowering did not mark: a
+  `sea.lemma` attribute added to a program assert of a `sea-split-lemmas`
+  part made the line disappear while the obligation was checked
+  nowhere. The lowering now lists the lemmas whose obligation branch it
+  built in the program attribute `sea.lemma_obligations` (every theorem
+  under `sea-lower-lemmas`; L in the part `lemma.<L>`), and sea-vc
+  refuses an input assert whose `sea.lemma` its program does not list,
+  error `lemma.obligation-forged`, status 1, as it refuses a forged
+  `sea.axiom` (docs/design/Lemmas.md, "Lowering"). Modules lowered by an
+  older `sea-opt --sea-lower-lemmas` and its `lemma.<L>` parts have no
+  such attribute and are refused: lower or split again (a `main` part has
+  no marks and is accepted).
 
 ## 0.12.0
 
