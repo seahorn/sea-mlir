@@ -344,11 +344,39 @@ def load_record(sha):
     return rec
 
 
-def bench_dirs(rec, families):
+def bench_dirs(rec, families, binary=None):
     """The results dirs of REC's bench gate runs that ran every family in
-    FAMILIES (a run without some of them cannot be compared job for job)."""
+    FAMILIES (a run without some of them cannot be compared job for job).
+
+    BINARY is the sha256 of the sea-vc in use: with it, only runs made by that
+    binary are kept and each other run prints one `skip-record:` line (a run
+    without a recorded sha256 never matches). Without it every run is kept,
+    but runs of several binaries in one record are named (`mixed-record:`).
+    """
     want = set(families)
-    return [r["results"] for r in rec["bench"] if want <= set(r.get("families", []))]
+    ok = [r for r in rec["bench"] if want <= set(r.get("families", []))]
+    if binary is not None:
+        keep = []
+        for r in ok:
+            if r.get("sea-vc-sha256") == binary:
+                keep.append(r)
+            else:
+                print(
+                    f"skip-record: {rec['sha']} {r['results']} "
+                    f"(sea-vc {r.get('sea-vc', '?')} sha256 differs)",
+                    flush=True,
+                )
+        ok = keep
+    else:
+        if len({r.get("sea-vc-sha256") for r in ok}) > 1:
+            for r in ok:
+                print(
+                    f"mixed-record: {rec['sha']} {r['results']} "
+                    f"(sea-vc {r.get('sea-vc', '?')} sha256 "
+                    f"{str(r.get('sea-vc-sha256'))[:12]})",
+                    flush=True,
+                )
+    return [r["results"] for r in ok]
 
 
 def save_record(sha, rec):
@@ -635,8 +663,14 @@ def perf_base(
 def gate_bench_perf(a, sha, sea_vc, families):
     base, label = perf_base(a, sha)
     print(f"perf-base: {base or label}", flush=True)
-    base_dirs = bench_dirs(load_record(base), families) if base else []
-    head_dirs = bench_dirs(load_record(sha), families)
+    # recorded runs are reused only when made by the binary in use now: a
+    # record may hold runs of another build (Debug, other flags). Base runs
+    # are matched when --base-sea-vc is given; otherwise the record is all
+    # there is (entries of several binaries are named, old ones without a
+    # sha256 are kept).
+    base_bin = sha256(os.path.abspath(a.base_sea_vc)) if a.base_sea_vc else None
+    base_dirs = bench_dirs(load_record(base), families, base_bin) if base else []
+    head_dirs = bench_dirs(load_record(sha), families, sha256(sea_vc))
     interleave = not base_dirs
     if interleave and not a.base_sea_vc:
         raise Skip(
@@ -846,6 +880,43 @@ def self_test():
             assert bench_dirs(load_record("ghi"), fams) == [d]
             assert len(bench_dirs(load_record("ghi"), ["public/vcc"])) == 2
             assert bench_dirs(load_record("abc"), ["public/vcc"]) == []
+            # a recorded run is reused only when the same binary made it
+            save_record(
+                "jkl",
+                {
+                    "sha": "jkl",
+                    "bench": [
+                        {
+                            "results": d,
+                            "families": fams,
+                            "sea-vc": "/x/debug",
+                            "sea-vc-sha256": "aaa",
+                        },
+                        {
+                            "results": os.path.join(d, "empty"),
+                            "families": fams,
+                            "sea-vc": "/x/release",
+                            "sea-vc-sha256": "bbb",
+                        },
+                        {"results": d, "families": fams},
+                    ],
+                },
+            )
+            os.makedirs(os.path.join(d, "empty"), exist_ok=True)
+            with open(os.path.join(d, "empty", "rows.jsonl"), "w"):
+                pass
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                assert bench_dirs(load_record("jkl"), fams, "bbb") == [
+                    os.path.join(d, "empty")
+                ]
+            out = buf.getvalue()
+            assert out.count("skip-record: jkl") == 2 and "/x/debug" in out, out
+            assert bench_dirs(load_record("jkl"), fams, "ccc") == []
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                assert len(bench_dirs(load_record("jkl"), fams)) == 3
+            assert buf.getvalue().count("mixed-record: jkl") == 3
         finally:
             BENCH_HOME = old
         # no suites: refuse (rc 2 in main)
