@@ -14,7 +14,14 @@ static_assert(std::is_abstract_v<sea::FuzzExecutor>,
               "an executor implements run() and prepare()");
 static_assert(!std::is_copy_constructible_v<sea::FuzzInputs>,
               "a trial's inputs are owned by the strategy");
-static_assert(std::is_abstract_v<sea::FuzzExecutor> &&
-                  !std::is_abstract_v<sea::InterpreterExecutor>,
-              "the interpreter is one executor");
+
+// No public mark makes a trial a reference run (docs/design/
+// FuzzGuidance.md, "Replays"): fuzzWith replays every executor's trials.
+template <typename T, typename = void>
+struct HasReference : std::false_type {};
+template <typename T>
+struct HasReference<T, std::void_t<decltype(&T::reference)>> : std::true_type {
+};
+static_assert(!HasReference<sea::FuzzTrialEnd>::value,
+              "FuzzTrialEnd carries no reference-run mark");
 } // namespace

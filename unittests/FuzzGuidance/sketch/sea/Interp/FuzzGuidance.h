@@ -8,10 +8,11 @@
 // plan (FuzzTrace.h says why).
 //
 // fuzzWith runs the strategies of sea-run --fuzz (the corpus loop and the
-// MCMC chain) against any FuzzExecutor; sea-run --fuzz becomes fuzzWith
-// with the interpreter's executor. It is the supported entry point for an
-// external executor. FuzzGuidance is the class the strategies use: it
-// reads one trial's FuzzTrace after the run, keeps the coverage across
+// MCMC chain) against any FuzzExecutor, replaying its trials in the
+// interpreter. It is the supported entry point for an external executor.
+// sea-run --fuzz (sea::fuzz) runs the same strategies on the interpreter
+// through a library-private path. FuzzGuidance is the class the strategies use:
+// it reads one trial's FuzzTrace after the run, keeps the coverage across
 // trials, returns what the trial reached first, its frontier and the
 // branch distance at the gate that blocked it, and holds the keep rule
 // (FuzzKeep) and the MCMC cost. It is declared here, not documented or
@@ -98,35 +99,20 @@ private:
   std::unique_ptr<Impl> impl;
 };
 
-/// The interpreter as an executor: the reference. Its trials are the
-/// interpreter's runs (FuzzTrialEnd::reference set), so fuzzWith replays
-/// none of them. It serves the interpreter-only options of `options`:
-/// deferred memory errors and reach targets.
-class InterpreterExecutor : public FuzzExecutor {
-public:
-  explicit InterpreterExecutor(const FuzzOptions &options);
-  ~InterpreterExecutor() override;
-  llvm::StringRef name() const override { return "interpreter"; }
-  mlir::LogicalResult prepare(ProgramOp program, const FuzzMap &map,
-                              const FuzzSemantics &semantics,
-                              std::string &error) override;
-  FuzzTrialEnd run(FuzzInputs &inputs, FuzzTrace &trace) override;
-
-private:
-  class Impl;
-  std::unique_ptr<Impl> impl;
-};
-
 /// sea-run --fuzz on `executor`: the seeds, then the corpus loop or the
 /// MCMC chain (FuzzOptions::strategy), with the strategy's one seeded
-/// random stream. With an executor other than InterpreterExecutor, the
-/// replay rules of docs/design/FuzzGuidance.md ("Replays") apply: every
+/// random stream. The replay rules of docs/design/FuzzGuidance.md
+/// ("Replays") apply to every executor, with no switch: every
 /// trial with a first hit or kept, the first failing trial and the first
 /// error of each op, run again in the interpreter on exactly the values
 /// the executor read; a disagreement stops the fuzzer with error
-/// fuzz.executor-mismatch. Refuses (with `error`), before any trial,
-/// deferMemoryErrors and reach targets with an executor other than the
-/// interpreter, and what the executor's prepare() refuses.
+/// fuzz.executor-mismatch. Refuses (with `error`), before any trial, a
+/// program with seaimp ops (as sea-run does, findSeaImpOp),
+/// deferMemoryErrors and reach targets (interpreter-only: sea::fuzz), and
+/// what the executor's prepare() refuses. sea::fuzz (Fuzz.h) runs the same
+/// strategies on the interpreter through a library-private executor whose
+/// trials are interpreter runs and are not replayed; that path is in no
+/// installed header.
 mlir::FailureOr<FuzzReport> fuzzWith(ProgramOp program, FuzzExecutor &executor,
                                      llvm::ArrayRef<CorpusEntryText> seeds,
                                      const FuzzOptions &options,

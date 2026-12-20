@@ -262,8 +262,9 @@ public:
 struct FuzzTrialEnd {
   /// Halted, AssertFailed, AssumeBlocked, StepLimit, Error; LemmaViolated
   /// only from an executor that implements axiom instances
-  /// (FuzzMap::Gate::axiom). MemoryError only from the interpreter
-  /// (deferred memory errors are interpreter-only).
+  /// (FuzzMap::Gate::axiom), sea.apply or trigger axioms (an ensures that
+  /// is 0; a requires that is 0 is AssertFailed at the applying op).
+  /// MemoryError never (deferred memory errors are interpreter-only).
   RunStatus status = RunStatus::Error;
   /// The op the run stopped at: the failing assert, the blocking gate's
   /// op, the op of the step limit, the op of an error. Required for Error
@@ -272,13 +273,15 @@ struct FuzzTrialEnd {
   /// AssumeBlocked: the gate id.
   std::optional<unsigned> gate;
   /// Steps by the interpreter's rule (docs/design/FuzzGuidance.md,
-  /// "Steps"), exact: a step limit stops the run at the same op.
+  /// "Steps"), exact: a step limit stops the run at the same op, with
+  /// steps = maxSteps + 1.
   uint64_t steps = 0;
   /// Error: why.
   std::string message;
-  /// The interpreter's own run (InterpreterExecutor); null for every other
-  /// executor, whose trials the strategy replays in the interpreter.
-  const RunResult *reference = nullptr;
+  // No field marks a trial as a reference run: fuzzWith replays the trials
+  // of every executor it is given (docs/design/FuzzGuidance.md,
+  // "Replays"). Only the library-private path of sea::fuzz knows its
+  // trials are interpreter runs.
 };
 
 //===----------------------------------------------------------------------===//
@@ -347,9 +350,9 @@ struct FuzzSemantics {
 /// computes what sea-run computes on the same inputs (sea semantics, total
 /// ops, bit-vector results), counts steps by the interpreter's rule, reads
 /// its inputs from FuzzInputs in execution order, records the events of
-/// FuzzTrace, and uses no randomness of its own. The strategy replays
-/// trials in the interpreter; a disagreement is an error of the executor
-/// (fuzz.executor-mismatch), never a finding.
+/// FuzzTrace, and uses no randomness of its own. fuzzWith replays
+/// trials of every executor in the interpreter; a disagreement is an error
+/// of the executor (fuzz.executor-mismatch), never a finding.
 class FuzzExecutor {
 public:
   virtual ~FuzzExecutor();
@@ -359,7 +362,8 @@ public:
   /// driver wrote out and the replays read), whose ids are `map`. Fails
   /// (with `error`) on a program or setting it does not implement: an op
   /// outside its fragment, sites with dynamic contexts it does not track,
-  /// memory sites, bounded math ops, a semantics option.
+  /// memory sites, bounded math ops, sea.apply or trigger axioms (unless
+  /// it implements their exact rule), a semantics option.
   virtual mlir::LogicalResult prepare(ProgramOp program, const FuzzMap &map,
                                       const FuzzSemantics &semantics,
                                       std::string &error) = 0;
