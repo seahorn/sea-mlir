@@ -23,7 +23,7 @@
 // RUN: grep -q 'sea.lemma = "inc"' %t.main.forged.mlir
 // RUN: not sea-vc %t.main.forged.mlir --lower 2>&1 | FileCheck %s --check-prefix=FORGED
 // The part lemma.inc with one of inc's asserts marked as pos's.
-// RUN: sed '0,/sea.lemma = "inc"/s//sea.lemma = "pos"/' %t.inc.mlir > %t.inc.forged.mlir
+// RUN: awk '!done && sub(/sea.lemma = "inc"/, "sea.lemma = \"pos\"") { done = 1 } 1' %t.inc.mlir > %t.inc.forged.mlir
 // RUN: grep -q 'sea.lemma = "pos"' %t.inc.forged.mlir
 // RUN: not sea-vc %t.inc.forged.mlir --lower 2>&1 | FileCheck %s --check-prefix=FORGED-POS
 
