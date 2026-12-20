@@ -62,8 +62,9 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   `sea.mem.const` root only; converts sea.alloca, not malloc / global).
   No runtime semantics, on purpose: an exception to the new-op rule below
   (no `Semantics.cpp`, no `check-semantics.py`, no interpreter tests);
-  sea-run refuses seaimp ops, sea-vc lowers them first under `--lower` and
-  refuses them otherwise; docs/design/SeaImp.md
+  sea-run runs seaimp elaborated (sea-lower-seaimp on every program, then
+  the run), sea-vc lowers them first under `--lower` and refuses them
+  otherwise; docs/design/SeaImp.md, docs/design/Procedures.md
 - `include/sea/Dialect/Sea/Semantics.h` (`lib/Dialect/Sea/Semantics.cpp`) —
   op semantics (`evalPureOp`, the only place values are computed: the
   interpreter and the op folders call it; it lives in the dialect library

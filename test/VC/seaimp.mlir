@@ -1,5 +1,8 @@
 // RUN: not sea-vc %s --program=max 2>&1 | FileCheck %s --check-prefix=RAW
-// RUN: not sea-run %s --program=max 2>&1 | FileCheck %s --check-prefix=INTERP
+// RUN: sea-run %s --program=max --fuzz=100 | FileCheck %s --check-prefix=FUZZ
+// RUN: sea-vc %s --lower --program=uninit > %t.cex
+// RUN: sea-run %s --program=uninit --input-file=%t.cex > %t.run
+// RUN: cat %t.cex %t.run | FileCheck %s --check-prefix=AGREE
 // RUN: sea-vc %s --lower --program=max | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc %s --lower --program=uninit | FileCheck %s --check-prefix=SAT
 // RUN: sea-opt %s --sea-lower-seaimp | sea-vc - --lower --program=uninit | FileCheck %s --check-prefix=SAT
@@ -7,12 +10,22 @@
 // RUN: sea-vc %s --lower --program=max --log=lower.pass:1 2>&1 | FileCheck %s --check-prefix=ORDER
 
 // seaimp has meaning only through its lowering: sea-vc refuses it without
-// --lower, sea-run always (docs/design/SeaImp.md).
+// --lower; sea-run runs the lowered program (docs/design/SeaImp.md,
+// docs/design/Procedures.md, section 4).
 // The seaimp pre-pass lowers the programs one at a time, in module order.
 // ORDER: pass=sea-lower-seaimp on=sea.program program=@max
 // ORDER-NEXT: pass=sea-lower-seaimp on=sea.program program=@uninit
 // RAW: vc.seaimp
-// INTERP: run.seaimp
+// The safe program never fails in sea-run either.
+// FUZZ: fuzz.status: halted=100 assert-failed=0
+// sea-run on sea-vc's counterexample (its nondet: lines, x's initial value
+// by its site) fails at the assert the replay names.
+// AGREE: replay: assert-op: [[OP:.*]]
+// AGREE: result: sat
+// AGREE: program: @uninit
+// AGREE: nondet: site=1 callee=x {{.*}}origin=input
+// AGREE: status: assert-failed
+// AGREE: assert-op: [[OP]]
 
 // x = a; if (a < b) x = b; assert(x >= a): safe.
 // UNSAT: result: unsat

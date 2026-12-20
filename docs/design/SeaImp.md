@@ -180,8 +180,11 @@ is an exception to the project's rule that a new op gets interpreter
 semantics and an oracle entry, on purpose: the lowering is the definition,
 and the lowered program is what runs and what the VC encodes.
 
-- `sea-run` refuses a module with a seaimp op (`run.seaimp`): lower it
-  first with `sea-opt --sea-lower-seaimp`.
+- `sea-run` runs a module with seaimp ops through its elaboration: it
+  runs `sea-lower-seaimp` on every program, in module order, and runs the
+  lowered program ([Procedures.md](Procedures.md), section 4). No lcssa or
+  unrolling: the interpreter runs loops itself, with the contexts
+  sea-unroll would give. Its report names the lowered program's sites.
 - `sea-vc` without `--lower` refuses it (`vc.seaimp`). With `--lower`, it
   runs `sea-lower-seaimp` on every program right after parsing, before it
   reads the program for anything else (the pointer mode, the copies kept

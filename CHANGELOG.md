@@ -26,6 +26,17 @@ Each item is described in full in its entry below.
   `uf-unconfirmed`), and, like the existing line of a settled sat, ends
   with ` uf=model` (jsonl field `uf`) when
   the sat depends on the model's table of an uninterpreted function.
+- `sea-run` runs a module with seaimp ops instead of refusing it: the
+  error `run.seaimp` is gone, and such a module gives a run report.
+
+### Changes
+
+- `sea-run` runs seaimp through its elaboration: `sea-lower-seaimp` on
+  every program, then the run of the lowered program (no lcssa or
+  unrolling; loops run with the contexts sea-unroll would give). A
+  counterexample of `sea-vc --lower` on a seaimp program replays in
+  `sea-run --input-file` as it does for sea programs
+  (docs/design/Procedures.md, section 4).
 
 ### Fixes
 

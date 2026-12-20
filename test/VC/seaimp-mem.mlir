@@ -3,6 +3,16 @@
 // RUN: sea-vc %s --lower --program=imp_bug | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --program=sea_bug | FileCheck %s --check-prefix=SAT
 // RUN: sea-vc %s --lower --program=imp_bug --replay-original | FileCheck %s --check-prefix=ORIG
+// sea-run on the counterexample of the region program (its memread: lines)
+// fails at the assert the replay names.
+// RUN: sea-vc %s --lower --program=imp_bug > %t.cex
+// RUN: sea-run %s --program=imp_bug --input-file=%t.cex > %t.run
+// RUN: cat %t.cex %t.run | FileCheck %s --check-prefix=AGREE
+// AGREE: replay: assert-op: [[OP:.*]]
+// AGREE: result: sat
+// AGREE: program: @imp_bug
+// AGREE: status: assert-failed
+// AGREE: assert-op: [[OP]]
 // sea-erase-mem-ssa on the plain sea programs: the same verdicts.
 // RUN: sea-opt %s --sea-erase-mem-ssa | sea-vc - --lower --program=sea_safe | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-opt %s --sea-erase-mem-ssa | sea-vc - --lower --program=sea_bug | FileCheck %s --check-prefix=SAT

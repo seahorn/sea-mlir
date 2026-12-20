@@ -13,7 +13,7 @@ The details behind the `sea-run --help` category `fuzz` and the workflow topic `
 | SeaHorn's export form (`assume` of a check's failure, `assert false`) | [SeaHorn's export form](../../reference/fuzzing.md#seahorns-export-form) |
 | `--fuzz-sites`: sites, assumes with `cond=`, ranges | [For agents](../../reference/fuzzing.md#for-agents) |
 | corpus files, reproducibility, logs | [Corpus files](../../reference/fuzzing.md#corpus-files), [Reproducibility](../../reference/fuzzing.md#reproducibility), [Logs](../../reference/fuzzing.md#logs) |
-| programs that need addresses or seaimp lowering | [Programs that do not run](../../reference/fuzzing.md#programs-that-do-not-run) |
+| programs that need addresses | [Programs that do not run](../../reference/fuzzing.md#programs-that-do-not-run) |
 | steering a campaign that stalls | [Corpus, strategy, model coverage](steer.md) |
 | several processes | [Several processes](../../reference/fuzzing.md#several-processes) (`sea-fuzz-par --agent`) |
 

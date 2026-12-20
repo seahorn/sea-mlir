@@ -7,8 +7,9 @@ The details behind the `sea-run --help` category `run` and the workflow topics o
 <a id="inputs"></a>INPUTS:
 
 ```text
-INPUTS: a module with sea.program ops (seaimp ops: error run.seaimp; run
-sea-opt --sea-lower-seaimp first), sea.func macros
+INPUTS: a module with sea.program ops (seaimp ops: run elaborated,
+sea-lower-seaimp on each program first, then the run of the result;
+docs/design/Procedures.md, section 4), sea.func macros
 (docs/design/PureFunctions.md) and sea.lemma lemmas (docs/design/Lemmas.md:
 a sea.apply checks requires and ensures on the run's values, status
 lemma-violated); any other top-level op is error
