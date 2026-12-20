@@ -8,7 +8,8 @@ Each item is described in full in its entry below.
 
 - sea-vc refuses an input `sea.assert` with `sea.lemma_engine` or
   `sea.lemma_z3_params` but no `sea.lemma` (error
-  `lemma.obligation-forged`, status 1), where it ignored the attribute.
+  `lemma.obligation-forged`, status 1), where it ignored the attribute in
+  one query and used it for the assert's part under `--split-asserts`.
 - The negations `sea-split-asserts` builds and the overflow tests of
   `sea-wrap-flags` (in `sea-vc --range-fold=check`) no longer carry the
   name of the branch or the flagged op: printed programs
