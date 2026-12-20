@@ -165,9 +165,9 @@ SESSION:
 
 INPUT FORM (checked; anything else is an error, never approximated):
   top level: sea.program, sea.func, sea.lemma and seaimp.proc ops only
-  (input.top-level-op; procedures are inlined first, docs/design/
-  Procedures.md); --link=<file> adds a side file's sea.func macros
-  (--agent=solve). Lemmas are lowered first; the run checks every
+  (input.top-level-op; procedures are inlined first,
+  docs/design/Procedures.md); --link=<file> adds a side file's sea.func
+  macros (--agent=solve). Lemmas are lowered next (after procedures); the run checks every
   lemma's obligation too (`lemmas:` line; docs/design/Lemmas.md; not
   --check-inb / --check-align / --check-ptr-index: assume.lemma-obligations).
   loop-free; one sea.halt; exactly one sea.assert right before it; no

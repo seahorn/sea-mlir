@@ -24,8 +24,8 @@ def SeaImp_Dialect : Dialect {
     elaboration (`sea-inline-procs`; docs/design/Procedures.md).
     It has no runtime semantics of its own: a program means what its
     lowering to sea means (`sea-lower-seaimp`, MLIR's Mem2Reg). The
-    interpreter and the VC generator refuse seaimp ops
-    (docs/design/SeaImp.md).
+    interpreter and the VC generator refuse seaimp ops (sea-run elaborates
+    first: sea-inline-procs, sea-lower-seaimp; docs/design/SeaImp.md).
   }];
   let cppNamespace = "::sea::imp";
   let useDefaultTypePrinterParser = 1;
