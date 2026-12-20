@@ -1565,17 +1565,28 @@ static uint64_t gSummarized = 0;
 static bool gSummaryProgram = false;
 /// a confirmed sat was reported unconfirmed (exit status 10)
 static bool gSummaryCex = false;
+/// the sat's answer depends on the model's table of an uninterpreted
+/// function: its `uf-cex:` line is `unconfirmed`, or has `model-only=` or
+/// `table=` (the marking ` uf=model` of the job lines)
+static bool gUfModelAnswer = false;
 
 /// The run's settled answer \p v (sat / unsat: status 0; `none`: no
 /// verdict; unknown). A sat of a summarized program is `unknown` with
 /// status 10: its model reads fresh values at c·[*], or fails an
 /// obligation, so it is not a run of the original until confirmed
-/// (docs/design/PureLoops.md, D6).
+/// (docs/design/PureLoops.md, D6). So is its uf-cex that run B does not
+/// confirm (reason uf-unconfirmed, status 10 either way). Either line
+/// ends with ` uf=model` when the sat depends on the model's table.
 static void emitResultRecord(StringRef v) {
-  if (v == "sat" && gSummaryProgram) {
+  if ((v == "sat" || (v == "unknown" && gResultReason == "uf-unconfirmed")) &&
+      gSummaryProgram) {
     sea::out::Record rec("summary-cex");
     rec.str("value", "unconfirmed").num("loops", gSummarized);
     rec.text = "summary-cex: unconfirmed loops=" + std::to_string(gSummarized);
+    if (gUfModelAnswer) {
+      rec.str("uf", "model");
+      rec.text += " uf=model";
+    }
     gOut->emit(rec);
     gSummaryCex = true;
     printResultNow("unknown", 10);
@@ -10750,6 +10761,7 @@ int main(int argc, char **argv) {
            sea::fnvalRecords(replay.run.ufReads, &modelOnlyNames))
         gOut->emit(rec);
     }
+    gUfModelAnswer = !modelOnlyNames.empty();
     auto addModelOnly = [&](sea::out::Record &rec) {
       if (modelOnlyNames.empty())
         return;
@@ -10846,6 +10858,7 @@ int main(int argc, char **argv) {
         if (!tableNames.empty()) {
           rec.str("table", tableNames);
           rec.text += " table=" + tableNames;
+          gUfModelAnswer = true;
         }
         gOut->emit(rec);
         if (!same && runB.run.failLoc)
@@ -10918,6 +10931,7 @@ int main(int argc, char **argv) {
           "(sea.lemma ... axiom) can rule them out, see sea-vc "
           "--help-page=uf");
       gResultReason = "uf-unconfirmed";
+      gUfModelAnswer = true;
       return settleSat(10);
     }
     // a premise assert failed (kPremiseAttr; --symbolic-size=assert): the run

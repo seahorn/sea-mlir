@@ -57,12 +57,12 @@ SPLITLEM: mark lemma @pos `axiom`{{.*}}@f {{.*}}[lemma.uf]
 
 // --summarize-loops: the invariant applies f; the summarized program's sat
 // is f's model table (model-only=f) and no run of the original
-// (summary-cex: unconfirmed, status 10)
+// (summary-cex: unconfirmed, status 10, uf=model)
 RUN: bash -c 'sea-vc --program=steps --lower --summarize-loops %t/sum.mlir > %t/sum.txt; test $? -eq 10'
 RUN: FileCheck %s --check-prefix=SUM < %t/sum.txt
 SUM: fnval: fn=f arg=0 value={{[0-9]+}} origin=model
 SUM: uf-cex: model model-only=f
-SUM: summary-cex: unconfirmed loops=1
+SUM: summary-cex: unconfirmed loops=1 uf=model
 SUM: result: unknown
 
 // --replay-original and --recover-asserts: the original program and the

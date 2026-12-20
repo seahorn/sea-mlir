@@ -804,7 +804,8 @@ READ (text -> jsonl kind: fields):
                                     unroll-bound-reached: head, ctx, [uf]
   unroll-cuts: unreachable|reached|unknown|error cuts=<m> reached=<r>
                                               unroll-cuts: status, ...
-  summary-cex: unconfirmed loops=<n>          summary-cex: value, loops
+  summary-cex: unconfirmed loops=<n> [uf=model]
+                                      summary-cex: value, loops, [uf]
   Lines of the cut query's job carry the prefix `unroll-cuts.`.
 
 DEFAULTS: no default bound: a program with a loop and no --unroll is an

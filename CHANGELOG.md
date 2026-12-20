@@ -21,6 +21,10 @@ Each item is described in full in its entry below.
   the per-loop key `reached_uf_model` on a loop with a cut reached only
   with the model's table of an uninterpreted function (version unchanged:
   a key only added; `--unroll-bounds` ignores it).
+- `summary-cex: unconfirmed loops=<n>` is also printed when run B does not
+  confirm the summarized program's sat (`uf-cex: unconfirmed`, reason
+  `uf-unconfirmed`), and ends with ` uf=model` (jsonl field `uf`) when
+  the sat depends on the model's table of an uninterpreted function.
 
 ### Fixes
 
@@ -56,6 +60,14 @@ Each item is described in full in its entry below.
   the loop's `reached_uf_model` lists their contexts, a subset of
   `reached` (docs/reference/loops-file.md). Before, the file did not say
   which reached cuts depend on the table.
+- `sea-vc --summarize-loops` prints `summary-cex: unconfirmed` for a sat of
+  the summarized program that run B does not confirm (`--fp-math=uf`,
+  `uf-cex: unconfirmed`); before, the line came only with a confirmed
+  sat, although such a sat is no run of the original either (status 10
+  in both cases). The line ends with ` uf=model` when the sat depends on
+  the model's table of an uninterpreted function (its `uf-cex:` line is
+  `unconfirmed`, or has `model-only=` or `table=`), as the cut and part
+  lines do.
 
 ## 0.13.0
 
