@@ -328,8 +328,10 @@ Errors, before any output:
   its obligations are gone or are branches already).
 - `split-lemmas.no-debuginfo`, `split-lemmas.manifest-out`: above.
 - `split-lemmas.top-level-op`: a top-level op other than `sea.program`,
-  `sea.func` and `sea.lemma` (sea-vc's `input.top-level-op`): a lemma
-  part could not say whether it needs it.
+  `sea.func`, `sea.lemma` and `seaimp.proc` (sea-vc's
+  `input.top-level-op`): a lemma part could not say whether it needs it.
+  A lemma part keeps no procedure (they are called from programs only);
+  `which=main` keeps them for the part's run to inline.
 - `split-lemmas.name-clash`: `which=lemma.<L>` when a macro the part
   keeps is named `lemma.<L>`, the part's program.
 - The verifier's `lemma.*` refusals (Lemmas.md, "Refusals") hold before

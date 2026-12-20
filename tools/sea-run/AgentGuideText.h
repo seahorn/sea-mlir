@@ -116,9 +116,10 @@ FOOT-GUNS:
   - Exit 0 for every run that ended, assert-failed included: read `status:`.
   - A site without an input stops the run (status: error, exit 1) unless
     --missing gives one; cells are asked lazily, only when read.
-  - seaimp runs elaborated: sea-lower-seaimp first, then the run (sites
-    and positions are those of the lowered program).
-  - Top-level ops: sea.program, sea.func and sea.lemma (input.top-level-op);
+  - seaimp runs elaborated: procedures inlined, sea-lower-seaimp, then the
+    run (sites and positions are the elaborated program's, as sea-vc's).
+  - Top-level ops: sea.program, sea.func, sea.lemma, seaimp.proc
+    (input.top-level-op);
     --link=<file> adds a side file's sea.func macros (link.*).
   - A site in a loop has one value per iteration context (ctx=[i,j],
     outermost loop first); a site given twice is an error.

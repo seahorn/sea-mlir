@@ -28,6 +28,14 @@ Each item is described in full in its entry below.
   the sat depends on the model's table of an uninterpreted function.
 - `sea-run` runs a module with seaimp ops instead of refusing it: the
   error `run.seaimp` is gone, and such a module gives a run report.
+- New diagnostic kinds: the verifier's `proc.*` refusals of procedures
+  (`proc.memory-arg`, `proc.signature`, `proc.body`, `proc.memory-var`,
+  `proc.memory`, `proc.alloc`, `proc.halt`, `proc.unreachable`,
+  `proc.cover`, `proc.loop`, `proc.weak-print`, `proc.block-ids`,
+  `proc.nested-call`, `proc.op`, `proc.return-types`, `proc.call-place`,
+  `proc.undefined`, `proc.callee`, `proc.call-types`), `proc.func-addr`
+  and `lower.proc-call`. `input.top-level-op` and
+  `split-lemmas.top-level-op` admit `seaimp.proc`.
 
 ### Changes
 
@@ -37,6 +45,19 @@ Each item is described in full in its entry below.
   counterexample of `sea-vc --lower` on a seaimp program replays in
   `sea-run --input-file` as it does for sea programs
   (docs/design/Procedures.md, section 4).
+- Procedures in seaimp (docs/design/Procedures.md, stage 1): `seaimp.proc`
+  (a named CFG with integer, float and pointer arguments and results),
+  `seaimp.call` (from a program block) and `seaimp.return`. Leaf
+  procedures only; memory, allocations, `sea.halt` / `sea.unreachable` /
+  `sea.cover`, `sea.loop`, weak prints and block ids in a procedure are
+  refused, each with its own `proc.*` kind. `sea-inline-procs` inlines
+  every call (each procedure's variables lowered first, its sites fresh
+  program sites numbered after the program's largest, copied ops located
+  `callsite(<procedure op> at <call>)`) and drops the procedures; sea-vc
+  and sea-run run it right after parsing and `--link`, so a failing
+  assert in a procedure reports `assert-at: <position> inlined-at=<call>`
+  and a sea-vc counterexample runs in sea-run. `sea-opt --sea-vc-lower`
+  and `--sea-lower-seaimp` refuse a call left (`lower.proc-call`).
 
 ### Fixes
 

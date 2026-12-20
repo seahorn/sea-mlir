@@ -1,6 +1,21 @@
-# Procedures in seaimp (proposal)
+# Procedures in seaimp
 
-Status: proposal. See also [SeaImp.md](SeaImp.md) and [PureFunctions.md](PureFunctions.md) (macros). Decided: the ops are seaimp ops (`seaimp.proc`,
+Status: stages 0 and 1 implemented. Stage 0: sea-run runs
+seaimp through its elaboration (`tools/sea-run/sea-run.cpp`; tests
+`test/VC/seaimp.mlir`, `test/VC/seaimp-mem.mlir`). Stage 1: the ops and
+their verifiers (`include/sea/Dialect/SeaImp/SeaImpOps.td`,
+`lib/Dialect/SeaImp/SeaImpOps.cpp`; kinds `proc.*`), `sea-inline-procs`
+(`lib/Transforms/InlineProcs.cpp`, `sea::inlineProcs`, called by sea-vc
+and sea-run right after parsing and `--link`), `sea::lowerSeaImp` on a
+procedure, `lower.proc-call`; tests `test/Dialect/SeaImp/proc-*.mlir`,
+`test/Transforms/inline-procs*.mlir`, `test/VC/seaimp-procs.mlir`, oracle
+`test/Transforms/inline-procs-random.test` (`unittests/InlineProcs`).
+Stages 2 and 3: not started. Implementation notes: `sea-lower-seaimp` as
+a pass stays anchored on `sea.program` (its command-line form nests under
+the module); the lowering it runs is `sea::lowerSeaImp`, which takes a
+`sea.program` or a `seaimp.proc`, and which sea-inline-procs calls on
+each procedure. A standalone `sea-lower-seaimp` on a program with a
+`seaimp.call` is `lower.proc-call` too. See also [SeaImp.md](SeaImp.md) and [PureFunctions.md](PureFunctions.md) (macros). Decided: the ops are seaimp ops (`seaimp.proc`,
 `seaimp.call`, `seaimp.return`); seaimp is the imperative subset that
 elaborates to sea, and elaboration removes every procedure. There is no
 current application: this note designs only what is small and clearly

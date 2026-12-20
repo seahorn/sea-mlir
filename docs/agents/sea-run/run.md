@@ -8,12 +8,13 @@ The details behind the `sea-run --help` category `run` and the workflow topics o
 
 ```text
 INPUTS: a module with sea.program ops (seaimp ops: run elaborated,
-sea-lower-seaimp on each program first, then the run of the result;
-docs/design/Procedures.md, section 4), sea.func macros
+every seaimp.call inlined (seaimp.proc procedures, numbered as in sea-vc)
+and sea-lower-seaimp on each program first, then the run of the result;
+docs/design/Procedures.md), sea.func macros
 (docs/design/PureFunctions.md) and sea.lemma lemmas (docs/design/Lemmas.md:
 a sea.apply checks requires and ensures on the run's values, status
 lemma-violated); any other top-level op is error
-input.top-level-op. --link=<file> (repeatable) links a side file of
+input.top-level-op (seaimp.proc procedures are admitted). --link=<file> (repeatable) links a side file of
 sea.func macros before the run (link.side-op, link.symbol-clash,
 link.fp-env-mismatch, link.module-attr-mismatch; the merged module is
 verified once; a definition replaces a body-less

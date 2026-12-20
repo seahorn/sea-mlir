@@ -64,6 +64,7 @@
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
+#include "sea/Transforms/InlineProcs.h"
 #include "sea/Transforms/Lcssa.h"
 #include "sea/Transforms/Lemmas.h"
 #include "sea/Transforms/Link.h"
@@ -3790,6 +3791,13 @@ int main(int argc, char **argv) {
     gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
                   << "\n";
   }
+  // procedures: every seaimp.call inlined, the procedures dropped, before
+  // the axioms, the lemmas, the macros and any copy kept for replay
+  // (--replay-original runs the inlined program); the same function as
+  // sea-run's, so the copies' sites are numbered alike
+  // (docs/design/Procedures.md, section 3)
+  if (failed(sea::inlineProcs(*module)))
+    return 1;
   // covers (sea.cover): reach targets of kind covers, otherwise ignored by
   // the query; erased here, before any job or pass sees them, unless the
   // run is a reach run (erased after the reach sites are tagged, so that the
