@@ -429,7 +429,12 @@ uint64_t PruneEdgesPass::round(ProgramOp program, Counters &n) {
       auto i1 = IntegerType::get(ctx, 1);
       Value one = ConstOp::create(ob, ob.getUnknownLoc(), i1,
                                   IntegerAttr::get(i1, APInt(1, 1)));
-      c = XorOp::create(ob, ob.getUnknownLoc(), c, one);
+      // at the branch's source position, without its name: the position
+      // of the check it guards, as the exporter places a negation. Not
+      // unknown: canonicalize turns `xor c, true` of a single-use compare
+      // into the inverse compare, which would fall back to c's position
+      // (inverseCompareLoc) and compute !c there
+      c = XorOp::create(ob, withoutNames(t->getLoc()), c, one);
     }
     AssumeOp::create(ob, t->getLoc(), c);
     // a merged assert's branch kept on its true side: the assert held, the

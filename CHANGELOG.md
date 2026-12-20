@@ -402,6 +402,14 @@ Each item is described in full in its entry below.
   (docs/design/FloatingPoint.md, "Model read-back"). Test only:
   `sea-vc --x-replay-perturb=<op>` flips the model's value of an op's
   results before the comparison, so tests show a mismatch fires.
+- `sea-prune-edges` (in `sea-vc --lower` and `sea-vc-lower`): the
+  negation it assumes for a branch whose true edge is dead had an
+  unknown location, so the inverse comparison canonicalize makes of it took the
+  position of the comparison it negates, and the lowered program
+  computed `!c` at c's position. `utils/fuzz-vc.py`, which compares a
+  program with its lowering value by position, failed on such a program
+  (seed 1, program 172). The negation now has the branch's position
+  (docs/design/PruneEdges.md); the queries are the same.
 
 ## 0.12.0
 
