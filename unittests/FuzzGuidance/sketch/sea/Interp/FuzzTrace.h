@@ -4,18 +4,19 @@
 //===- FuzzTrace.h - the executor side of fuzz guidance ---------*- C++ -*-===//
 //
 // DESIGN SKETCH (docs/design/FuzzGuidance.md): declarations only. Nothing
-// here is implemented or used yet; the refactor plan of the design note
-// moves the code of lib/Interp/Fuzz.cpp behind these declarations step by
-// step. Only the trivial inline recorders of FuzzTrace have bodies, because
-// their bodies are the event semantics.
+// here is implemented or used yet. The sketch lives outside include/ so the
+// developer package does not install it; step 1 of the refactor plan moves
+// it to include/sea/Interp/ with its implementation. Only the trivial
+// inline recorders of FuzzTrace have bodies, because their bodies are the
+// event semantics.
 //
-// An executor runs one trial of a program on the inputs a strategy gives
+// An executor runs one trial of a program on the inputs the strategy gives
 // it and records what the guidance needs in a flat per-trial buffer:
 //
 //   FuzzMap      the ids of the program's blocks, edges, gates (sea.assume,
 //                sea.unreachable), comparisons and input sites, computed
-//                from the program (an executor that reads the same program
-//                gets the same ids), with a digest of them;
+//                from the program, so an executor that reads the same
+//                program gets the same ids;
 //   FuzzTrace    the per-trial buffer: edges taken, assumes passed,
 //                comparison buckets, branch distances, the path hash;
 //   FuzzInputs   where the executor reads the trial's input values;
@@ -48,16 +49,14 @@ namespace sea {
 // The program map
 //===----------------------------------------------------------------------===//
 
-/// The ids of one program, computed from its IR alone (FuzzMap::of): two
-/// processes that read the same program text get the same map and digest.
-/// Ids are positions in lists built in a fixed order; nothing is stamped
-/// on the program.
+/// The ids of one program, computed from its IR alone (FuzzMap::of): the
+/// same program text gives the same map in every process. Ids are
+/// positions in lists built in a fixed order; nothing is stamped on the
+/// program, and existing sea.block_ids attributes are not read.
 struct FuzzMap {
-  /// The map format; part of the digest.
-  static constexpr unsigned kVersion = 1;
-
-  /// A block a run can enter. Ids: the order of sea-stamp-block-ids
-  /// (lib/Transforms/StampBlockIds.cpp, cfgBlocks): a block, then the
+  /// A CFG block: a block of the program body or of a sea.loop body
+  /// region, nested ones included. Ids: the order of sea-stamp-block-ids
+  /// (cfgBlocks in lib/Transforms/StampBlockIds.cpp): a block, then the
   /// blocks of the sea.loop that ends it (recursively), then the next
   /// block of its region. That is the block order of the program after
   /// sea-inline-loops, and for a program without sea.loop the position in
@@ -65,7 +64,7 @@ struct FuzzMap {
   /// responses).
   struct Block {
     mlir::Block *block = nullptr;
-    /// The sea.loop whose region holds it; null for a body block.
+    /// The sea.loop whose body region holds it; null for a body block.
     mlir::Operation *loop = nullptr;
   };
 
@@ -99,15 +98,15 @@ struct FuzzMap {
   };
 
   /// A sea.icmp or sea.addr.cmp of the program, in the program's walk
-  /// order (the ids of FuzzReport::cmps). Comparisons in regions the run
-  /// does not enter as blocks (sea.box.all bodies) are listed and never
-  /// evaluated by a trial.
+  /// order (the ids of FuzzReport::cmps), those of regions that are no CFG
+  /// blocks included (sea.box.all / sea.box.set bodies, sea.loop inv and
+  /// post regions): listed, never evaluated by a trial.
   struct Cmp {
     mlir::Operation *op = nullptr;
     ICmpPredicate pred = ICmpPredicate::eq;
     /// The operands' width in bits.
     unsigned width = 0;
-    /// Assume: the condition of a gate (the executor records its branch
+    /// Assume: the condition of a gate (the executor records its flip
     /// distance, FuzzTrace::distance); Branch: of a sea.cond_br; Value.
     CmpRole role = CmpRole::Value;
   };
@@ -118,9 +117,10 @@ struct FuzzMap {
     /// The context of an unrolled copy (`ctx [3, 0]` on the op), else
     /// empty.
     std::vector<int64_t> staticCtx;
-    /// The site is in a CFG cycle or a sea.loop region: its context is
-    /// the iteration indices of the run (docs/design/Unroll.md), which
-    /// the executor tracks.
+    /// The site is in a CFG cycle of a reducible program or in a sea.loop
+    /// body: its context is the run's iteration indices
+    /// (docs/design/FuzzGuidance.md, "Contexts"), which the executor
+    /// tracks.
     bool dynamicCtx = false;
   };
 
@@ -130,20 +130,18 @@ struct FuzzMap {
   std::vector<Cmp> cmps;
   std::vector<Site> sites;
 
-  /// FNV-1a 64 of text(): equal for equal maps. Locations are not in it.
-  uint64_t digest = 0;
-
-  /// The map of `program`. Fails (with `error`, kind fuzz.map-transfer)
-  /// on a block terminator that transfers control in a way the edge list
-  /// does not know, or a region of blocks that is neither the body nor a
-  /// sea.loop's: an executor could not name such a transfer.
+  /// The map of `program`. CFG blocks: the program body and sea.loop body
+  /// regions; the other regions a program may hold (sea.box.all and
+  /// sea.box.set bodies, sea.loop inv and post regions) are single blocks
+  /// that end in sea.yield, never entered as blocks, and are skipped.
+  /// Postcondition, checked: every successor of a listed block's
+  /// terminator and every block of a region a listed op holds is listed or
+  /// skipped. A failure is a bug of the map (an op it does not know yet),
+  /// error kind fuzz-map.postcondition, not an input error: every program
+  /// the fuzzer runs today has a map.
   static mlir::FailureOr<FuzzMap> of(ProgramOp program, std::string &error);
 
-  /// The canonical text the digest is computed from: one line per block,
-  /// edge, gate, comparison and site, in id order, with the fields above.
-  std::string text() const;
-
-  /// Lookups (the refactor gives them flat indices; none: not in the map).
+  /// Lookups (flat indices in the implementation; none: not in the map).
   std::optional<unsigned> blockId(mlir::Block *block) const;
   std::optional<unsigned> edgeId(int64_t from, unsigned to) const;
   std::optional<unsigned> gateId(mlir::Operation *op) const;
@@ -183,11 +181,11 @@ uint64_t fuzzFlipDistance64(ICmpPredicate p, uint64_t a, uint64_t b,
                             unsigned width, bool holds);
 
 /// What one trial did, as the guidance reads it. The executor writes it
-/// through the recorders below while it runs; FuzzGuidance::absorb reads
-/// it after the run. The arrays are sized once by allocate() and never
-/// reallocate, so a compiled executor may embed their addresses. Each
-/// recorder is a test and at most a few stores; reset() and absorb cost
-/// the number of entries the trial touched, not the size of the program.
+/// through the recorders below while it runs; the guidance reads it after
+/// the run. The arrays are sized once by allocate() and never reallocate,
+/// so a compiled executor may embed their addresses. Each recorder is a
+/// test and at most a few stores; reset() and the guidance cost the number
+/// of entries the trial touched, not the size of the program.
 class FuzzTrace {
 public:
   /// Sizes the arrays for `map`; `cmps`: comparison coverage is on
@@ -196,11 +194,11 @@ public:
   /// Clears what the last trial touched.
   void reset();
 
-  /// The run entered block `to` by edge `edge` (FuzzMap::edgeId; the first
-  /// call of a trial is the entry edge 0). Called before the block's
-  /// first op executes.
-  void enter(unsigned edge, unsigned to) {
-    pathHash = fuzzPathStep(pathHash, to);
+  /// The run took edge `edge` (FuzzMap::edgeId; the first call of a
+  /// trial is the entry edge 0). Called before the first op of the target
+  /// block executes.
+  void enter(unsigned edge) {
+    pathHash = fuzzPathStep(pathHash, edgeTo[edge]);
     if (!edgeSeen[edge]) {
       edgeSeen[edge] = 1;
       edgeOrder[edgesTouched++] = edge;
@@ -214,7 +212,7 @@ public:
       gateOrder[gatesTouched++] = gate;
     }
   }
-  /// Comparison `cmp` was evaluated with its operands in bucket `bucket`
+  /// Comparison `cmp` is evaluated with its operands in bucket `bucket`
   /// (fuzzCmpBucket). Called once per evaluation, before its result is
   /// defined; nothing when comparison coverage is off.
   void compare(unsigned cmp, unsigned bucket) {
@@ -225,8 +223,8 @@ public:
       cmpOrder[cmpsTouched++] = slot;
   }
   /// The flip distance (fuzzFlipDistance) of an evaluation of comparison
-  /// `cmp` whose role is Assume; the last call of a trial wins. Nothing
-  /// when comparison coverage is off.
+  /// `cmp` whose role is Assume, called after its result is defined; the
+  /// last call of a trial wins. Nothing when comparison coverage is off.
   void distance(unsigned cmp, uint64_t flip) {
     if (!cmpsOn)
       return;
@@ -241,6 +239,7 @@ public:
   // arrays list what the trial touched first, in the order touched, so
   // the first entries of a block and the first passes of an assume keep
   // their order (FuzzServer reports them in that order).
+  std::vector<uint32_t> edgeTo; // FuzzMap::Edge::to, copied by allocate
   std::vector<uint8_t> edgeSeen;
   std::vector<uint32_t> edgeOrder;
   uint32_t edgesTouched = 0;
@@ -261,21 +260,24 @@ public:
 
 /// How a trial ended.
 struct FuzzTrialEnd {
-  /// Halted, AssertFailed, AssumeBlocked, StepLimit, Error; MemoryError
-  /// and LemmaViolated only from an executor that implements deferred
-  /// memory errors and axiom instances (FuzzMap::Gate::axiom).
+  /// Halted, AssertFailed, AssumeBlocked, StepLimit, Error; LemmaViolated
+  /// only from an executor that implements axiom instances
+  /// (FuzzMap::Gate::axiom). MemoryError only from the interpreter
+  /// (deferred memory errors are interpreter-only).
   RunStatus status = RunStatus::Error;
-  /// The op the run stopped at (the failing assert, the blocking gate's
-  /// op, the op of an error), if the executor knows it.
+  /// The op the run stopped at: the failing assert, the blocking gate's
+  /// op, the op of the step limit, the op of an error. Required for Error
+  /// (errors are grouped by it and the first of each group is replayed).
   mlir::Operation *at = nullptr;
   /// AssumeBlocked: the gate id.
   std::optional<unsigned> gate;
-  /// The executor's cost unit (the interpreter: steps as RunResult::steps).
+  /// Steps by the interpreter's rule (docs/design/FuzzGuidance.md,
+  /// "Steps"), exact: a step limit stops the run at the same op.
   uint64_t steps = 0;
   /// Error: why.
   std::string message;
   /// The interpreter's own run (InterpreterExecutor); null for every other
-  /// executor, whose findings the strategy replays in the interpreter.
+  /// executor, whose trials the strategy replays in the interpreter.
   const RunResult *reference = nullptr;
 };
 
@@ -288,9 +290,11 @@ struct FuzzTrialEnd {
 /// value per trial (the first answer; asking again returns it). A key the
 /// trial has no value for gets a fresh one from the strategy's random
 /// stream at that moment, so the order of first reads is part of what
-/// makes a seeded run reproducible. The values read are the trial's input
-/// (used()): written one per line, a corpus file that sea-run
-/// --input-file replays.
+/// makes a seeded run reproducible. The values read are the trial's input:
+/// written one per line, a corpus file that sea-run --input-file replays.
+/// The bounded math ops (`ulp`) and the origins of the values are the
+/// interpreter wrapper's business (library-internal); an external
+/// executor refuses programs with bounded math ops.
 class FuzzInputs {
 public:
   FuzzInputs(const FuzzInputs &) = delete;
@@ -299,7 +303,8 @@ public:
 
   /// The value of value site `site` (sea.nondet, sea.struct.nondet: the
   /// bits) in context `ctx`, of `width` bits. Fails (the run ends with
-  /// status Error) on a seed value that does not fit.
+  /// status Error at the site op) on a seed value that does not fit, or in
+  /// a replay on a key the executor did not read.
   mlir::FailureOr<llvm::APInt> value(uint64_t site, SiteCtx ctx, unsigned width,
                                      std::string &error);
   /// The value of a cell of the memory made at memory site `site` in
@@ -310,20 +315,11 @@ public:
                                     llvm::StringRef object,
                                     const llvm::APInt &addr, unsigned cellWidth,
                                     std::string &error);
-  /// The value of the sea.uf function or bounded math function `fn`
-  /// (ufNameOf) at `args`: one row per function and argument tuple.
+  /// The value of the sea.uf function `fn` (ufNameOf) at `args`: one row
+  /// per function and argument tuple.
   mlir::FailureOr<llvm::APInt> fnValue(llvm::StringRef fn,
                                        llvm::ArrayRef<llvm::APInt> args,
                                        unsigned width, std::string &error);
-  /// Replaces a row the trial read: the value of a bounded math op moved
-  /// into its bound (fpMathDrawWithin), which is the row then.
-  void replaceFnValue(llvm::StringRef fn, llvm::ArrayRef<llvm::APInt> args,
-                      const llvm::APInt &value);
-  /// Where the last value came from: the preset or a seed (`fuzz`,
-  /// `input` in serve mode), or fresh (`fuzz`, `zero`, `random`).
-  llvm::StringRef lastOrigin() const;
-  /// The values the trial read, in key order.
-  std::vector<Assignment> used() const;
 
 private:
   FuzzInputs();
@@ -337,10 +333,11 @@ private:
 //===----------------------------------------------------------------------===//
 
 /// The run semantics options every trial uses (FuzzOptions). An executor
-/// that does not implement a setting refuses it in prepare().
+/// that does not implement a setting refuses it in prepare(). Deferred
+/// memory errors are not here: fuzzWith refuses them with any executor but
+/// the interpreter.
 struct FuzzSemantics {
   uint64_t maxSteps = 1'000'000;
-  bool deferMemoryErrors = false;
   bool addr0IsNull = true;
   bool memhavocNullNoop = true;
 };
@@ -348,21 +345,21 @@ struct FuzzSemantics {
 /// Runs trials of one program. The contract (docs/design/FuzzGuidance.md,
 /// "The executor contract"): on every program prepare() accepts, a run
 /// computes what sea-run computes on the same inputs (sea semantics, total
-/// ops, bit-vector results), reads its inputs from FuzzInputs in execution
-/// order, records the events of FuzzTrace, and uses no randomness of its
-/// own. The strategy replays the findings of every executor but the
-/// interpreter in the interpreter; a disagreement is an error of the
-/// executor (fuzz.executor-mismatch), never a finding.
+/// ops, bit-vector results), counts steps by the interpreter's rule, reads
+/// its inputs from FuzzInputs in execution order, records the events of
+/// FuzzTrace, and uses no randomness of its own. The strategy replays
+/// trials in the interpreter; a disagreement is an error of the executor
+/// (fuzz.executor-mismatch), never a finding.
 class FuzzExecutor {
 public:
   virtual ~FuzzExecutor();
   /// A short name for the report (`executor=`).
   virtual llvm::StringRef name() const = 0;
-  /// Readies the executor for `program`, whose ids are `map`. Fails (with
-  /// `error`) on a program or setting it does not implement: an op outside
-  /// its fragment, sites with dynamic contexts it does not track, memory
-  /// sites, a semantics option. An executor built ahead of time for a map
-  /// refuses a map of another digest (fuzz.map-mismatch).
+  /// Readies the executor for `program` (the program it runs: the one the
+  /// driver wrote out and the replays read), whose ids are `map`. Fails
+  /// (with `error`) on a program or setting it does not implement: an op
+  /// outside its fragment, sites with dynamic contexts it does not track,
+  /// memory sites, bounded math ops, a semantics option.
   virtual mlir::LogicalResult prepare(ProgramOp program, const FuzzMap &map,
                                       const FuzzSemantics &semantics,
                                       std::string &error) = 0;

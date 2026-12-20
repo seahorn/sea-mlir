@@ -4,15 +4,18 @@
 //===- FuzzGuidance.h - fuzz guidance and strategies ------------*- C++ -*-===//
 //
 // DESIGN SKETCH (docs/design/FuzzGuidance.md): declarations only, not
-// implemented or used yet.
+// implemented or used yet; outside include/ until step 1 of the refactor
+// plan (FuzzTrace.h says why).
 //
-// FuzzGuidance reads one trial's FuzzTrace (FuzzTrace.h) after the run,
-// keeps the coverage across trials, and returns what the trial reached
-// first, its frontier and the branch distance at the gate that blocked
-// it; it holds the corpus keep rule (FuzzKeep) and the cost of the MCMC
-// chain. fuzzWith runs the strategies of sea-run --fuzz (the corpus loop
-// and the MCMC chain) against any FuzzExecutor; sea-run --fuzz becomes
-// fuzzWith with the interpreter's executor.
+// fuzzWith runs the strategies of sea-run --fuzz (the corpus loop and the
+// MCMC chain) against any FuzzExecutor; sea-run --fuzz becomes fuzzWith
+// with the interpreter's executor. It is the supported entry point for an
+// external executor. FuzzGuidance is the class the strategies use: it
+// reads one trial's FuzzTrace after the run, keeps the coverage across
+// trials, returns what the trial reached first, its frontier and the
+// branch distance at the gate that blocked it, and holds the keep rule
+// (FuzzKeep) and the MCMC cost. It is declared here, not documented or
+// tested as an entry point of its own.
 //
 //===----------------------------------------------------------------------===//
 
@@ -29,13 +32,15 @@
 
 namespace sea {
 
-/// What one trial reached first and where it stopped (FuzzGuidance::absorb).
+/// What one trial reached first and where it stopped.
 struct FuzzTrialFeedback {
   /// Block, edge and gate ids no earlier trial reached, in the order this
   /// trial first reached them (a block: by its first incoming edge).
   std::vector<unsigned> newBlocks, newEdges, newAssumes;
   /// Comparison buckets no earlier trial covered.
   unsigned newCmpBuckets = 0;
+  /// The trial passed more assumes than any earlier one.
+  bool newDeepest = false;
   /// The path hash was not seen before (and the path cap not reached).
   bool newPath = false;
   /// Distinct sea.assume ops the trial passed (the approach level).
@@ -47,6 +52,14 @@ struct FuzzTrialFeedback {
   std::optional<uint64_t> distance;
   /// The keep reasons (FuzzKeep bits) the trial has, of those asked for.
   unsigned keep = 0;
+
+  /// A first hit of any kind (block, edge, assume, comparison bucket,
+  /// deepest frontier), whatever the keep mask: such a trial is replayed
+  /// with an executor other than the interpreter.
+  bool anyFirstHit() const {
+    return !newBlocks.empty() || !newEdges.empty() || !newAssumes.empty() ||
+           newCmpBuckets || newDeepest;
+  }
 };
 
 /// The guidance settings (a part of FuzzOptions).
@@ -56,8 +69,7 @@ struct FuzzGuidanceOptions {
 };
 
 /// The coverage of all trials so far, the keep rule and the MCMC cost.
-/// Not thread-safe; one per fuzzing loop. Deterministic: it draws no
-/// random numbers.
+/// Not thread-safe; one per fuzzing loop. Draws no random numbers.
 class FuzzGuidance {
 public:
   FuzzGuidance(const FuzzMap &map, FuzzGuidanceOptions options);
@@ -67,16 +79,14 @@ public:
   /// what the trial reached first. Costs the entries the trial touched.
   FuzzTrialFeedback absorb(const FuzzTrace &trace, const FuzzTrialEnd &end);
 
-  /// The trial of `feedback` joined the corpus (or was kept and dropped
+  /// The trial of `feedback` was kept (joined the corpus, or was dropped
   /// for a full corpus): the frontier rule compares later trials with it.
   void kept(const FuzzTrialFeedback &feedback);
 
-  /// The bit-length term of the cost: 0 for a trial no gate blocked,
-  /// kMcmcUnknownDistance for a gate without a distance, else the bit
-  /// length of the distance.
-  static int64_t distanceTerm(const FuzzTrialFeedback &feedback);
-  /// kMcmcLevelWeight * (deepest - frontier) + distanceTerm, against the
-  /// deepest frontier so far.
+  /// kMcmcLevelWeight * (deepest - frontier) + the distance term (0 for a
+  /// trial no gate blocked, kMcmcUnknownDistance for a gate without a
+  /// distance, else the bit length of the distance), against the deepest
+  /// frontier so far.
   int64_t mcmcCost(const FuzzTrialFeedback &feedback) const;
 
   /// The coverage fields of `report` (blocks, edges, assumes, paths,
@@ -90,10 +100,11 @@ private:
 
 /// The interpreter as an executor: the reference. Its trials are the
 /// interpreter's runs (FuzzTrialEnd::reference set), so fuzzWith replays
-/// none of them.
+/// none of them. It serves the interpreter-only options of `options`:
+/// deferred memory errors and reach targets.
 class InterpreterExecutor : public FuzzExecutor {
 public:
-  InterpreterExecutor();
+  explicit InterpreterExecutor(const FuzzOptions &options);
   ~InterpreterExecutor() override;
   llvm::StringRef name() const override { return "interpreter"; }
   mlir::LogicalResult prepare(ProgramOp program, const FuzzMap &map,
@@ -108,16 +119,14 @@ private:
 
 /// sea-run --fuzz on `executor`: the seeds, then the corpus loop or the
 /// MCMC chain (FuzzOptions::strategy), with the strategy's one seeded
-/// random stream. With an executor other than InterpreterExecutor, every
-/// trial that fails (assert-failed, memory-error, lemma-violated), the
-/// first trial of each error group and every kept trial is run again in
-/// the interpreter on the inputs it read; the report's failures come from
-/// those runs. A replay that disagrees with the executor (status, gate,
-/// or for a kept trial the trace) stops the fuzzer with error
-/// fuzz.executor-mismatch, naming the trial and both answers, and writes
-/// the input to FuzzOptions::outDir. Refuses (with `error`) options the
-/// executor cannot serve: reach targets with an executor other than the
-/// interpreter, and what its prepare() refuses.
+/// random stream. With an executor other than InterpreterExecutor, the
+/// replay rules of docs/design/FuzzGuidance.md ("Replays") apply: every
+/// trial with a first hit or kept, the first failing trial and the first
+/// error of each op, run again in the interpreter on exactly the values
+/// the executor read; a disagreement stops the fuzzer with error
+/// fuzz.executor-mismatch. Refuses (with `error`), before any trial,
+/// deferMemoryErrors and reach targets with an executor other than the
+/// interpreter, and what the executor's prepare() refuses.
 mlir::FailureOr<FuzzReport> fuzzWith(ProgramOp program, FuzzExecutor &executor,
                                      llvm::ArrayRef<CorpusEntryText> seeds,
                                      const FuzzOptions &options,
