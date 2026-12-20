@@ -43,6 +43,7 @@ add_mlir_library(SeaTransforms
   LowerBoxAll.cpp
   MergeWitnesses.cpp
   LowerSeaImp.cpp
+  InlineProcs.cpp
   EraseMemSsa.cpp
   MemChain.cpp
   IsolateAllocas.cpp

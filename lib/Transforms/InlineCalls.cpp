@@ -46,6 +46,7 @@
 
 #include "sea/Transforms/InlineCalls.h"
 #include "PassUtils.h"
+#include "sea/Dialect/SeaImp/SeaImpOps.h"
 #include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Log.h"
@@ -131,6 +132,15 @@ FailureOr<uint64_t> inlineCalls(ModuleOp module,
   return n;
 }
 
+static Operation *findProcCall(ProgramOp program) {
+  Operation *found = nullptr;
+  program.walk([&](imp::CallOp c) {
+    found = c;
+    return WalkResult::interrupt();
+  });
+  return found;
+}
+
 namespace {
 class InlineCallsPass
     : public PassWrapper<InlineCallsPass, OperationPass<ModuleOp>> {
@@ -150,7 +160,7 @@ public:
       SEA_LOG(logInlineCalls, log::Flow).kv("calls", *n);
   }
 };
-/// In the VC lowering: no pass of it takes a sea.call.
+/// In the VC lowering: no pass of it takes a sea.call or a seaimp.call.
 class RefuseCallsPass
     : public PassWrapper<RefuseCallsPass, OperationPass<ProgramOp>> {
 public:
@@ -158,10 +168,22 @@ public:
 
   StringRef getArgument() const final { return "sea-refuse-calls"; }
   StringRef getDescription() const final {
-    return "Refuse a sea.call (lower.call-op): the VC lowering takes "
-           "programs with their calls inlined";
+    return "Refuse a sea.call (lower.call-op) or a seaimp.call "
+           "(lower.proc-call): the VC lowering takes programs with their "
+           "calls inlined";
   }
   void runOnOperation() override {
+    // a procedure call: elaboration inlines it (sea-inline-procs), right
+    // after parsing in sea-vc and sea-run; a missed one is named here, not
+    // left to sea-lower-seaimp's postcondition
+    if (auto call = findProcCall(getOperation())) {
+      diag::error("lower.proc-call",
+                  "seaimp.call of a procedure in the VC lowering: inline it "
+                  "first (sea-inline-procs; sea-vc and sea-run do; "
+                  "docs/design/Procedures.md)",
+                  call->getLoc());
+      return signalPassFailure();
+    }
     if (Operation *call = findCallOp(getOperation())) {
       diag::error("lower.call-op",
                   "sea.call of a macro in the VC lowering: inline it first "

@@ -146,6 +146,16 @@ An oracle checks meaning against an independent reference. Today:
   assumes on a macro's i1, an assert on a result): on the same inputs the
   same status, prints and reads (docs/design/PureFunctions.md).
 
+- `Transforms/inline-procs-random.test` + `unittests/InlineProcs`: the
+  elaboration of procedures (sea-inline-procs, then sea-lower-seaimp: what
+  sea-run runs) vs the generator's own inlining by the rules of
+  docs/design/Procedures.md, section 3, on random modules (leaf procedures
+  over i8 with several returns, no return, a CFG loop, nondets, asserts,
+  assumes and a variable set at the entry, on one branch or never; calls
+  in a program block and in a CFG loop's head and body): on the same
+  inputs the same status, prints and reads (site, context, value), so the
+  copies' fresh sites follow the numbering rule.
+
 - `Transforms/summarize-loops-random.test` + `unittests/SummarizeLoops`:
   the simulation half of the loop summary theorem
   (docs/design/PureLoops.md, "Formal semantics and summaries") on sampled

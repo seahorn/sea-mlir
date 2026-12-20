@@ -40,10 +40,11 @@ std::unique_ptr<mlir::Pass> createInlineCallsPass();
 /// null.
 mlir::Operation *findCallOp(ProgramOp program);
 
-/// Refuses a program with a sea.call of a macro (error lower.call-op): a
-/// pass of the VC lowering, whose passes take programs without calls but
-/// those of `sea.uf` declarations (docs/design/UninterpretedFunctions.md,
-/// section 7).
+/// Refuses a program with a sea.call of a macro (error lower.call-op) or a
+/// seaimp.call of a procedure (error lower.proc-call; sea-inline-procs
+/// first, docs/design/Procedures.md): a pass of the VC lowering, whose
+/// passes take programs without calls but those of `sea.uf` declarations
+/// (docs/design/UninterpretedFunctions.md, section 7).
 std::unique_ptr<mlir::Pass> createRefuseCallsPass();
 
 } // namespace sea

@@ -177,6 +177,7 @@
 #include "sea/Transforms/AssumeFold.h"
 #include "sea/Transforms/InlineCalls.h"
 #include "sea/Transforms/InlineLoops.h"
+#include "sea/Transforms/InlineProcs.h"
 #include "sea/Transforms/InstantiateAssumes.h"
 #include "sea/Transforms/IsolateAllocas.h"
 #include "sea/Transforms/Lcssa.h"
@@ -545,6 +546,7 @@ void registerPasses() {
   registerPass([] { return createPrintWeakenPass(); });
   registerPass([] { return createTestInsertPrintsPass(); });
   registerPass([] { return createInlineCallsPass(); });
+  registerPass([] { return createInlineProcsPass(); });
   registerPass([] { return createLowerLemmasPass(); });
   registerPass([] { return createSplitLemmasPass(); });
   registerPass([] { return createInstantiateAxiomsPass(); });

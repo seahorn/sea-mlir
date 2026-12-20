@@ -1,0 +1,16 @@
+ORACLE (test/README.md): the elaboration of procedures vs the generator's
+own inlining (docs/design/Procedures.md, section 3; unittests/InlineProcs):
+on random modules of leaf procedures over i8 (several returns or one,
+none for a procedure that blocks, a CFG loop, a nondet, an assert, an
+assume, a variable set at the entry, on one branch or never) called from a
+program block and a CFG loop's head and body, the interpreter on
+sea-inline-procs + sea-lower-seaimp of the module (what sea-run runs) and
+on the hand-inlined program, given the same inputs, reaches the same
+status with the same prints and the same reads (site, context, value):
+the copies' fresh sites follow the numbering rule.
+
+RUN: sea-inline-procs-test | FileCheck %s
+CHECK: failures: 0
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

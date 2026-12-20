@@ -97,6 +97,7 @@ llvm_config.add_tool_substitutions(
         "sea-unroll-ctx-test",
         "sea-inline-loops-test",
         "sea-inline-calls-test",
+        "sea-inline-procs-test",
         "sea-summarize-loops-test",
         "sea-loop-effect-test",
         "sea-loop-pair-test",
