@@ -109,7 +109,11 @@ elaborated program: nondet names are its sites, positions follow the
 procedure. Without recursion (stages 1-2) the elaborated program behaves
 as the procedures would, with no bound involved.
 
-## 5. Recursion: bounded inlining
+## 5. Recursion: bounded inlining (planned, not implemented)
+
+This section is a plan, kept so that stages 1-2 do not block it. It is
+implemented only when a use needs recursion; until then the verifier
+refuses a cycle of calls (stage 2).
 
 With recursion, inlining stops at a bound: `--inline-bound=k` (sea-vc and
 sea-run; a default to be set by use, visible in the output).
@@ -162,7 +166,7 @@ sea-run; a default to be set by use, visible in the output).
 2. Calls between procedures without recursion: `seaimp.call` admitted in
    bodies; the verifier refuses a cycle (`proc.recursive`, the walk
    `sea.call` uses for macros); inlining to the end.
-3. Recursion: the cycle refusal lifted, `--inline-bound`, the cut, the
+3. Recursion, only with a use: the cycle refusal lifted, `--inline-bound`, the cut, the
    sea-run status.
 
 ## 7. Read-only memory (later, stage 2b)
