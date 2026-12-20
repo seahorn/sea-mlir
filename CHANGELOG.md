@@ -9,6 +9,13 @@ Each item is described in full in its entry below.
 - sea-vc refuses an input `sea.assert` with `sea.lemma_engine` or
   `sea.lemma_z3_params` but no `sea.lemma` (error
   `lemma.obligation-forged`, status 1), where it ignored the attribute.
+- The negations `sea-split-asserts` builds and the overflow tests of
+  `sea-wrap-flags` (in `sea-vc --range-fold=check`) no longer carry the
+  name of the branch or the flagged op: printed programs
+  (`sea-opt --mlir-print-debuginfo`, `sea-vc --print-lowered`, the parts
+  of `--split-asserts`) show them without that name. Their names in VC
+  dumps (`sea/VC/Names.h`: as printed) are numbered, and another value of
+  that name may lose a `_<n>` suffix.
 
 ### Fixes
 
@@ -19,6 +26,17 @@ Each item is described in full in its entry below.
   asserts; sea-vc now refuses such an assert with
   `lemma.obligation-forged`, as it refuses a `sea.lemma` mark no lowering
   made (docs/design/Lemmas.md, "Lowering").
+- `sea-split-asserts` (`sea-vc --split-asserts`) and `sea-wrap-flags`
+  gave ops they build the location of the branch or the flagged op with
+  its names: the negation of a branch condition, and the overflow test
+  of an `nsw` / `nuw` op (the overflow bit, its negation, the shift back
+  of a `shl`), each computing another value than the name's. A weak print
+  of the name could show one of them, or dangle where the op's own value
+  was left (seen: `shl nsw`, after cse kept the test's shift, printed
+  `<dangling: y>` for the i1 test of the same name). They now get the
+  location without names, as `sea-prune-edges` and `sea-recover-asserts`
+  give their negations (docs/design/Print.md); the shift of a `shl` test,
+  which computes the op's value, keeps the name.
 
 ## 0.13.0
 

@@ -220,8 +220,11 @@ LogicalResult makePart(ProgramOp part, unsigned index,
     b.setInsertionPoint(cbr);
     Value c = cbr.getCondition();
     if (!inT) {
-      Value one = ConstOp::create(b, loc, i1, IntegerAttr::get(i1, 1));
-      c = XorOp::create(b, loc, i1, c, one);
+      // the negation at the branch's position without its names: a name
+      // is the name of one value, and the xor computes another
+      Location at = withoutNames(loc);
+      Value one = ConstOp::create(b, at, i1, IntegerAttr::get(i1, 1));
+      c = XorOp::create(b, at, i1, c, one);
     }
     AssumeOp::create(b, loc, c);
     auto br =

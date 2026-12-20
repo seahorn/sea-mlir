@@ -64,7 +64,12 @@ strong references when debugging requires the values to remain live.
     `%x`. Passes that rebuild an op at its location keep the name
     (placement's segments and addr.add, sea-split-wide-access's
     reassembled loads); a folded value (sccp's constants have no
-    location) loses it.
+    location) loses it. An op a pass builds that computes another value
+    than the named one gets the location without its names
+    (`sea::withoutNames`; the source position stays): the negations of
+    sea-prune-edges, sea-recover-asserts and sea-split-asserts, and the
+    overflow tests of sea-wrap-flags (but its shift of a `shl`, which
+    computes the op's own value).
   The interpreter keeps name -> most recent definition on the executed
   path and peeks it at the print; no definition, or one of another type
   (a pointer and an address of one width agree), prints

@@ -61,18 +61,23 @@ public:
 };
 
 /// 1 iff shifting x left by s loses bits (unsigned: non-zero bits; signed:
-/// bits that disagree with the sign): shifting back does not give x.
-static Value shlOverflows(OpBuilder &b, Location loc, bool isSigned, Value x,
-                          Value s) {
-  Value r = ShlOp::create(b, loc, x.getType(), x, s);
+/// bits that disagree with the sign): shifting back does not give x. The
+/// shift computes the flagged shl's value and gets its location (`named`);
+/// the other ops compute other values and get `loc`, without names.
+static Value shlOverflows(OpBuilder &b, Location named, Location loc,
+                          bool isSigned, Value x, Value s) {
+  Value r = ShlOp::create(b, named, x.getType(), x, s);
   Value back = isSigned ? Value(AShrOp::create(b, loc, x.getType(), r, s))
                         : Value(LShrOp::create(b, loc, x.getType(), r, s));
   return ICmpOp::create(b, loc, ICmpPredicate::ne, back, x);
 }
 
-/// 1 iff the op's signed (isSigned) or unsigned result overflows.
-static Value overflows(OpBuilder &b, Location loc, Operation *op,
-                       bool isSigned) {
+/// 1 iff the op's signed (isSigned) or unsigned result overflows. The ops
+/// it builds compute other values than the op's: their location is the op's
+/// without names (a weak print of the op's name must not show them;
+/// docs/design/Print.md), but for shl's shift (shlOverflows).
+static Value overflows(OpBuilder &b, Operation *op, bool isSigned) {
+  Location loc = withoutNames(op->getLoc());
   Value x = op->getOperand(0);
   if (isa<AbsOp>(op))
     return NegOOp::create(b, loc, x);
@@ -86,7 +91,7 @@ static Value overflows(OpBuilder &b, Location loc, Operation *op,
   if (isa<MulOp>(op))
     return isSigned ? Value(SMulOOp::create(b, loc, x, y))
                     : Value(UMulOOp::create(b, loc, x, y));
-  return shlOverflows(b, loc, isSigned, x, y);
+  return shlOverflows(b, op->getLoc(), loc, isSigned, x, y);
 }
 
 void WrapFlagsPass::runOnOperation() {
@@ -105,12 +110,15 @@ void WrapFlagsPass::runOnOperation() {
       op->removeAttr(flag);
       if (mode == "drop")
         continue;
+      // the check keeps the op's location (names included); the values
+      // it tests have other names than the op's result (overflows)
       Location loc = op->getLoc();
       b.setInsertionPoint(op);
-      Value ov = overflows(b, loc, op, flag == "nsw");
-      Value one = ConstOp::create(b, loc, b.getI1Type(),
+      Value ov = overflows(b, op, flag == "nsw");
+      Location at = withoutNames(loc);
+      Value one = ConstOp::create(b, at, b.getI1Type(),
                                   IntegerAttr::get(b.getI1Type(), APInt(1, 1)));
-      Value ok = XorOp::create(b, loc, b.getI1Type(), ov, one);
+      Value ok = XorOp::create(b, at, b.getI1Type(), ov, one);
       if (mode == "assume")
         AssumeOp::create(b, loc, ok);
       else
