@@ -184,7 +184,13 @@ std::string CondWriter::render(Value v, unsigned depth) {
     for (NamedAttribute a : op->getAttrs())
       if (a.getName() != "align")
         return "?";
-    std::string w = std::to_string(l.getType().getIntOrFloatBitWidth());
+    // a pointer is an object and an offset, not the bits of the cells: from
+    // input cells a load gives the null pointer (all zero, addr0-is-null)
+    // or stops the run, so the text cannot show it as a function of them
+    if (isa<PtrType>(l.getType()))
+      return "?";
+    // an integer or an address: the bits of the cells it reads
+    std::string w = std::to_string(bitWidthOf(l.getType()));
     std::string s = site(m.getSite());
     return "(load:" + w + " " + s + "@" + render(l.getAddr(), depth + 1) + ")";
   }

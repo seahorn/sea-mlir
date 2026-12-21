@@ -97,6 +97,17 @@ Each item is described in full in its entry below.
 
 ### Fixes
 
+- `sea-run --fuzz` failed (an assertion; undefined behaviour in builds
+  without assertions) while it printed the `cond=`
+  field of `fuzz.blocked` and `fuzz.gate-closed` when the condition read
+  an address or a pointer from a `sea.mem.nondet` (a load of
+  `!sea.addr` or `!sea.ptr`): the condition writer took the load's width
+  as an integer's. A load of an address now shows as
+  `(load:<w> s<N>@<addr>)`, `w` the address's width, as an integer load;
+  a load of a pointer stops the walk with `?` (a pointer is no bit pattern
+  of its cells; docs/reference/fuzzing.md, "For agents"). No output of a
+  program without such a load changes.
+
 - The fuzzer numbered only the blocks of the program body: every block
   inside a `sea.loop` got id 0. `blocks=` could exceed `blocks-total=`,
   `--fuzz-coverage-out` listed `block: 0` and `edge: 0 0` once per loop

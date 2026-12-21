@@ -881,9 +881,11 @@ several paths, so the walk stops at once.
   `(global @<name>)`, `(func_addr @<name>)`, and `(ptr.index <base>
   <indices> strides=<s,...> offset=<n>)` with `inbounds`, `nusw`, `nuw`
   when set;
-- `(load:<w> s<N>@<addr>)`: a `w`-bit load from the memory of site N, a
-  `sea.mem.nondet` whose only users are loads, so the cells are still
-  the inputs; it reads the cells at `addr` and after, low byte first;
+- `(load:<w> s<N>@<addr>)`: a `w`-bit load of an integer or an address
+  from the memory of site N, a `sea.mem.nondet` whose only users are
+  loads, so the cells are still the inputs; it reads the cells at `addr`
+  and after, low byte first (an address is those bits, as a placed
+  object's base is a number);
 - `?`: where the walk stopped.
 
 `sites` lists the sites that `cond` names, or `-` for none. `cond` is the
@@ -899,6 +901,9 @@ from the assume's operand, not a symbolic execution. It stops with `?` at:
   such as allocations, and operations whose value depends on more than
   their operands (`ptr.base`, `ptr.dereferenceable`, `ptr.to_int`);
   also a listed operation with an attribute the text does not show;
+- a load of a pointer (`!sea.ptr`): a pointer is an object and an offset,
+  not the bits of the cells, and from input cells a load gives the null
+  pointer (all zero, with `--addr0-is-null`) or stops the run;
 - a block argument with more than one incoming value (a value merged
   from several paths, such as the result of `a && b` in C); a block
   argument with a single incoming value is followed;
