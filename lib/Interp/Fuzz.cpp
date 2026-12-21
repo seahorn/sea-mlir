@@ -9,7 +9,9 @@
 
 #include "sea/Interp/Fuzz.h"
 #include "FuzzInputsImpl.h"
+#include "FuzzRunner.h"
 #include "sea/Dialect/Sea/FpOps.h"
+#include "sea/Dialect/SeaImp/SeaImpDialect.h"
 #include "sea/Interp/FuzzGuidance.h"
 #include "sea/Interp/FuzzMap.h"
 #include "sea/Interp/FuzzTrace.h"
@@ -663,7 +665,13 @@ class Fuzzer {
 public:
   ProgramOp programOp() const { return program; }
   const FuzzMap &fuzzMap() const { return map; }
-  Fuzzer(ProgramOp program, FuzzMap fuzzMap, const FuzzOptions &options)
+  /// The strategies on the interpreter (`external` null: sea::fuzz,
+  /// --fuzz-serve), or on `external`, whose trials are replayed in the
+  /// interpreter by the rules of fuzzWith when `replays` is set (else
+  /// taken as they are: fuzzUnreplayed). `external` is prepared by the
+  /// caller, on fuzzMap().
+  Fuzzer(ProgramOp program, FuzzMap fuzzMap, const FuzzOptions &options,
+         FuzzExecutor *external = nullptr, bool replays = false)
       : program(program), options(options), map(std::move(fuzzMap)),
         rng(options.seed),
         inputs(FuzzInputs::Impl::make(
@@ -671,7 +679,12 @@ public:
               return std::optional(freshValue(k, w, values));
             })),
         source(inputs), trace(map, options.cmpCoverage),
-        guidance(map, FuzzGuidanceOptions{options.cmpCoverage, options.keep}) {
+        guidance(map, FuzzGuidanceOptions{options.cmpCoverage, options.keep}),
+        interp(program, options.deferMemoryErrors), external(external) {
+    if (external && replays) {
+      replay = std::make_unique<Replay>(map, options.cmpCoverage);
+      report.executor = FuzzExecutorStats{external->name().str(), 0};
+    }
     program.walk([&](Operation *op) {
       if (auto c = dyn_cast<ConstOp>(op))
         addDictionary(c);
@@ -686,20 +699,18 @@ public:
     // the gates' mcmc counts are the strategy's; the guidance fills the
     // rest of the coverage fields (fillReport)
     report.gates.resize(map.gates.size());
-    runOptions.maxSteps = options.maxSteps;
-    runOptions.deferMemoryErrors = options.deferMemoryErrors;
-    runOptions.addr0IsNull = options.addr0IsNull;
-    runOptions.memhavocNullNoop = options.memhavocNullNoop;
-    runOptions.facts = programFactsOf(program);
-    runOptions.prints = false;
-    runOptions.fuzzTrace = &trace;
+    // the interpreter runs every program it was made for
+    std::string unused;
+    [[maybe_unused]] LogicalResult prepared =
+        interp.prepare(program, map, semanticsOf(options), unused);
+    assert(succeeded(prepared) && "the interpreter refuses nothing");
     if (!options.reachTargets.empty()) {
       for (auto [i, op] : llvm::enumerate(options.reachTargets))
         targetIndex[op].push_back(i);
       report.reachHits.resize(options.reachTargets.size());
       // the top of a target: the op is about to execute (a cover: with its
       // condition 1)
-      runOptions.onOp = [this](Operation &op, auto value) {
+      interp.runOptions.onOp = [this](Operation &op, auto value) {
         auto it = targetIndex.find(&op);
         if (it == targetIndex.end() || !isReachedTarget(op, value))
           return;
@@ -713,31 +724,28 @@ public:
   FailureOr<FuzzReport> run(llvm::ArrayRef<CorpusEntryText> seeds,
                             std::string &error);
 
-  /// One run on `src`, recording its trace. The runner of the trials and
-  /// of serve mode.
-  RunResult runOn(NondetSource &src) {
-    runHits.clear();
-    trace.reset();
-    return interpret(program, src, runOptions);
+  /// The run semantics of `options`, as prepare() takes them.
+  static FuzzSemantics semanticsOf(const FuzzOptions &options) {
+    return {options.maxSteps, options.addr0IsNull, options.memhavocNullNoop};
   }
 
-  /// The guidance reads the trace of the last run `r` into `fb`
-  /// (FuzzGuidance::absorb). The interpreter's trace is well-formed, so
-  /// this fails (fuzz.trace-invalid) only on a bug.
+  /// One interpreter run on `src`, recording its trace. The runner of the
+  /// interpreter's trials and of serve mode.
+  RunResult runOn(NondetSource &src) {
+    runHits.clear();
+    return interp.runOn(src, trace);
+  }
+
+  /// The guidance reads the trace of the last interpreter run `r` into
+  /// `fb` (FuzzGuidance::absorb). The interpreter's trace is well-formed,
+  /// so this fails (fuzz.trace-invalid) only on a bug.
   LogicalResult absorb(const RunResult &r, FuzzTrialFeedback &fb,
                        std::string &error) {
-    FuzzTrialEnd end;
-    end.status = r.status;
-    end.at = r.at;
-    end.steps = r.steps;
-    end.message = r.message;
-    if (r.status == RunStatus::AssumeBlocked && r.at) {
-      end.gate = map.gateId(r.at);
-      if (LLVM_UNLIKELY(!end.gate))
-        llvm::reportFatalInternalError(
-            "fuzz-map.postcondition: a run blocked at a gate the fuzz map "
-            "lacks");
-    }
+    return absorb(FuzzInterpreter::endOf(r, map), fb, error);
+  }
+  /// The guidance reads the trace of the last trial, which ended `end`.
+  LogicalResult absorb(const FuzzTrialEnd &end, FuzzTrialFeedback &fb,
+                       std::string &error) {
     FailureOr<FuzzTrialFeedback> got = guidance.absorb(trace, end, error);
     if (failed(got))
       return failure();
@@ -983,8 +991,10 @@ public:
 private:
   /// Writes `e` as a corpus file, whole; returns its path. `keep`: the
   /// reasons a new-coverage entry was kept (FuzzKeep), in its header.
-  FailureOr<std::string> write(StringRef kind, const Entry &e,
-                               const RunResult &r, std::string &error,
+  /// `status`: the trial's; `run`: the interpreter run whose assumptions
+  /// the header lists (the trial's or its replay; none: no such line).
+  FailureOr<std::string> write(StringRef kind, const Entry &e, RunStatus status,
+                               const RunResult *run, std::string &error,
                                unsigned keep = 0) {
     llvm::SmallString<128> path(options.outDir);
     llvm::sys::path::append(
@@ -992,17 +1002,17 @@ private:
     std::string text;
     llvm::raw_string_ostream os(text);
     os << "# sea-run --fuzz: trial=" << report.trials
-       << " status=" << stringifyRunStatus(r.status);
+       << " status=" << stringifyRunStatus(status);
     // the reasons, unless only blocks can be one (the files of earlier
     // versions)
     if (keep && options.keep != kKeepBlocks)
       os << " keep=" << formatFuzzKeep(keep);
     os << "\n";
-    if (r.status == RunStatus::MemoryError)
+    if (status == RunStatus::MemoryError)
       os << "# replay with: sea-run --defer-memory-errors --input-file=<this "
             "file>\n";
     // what the run rested on (the replay needs the same options)
-    if (assume::Ledger used; used.useRun(r), used.anyUse())
+    if (assume::Ledger used; run && (used.useRun(*run), used.anyUse()))
       os << "# assume: " << used.runFields(/*withRuns=*/false) << "\n";
     for (const Assignment &a : assignmentsOf(e))
       os << formatAssignment(a) << "\n";
@@ -1019,6 +1029,21 @@ private:
   LogicalResult trial(Entry preset, const std::map<Key, std::string> *seedText,
                       StringRef seedName, bool &stop, std::string &error,
                       bool imported = false);
+
+  /// One trial of the executor (fuzzWith, fuzzUnreplayed) on `inputs`.
+  FuzzTrialEnd runExternal() {
+    trace.reset();
+    return external->run(inputs, trace);
+  }
+
+  /// fuzzWith: replays the last trial, which ended `end`, in the
+  /// interpreter (replay->result) and compares; fails with
+  /// fuzz.executor-mismatch on a difference.
+  LogicalResult replayTrial(const FuzzTrialEnd &end, std::string &error);
+  /// The first difference between the last trial (`end`) and its replay
+  /// (`ref`), empty if none.
+  std::string replayDifference(const FuzzTrialEnd &end,
+                               const FuzzTrialEnd &ref);
 
   /// FuzzStrategy::Mcmc: one trial of the chain, a move or a restart.
   LogicalResult mcmcStep(bool &stop, std::string &error);
@@ -1070,7 +1095,29 @@ private:
   /// the trial's events, and the coverage of all trials
   FuzzTrace trace;
   FuzzGuidance guidance;
-  RunOptions runOptions;
+  /// the interpreter: the trials of sea::fuzz, the replays of fuzzWith
+  FuzzInterpreter interp;
+  /// fuzzWith, fuzzUnreplayed: the executor of the trials
+  FuzzExecutor *external;
+  /// fuzzWith: the replay of a trial, on exactly the values the executor
+  /// read (a key without one is no fresh value: the replay's error, and
+  /// `missing` names it), its trace and its run
+  struct Replay {
+    Replay(const FuzzMap &map, bool cmps)
+        : inputs(FuzzInputs::Impl::make(
+              [this](const Key &k, unsigned w,
+                     const Entry &) -> std::optional<APInt> {
+                missing = k.text() + " (i" + std::to_string(w) + ")";
+                return std::nullopt;
+              })),
+          source(inputs), trace(map, cmps) {}
+    FuzzInputs inputs;
+    FuzzNondetSource source;
+    FuzzTrace trace;
+    std::string missing;
+    RunResult result;
+  };
+  std::unique_ptr<Replay> replay;
   std::vector<APInt> dict;
   std::set<std::pair<unsigned, uint64_t>> dictSeen;
   /// FuzzOptions::ranges: the value sites' ranges, by site
@@ -1097,7 +1144,10 @@ LogicalResult Fuzzer::trial(Entry preset,
                             StringRef seedName, bool &stop, std::string &error,
                             bool imported) {
   source.reset(std::move(preset), seedText);
-  RunResult r = runOn(source);
+  // the trial: an interpreter run (r), or the executor's (r stays empty;
+  // each initialized in place: a RunResult is large to move)
+  RunResult r = external ? RunResult() : runOn(source);
+  FuzzTrialEnd end = external ? runExternal() : FuzzInterpreter::endOf(r, map);
   if (source.impl().badSeed) {
     if (imported) {
       // a peer's file with a value that does not fit (another program?):
@@ -1109,7 +1159,13 @@ LogicalResult Fuzzer::trial(Entry preset,
                      seedName.str());
       return success();
     }
-    error = r.message;
+    error = end.message;
+    return failure();
+  }
+  // errors are grouped by their op: an executor must give it
+  if (external && end.status == RunStatus::Error && !end.at) {
+    error = "fuzz.trace-invalid: at: an error end without the op it stopped "
+            "at";
     return failure();
   }
   // a trial: the guidance reads its trace (a skipped sync file above is
@@ -1117,9 +1173,9 @@ LogicalResult Fuzzer::trial(Entry preset,
   ++report.trials;
   report.syncImported += imported;
   FuzzTrialFeedback fb;
-  if (failed(absorb(r, fb, error)))
+  if (failed(absorb(end, fb, error)))
     return failure();
-  report.steps += r.steps;
+  report.steps += end.steps;
   for (auto [i, ufBefore] : runHits) {
     ReachHit &h = report.reachHits[i];
     if (h.trial)
@@ -1133,28 +1189,58 @@ LogicalResult Fuzzer::trial(Entry preset,
     h.fpToIntInRangeUses = r.fpToIntInRangeUses;
     h.ufDependent = ufBefore;
   }
-  ++report.statusCount[static_cast<unsigned>(r.status)];
-  report.assumptions.useRun(r);
-  if (r.deferredCount)
-    ++report.deferredStatusCount[static_cast<unsigned>(r.status)];
-  // past a deferred violation (interpreter-only): not a passed check
-  if (fb.gate && map.gates[*fb.gate].beforeAssertFalse)
-    report.blockedBeforeAssertFalseDeferred += r.deferredCount != 0;
-  bool failing = r.status == RunStatus::AssertFailed ||
-                 r.status == RunStatus::MemoryError ||
-                 r.status == RunStatus::LemmaViolated;
-  bool erring = r.status == RunStatus::Error;
+  ++report.statusCount[static_cast<unsigned>(end.status)];
+  bool failing = end.status == RunStatus::AssertFailed ||
+                 end.status == RunStatus::MemoryError ||
+                 end.status == RunStatus::LemmaViolated;
+  bool erring = end.status == RunStatus::Error;
   lastFailing = failing;
-  lastErring = erring || r.status == RunStatus::StepLimit;
+  lastErring = erring || end.status == RunStatus::StepLimit;
+  auto atOp = [&](std::vector<FuzzFailure> &list) {
+    return llvm::find_if(list,
+                         [&](const FuzzFailure &f) { return f.at == end.at; });
+  };
+  // the interpreter run the report's details come from: the trial itself,
+  // or its replay (fuzzWith; none for a trial not replayed)
+  const RunResult *run = external ? nullptr : &r;
+  if (replay) {
+    // the replay rules (docs/design/FuzzGuidance.md, "Replays"): a first
+    // hit of any kind, a kept trial, the first failing or erring trial at
+    // its op
+    bool firstAtOp =
+        failing  ? atOp(report.failures) == report.failures.end()
+        : erring ? atOp(report.memoryChecks) == report.memoryChecks.end() &&
+                       atOp(report.limits) == report.limits.end()
+                 : false;
+    if (fb.anyFirstHit() || fb.keep || firstAtOp) {
+      if (failed(replayTrial(end, error)))
+        return failure();
+      run = &replay->result;
+      ++report.executor->replays;
+    }
+  }
+  if (run) {
+    report.assumptions.useRun(*run);
+    if (run->deferredCount)
+      ++report.deferredStatusCount[static_cast<unsigned>(run->status)];
+    // past a deferred violation (interpreter-only): not a passed check
+    if (fb.gate && map.gates[*fb.gate].beforeAssertFalse)
+      report.blockedBeforeAssertFalseDeferred += run->deferredCount != 0;
+  }
   // a memory-safety check that stopped the run (no deferMemoryErrors), or
-  // a limit (a layout error included)
-  bool memoryCheck = erring && isMemorySafetyError(r);
+  // a limit (a layout error included); a trial not replayed is grouped
+  // with the first at its op
+  bool memoryCheck =
+      erring && (run ? isMemorySafetyError(*run)
+                     : atOp(report.memoryChecks) != report.memoryChecks.end());
+  const std::string &message = run ? run->message : end.message;
   if (erring && !memoryCheck)
     diag::warn("fuzz.limit",
                "a trial stopped at an interpreter limit (not a finding; "
                "fuzz.limit lines count them per op): " +
-                   r.message,
-               r.at ? std::optional<Location>(r.at->getLoc()) : std::nullopt);
+                   message,
+               end.at ? std::optional<Location>(end.at->getLoc())
+                      : std::nullopt);
   // the keep rule (FuzzKeep): the reasons this trial has, of those asked for
   unsigned keep = fb.keep;
   if (keep) {
@@ -1174,7 +1260,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     SEA_LOG(logFuzz, 2)
         .msg("new-coverage")
         .kv("trial", report.trials)
-        .kv("status", stringifyRunStatus(r.status))
+        .kv("status", stringifyRunStatus(end.status))
         .kv("keep", formatFuzzKeep(keep))
         .kv("blocks", fb.newBlocks.size())
         .kv("edges", fb.newEdges.size())
@@ -1187,7 +1273,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     if (!options.outDir.empty() && !failing && !erring && !imported) {
       std::string kind =
           first == 0 ? "cov" : "cov-" + std::string(kKeepNames[first]);
-      if (failed(write(kind, source.impl().used, r, error, keep)))
+      if (failed(write(kind, source.impl().used, end.status, run, error, keep)))
         return failure();
     }
   }
@@ -1198,24 +1284,24 @@ LogicalResult Fuzzer::trial(Entry preset,
   std::vector<FuzzFailure> &list = failing       ? report.failures
                                    : memoryCheck ? report.memoryChecks
                                                  : report.limits;
-  auto it =
-      llvm::find_if(list, [&](const FuzzFailure &f) { return f.at == r.at; });
+  auto it = atOp(list);
   if (it != list.end()) {
     ++it->count;
   } else {
     FuzzFailure f;
     f.trial = report.trials;
-    f.status = r.status;
-    f.at = r.at;
-    f.message = r.message;
+    f.status = end.status;
+    f.at = end.at;
+    f.message = message;
     f.input = assignmentsOf(source.impl().used);
     f.count = 1;
     f.seconds = start.seconds();
     if (!options.outDir.empty()) {
-      FailureOr<std::string> p = write(failing       ? "failure"
-                                       : memoryCheck ? "memory-check"
-                                                     : "limit",
-                                       source.impl().used, r, error);
+      FailureOr<std::string> p =
+          write(failing       ? "failure"
+                : memoryCheck ? "memory-check"
+                              : "limit",
+                source.impl().used, end.status, run, error);
       if (failed(p))
         return failure();
       f.file = *p;
@@ -1225,6 +1311,130 @@ LogicalResult Fuzzer::trial(Entry preset,
   if (failing && !options.keepGoing)
     stop = true;
   return success();
+}
+
+/// `op` as `<name> at <location>`, `-` for none.
+static std::string describeAt(Operation *op) {
+  if (!op)
+    return "-";
+  std::string at = formatLoc(op->getLoc());
+  return op->getName().getStringRef().str() + " at " +
+         (at.empty() ? std::string("-") : at);
+}
+
+/// An end as `<status> <op> [gate=<g>] steps=<n>`.
+static std::string describeEnd(const FuzzTrialEnd &e) {
+  std::string s = stringifyRunStatus(e.status).str() + " " + describeAt(e.at);
+  if (e.gate)
+    s += " gate=" + std::to_string(*e.gate);
+  return s + " steps=" + std::to_string(e.steps);
+}
+
+std::string Fuzzer::replayDifference(const FuzzTrialEnd &end,
+                                     const FuzzTrialEnd &ref) {
+  Replay &rp = *replay;
+  // the keys and values read, in key order
+  if (!rp.missing.empty())
+    return "inputs: the interpreter read " + rp.missing +
+           ", which the executor did not read";
+  const Entry &mine = source.impl().used, &theirs = rp.source.impl().used;
+  auto value = [](const APInt &v) {
+    return "i" + std::to_string(v.getBitWidth()) + " " +
+           llvm::toString(v, 10, /*Signed=*/false);
+  };
+  for (auto a = mine.begin(), b = theirs.begin();
+       a != mine.end() || b != theirs.end(); ++a, ++b) {
+    if (b == theirs.end() || (a != mine.end() && a->first < b->first))
+      return "inputs: the executor read " + a->first.text() +
+             ", which the interpreter did not read";
+    if (a == mine.end() || b->first < a->first)
+      return "inputs: the interpreter read " + b->first.text() +
+             ", which the executor did not read";
+    if (a->second.getBitWidth() != b->second.getBitWidth() ||
+        a->second != b->second)
+      return "inputs: " + a->first.text() + " is " + value(a->second) +
+             " for the executor, " + value(b->second) + " for the interpreter";
+  }
+  // the end
+  if (end.status != ref.status || end.at != ref.at || end.gate != ref.gate ||
+      end.steps != ref.steps)
+    return "end: the executor's is " + describeEnd(end) +
+           ", the interpreter's " + describeEnd(ref);
+  // the trace
+  const FuzzTrace &t = trace, &u = rp.trace;
+  auto sequence = [](StringRef what, llvm::ArrayRef<uint32_t> xs,
+                     llvm::ArrayRef<uint32_t> ys) -> std::string {
+    for (size_t i = 0; i < std::max(xs.size(), ys.size()); ++i) {
+      auto at = [&](llvm::ArrayRef<uint32_t> zs) {
+        return i < zs.size() ? std::to_string(zs[i]) : std::string("none");
+      };
+      if (i >= xs.size() || i >= ys.size() || xs[i] != ys[i])
+        return "trace: " + what.str() + " " + std::to_string(i) +
+               " (first-hit order) is " + at(xs) + " for the executor, " +
+               at(ys) + " for the interpreter";
+    }
+    return {};
+  };
+  if (std::string d = sequence("edge", t.edgesTaken(), u.edgesTaken());
+      !d.empty())
+    return d;
+  if (std::string d =
+          sequence("assume passed", t.assumesPassed(), u.assumesPassed());
+      !d.empty())
+    return d;
+  auto counts = [&](const FuzzTrace &x, const FuzzTrace &y, const char *xName,
+                    const char *yName) -> std::string {
+    for (uint32_t slot : x.bucketsHit())
+      if (x.bucketCount(slot) != y.bucketCount(slot))
+        return "trace: comparison " + std::to_string(slot / kCmpBuckets) +
+               " bucket " + kCmpBucketNames[slot % kCmpBuckets] + " has " +
+               std::to_string(x.bucketCount(slot)) + " evaluations for the " +
+               xName + ", " + std::to_string(y.bucketCount(slot)) +
+               " for the " + yName;
+    for (uint32_t c : x.flipsRecorded())
+      if (x.flip(c) != y.flip(c))
+        return "trace: comparison " + std::to_string(c) +
+               " has flip distance " + std::to_string(*x.flip(c)) +
+               " for the " + xName + ", " +
+               (y.flip(c) ? std::to_string(*y.flip(c)) : std::string("none")) +
+               " for the " + yName;
+    return {};
+  };
+  if (std::string d = counts(t, u, "executor", "interpreter"); !d.empty())
+    return d;
+  if (std::string d = counts(u, t, "interpreter", "executor"); !d.empty())
+    return d;
+  if (t.pathHash() != u.pathHash())
+    return "trace: the path hash (the blocks entered, in order) differs";
+  return {};
+}
+
+LogicalResult Fuzzer::replayTrial(const FuzzTrialEnd &end, std::string &error) {
+  Replay &rp = *replay;
+  rp.missing.clear();
+  rp.source.reset(source.impl().used, nullptr);
+  rp.result = interp.runOn(rp.source, rp.trace);
+  std::string diff =
+      replayDifference(end, FuzzInterpreter::endOf(rp.result, map));
+  if (diff.empty())
+    return success();
+  // the executor's bug, not a finding: the run stops, with the input that
+  // reproduces the reference run (sea-run --input-file)
+  std::string file;
+  if (!options.outDir.empty()) {
+    std::string why;
+    FailureOr<std::string> p = write("mismatch", source.impl().used,
+                                     rp.result.status, &rp.result, why);
+    file = succeeded(p) ? "; input: " + *p : "; input not written: " + why;
+  }
+  error =
+      "fuzz.executor-mismatch: trial " + std::to_string(report.trials) +
+      " of executor " + external->name().str() + ": " + diff +
+      "; executor: " + describeEnd(end) +
+      (end.message.empty() ? "" : " (" + end.message + ")") +
+      "; interpreter: " + describeEnd(FuzzInterpreter::endOf(rp.result, map)) +
+      (rp.result.message.empty() ? "" : " (" + rp.result.message + ")") + file;
+  return failure();
 }
 
 LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
@@ -1586,16 +1796,17 @@ void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
   }
 }
 
-FailureOr<FuzzReport> fuzz(ProgramOp program,
-                           llvm::ArrayRef<CorpusEntryText> seeds,
-                           const FuzzOptions &options, std::string &error) {
-  // a saved run of another program, applied by site number: say so
+/// The checks of the seeds before any trial: a saved run of another
+/// program, applied by site number, is named (a warning); the rows of
+/// sea.uf functions name a declaration and fit its types.
+static LogicalResult checkSeeds(ProgramOp program,
+                                llvm::ArrayRef<CorpusEntryText> seeds,
+                                std::string &error) {
   if (!seeds.empty()) {
     SiteNames names = SiteNames::of(program);
     for (const CorpusEntryText &s : seeds)
       checkInputCallees(names, s);
   }
-  // the rows of sea.uf functions name a declaration and fit its types
   for (const CorpusEntryText &s : seeds)
     for (const Assignment &a : s.assignments) {
       std::string kind;
@@ -1605,11 +1816,116 @@ FailureOr<FuzzReport> fuzz(ProgramOp program,
         return failure();
       }
     }
+  return success();
+}
+
+FailureOr<FuzzReport> fuzz(ProgramOp program,
+                           llvm::ArrayRef<CorpusEntryText> seeds,
+                           const FuzzOptions &options, std::string &error) {
+  if (failed(checkSeeds(program, seeds, error)))
+    return failure();
   FailureOr<FuzzMap> map = FuzzMap::of(program, error);
   if (failed(map))
     return failure();
   Fuzzer f(program, std::move(*map), options);
   return f.run(seeds, error);
+}
+
+/// fuzzWith and fuzzUnreplayed: the strategies on `executor`.
+static FailureOr<FuzzReport> fuzzOn(ProgramOp program, FuzzExecutor &executor,
+                                    llvm::ArrayRef<CorpusEntryText> seeds,
+                                    const FuzzOptions &options, bool replays,
+                                    std::string &error) {
+  // what only the interpreter path serves (docs/design/FuzzGuidance.md,
+  // section 8), then the executor's own refusals, before any trial
+  auto refuse = [&](const std::string &why) {
+    error = "fuzz.executor-refused: " + why;
+    return failure();
+  };
+  Operation *root = program->getParentOfType<ModuleOp>();
+  if (Operation *imp = imp::findSeaImpOp(root ? root : program.getOperation()))
+    return refuse("the module has seaimp ops (" +
+                  imp->getName().getStringRef().str() +
+                  "), which have no run-time semantics: lower them first "
+                  "(sea-lower-seaimp)");
+  if (options.deferMemoryErrors)
+    return refuse("deferred memory errors are interpreter-only (sea-run "
+                  "--defer-memory-errors)");
+  if (!options.reachTargets.empty())
+    return refuse("reach targets are interpreter-only (sea-run "
+                  "--reach-targets)");
+  if (failed(checkSeeds(program, seeds, error)))
+    return failure();
+  FailureOr<FuzzMap> map = FuzzMap::of(program, error);
+  if (failed(map))
+    return failure();
+  Fuzzer f(program, std::move(*map), options, &executor, replays);
+  std::string why;
+  if (failed(executor.prepare(program, f.fuzzMap(),
+                              Fuzzer::semanticsOf(options), why)))
+    return refuse("executor " + executor.name().str() + ": " + why);
+  return f.run(seeds, error);
+}
+
+FailureOr<FuzzReport> fuzzWith(ProgramOp program, FuzzExecutor &executor,
+                               llvm::ArrayRef<CorpusEntryText> seeds,
+                               const FuzzOptions &options, std::string &error) {
+  return fuzzOn(program, executor, seeds, options, /*replays=*/true, error);
+}
+
+FailureOr<FuzzReport> fuzzUnreplayed(ProgramOp program, FuzzExecutor &executor,
+                                     llvm::ArrayRef<CorpusEntryText> seeds,
+                                     const FuzzOptions &options,
+                                     std::string &error) {
+  return fuzzOn(program, executor, seeds, options, /*replays=*/false, error);
+}
+
+//===----------------------------------------------------------------------===//
+// The interpreter as an executor
+//===----------------------------------------------------------------------===//
+
+FuzzExecutor::~FuzzExecutor() = default;
+
+FuzzInterpreter::FuzzInterpreter(ProgramOp program, bool deferMemoryErrors)
+    : program(program) {
+  runOptions.deferMemoryErrors = deferMemoryErrors;
+  runOptions.prints = false;
+}
+
+LogicalResult FuzzInterpreter::prepare(ProgramOp p, const FuzzMap &,
+                                       const FuzzSemantics &semantics,
+                                       std::string &error) {
+  if (p != program) {
+    error = "the interpreter executor was made for program @" +
+            program.getSymName().str();
+    return failure();
+  }
+  runOptions.maxSteps = semantics.maxSteps;
+  runOptions.addr0IsNull = semantics.addr0IsNull;
+  runOptions.memhavocNullNoop = semantics.memhavocNullNoop;
+  runOptions.facts = programFactsOf(program);
+  return success();
+}
+
+FuzzTrialEnd FuzzInterpreter::run(FuzzInputs &inputs, FuzzTrace &trace) {
+  FuzzNondetSource source(inputs);
+  return endOf(runOn(source, trace), trace.map());
+}
+
+FuzzTrialEnd FuzzInterpreter::endOf(const RunResult &r, const FuzzMap &map) {
+  FuzzTrialEnd end;
+  end.status = r.status;
+  end.at = r.at;
+  end.steps = r.steps;
+  end.message = r.message;
+  if (r.status == RunStatus::AssumeBlocked && r.at) {
+    end.gate = map.gateId(r.at);
+    if (LLVM_UNLIKELY(!end.gate))
+      llvm::reportFatalInternalError(
+          "fuzz-map.postcondition: a run blocked at a gate the fuzz map "
+          "lacks");
+  }
+  return end;
 }
 
 //===----------------------------------------------------------------------===//

@@ -703,30 +703,6 @@ static sea::out::Record statusRecord(const sea::RunResult &r) {
   }
 }
 
-/// Emits `line` (a `key: <n> op=.. at=..` stat line of a blocking op); for
-/// a sea.assume, with ` sites=<n,...>|- cond=<expr>` appended: the
-/// condition over input sites (static). cond is last: it holds spaces, so
-/// the stat record is built here, not parsed.
-static void emitBlockerLine(sea::out::Emitter &out, const std::string &line,
-                            Operation *op) {
-  auto assume = dyn_cast<sea::AssumeOp>(op);
-  if (!assume) {
-    out.lines() << line << "\n";
-    return;
-  }
-  sea::ConditionText c = sea::describeCondition(assume.getCond());
-  std::string sites =
-      c.sites.empty()
-          ? "-"
-          : join(map_range(c.sites,
-                           [](uint64_t s) { return std::to_string(s); }),
-                 ",");
-  sea::out::Record rec = sea::out::parseLine(line);
-  rec.str("sites", sites).str("cond", c.text);
-  rec.text += " sites=" + sites + " cond=" + c.text;
-  out.emit(rec);
-}
-
 /// sea-run --fuzz-sites: one `fuzz.site:` line per input site, one
 /// `fuzz.assume:` line per op that can block a run, then the counts.
 static int listSites(sea::ProgramOp program) {
@@ -750,7 +726,7 @@ static int listSites(sea::ProgramOp program) {
     raw_string_ostream ls(line);
     ls << "fuzz.assume: " << id << " op=" << op->getName()
        << " at=" << (at.empty() ? "-" : at);
-    emitBlockerLine(out, line, op);
+    sea::emitFuzzBlockerLine(out, line, op);
   }
   // the ranges the fuzzer draws from (--fuzz-ranges)
   sea::RangeStats rstats;
@@ -965,86 +941,15 @@ static LogicalResult readReachable(StringRef path, sea::ProgramOp program,
   return success();
 }
 
-/// The model coverage lines of --fuzz: the assume frontier, the gates no
-/// trial passed, with --fuzz-gates every gate, with --fuzz-cmp the
-/// comparison buckets, with --fuzz-reachable the reachable blocks.
-static int emitModelCoverage(sea::out::Emitter &out, sea::ProgramOp program,
-                             const sea::FuzzReport &rep,
-                             const ReachableBlocks &reachable) {
+/// The --fuzz-reachable lines of --fuzz: the reachable blocks covered.
+static int emitReachable(sea::out::Emitter &out, sea::ProgramOp program,
+                         const sea::FuzzReport &rep,
+                         const ReachableBlocks &reachable) {
   raw_ostream &os = out.lines();
   auto where = [](Operation *op) {
     std::string at = sea::formatLoc(op->getLoc());
     return at.empty() ? std::string("-") : at;
   };
-  auto dist = [](const sea::FuzzGateStats &g) {
-    return g.bestDistance ? std::to_string(*g.bestDistance) : std::string("-");
-  };
-  unsigned assumes = 0, passed = 0, closed = 0, unreached = 0;
-  for (const sea::FuzzGateStats &g : rep.gates) {
-    if (!isa<sea::AssumeOp>(g.op))
-      continue;
-    ++assumes;
-    passed += g.passed != 0;
-    closed += !g.passed && g.blocked;
-    unreached += !g.passed && !g.blocked;
-  }
-  os << "fuzz.frontier: deepest=" << rep.frontierDeepest
-     << " trial=" << rep.frontierTrial
-     << " end=" << sea::stringifyRunStatus(rep.frontierStatus);
-  if (rep.frontierGate)
-    os << " gate=" << *rep.frontierGate;
-  os << " mean="
-     << format("%.2f", rep.trials ? double(rep.frontierSum) / rep.trials : 0.0)
-     << " assumes=" << assumes << " passed=" << passed << " closed=" << closed
-     << " unreached=" << unreached << "\n";
-  // the assumes that blocked trials and that no trial passed: the leads
-  for (auto [id, g] : llvm::enumerate(rep.gates)) {
-    if (!isa<sea::AssumeOp>(g.op) || g.passed || !g.blocked)
-      continue;
-    std::string line;
-    raw_string_ostream ls(line);
-    ls << "fuzz.gate-closed: " << id << " blocked=" << g.blocked;
-    if (fuzzCmp)
-      ls << " distance=" << dist(g);
-    if (g.beforeAssertFalse)
-      ls << " check=1";
-    ls << " at=" << where(g.op);
-    emitBlockerLine(out, line, g.op);
-  }
-  if (fuzzGates)
-    for (auto [id, g] : llvm::enumerate(rep.gates)) {
-      os << "fuzz.gate: " << id << " op=" << g.op->getName()
-         << " passed=" << g.passed << " blocked=" << g.blocked;
-      if (fuzzCmp)
-        os << " distance=" << dist(g) << " measured=" << g.distanceRuns;
-      if (fuzzStrategy == sea::FuzzStrategy::Mcmc)
-        os << " mcmc-moves=" << g.mcmcMoves
-           << " mcmc-improved=" << g.mcmcImproved;
-      if (g.beforeAssertFalse)
-        os << " check=1";
-      os << " at=" << where(g.op) << "\n";
-    }
-  if (fuzzCmp) {
-    // buckets per role: what decides control and what does not
-    unsigned hit[3] = {}, n[3] = {};
-    for (const sea::FuzzCmpStats &c : rep.cmps) {
-      unsigned r = static_cast<unsigned>(c.role);
-      ++n[r];
-      for (uint64_t k : c.counts)
-        hit[r] += k != 0;
-    }
-    os << "fuzz.cmp: " << rep.cmps.size() << " reached=" << rep.cmpsReached
-       << " buckets=" << rep.cmpBucketsHit << "/"
-       << rep.cmps.size() * sea::kCmpBuckets
-       << " outcomes=" << rep.cmpOutcomesHit << "/" << rep.cmps.size() * 2;
-    for (sea::CmpRole r :
-         {sea::CmpRole::Assume, sea::CmpRole::Branch, sea::CmpRole::Value}) {
-      unsigned i = static_cast<unsigned>(r);
-      os << " " << sea::stringifyCmpRole(r) << "=" << hit[i] << "/"
-         << n[i] * sea::kCmpBuckets;
-    }
-    os << "\n";
-  }
   if (reachable.targets.empty())
     return 0;
   // block coverage of the reachable blocks; a covered block sea-vc calls
@@ -1200,161 +1105,13 @@ static int runFuzz(sea::ProgramOp program) {
       return 1;
     }
   }
-  auto where = [](const sea::FuzzFailure &f) {
-    std::string at = f.at ? sea::formatLoc(f.at->getLoc()) : "";
-    return at.empty() ? std::string("-") : at;
-  };
-  // `<key>: <runs> trial=<n> [file=<path>] [op=<op> [site=<n>]] at=<where>`
-  auto head = [&](StringRef key, const sea::FuzzFailure &f, bool op) {
-    os << key << ": " << f.count << " trial=" << f.trial;
-    if (!f.file.empty())
-      os << " file=" << f.file;
-    if (op && f.at) {
-      os << " op=" << f.at->getName();
-      if (auto site = f.at->getAttrOfType<IntegerAttr>("site"))
-        os << " site=" << site.getInt();
-    }
-    os << " at=" << where(f) << " time=" << format("%.3f", f.seconds) << "\n";
-  };
-  bool memoryFinding = false;
-  for (const sea::FuzzFailure &f : rep->failures)
-    if (f.status == sea::RunStatus::AssertFailed)
-      head("fuzz.failure", f, false);
-  // a counterexample to a lemma (docs/design/Lemmas.md, "sea-run")
-  for (const sea::FuzzFailure &f : rep->failures)
-    if (f.status == sea::RunStatus::LemmaViolated) {
-      head("fuzz.lemma-violated", f, false);
-      os << "fuzz.lemma-violated-message: " << f.message << "\n";
-    }
-  for (const sea::FuzzFailure &f : rep->failures)
-    if (f.status == sea::RunStatus::MemoryError) {
-      memoryFinding = true;
-      head("fuzz.memory-safety", f, true);
-      os << "fuzz.memory-safety-message: " << f.message << "\n";
-    }
-  for (const sea::FuzzFailure &f : rep->memoryChecks) {
-    head("fuzz.memory-check", f, true);
-    os << "fuzz.memory-check-message: " << f.message << "\n";
-  }
-  for (const sea::FuzzFailure &f : rep->limits) {
-    head("fuzz.limit", f, true);
-    os << "fuzz.limit-message: " << f.message << "\n";
-  }
-  double rate = rep->seconds > 0 ? rep->trials / rep->seconds : 0;
-  double stepRate = rep->seconds > 0 ? rep->steps / rep->seconds : 0;
-  os << "fuzz.trials: " << rep->trials << " seeds=" << rep->seedTrials
-     << " time=" << format("%.3f", rep->seconds)
-     << " execs/s=" << format("%.0f", rate) << " steps=" << rep->steps
-     << " steps/s=" << format("%.0f", stepRate) << "\n";
-  os << "fuzz.ranges: " << rep->ranges.sites
-     << " value-sites=" << rep->valueSites << " assumes=" << rep->ranges.assumes
-     << " skipped=" << rep->ranges.skipped << " draws=" << rep->rangeDraws
-     << " mode="
-     << (!fuzzRanges || fuzzRangeShare <= 0 ? "off"
-         : fuzzRangeShare >= 1              ? "edge"
-                                            : "mix")
-     << " share=" << format("%g", fuzzRanges ? double(fuzzRangeShare) : 0.0)
-     << " range-trials=" << rep->rangeTrials
-     << " unread=" << rep->ranges.unread.size() << "\n";
-  os << "fuzz.status:";
-  for (sea::RunStatus st :
-       {sea::RunStatus::Halted, sea::RunStatus::AssertFailed,
-        sea::RunStatus::AssumeBlocked, sea::RunStatus::StepLimit,
-        sea::RunStatus::Error})
-    os << " " << sea::stringifyRunStatus(st) << "="
-       << rep->statusCount[static_cast<unsigned>(st)];
-  // only when there are any: the line is unchanged for programs without
-  // lemmas
-  if (uint64_t n = rep->statusCount[static_cast<unsigned>(
-          sea::RunStatus::LemmaViolated)])
-    os << " lemma-violated=" << n;
-  if (deferMemoryErrors)
-    os << " memory-error="
-       << rep->statusCount[static_cast<unsigned>(sea::RunStatus::MemoryError)];
-  os << "\n";
-  if (deferMemoryErrors) {
-    // the runs that went past a violation, by how they ended
-    uint64_t runs = 0;
-    for (uint64_t n : rep->deferredStatusCount)
-      runs += n;
-    os << "fuzz.deferred: " << runs;
-    for (sea::RunStatus st :
-         {sea::RunStatus::MemoryError, sea::RunStatus::AssumeBlocked,
-          sea::RunStatus::StepLimit, sea::RunStatus::Error})
-      os << " " << sea::stringifyRunStatus(st) << "="
-         << rep->deferredStatusCount[static_cast<unsigned>(st)];
-    os << "\n";
-  }
-  // of the assume-blocked runs: those blocked right before `assert false`
-  // (SeaHorn's export form: they passed the program's check)
-  if (rep->assumesBeforeAssertFalse)
-    os << "fuzz.blocked-before-assert-false: " << rep->blockedBeforeAssertFalse
-       << " assumes=" << rep->assumesBeforeAssertFalse
-       << " deferred=" << rep->blockedBeforeAssertFalseDeferred << "\n";
-  if (rep->assumptions.anyUse())
-    os << "fuzz.assumptions: " << rep->assumptions.runFields(/*withRuns=*/true)
-       << "\n";
-  os << "fuzz.coverage: blocks=" << rep->blocksHit
-     << " blocks-total=" << rep->blocksTotal << " edges=" << rep->edgesHit
-     << " assumes=" << rep->assumesPassed
-     << " assumes-total=" << rep->assumesTotal << " paths=" << rep->paths;
-  if (rep->pathsCapped)
-    os << " paths-capped=" << sea::kFuzzPathCap;
-  os << "\n";
-  unsigned skipped = 0;
-  for (const sea::CorpusEntryText &s : seeds)
-    skipped += s.skippedLines;
-  os << "fuzz.corpus: " << rep->corpusSize << " seeds=" << seeds.size()
-     << " skipped-lines=" << skipped << " files=" << rep->filesWritten
-     << " dictionary=" << (fuzzDict ? rep->dictionarySize : 0)
-     << " keep=" << sea::formatFuzzKeep(fo.keep);
-  for (unsigned i = 0; i < sea::kKeepReasons; ++i)
-    os << " kept-" << sea::kKeepNames[i] << "=" << rep->keptBy[i];
-  if (fo.corpusMax)
-    os << " max=" << fo.corpusMax;
-  os << " dropped=" << rep->corpusDropped << "\n";
-  if (!fo.syncDirs.empty())
-    os << "fuzz.sync: imported=" << rep->syncImported
-       << " kept=" << rep->syncKept << " skipped=" << rep->syncSkipped
-       << " polls=" << rep->syncPolls << " dirs=" << fo.syncDirs.size()
-       << " missing=" << rep->syncDirsMissing
-       << " period=" << format("%g", fo.syncSeconds) << "\n";
-  if (fo.strategy == sea::FuzzStrategy::Mcmc) {
-    // the chain: acceptance, restarts, its best state, where it stalls
-    // (the gate with the most moves that did not lower the cost)
-    const sea::FuzzMcmcStats &m = rep->mcmc;
-    std::optional<size_t> stall;
-    uint64_t stallMoves = 0;
-    for (auto [id, g] : llvm::enumerate(rep->gates))
-      if (g.mcmcMoves - g.mcmcImproved > stallMoves) {
-        stall = id;
-        stallMoves = g.mcmcMoves - g.mcmcImproved;
-      }
-    os << "fuzz.mcmc: moves=" << m.moves << " accepted=" << m.accepted
-       << " uphill=" << m.uphill << " restarts=" << m.restarts
-       << " restarts-rejected=" << m.restartsRejected
-       << " failure-restarts=" << m.failureRestarts << " best-cost=";
-    if (m.bestCost)
-      os << *m.bestCost << " best-trial=" << m.bestTrial;
-    else
-      os << "-";
-    os << " stall=";
-    if (stall)
-      os << *stall << ":" << stallMoves;
-    else
-      os << "-";
-    os << " beta=" << format("%g", fo.mcmcBeta) << " restart=" << fo.mcmcRestart
-       << " share=" << format("%g", fo.mcmcShare) << "\n";
-  }
-  for (auto [op, n] : rep->blocked) {
-    std::string at = sea::formatLoc(op->getLoc());
-    std::string line;
-    raw_string_ostream ls(line);
-    ls << "fuzz.blocked: " << n << " op=" << op->getName()
-       << " at=" << (at.empty() ? "-" : at);
-    emitBlockerLine(out, line, op);
-  }
-  if (int rc = emitModelCoverage(out, program, *rep, reachable))
+  // the fuzz.* lines (the library's printer, as an external driver of
+  // fuzzWith prints them)
+  sea::printFuzzReport(out, *rep, fo, seeds, fuzzGates);
+  bool memoryFinding = llvm::any_of(rep->failures, [](const auto &f) {
+    return f.status == sea::RunStatus::MemoryError;
+  });
+  if (int rc = emitReachable(out, program, *rep, reachable))
     return rc;
   if (reachTargets.any())
     if (int rc = emitReach(out, targets, rep->reachHits, /*plain=*/false))

@@ -108,6 +108,7 @@ llvm_config.add_tool_substitutions(
         "sea-block-order-test",
         "sea-fuzz-map-test",
         "sea-fuzz-trace-test",
+        "sea-fuzz-executor-test",
     ],
     [sea_test_bin_dir],
 )

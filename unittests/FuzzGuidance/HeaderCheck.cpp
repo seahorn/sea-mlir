@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Compile check of the fuzz guidance design sketch (sketch/, CMakeLists.txt
-// here).
+// Compile check of the public headers of the fuzz guidance library
+// (CMakeLists.txt here).
 
 #include "sea/Interp/FuzzExecutor.h"
 
@@ -28,4 +28,9 @@ struct HasReference<T, std::void_t<decltype(&T::reference)>> : std::true_type {
 };
 static_assert(!HasReference<sea::FuzzTrialEnd>::value,
               "FuzzTrialEnd carries no reference-run mark");
+static_assert(!HasReference<sea::FuzzExecutor>::value,
+              "an executor declares no reference runs");
+static_assert(!HasReference<sea::FuzzSemantics>::value &&
+                  !HasReference<sea::FuzzOptions>::value,
+              "no option turns the replays off");
 } // namespace

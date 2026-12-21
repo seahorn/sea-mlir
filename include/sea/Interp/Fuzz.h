@@ -42,6 +42,10 @@
 
 namespace sea {
 
+namespace out {
+class Emitter;
+} // namespace out
+
 /// One assignment: the value of a nondet site (`cell` empty) or of a memory
 /// cell of the memory created at `site` (`cell`: the address in unsigned
 /// decimal, or `<object>+<offset>` with the offset in unsigned decimal, as
@@ -486,6 +490,15 @@ struct FuzzFailure {
   double seconds = 0; // wall clock of the run at the first
 };
 
+/// fuzzWith (FuzzExecutor.h): the executor whose trials a report counts,
+/// and the trials the interpreter replayed (docs/design/FuzzGuidance.md,
+/// "Replays"). The ledger (FuzzReport::assumptions) counts the replays
+/// only.
+struct FuzzExecutorStats {
+  std::string name;
+  uint64_t replays = 0;
+};
+
 /// The number of RunStatus values.
 constexpr unsigned kRunStatusCount =
     static_cast<unsigned>(RunStatus::Error) + 1;
@@ -594,7 +607,27 @@ struct FuzzReport {
   unsigned cmpBucketsHit = 0, cmpsReached = 0, cmpOutcomesHit = 0;
   /// FuzzStrategy::Mcmc
   FuzzMcmcStats mcmc;
+  /// fuzzWith only: the executor (none: sea::fuzz, interpreter trials).
+  std::optional<FuzzExecutorStats> executor;
 };
+
+/// Prints the `fuzz.*` lines of `report` (docs/agents/sea-run/output.md),
+/// as sea-run --fuzz does after the trials: the failures, memory checks and
+/// limits, then the totals and the model coverage; with `gateLines` one
+/// `fuzz.gate` line per gate (sea-run --fuzz-gates). A report of fuzzWith
+/// also gets its `fuzz.executor` line. `options` and `seeds` are the run's.
+/// Not printed here: sea-run's replay of the first failure and its
+/// --fuzz-reachable and --reach-targets lines.
+void printFuzzReport(out::Emitter &out, const FuzzReport &report,
+                     const FuzzOptions &options,
+                     llvm::ArrayRef<CorpusEntryText> seeds, bool gateLines);
+
+/// Emits `line` (a `key: <n> op=.. at=..` stat line of a blocking op); for
+/// a sea.assume, with ` sites=<n,...>|- cond=<expr>` appended: the
+/// condition over input sites (static). cond is last: it holds spaces, so
+/// the stat record is built here, not parsed.
+void emitFuzzBlockerLine(out::Emitter &out, const std::string &line,
+                         mlir::Operation *op);
 
 /// Fuzzes `program`: first the seeds, in order, then mutated entries.
 /// Writes failure-<trial>.txt (the first of each failure),

@@ -151,7 +151,7 @@ FailureOr<FuzzTrialFeedback> FuzzGuidance::absorb(const FuzzTrace &trace,
                                                   std::string &error) {
   Impl &s = *impl;
   // a trace that breaks its contract changes nothing; the interpreter's
-  // never does (the replays of step 4 check what a well-formed one claims)
+  // never does (the replays of fuzzWith check what a well-formed one claims)
   if (std::string why = traceShapeError(s.map, s.options, trace, end);
       !why.empty()) {
     error = "fuzz.trace-invalid: " + why;

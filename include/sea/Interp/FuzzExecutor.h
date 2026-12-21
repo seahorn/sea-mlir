@@ -3,13 +3,8 @@
 
 //===- FuzzExecutor.h - executors and fuzzWith ------------------*- C++ -*-===//
 //
-// DESIGN SKETCH (docs/design/FuzzGuidance.md): declarations only. Nothing
-// here is implemented or used yet. The sketch lives outside include/ so the
-// developer package does not install it; it moves to include/sea/Interp/
-// in step 4 of the refactor plan, which implements it. The parts before it
-// are there already: the program map (FuzzMap.h, step 1), the inputs
-// (FuzzInputs.h, step 2), the trace and the guidance (FuzzTrace.h,
-// FuzzGuidance.h, step 3).
+// The executor interface of the fuzz guidance library and its entry point,
+// fuzzWith (docs/design/FuzzGuidance.md, sections 6 and 8).
 //
 // An executor runs one trial of a program on the inputs the strategy gives
 // it (FuzzInputs) and records what the guidance needs in a FuzzTrace; the
@@ -56,13 +51,14 @@ struct FuzzSemantics {
 /// computes what sea-run computes on the same inputs (sea semantics, total
 /// ops, bit-vector results), counts steps by the interpreter's rule, reads
 /// its inputs from FuzzInputs in execution order, records the events of
-/// FuzzTrace, and uses no randomness of its own. fuzzWith replays
-/// trials of every executor in the interpreter; a disagreement is an error
-/// of the executor (fuzz.executor-mismatch), never a finding.
+/// FuzzTrace, gives the op of an Error end (FuzzTrialEnd::at), and uses no
+/// randomness of its own. fuzzWith replays trials of every executor in the
+/// interpreter; a disagreement is an error of the executor
+/// (fuzz.executor-mismatch), never a finding.
 class FuzzExecutor {
 public:
   virtual ~FuzzExecutor();
-  /// A short name for the report (`executor=`).
+  /// A short name for the report (`fuzz.executor: name=`).
   virtual llvm::StringRef name() const = 0;
   /// Readies the executor for `program` (the program it runs: the one the
   /// driver wrote out and the replays read), whose ids are `map`. Fails
@@ -80,17 +76,22 @@ public:
 /// sea-run --fuzz on `executor`: the seeds, then the corpus loop or the
 /// MCMC chain (FuzzOptions::strategy), with the strategy's one seeded
 /// random stream. The replay rules of docs/design/FuzzGuidance.md
-/// ("Replays") apply to every executor, with no switch: every
-/// trial with a first hit or kept, the first failing trial and the first
-/// error of each op, run again in the interpreter on exactly the values
-/// the executor read; a disagreement stops the fuzzer with error
-/// fuzz.executor-mismatch. Refuses (with `error`), before any trial, a
-/// program with seaimp ops (as sea-run does, findSeaImpOp),
-/// deferMemoryErrors and reach targets (interpreter-only: sea::fuzz), and
-/// what the executor's prepare() refuses. sea::fuzz (Fuzz.h) runs the same
-/// strategies on the interpreter through a library-private executor whose
-/// trials are interpreter runs and are not replayed; that path is in no
-/// installed header.
+/// ("Replays") apply to every executor, with no switch: every trial with a
+/// first hit or kept, the first failing trial and the first error of each
+/// op, run again in the interpreter on exactly the values the executor
+/// read (no fresh value); the keys and values read, the end (status, op,
+/// gate, steps) and the trace must agree, else the fuzzer stops with error
+/// `fuzz.executor-mismatch: <trial, both answers, the first difference>`
+/// (with FuzzOptions::outDir, after writing the input to
+/// `mismatch-<trial>.txt` there). A trace that breaks its shape stops it
+/// with `fuzz.trace-invalid: <what>`, an Error end without its op too.
+///
+/// Refuses (`fuzz.executor-refused: <why>`), before any trial, a program
+/// with seaimp ops (as sea-run does, findSeaImpOp), deferMemoryErrors and
+/// reach targets (interpreter-only: sea::fuzz), and what the executor's
+/// prepare() refuses; then the errors of sea::fuzz (options, seeds, output
+/// files). The report's executor field names the executor and counts the
+/// replays; its ledger (assumptions) counts the replayed runs only.
 mlir::FailureOr<FuzzReport> fuzzWith(ProgramOp program, FuzzExecutor &executor,
                                      llvm::ArrayRef<CorpusEntryText> seeds,
                                      const FuzzOptions &options,

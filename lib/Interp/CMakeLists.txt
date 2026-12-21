@@ -7,6 +7,7 @@ add_mlir_library(SeaInterp
   FuzzInputs.cpp
   FuzzIntrospect.cpp
   FuzzMap.cpp
+  FuzzReport.cpp
   FuzzTrace.cpp
   Interpreter.cpp
   ParseInput.cpp

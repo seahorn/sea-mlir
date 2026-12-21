@@ -54,6 +54,24 @@ Each item is described in full in its entry below.
   `coveredEdges`, `coveredAssumes` and `pathHashes`. Output does not
   change, except that a `--fuzz-sync` file skipped for a value that does
   not fit its site no longer adds the coverage of its partial run.
+- Developer package: `include/sea/Interp/FuzzExecutor.h`, the executor
+  interface and the entry point of the fuzz guidance library
+  (docs/design/FuzzGuidance.md, step 4 of its refactor plan). An
+  executor (`sea::FuzzExecutor`) refuses what it does not implement in
+  `prepare(program, map, semantics)` and runs one trial in `run(inputs,
+  trace)`. `sea::fuzzWith(program, executor, seeds, options)` runs the
+  strategies of `sea-run --fuzz` on it and replays in the interpreter
+  every trial with a first hit, every kept trial and the first failing
+  or erring trial at each op, on exactly the values the executor read; a
+  difference in the keys and values read, the end or the trace stops the
+  run with `fuzz.executor-mismatch` (the input written to
+  `mismatch-<trial>.txt` in `--fuzz-out`). It refuses seaimp ops, deferred
+  memory errors and reach targets (`fuzz.executor-refused`). Its report
+  has a `fuzz.executor` line, and its ledger counts the replays only.
+  `sea::printFuzzReport` prints the `fuzz.*` lines of a report, as
+  sea-run does; `sea::fuzz` runs the interpreter through a
+  library-private path, without replays. sea-run's output does not
+  change.
 
 ### Fixes
 

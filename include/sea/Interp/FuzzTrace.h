@@ -167,8 +167,8 @@ inline uint64_t fuzzFlipDistance64(ICmpPredicate p, uint64_t a, uint64_t b,
 ///   trace that breaks it (fuzz.trace-invalid);
 /// - what a well-formed trace claims (that the run took these edges,
 ///   passed these assumes, saw these buckets) is checked by the replays of
-///   an external executor's trials in the interpreter (fuzzWith, step 4 of
-///   the design's plan), not here.
+///   an executor's trials in the interpreter (fuzzWith, FuzzExecutor.h),
+///   not here.
 class FuzzTrace {
 public:
   /// A trace for `map`, which must outlive it; `cmps`: comparison coverage

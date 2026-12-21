@@ -1,6 +1,6 @@
 # Fuzz guidance as a library (design)
 
-Status: steps 0 to 3 of the refactor plan (section 12) are
+Status: steps 0 to 4 of the refactor plan (section 12) are
 implemented: the shared block numbering; the program map,
 `include/sea/Interp/FuzzMap.h` (`lib/Interp/FuzzMap.cpp`, unit test
 `unittests/FuzzMap`, run by `test/Interp/fuzz/fuzz-map.mlir`), from which
@@ -11,14 +11,17 @@ their input values; and the trace and the guidance,
 `include/sea/Interp/FuzzTrace.h` and `include/sea/Interp/FuzzGuidance.h`
 (`lib/Interp/FuzzTrace.cpp`, `lib/Interp/FuzzGuidance.cpp`, unit test
 `unittests/FuzzTrace`, run by `test/Interp/fuzz/fuzz-trace.mlir`): the
-interpreter records each trial into a trace, which the guidance reads.
-The rest of the API (the executor interface and `fuzzWith`) is sketched
-in `unittests/FuzzGuidance/sketch/sea/Interp/FuzzExecutor.h`
-(declarations; the object library `sea-fuzz-guidance-header-check`
-compiles them). Each part stays out of `include/`, which the developer
-package installs as a whole, until the step that implements it moves it
-there. Section 13 lists the decisions on
-the questions this design left open.
+interpreter records each trial into a trace, which the guidance reads;
+and the executor interface and `fuzzWith`,
+`include/sea/Interp/FuzzExecutor.h` (in `lib/Interp/Fuzz.cpp`, with the
+library-private path of `fuzz()` in `lib/Interp/FuzzRunner.h`, and the
+report printer `printFuzzReport` in `lib/Interp/FuzzReport.cpp`; test
+driver `unittests/FuzzExecutor`, run by
+`test/Interp/fuzz/fuzz-executor.mlir`). The object library
+`sea-fuzz-guidance-header-check` (`unittests/FuzzGuidance`) checks the
+properties of the public headers that no run shows. Steps 5 (the
+developer-package example) and 6 (the user documentation) remain.
+Section 13 lists the decisions on the questions this design left open.
 
 ## 1. Goal
 
@@ -565,7 +568,8 @@ external executor reaches the strategies only through `fuzzWith`.
 
 `fuzzWith` refuses, before any trial, a module with seaimp ops
 (`findSeaImpOp`, as sea-run does), `reachTargets`, `deferMemoryErrors`,
-and anything the executor's `prepare` refuses.
+and anything the executor's `prepare` refuses, each with the error
+`fuzz.executor-refused: <why>`.
 
 The report printer (the `fuzz.*` lines, now in `tools/sea-run/sea-run.cpp`)
 moves into the library, so an external driver prints the same report and
@@ -785,6 +789,96 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      trials/s next to the interpreter's on the same programs as step 3. A
      measurement, not a pass/fail threshold; it needs no public switch to
      turn the replays off, and none is added.
+
+   Done: `FuzzSemantics`, `FuzzExecutor` and `fuzzWith` in
+   `include/sea/Interp/FuzzExecutor.h`; the sketch directory is gone, and
+   `sea-fuzz-guidance-header-check` compiles the public header instead
+   (it also asserts that neither `FuzzExecutor`, `FuzzSemantics` nor
+   `FuzzOptions` has a `reference` member). Choices made here:
+   - The strategy runner is the fuzzer of before (`Fuzzer` in
+     `lib/Interp/Fuzz.cpp`), over one of three trial sources: the
+     interpreter (`fuzz()`, `--fuzz-serve`), an executor with the replays
+     (`fuzzWith`), an executor without them (`fuzzUnreplayed`, declared
+     in the library-private `lib/Interp/FuzzRunner.h`, used only by the
+     ceiling measurement). The interpreter executor, `FuzzInterpreter` in
+     the same header, is a `FuzzExecutor` that also hands out the full
+     `RunResult`; it runs the trials of `fuzz()` and the replays of
+     `fuzzWith`.
+   - The replay compares, in this order, the keys and values read (in key
+     order; a key the interpreter asked for and the executor did not read
+     is named, `<key> (i<width>)`, since the replay draws no value for
+     it), the end (status, `at`, gate, steps; not the message: the
+     report's message of a replayed trial is the replay's), and the trace:
+     the edges and the assumes passed in first-hit order, the evaluation
+     count of every comparison bucket either side touched, the flip
+     distances, the path hash. The first difference ends the run:
+     `fuzz.executor-mismatch: trial <n> of executor <name>: <difference>;
+     executor: <end>; interpreter: <end>[; input: <file>]`, the input
+     written to `mismatch-<trial>.txt` in `--fuzz-out` when it is set
+     (the header's status is the replay's).
+   - An `Error` end without `at` from an executor is refused as
+     `fuzz.trace-invalid: at: ...` before the guidance reads the trial.
+     Only for executors: the interpreter can end with an error before its
+     entry block, at no op, and `absorb` keeps accepting that.
+   - An executor's `error` trial is a memory check or a limit as the
+     replay of the first one at its op says (`isMemorySafetyError` reads
+     a `RunResult`); a later trial at that op, not replayed, counts with
+     it. The `fuzz.limit` warning and the message of a `fuzz.limit` /
+     `fuzz.memory-check` line come from the replay.
+   - Refusals of `fuzzWith` have their own tag, `fuzz.executor-refused`,
+     for its own (seaimp, deferred memory errors, reach targets) and for
+     the executor's `prepare` (`executor <name>: <why>`).
+   - The report printer is `printFuzzReport` (declared in `Fuzz.h`, next
+     to `FuzzReport`), with `emitFuzzBlockerLine`, which `--fuzz-sites`
+     shares; it prints every `fuzz.*` line from the failures to
+     `fuzz.cmp`. sea-run keeps what is its own: the replay of the first
+     failure as a plain run, the `--fuzz-reachable` lines and the
+     `--reach-targets` lines. The `fuzz.executor` line comes right after
+     `fuzz.trials`, from `FuzzReport::executor`, which only `fuzzWith`
+     sets. Its `executor-counts=` names the fields of section 6:
+     `steps,status,paths,gate-counts,blocked,frontier-mean,cmp-counts,blocked-before-assert-false,failure-counts,mcmc`.
+   - Gates: byte-identical (`utils/output-diff.py`, the matrix above,
+     over the standalone programs of `test/Interp` and `test/VC` and a
+     split corpus); `test/Interp/fuzz/fuzz-executor.mlir` runs the test
+     driver `sea-fuzz-executor-test` (`unittests/FuzzExecutor`): its
+     honest executor (the interpreter behind the public interface only)
+     gives sea-run's report but for the `fuzz.executor` line, the ledger
+     and the times, with the corpus strategy and with the MCMC chain; the
+     wrong executors (`halted` for a failing run, a skipped `compare`, a
+     read of a key the run does not reach, a value site read in another
+     context, a value other than the one read, one step too many) each
+     stop with `fuzz.executor-mismatch`, and an `error` end without its op
+     with `fuzz.trace-invalid`; the refusals; the ceiling (below).
+   - The ceiling, `sea-fuzz-executor-test <file> --ceiling=20000
+     --seed=1` on a Release build, trials/s of the null executor and of the
+     interpreter (`fuzz()`): 5.3M / 70k (`test/Interp/fuzz/cond.mlir`),
+     5.5M / 135k (`fuzz/cmp-wide.mlir`), 5.6M / 132k (`fuzz/blocked.mlir`),
+     5.6M / 49k (`loop-context.mlir`), 5.5M / 8.2k (`print/scopes.mlir`),
+     4.8M / 1.1k (`vcc/array_eq_ignore_case.mlir`), 5.1M / 9.2k
+     (`vcc/array_list_capacity.mlir`). The null executor reads nothing,
+     so its corpus entries are empty and no value is drawn or mutated:
+     the ceiling is the strategy's fixed cost per trial (the loop, the
+     guidance's `absorb` of a one-edge trace, the keep rule), about
+     0.2 microseconds, not the cost of making inputs, which grows with
+     the keys a trial reads.
+   - Throughput of sea-run (`--fuzz=20000 --seed=1`, Release, five runs
+     per side interleaved, the base `ebf8e563` built with the same
+     configuration): the median `steps/s` of the head over the base was
+     0.96 (`cond.mlir`), 0.99 (`cmp-wide.mlir`), 0.99 (`blocked.mlir`),
+     0.99 (`loop-context.mlir`), 0.88 (`print/scopes.mlir`), 0.97
+     (`array_eq_ignore_case.mlir`), 1.02 (`array_list_capacity.mlir`);
+     the output was the same. The instructions executed (`perf stat`) are
+     the base's within 0.15% on all seven; the cycles that differ are
+     instruction-fetch stalls (`icache.ifetch_stall`: +1.1G of +0.97G
+     cycles on `scopes.mlir`, +0.39G of +0.39G on
+     `array_eq_ignore_case.mlir`, -0.12G of -0.18G on
+     `array_list_capacity.mlir`): the placement of the interpreter's code
+     in the binary, which moved by 41 KB. Linking the same objects in
+     another order (`FuzzReport.cpp` last) changed the cycles on
+     `scopes.mlir` by 8% with the same instructions. A first version of
+     this step was 11% slower on small programs by its instructions'
+     effect: it move-assigned each trial's `RunResult` (1.8% more
+     instructions); the trial's result is now initialized in place.
 5. **Dev-package example.** `test/DevPackage/Inputs/fuzz-ext`: a small
    executor for a fragment (constants, integer arithmetic through
    `evalPureOp`, comparisons, `sea.nondet` outside loops, `sea.assume`,
