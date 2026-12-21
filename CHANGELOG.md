@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
+
+A minor release with the pins of 0.13.1 (docs/Release.md, "Version numbers
+of the 0.x preview"). The public API is new and some interfaces change.
+New: the fuzz guidance library, a developer package of five headers in
+`include/sea/Interp` (`FuzzMap.h`, `FuzzInputs.h`, `FuzzTrace.h`,
+`FuzzGuidance.h` and `FuzzExecutor.h`) with which an external executor
+runs the trials of `sea-run --fuzz`; docs/guide/fuzz-executors.md is the
+guide and `test/DevPackage/Inputs/fuzz-ext` the example executor. The
+interfaces have no stability promise: pin a commit. An executor can hide
+a finding but cannot make one, because the library replays every finding
+in the interpreter. Breaking: the `sea::FuzzServer` constructor is
+private and `FuzzServer::create(program, options, error)` makes one.
+Output changes: a `--fuzz-sync` file skipped for a value that does not
+fit its site no longer adds the coverage of its partial run, the block
+ids of a program with `sea.loop` change, and the report of
+`sea::fuzzWith` has a `fuzz.executor` line (`sea-run` does not print
+it). Fixes: `sea-run --fuzz` no longer crashes on an address load in a
+blocked condition, and a pointer field of a struct shows as `?`.
+`utils/output-diff.py` now runs per program. Some output formats change;
+the entries under "Changes that affect parsers of the output" list them.
 
 ### Changes that affect parsers of the output
 
