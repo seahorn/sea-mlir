@@ -1,6 +1,6 @@
 # Fuzz guidance as a library (design)
 
-Status: steps 0 to 4 of the refactor plan (section 12) are
+Status: steps 0 to 5 of the refactor plan (section 12) are
 implemented: the shared block numbering; the program map,
 `include/sea/Interp/FuzzMap.h` (`lib/Interp/FuzzMap.cpp`, unit test
 `unittests/FuzzMap`, run by `test/Interp/fuzz/fuzz-map.mlir`), from which
@@ -19,8 +19,10 @@ report printer `printFuzzReport` in `lib/Interp/FuzzReport.cpp`; test
 driver `unittests/FuzzExecutor`, run by
 `test/Interp/fuzz/fuzz-executor.mlir`). The object library
 `sea-fuzz-guidance-header-check` (`unittests/FuzzGuidance`) checks the
-properties of the public headers that no run shows. Steps 5 (the
-developer-package example) and 6 (the user documentation) remain.
+properties of the public headers that no run shows; and the
+developer-package example, an external executor
+(`test/DevPackage/Inputs/fuzz-ext`, run by `just dev-package-check`).
+Step 6 (the user documentation) remains.
 Section 13 lists the decisions on the questions this design left open.
 
 ## 1. Goal
@@ -905,6 +907,38 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    `prepare`, built against the installed package, finding a failing
    assert that the replay confirms, and refusing a program with a memory
    site. Gate: `just dev-package-check`.
+
+   Done: `sea-fuzz-ext` (`test/DevPackage/Inputs/fuzz-ext`), run by
+   `test/DevPackage/dev-package-fuzz-executor.test` against the build
+   tree's package and by `dev-package-install.test` against an install.
+   Choices made here:
+   - `prepare` compiles the program into a register machine (a slot per
+     SSA value, an instruction per op, the map's edge, gate, comparison
+     and site ids resolved once); `run` executes it and never calls the
+     interpreter. Values are `APInt`; the comparison bucket takes the
+     64-bit fast path.
+   - The fragment is the planned one plus `sea.select`, `sea.zext`,
+     `sea.sext` and `sea.trunc` (through `evalPureOp`, as the
+     arithmetic), and CFG cycles with block arguments, as long as no input
+     site is in one. Refused, each with its reason: an op outside the
+     fragment (`sea.unreachable` and print ops included), a non-integer
+     value, `sea.loop`, a memory site, a site with a dynamic context, an
+     axiom instance, and any module-level op other than `sea.program`
+     (`sea.func` and `sea.lemma` bring calls, lemmas and trigger axioms).
+     The `addr0IsNull` and `memhavocNullNoop` settings change no op of the
+     fragment, so every `FuzzSemantics` is accepted.
+   - The program is fuzzed unchanged; `--program-out=<file>` writes it with
+     locations and refuses a path inside `--fuzz-out` or a corpus
+     directory. The test reproduces the finding with `sea-run <that file>
+     --input-file=<the failure file>`.
+   - The test checks the finding (the failing assert of `@find`), that the
+     statuses, coverage and comparison buckets equal sea-run's on the same
+     seed, a step-limit run, a run without failures, the two refusals
+     (`@mem`, a memory site; `@loopsite`, a site in a loop) and the
+     `--program-out` refusal. No `fuzz.executor-mismatch` in any run.
+     Checked by hand, not in the test: the example with one step fewer per
+     `sea.br` stops at trial 1 with `fuzz.executor-mismatch` (the steps of
+     the end).
 6. **Documentation.** A section in docs/guide/extending.md and in
    docs/reference/fuzzing.md; this note's status.
 

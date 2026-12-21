@@ -1,0 +1,56 @@
+The example of an external fuzz executor (docs/design/FuzzGuidance.md,
+step 5): Inputs/fuzz-ext, a driver of fuzzWith with an executor of its
+own for a fragment of sea, built against the developer package of the
+build tree (its public headers and libraries; dev-package-install.test
+builds it against an install). Every run ends without
+fuzz.executor-mismatch: fuzzWith replays the trials that matter in the
+interpreter, and they agree. Builds with -DSEA_INSTALL_DEV=ON only
+(`just dev-package-check`).
+REQUIRES: dev-package
+
+RUN: rm -rf %t && mkdir -p %t
+RUN: %dev_ext_cmake -S %S/Inputs/fuzz-ext -B %t/ext -DSeaMLIR_DIR=%sea_obj_root/lib/cmake/sea-mlir > %t/configure.log
+RUN: %cmake --build %t/ext > %t/build.log
+
+A failing assert behind an assume and a loop: found, confirmed by its
+replay, written to --fuzz-out. The driver writes the program it fuzzed
+outside --fuzz-out, and sea-run on that file reproduces the finding.
+RUN: %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz=2000 --seed=1 --fuzz-out=%t/out --program-out=%t/fuzzed.mlir > %t/find.txt 2>&1
+RUN: FileCheck %s --check-prefix=FIND --implicit-check-not=fuzz.executor-mismatch < %t/find.txt
+FIND: {{^}}fuzz.failure: 1 trial={{[0-9]+}} file={{.*}}failure-{{[0-9]+}}.txt
+FIND: {{^}}fuzz.executor: name=example replays={{[1-9][0-9]*}} ledger=replays
+FIND: {{^}}fuzz.status: {{.*}} assert-failed=1
+RUN: cat %t/out/failure-*.txt > %t/failure.txt
+RUN: sea-run %t/fuzzed.mlir --program=find --input-file=%t/failure.txt | FileCheck %s --check-prefix=REPRO
+REPRO: {{^}}status: assert-failed
+
+A correct executor runs the trials sea-run runs on the same seed: the
+same statuses, coverage and comparison buckets.
+RUN: sea-run %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz=2000 --seed=1 > %t/run.txt
+RUN: grep -e '^fuzz.status' -e '^fuzz.coverage' -e '^fuzz.cmp' %t/run.txt > %t/run.cmp
+RUN: grep -e '^fuzz.status' -e '^fuzz.coverage' -e '^fuzz.cmp' %t/find.txt > %t/find.cmp
+RUN: diff %t/run.cmp %t/find.cmp
+
+No failure; casts, a select and two gates. And trials that end at the
+step limit: the executor counts steps by the interpreter's rule.
+RUN: %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=gates --fuzz=1000 --seed=2 2>&1 | FileCheck %s --check-prefix=GATES --implicit-check-not=fuzz.executor-mismatch
+GATES: {{^}}fuzz.executor: name=example replays={{[1-9][0-9]*}}
+GATES: {{^}}fuzz.status: halted={{[1-9][0-9]*}} assert-failed=0 assume-blocked={{[1-9][0-9]*}}
+RUN: %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz=500 --seed=3 --max-steps=10 2>&1 | FileCheck %s --check-prefix=LIMIT --implicit-check-not=fuzz.executor-mismatch
+LIMIT: {{^}}fuzz.executor: name=example replays={{[1-9][0-9]*}}
+LIMIT: {{^}}fuzz.status: {{.*}} step-limit={{[1-9][0-9]*}}
+
+Refused in prepare(), before any trial: a memory site, an input in a
+loop.
+RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=mem 2>&1 | FileCheck %s --check-prefix=MEM
+MEM: error: fuzz.executor-refused: executor example: memory site 1: memory is outside the fragment
+RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=loopsite 2>&1 | FileCheck %s --check-prefix=LOOP
+LOOP: error: fuzz.executor-refused: executor example: site 0 is in a loop: this executor tracks no contexts
+
+The fuzzed program is not written into --fuzz-out (a corpus reader would
+take it for an input).
+RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz-out=%t/out2 --program-out=%t/out2/p.mlir 2>&1 | FileCheck %s --check-prefix=INSIDE
+INSIDE: error: --program-out is inside --fuzz-out
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
