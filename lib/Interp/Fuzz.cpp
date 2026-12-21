@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Interp/Fuzz.h"
+#include "FuzzInputsImpl.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Interp/FuzzMap.h"
 #include "sea/Interp/ReachTargets.h"
@@ -781,192 +782,8 @@ static uint64_t branchDistance(ICmpPredicate p, const APInt &a,
 
 namespace {
 
-/// A site (cell empty) or a memory cell, in a context (ctxText, `[]` for the
-/// empty context; empty: every context, in a given value): the key of an
-/// assignment.
-struct Key {
-  uint64_t site = 0;
-  std::string ctx, cell;
-  /// a sea.uf function's row (Assignment::fn): cell holds the arguments
-  std::string fn = {};
-  auto tie() const { return std::tie(site, ctx, cell, fn); }
-  bool operator<(const Key &o) const { return tie() < o.tie(); }
-  bool operator==(const Key &o) const { return tie() == o.tie(); }
-  /// `site 7`, `site 7 ctx [3,0]`, `cell 16 of memory site 7`
-  std::string text() const {
-    if (!fn.empty())
-      return "fn." + fn + "@" + cell;
-    std::string s =
-        cell.empty() ? "site " : "cell " + cell + " of memory site ";
-    s += std::to_string(site);
-    if (!ctx.empty() && ctx != "[]")
-      s += " ctx " + ctx;
-    return s;
-  }
-};
-/// ctxText of the context (Key::ctx; `[]` for the empty context).
-static std::string keyCtx(SiteCtx ctx) { return ctxText(ctx); }
-/// The values of one trial's inputs, by key (ordered: deterministic).
-using Entry = std::map<Key, APInt>;
-
-/// The nondet source of a trial: values preset by the entry, else the
-/// seed's text (parsed at the read width), else fresh ones. A key gets one
-/// value per trial.
-class FuzzSource : public NondetSource {
-public:
-  /// `fresh` makes the value of a key the trial has none for, at a width,
-  /// given the trial's values so far. It returns none when a key without a
-  /// value stops the run (serve mode, Missing::Error).
-  using Fresh =
-      std::function<std::optional<APInt>(const Key &, unsigned, const Entry &)>;
-  explicit FuzzSource(Fresh fresh) : fresh(std::move(fresh)) {}
-
-  /// The origin of a read value (NondetRead / CellRead): from the preset or
-  /// the text, and fresh.
-  std::string givenOrigin = "fuzz", freshOrigin = "fuzz";
-
-  /// Starts a trial on `preset` (and `text`, a seed's values).
-  void reset(Entry preset, const std::map<Key, std::string> *seedText) {
-    values = std::move(preset);
-    used.clear();
-    ufTaken = false;
-    text = seedText;
-    badSeed = false;
-  }
-
-  FailureOr<APInt> get(NondetOp op, SiteCtx ctx, std::string &origin,
-                       std::string &error) override {
-    return lookup({op.getSite(), keyCtx(ctx), ""},
-                  op.getType().getIntOrFloatBitWidth(), origin, error);
-  }
-  FailureOr<APInt> get(StructNondetOp op, SiteCtx ctx, std::string &origin,
-                       std::string &error) override {
-    return lookup({op.getSite(), keyCtx(ctx), ""}, op.getBitsWidth(), origin,
-                  error);
-  }
-  FailureOr<APInt> getCell(Operation *siteOp, SiteCtx ctx, const APInt &addr,
-                           StringRef object, unsigned cellWidth,
-                           std::string &origin, std::string &error) override {
-    std::string k = llvm::toString(addr, 10, /*Signed=*/false);
-    if (!object.empty())
-      k = (object + "+" + k).str();
-    return lookup({memSiteOf(siteOp), keyCtx(ctx), std::move(k)}, cellWidth,
-                  origin, error);
-  }
-  std::optional<APInt> peekCell(Operation *siteOp, SiteCtx ctx,
-                                const APInt &addr, StringRef object,
-                                unsigned cellWidth,
-                                std::string &origin) override {
-    std::string k = llvm::toString(addr, 10, /*Signed=*/false);
-    if (!object.empty())
-      k = (object + "+" + k).str();
-    auto it = find(values, {memSiteOf(siteOp), keyCtx(ctx), k});
-    if (it == values.end() || it->second.getBitWidth() != cellWidth)
-      return std::nullopt;
-    origin = givenOrigin;
-    return it->second;
-  }
-
-  /// A sea.uf call: a value of the trial, keyed by the function and the
-  /// arguments (Key::fn), as a site's: preset, the seed's text, else fresh
-  /// (mutated and kept as every input). A bounded math op (FpMath.md, 6.2)
-  /// alike, its value moved into the op's bound (fpMathDrawWithin, picked
-  /// by the value's low bits) and kept so; another op is computed.
-  FailureOr<std::optional<APInt>> ufValue(Operation *op, ArrayRef<APInt> args,
-                                          std::string &origin,
-                                          std::string &error) override {
-    if (isFpMathUf(op) && fpUlpOf(op) && args.size() == 1) {
-      Key key{0, "", ufArgsKey(args), ufNameOf(op)};
-      FailureOr<APInt> v =
-          lookup(key, op->getResult(0).getType().getIntOrFloatBitWidth(),
-                 origin, error);
-      if (failed(v))
-        return failure();
-      FpBoundCheck c = checkFpBound(op, args[0], *v);
-      APInt y = c.within ? *v
-                         : fpMathDrawWithin(op, args[0],
-                                            v->zextOrTrunc(64).getZExtValue());
-      values[key] = y;
-      used[key] = y;
-      // a value other than the reference: the run depends on the table
-      ufTaken = ufTaken || y != c.ref;
-      return std::optional<APInt>(y);
-    }
-    if (!ufCallee(op))
-      return std::optional<APInt>();
-    FailureOr<APInt> v = lookup(
-        {0, "", ufArgsKey(args), ufNameOf(op)},
-        op->getResult(0).getType().getIntOrFloatBitWidth(), origin, error);
-    if (failed(v))
-      return failure();
-    ufTaken = true;
-    return std::optional<APInt>(*v);
-  }
-
-  /// The values the trial read.
-  Entry used;
-  /// the trial took a value of a sea.uf function so far
-  bool ufTaken = false;
-
-private:
-  /// The entry of `key` in `m`, else, in a non-empty context, the entry of
-  /// the key without one (a value given for every context).
-  template <typename M>
-  static typename M::const_iterator find(const M &m, const Key &key) {
-    auto it = m.find(key);
-    if (it == m.end() && !key.ctx.empty())
-      it = m.find(Key{key.site, "", key.cell, key.fn});
-    return it;
-  }
-
-  FailureOr<APInt> lookup(Key key, unsigned width, std::string &origin,
-                          std::string &error) {
-    origin = givenOrigin;
-    if (auto it = find(values, key); it != values.end()) {
-      // a value of another width (the same key read at another width; a
-      // site has one width, so not expected): a fresh value then. A replay
-      // that differs is caught by sea-run's check (fuzz.replay-mismatch).
-      if (it->second.getBitWidth() == width) {
-        used[key] = it->second;
-        return it->second;
-      }
-    }
-    APInt v;
-    auto it =
-        text ? find(*text, key) : std::map<Key, std::string>::const_iterator();
-    if (text && it != text->end()) {
-      FailureOr<APInt> p = parseBitVector(it->second, width);
-      if (failed(p)) {
-        error = "corpus value '" + it->second + "' for " + key.text() +
-                " is not an i" + std::to_string(width) + " value";
-        badSeed = true;
-        return failure();
-      }
-      v = *p;
-    } else {
-      std::optional<APInt> f = fresh(key, width, values);
-      if (!f) {
-        error = std::string("no input for ") +
-                (key.cell.empty() ? "nondet " : "") + key.text();
-        return failure();
-      }
-      v = *f;
-      origin = freshOrigin;
-    }
-    values[key] = v;
-    used[key] = v;
-    return v;
-  }
-
-  Fresh fresh;
-  Entry values;
-  const std::map<Key, std::string> *text = nullptr;
-
-public:
-  /// Set when a seed value did not fit its site (the run stopped with an
-  /// error that is the corpus's, not the program's).
-  bool badSeed = false;
-};
+using fuzz_detail::Entry;
+using fuzz_detail::Key;
 
 static unsigned gateIdOf(const FuzzMap &map, Operation *op) {
   std::optional<unsigned> id = map.gateId(op);
@@ -991,9 +808,11 @@ public:
   Fuzzer(ProgramOp program, FuzzMap fuzzMap, const FuzzOptions &options)
       : program(program), options(options), map(std::move(fuzzMap)),
         rng(options.seed),
-        source([this](const Key &k, unsigned w, const Entry &values) {
-          return std::optional(freshValue(k, w, values));
-        }) {
+        inputs(FuzzInputs::Impl::make(
+            [this](const Key &k, unsigned w, const Entry &values) {
+              return std::optional(freshValue(k, w, values));
+            })),
+        source(inputs) {
     unsigned order = 0;
     program.walk([&](Operation *op) {
       opOrder[op] = order++;
@@ -1473,7 +1292,9 @@ private:
   /// the ids (blocks, edges, gates, comparisons, sites)
   FuzzMap map;
   std::mt19937_64 rng;
-  FuzzSource source;
+  /// the trial's inputs, and the interpreter's source over them
+  FuzzInputs inputs;
+  FuzzNondetSource source;
   RunOptions runOptions;
   std::vector<APInt> dict;
   std::set<std::pair<unsigned, uint64_t>> dictSeen;
@@ -1498,7 +1319,7 @@ private:
   /// reached that no earlier one did (repeats possible)
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 1>> targetIndex;
   /// the targets the run reached, each with whether a sea.uf value was
-  /// taken before (FuzzSource::ufTaken)
+  /// taken before (FuzzNondetSource::ufTaken)
   std::vector<std::pair<size_t, bool>> runHits;
   /// the run (epoch) that last passed each gate (FuzzMap); the current run
   /// and its frontier
@@ -1526,7 +1347,7 @@ LogicalResult Fuzzer::trial(Entry preset,
                             bool imported) {
   source.reset(std::move(preset), seedText);
   RunResult r = runOn(source);
-  if (source.badSeed) {
+  if (source.impl().badSeed) {
     if (imported) {
       // a peer's file with a value that does not fit (another program?):
       // skipped, and not a trial
@@ -1557,7 +1378,7 @@ LogicalResult Fuzzer::trial(Entry preset,
       continue;
     h.trial = report.trials;
     h.seed = seedName.str();
-    h.input = assignmentsOf(source.used);
+    h.input = assignmentsOf(source.impl().used);
     h.addr0IsNullUses = r.addr0IsNullUses;
     h.memhavocNullNoopUses = r.memhavocNullNoopUses;
     h.fpNanBitsUses = r.fpNanBitsUses;
@@ -1633,7 +1454,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     if (full)
       ++report.corpusDropped;
     else
-      corpus.push_back(source.used);
+      corpus.push_back(source.impl().used);
     SEA_LOG(logFuzz, 2)
         .msg("new-coverage")
         .kv("trial", report.trials)
@@ -1650,7 +1471,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     if (!options.outDir.empty() && !failing && !erring && !imported) {
       std::string kind =
           first == 0 ? "cov" : "cov-" + std::string(kKeepNames[first]);
-      if (failed(write(kind, source.used, r, error, keep)))
+      if (failed(write(kind, source.impl().used, r, error, keep)))
         return failure();
     }
   }
@@ -1670,14 +1491,14 @@ LogicalResult Fuzzer::trial(Entry preset,
     f.status = r.status;
     f.at = r.at;
     f.message = r.message;
-    f.input = assignmentsOf(source.used);
+    f.input = assignmentsOf(source.impl().used);
     f.count = 1;
     f.seconds = start.seconds();
     if (!options.outDir.empty()) {
       FailureOr<std::string> p = write(failing       ? "failure"
                                        : memoryCheck ? "memory-check"
                                                      : "limit",
-                                       source.used, r, error);
+                                       source.impl().used, r, error);
       if (failed(p))
         return failure();
       f.file = *p;
@@ -1770,7 +1591,7 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
     return success();
   }
   m.accepted += !restart;
-  chain.entry = source.used;
+  chain.entry = source.impl().used;
   chain.frontier = runFrontier;
   chain.distance = distance;
   chain.gate = lastGate;
@@ -2109,10 +1930,11 @@ class FuzzServerImpl {
 public:
   FuzzServerImpl(ProgramOp program, FuzzMap map, const FuzzOptions &options)
       : options(options), fuzzer(program, std::move(map), this->options),
-        rng(options.seed),
-        source([this](const Key &, unsigned w, const Entry &) {
-          return freshValue(w);
-        }) {
+        rng(options.seed), inputs(FuzzInputs::Impl::make(
+                               [this](const Key &, unsigned w, const Entry &) {
+                                 return freshValue(w);
+                               })),
+        source(inputs) {
     source.givenOrigin = "input";
     for (const FuzzMap::Site &s : fuzzer.fuzzMap().sites)
       sites[s.site.site] = s.site;
@@ -2141,7 +1963,9 @@ private:
   }
 
   std::mt19937_64 rng;
-  FuzzSource source;
+  /// the trial's inputs, and the interpreter's source over them
+  FuzzInputs inputs;
+  FuzzNondetSource source;
   InputSource::Missing missing = InputSource::Missing::Error;
   std::mt19937_64 *random = &rng; // this run's stream
   std::map<uint64_t, InputSite> sites;
@@ -2199,7 +2023,7 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
   ServeResult out;
   out.run = fuzzer.runOn(source);
   random = &rng;
-  out.input = Fuzzer::assignmentsOf(source.used);
+  out.input = Fuzzer::assignmentsOf(source.impl().used);
   const FuzzMap &map = fuzzer.fuzzMap();
   out.newBlocks = fuzzer.newBlocks;
   for (unsigned e : fuzzer.newEdges)

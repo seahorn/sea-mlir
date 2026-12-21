@@ -6,8 +6,9 @@
 # docs/design/FuzzGuidance.md) so they keep building until they are
 # implemented. Each part stays out of include/, which the developer package
 # installs, until the step of the design's refactor plan that implements it
-# (the program map is include/sea/Interp/FuzzMap.h since step 1). Nothing
-# runs; check-sea depends on it.
+# (the program map is include/sea/Interp/FuzzMap.h since step 1, the
+# inputs include/sea/Interp/FuzzInputs.h since step 2). Nothing runs;
+# check-sea depends on it.
 add_library(sea-fuzz-guidance-header-check OBJECT HeaderCheck.cpp)
 llvm_update_compile_flags(sea-fuzz-guidance-header-check)
 target_include_directories(sea-fuzz-guidance-header-check BEFORE PRIVATE

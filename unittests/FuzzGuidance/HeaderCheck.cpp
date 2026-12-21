@@ -5,8 +5,10 @@
 // here).
 
 #include "sea/Interp/FuzzGuidance.h"
+#include "sea/Interp/FuzzInputs.h"
 #include "sea/Interp/FuzzTrace.h"
 
+#include <memory>
 #include <type_traits>
 
 namespace {
@@ -14,6 +16,10 @@ static_assert(std::is_abstract_v<sea::FuzzExecutor>,
               "an executor implements run() and prepare()");
 static_assert(!std::is_copy_constructible_v<sea::FuzzInputs>,
               "a trial's inputs are owned by the strategy");
+static_assert(!std::is_default_constructible_v<sea::FuzzInputs> &&
+                  !std::is_constructible_v<
+                      sea::FuzzInputs, std::unique_ptr<sea::FuzzInputs::Impl>>,
+              "only the library creates a trial's inputs");
 
 // No public mark makes a trial a reference run (docs/design/
 // FuzzGuidance.md, "Replays"): fuzzWith replays every executor's trials.

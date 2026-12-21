@@ -7,7 +7,8 @@
 // here is implemented or used yet. The sketch lives outside include/ so the
 // developer package does not install it; each part moves to
 // include/sea/Interp/ in the step of the refactor plan that implements it
-// (the program map, FuzzMap, is include/sea/Interp/FuzzMap.h since step 1).
+// (the program map, FuzzMap, is include/sea/Interp/FuzzMap.h since step 1,
+// the inputs, FuzzInputs, include/sea/Interp/FuzzInputs.h since step 2).
 // Only the trivial inline recorders of FuzzTrace have bodies, because their
 // bodies are the event semantics.
 //
@@ -20,7 +21,8 @@
 //                program gets the same ids (sea/Interp/FuzzMap.h);
 //   FuzzTrace    the per-trial buffer: edges taken, assumes passed,
 //                comparison buckets, branch distances, the path hash;
-//   FuzzInputs   where the executor reads the trial's input values;
+//   FuzzInputs   where the executor reads the trial's input values
+//                (sea/Interp/FuzzInputs.h);
 //   FuzzExecutor the interface an executor implements; the interpreter is
 //                one executor, an external compiled executor another.
 //
@@ -32,6 +34,7 @@
 #define SEA_INTERP_FUZZTRACE_H
 
 #include "sea/Interp/Fuzz.h"
+#include "sea/Interp/FuzzInputs.h"
 #include "sea/Interp/FuzzMap.h"
 #include "sea/Interp/Interpreter.h"
 
@@ -181,53 +184,6 @@ struct FuzzTrialEnd {
   // of every executor it is given (docs/design/FuzzGuidance.md,
   // "Replays"). Only the library-private path of sea::fuzz knows its
   // trials are interpreter runs.
-};
-
-//===----------------------------------------------------------------------===//
-// Inputs
-//===----------------------------------------------------------------------===//
-
-/// The input values of one trial, made by the strategy. The executor asks
-/// for each value when the run reads it, in execution order; a key has one
-/// value per trial (the first answer; asking again returns it). A key the
-/// trial has no value for gets a fresh one from the strategy's random
-/// stream at that moment, so the order of first reads is part of what
-/// makes a seeded run reproducible. The values read are the trial's input:
-/// written one per line, a corpus file that sea-run --input-file replays.
-/// The bounded math ops (`ulp`) and the origins of the values are the
-/// interpreter wrapper's business (library-internal); an external
-/// executor refuses programs with bounded math ops.
-class FuzzInputs {
-public:
-  FuzzInputs(const FuzzInputs &) = delete;
-  FuzzInputs &operator=(const FuzzInputs &) = delete;
-  ~FuzzInputs();
-
-  /// The value of value site `site` (sea.nondet, sea.struct.nondet: the
-  /// bits) in context `ctx`, of `width` bits. Fails (the run ends with
-  /// status Error at the site op) on a seed value that does not fit, or in
-  /// a replay on a key the executor did not read.
-  mlir::FailureOr<llvm::APInt> value(uint64_t site, SiteCtx ctx, unsigned width,
-                                     std::string &error);
-  /// The value of a cell of the memory made at memory site `site` in
-  /// context `ctx`: `object` empty and `addr` the address for a placed
-  /// memory; the object's name (ObjectInfo::name, as the interpreter names
-  /// it) and the offset for an abstract one.
-  mlir::FailureOr<llvm::APInt> cell(uint64_t site, SiteCtx ctx,
-                                    llvm::StringRef object,
-                                    const llvm::APInt &addr, unsigned cellWidth,
-                                    std::string &error);
-  /// The value of the sea.uf function `fn` (ufNameOf) at `args`: one row
-  /// per function and argument tuple.
-  mlir::FailureOr<llvm::APInt> fnValue(llvm::StringRef fn,
-                                       llvm::ArrayRef<llvm::APInt> args,
-                                       unsigned width, std::string &error);
-
-private:
-  FuzzInputs();
-  class Impl;
-  std::unique_ptr<Impl> impl;
-  friend class FuzzStrategyRunner;
 };
 
 //===----------------------------------------------------------------------===//

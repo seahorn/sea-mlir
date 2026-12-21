@@ -1,10 +1,13 @@
 # Fuzz guidance as a library (design)
 
-Status: steps 0 and 1 of the refactor plan (section 12) are
-implemented: the shared block numbering, and the program map,
+Status: steps 0 to 2 of the refactor plan (section 12) are
+implemented: the shared block numbering; the program map,
 `include/sea/Interp/FuzzMap.h` (`lib/Interp/FuzzMap.cpp`, unit test
 `unittests/FuzzMap`, run by `test/Interp/fuzz/fuzz-map.mlir`), from which
-the fuzzer and `--fuzz-serve` take their ids. The rest of the API is
+the fuzzer and `--fuzz-serve` take their ids; and the inputs,
+`include/sea/Interp/FuzzInputs.h` (`lib/Interp/FuzzInputs.cpp`, with the
+library-private `lib/Interp/FuzzInputsImpl.h`), through which they read
+their input values. The rest of the API is
 sketched in `unittests/FuzzGuidance/sketch/sea/Interp/FuzzTrace.h` and
 `FuzzGuidance.h` (declarations; the object library
 `sea-fuzz-guidance-header-check` compiles them). Each part stays out of
@@ -346,6 +349,14 @@ of first reads is part of the random stream. An executor:
 - is deterministic: the same answers from `FuzzInputs` give the same
   trace and end.
 
+Only the library creates a `FuzzInputs`: its constructor is private, and
+its strategy side, `FuzzInputs::Impl` (the preset, the seed's text, the
+values read, the fresh-value callback), is defined in
+`lib/Interp/FuzzInputsImpl.h`, which is not installed; `Impl::make` is
+the one way to make one. The callback is the strategy's: `FuzzInputs`
+draws no random numbers. A preset value of another width than the read
+is ignored and the key gets a fresh value, as `FuzzSource` did.
+
 The values read, in today's key order (`Key`: site, context text, cell,
 function), are the trial's input in the `--input` syntax, so every trial
 of every executor replays with `sea-run --input-file`. The key order is
@@ -654,7 +665,13 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    `inv` / `post` regions and a `sea.cond_br` to one block twice.
 2. **FuzzInputs.** `FuzzSource` becomes `FuzzInputs` plus the
    interpreter's `NondetSource` wrapper; key order unchanged. Gate:
-   byte-identical.
+   byte-identical. Done: `FuzzInputs` in `include/sea/Interp/FuzzInputs.h`
+   (a header of its own, as the map; the sketch had it in `FuzzTrace.h`),
+   created only through the library-private `FuzzInputs::Impl` (no friend
+   class: the sketch's `FuzzStrategyRunner` is step 4's); the wrapper
+   `FuzzNondetSource`, `Key` and `Entry` in `lib/Interp/FuzzInputsImpl.h`.
+   The failure of a read in a replay on a key the executor did not read
+   (section 6) comes with the replays, in step 4.
 3. **FuzzTrace and FuzzGuidance.** The hooks write a `FuzzTrace`;
    `Fuzzer::trial` calls `absorb`; the guidance functions move. Gate:
    byte-identical; throughput: `steps/s` of `sea-run --fuzz=20000 --seed=1`

@@ -28,6 +28,16 @@ Each item is described in full in its entry below.
   `sea::FuzzServer` is made by `FuzzServer::create(program, options,
   error)`, which fails only when the map's postcondition fails; its
   constructor is private. Output does not change.
+- Developer package: `include/sea/Interp/FuzzInputs.h`, the inputs of the
+  fuzz guidance library (docs/design/FuzzGuidance.md, step 2 of its
+  refactor plan). `sea::FuzzInputs` is where an executor reads a trial's
+  input values: `value(site, ctx, width)`, `cell(site, ctx, object, addr,
+  cellWidth)` and `fnValue(fn, args, width)`. A key has one value per
+  trial; a key without one gets a fresh value from the strategy at its
+  first read. Only the library creates one. The fuzzer and
+  `--fuzz-serve` read their inputs through it, the interpreter through a
+  library-internal `NondetSource` wrapper that keeps the origins of the
+  values and the bounded math ops. Output does not change.
 
 ### Fixes
 
