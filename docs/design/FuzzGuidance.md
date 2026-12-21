@@ -856,7 +856,9 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      `steps,status,paths,gate-counts,blocked,frontier-mean,cmp-counts,blocked-before-assert-false,failure-counts,mcmc`.
    - Gates: byte-identical (`utils/output-diff.py`, the matrix above,
      over the standalone programs of `test/Interp` and `test/VC` and a
-     split corpus); `test/Interp/fuzz/fuzz-executor.mlir` runs the test
+     split corpus (the workaround, one file per program, before
+     output-diff ran each program of a module separately));
+     `test/Interp/fuzz/fuzz-executor.mlir` runs the test
      driver `sea-fuzz-executor-test` (`unittests/FuzzExecutor`): its
      honest executor (the interpreter behind the public interface only)
      gives sea-run's report but for the `fuzz.executor` line, the ledger

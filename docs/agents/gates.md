@@ -476,14 +476,58 @@ sides fail alike, which compares identical.
 `seam-stats`, `smt2`, `run` and `fuzz`, and defaults `--timeout` to 30
 seconds (300 otherwise); a timeout still makes the status `incomplete`. Each
 excluded program is a `quick-excluded:` line, and the `skipped:` line counts
-the jobs left out. The full mode runs everything except four known non-terminating jobs
-(`NONTERMINATING`: `lambda` on `nki-dyn-add-M4H4-good`, `nki-dyn-add-M4H4-nopre`
-and `nki-scatter-K4-int8`, `reach` on `array_list_swap`; each runs past 1200 s
-and takes up to 96 GB). They show as `nonterminating-skipped:` lines and a
+the jobs left out. The full mode runs everything except four known
+non-terminating jobs (`NONTERMINATING`: `lambda` on
+`nki-dyn-add-M4H4-good`, `nki-dyn-add-M4H4-nopre` and `nki-scatter-K4-int8`,
+`reach` on `array_list_swap`; each runs past 1200 s and takes up to 96 GB).
+They show as `nonterminating-skipped:` lines and a
 `skipped-nonterminating: <n>` line; `--include-nonterminating` runs them. The
 list was measured once
 (one side, text, `--timeout 30`); re-measure when the quick run
 over `test/VC` and `test/Interp` grows well past ten minutes.
+
+An input of several programs runs every entry once per program, with
+`--program=<name>`, as the job `<input>@<name>` (an entry whose arguments
+name `--program` runs once). The programs are the top-level `sea.program`
+ops of the module as each build's `sea-opt` prints it, so `sea-opt` must be
+in both bin directories; it runs only on inputs whose text holds
+`sea.program` twice or more. Builds that list different programs give
+`programs: <input> error why=...` and no job. A job that both sides refuse
+with "several programs; pick one with --program" is an error, never
+identical. The `programs:` line counts the inputs with several programs.
+When either build's listing fails with a reason (a program name that is not
+a bare identifier, such as `@"a b"`), the input gives
+`programs: <input> error why=...` with that reason and does not run.
+
+A gate with the fuzz matrix (docs/design/FuzzGuidance.md, section 12)
+over `test/Interp` and `test/VC` runs a Release build (`build-release`)
+with a `--timeout` long enough for the slow programs. Programs that run
+long under `sea-run`, such as a loop up to an i32 nondet or a box over a
+huge count, are slow rather than non-terminating. They stay in, and a
+timeout makes the status `incomplete`. On a Release build at
+`--timeout 120` (13139 of 14289 jobs run), 130 jobs timed out,
+all on these programs: `Interp/mem/fill-limit@at_limit`,
+`Interp/sea-loop@forever` (stops at sea-run's --max-steps limit, 1e6 steps
+per trial), `VC/box-set/replay-step-limit`, `VC/Inputs/z3-memout@sort`,
+`VC/instantiate-assumes@*` and `VC/instantiate-assumes-refused`,
+`VC/loop-summary-mixed@{cfg_ok,loop_ok}`,
+`VC/loop-summary-shadow@{flags,flags_bad}`. A Debug build at 20 s timed
+out on 501 jobs: these programs and more, among them
+`Interp/box-all@*`, `VC/unroll-check-cuts*`, `VC/loop-summary@*` and
+`VC/form@loop`, which runs to the step limit on some seeds. A timeout on a
+listed program is expected and is not a hang. A timeout anywhere else is
+new and needs a look.
+
+Three more programs are slow: `Interp/loop@forever`,
+`VC/unroll-bound@irreducible` and `VC/unroll-check-cuts@vacuous` run to
+sea-run's `--max-steps` limit of 1e6 steps on every trial, so their fuzz
+entries take a long time. They terminate at that limit and stay in.
+
+Crash backtraces compare across checkouts: in ` #N` frame lines the
+source paths are masked to `<src>/` (each side's build and source
+directories, and any directory before a `/../`: with ccache an object may
+come from another checkout's build). File, line and column stay, so a
+moved line in a frame is a difference.
 
 An input that is neither a directory nor a file is an error
 (`error: no input <path>`, status 2).

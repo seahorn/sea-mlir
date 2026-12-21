@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
+
+A minor release with the pins of 0.13.1 (docs/Release.md, "Version numbers
+of the 0.x preview"). The public API is new and some interfaces change.
+New: the fuzz guidance library, a developer package of five headers in
+`include/sea/Interp` (`FuzzMap.h`, `FuzzInputs.h`, `FuzzTrace.h`,
+`FuzzGuidance.h` and `FuzzExecutor.h`) with which an external executor
+runs the trials of `sea-run --fuzz`; docs/guide/fuzz-executors.md is the
+guide and `test/DevPackage/Inputs/fuzz-ext` the example executor. The
+interfaces have no stability promise: pin a commit. An executor can hide
+a finding but cannot make one, because the library replays every finding
+in the interpreter. Breaking: the `sea::FuzzServer` constructor is
+private and `FuzzServer::create(program, options, error)` makes one.
+Output changes: a `--fuzz-sync` file skipped for a value that does not
+fit its site no longer adds the coverage of its partial run, the block
+ids of a program with `sea.loop` change, and the report of
+`sea::fuzzWith` has a `fuzz.executor` line (`sea-run` does not print
+it). Fixes: `sea-run --fuzz` no longer crashes on an address load in a
+blocked condition, and a pointer field of a struct shows as `?`.
+`utils/output-diff.py` now runs per program. Some output formats change;
+the entries under "Changes that affect parsers of the output" list them.
 
 ### Changes that affect parsers of the output
 
@@ -97,6 +117,20 @@ Each item is described in full in its entry below.
 
 ### Fixes
 
+- `sea-run --fuzz` failed (an assertion; undefined behaviour in builds
+  without assertions) while it printed the `cond=`
+  field of `fuzz.blocked` and `fuzz.gate-closed` when the condition read
+  an address or a pointer from a `sea.mem.nondet` (a load of
+  `!sea.addr` or `!sea.ptr`): the condition writer took the load's width
+  as an integer's. A load of an address now shows as
+  `(load:<w> s<N>@<addr>)`, `w` the address's width, as an integer load;
+  a load of a pointer stops the walk with `?` (a pointer is not a bit pattern
+  of its cells; docs/reference/fuzzing.md, "For agents"). For the same
+  reason a pointer field of a struct (`struct.extract` of a `!sea.ptr`)
+  now stops the walk with `?`: it showed as `(struct.extract s<N> <i>)`
+  and listed site N in `sites=`, though the pointer leaves of a
+  `sea.struct.nondet` are null, not its bits. No other output changes.
+
 - The fuzzer numbered only the blocks of the program body: every block
   inside a `sea.loop` got id 0. `blocks=` could exceed `blocks-total=`,
   `--fuzz-coverage-out` listed `block: 0` and `edge: 0 0` once per loop
@@ -110,6 +144,22 @@ Each item is described in full in its entry below.
   blocks of the program body only (the targets of
   `--reach-targets=blocks`); a file naming a block inside a `sea.loop` is
   refused as before.
+- `utils/output-diff.py` compared nothing on a module of several
+  programs: both builds refused it ("several programs; pick one with
+  --program") and the job counted as identical, about half of `test/VC`
+  and `test/Interp`. Such an input now runs every entry once per program
+  with `--program=<name>`, job `<input>@<name>`; the programs are the
+  top-level `sea.program` ops as each build's `sea-opt` prints the module
+  (`sea-opt` must be in both bin dirs; builds listing different programs
+  are an error of the input). A job both sides refuse with "pick one" is
+  an error. A new `programs:` line counts the inputs with several
+  programs. When either build's listing fails with a reason (a quoted
+  program name), the input gives `programs: <input> error why=<reason>` and
+  does not run; the status is `incomplete`.
+- `utils/output-diff.py` masks the source paths of crash backtrace frames
+  (the build and source dirs of each side, and a compile dir before
+  `/../`, which ccache may take from another checkout): the same crash in
+  two checkouts compares identical. Lines and columns are kept.
 
 ## 0.13.1
 
