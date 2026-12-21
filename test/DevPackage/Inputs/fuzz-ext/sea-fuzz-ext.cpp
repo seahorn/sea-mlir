@@ -4,7 +4,7 @@
 //===- sea-fuzz-ext.cpp - an external fuzz executor -------------*- C++ -*-===//
 //
 // An executor of the fuzz guidance library outside sea-mlir
-// (docs/design/FuzzGuidance.md, step 5),
+// (docs/guide/fuzz-executors.md; docs/design/FuzzGuidance.md, step 5),
 // built against the developer package: the public headers
 // include/sea/Interp/Fuzz*.h and the installed libraries, nothing else.
 //

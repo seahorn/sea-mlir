@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # An external fuzz executor over the sea-mlir developer package
-# (docs/design/FuzzGuidance.md, step 5): sea-fuzz-ext, a driver of fuzzWith with
+# (docs/guide/fuzz-executors.md): sea-fuzz-ext, a driver of fuzzWith with
 # an executor of its own. Configure with
 # -DSeaMLIR_DIR=<sea-mlir build or install>/lib/cmake/sea-mlir.
 cmake_minimum_required(VERSION 3.20.0)

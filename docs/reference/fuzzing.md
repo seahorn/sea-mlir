@@ -676,6 +676,7 @@ fuzz.blocked: 30 op=sea.assume at=p.mlir:5:3 sites=0 cond=(eq s0 1234)
 | `fuzz.limit: <runs> trial=<n> [file=<path>] op=<op> [site=<n>] at=<where> time=<s>` | one per operation that stopped runs at an interpreter limit or a layout error |
 | `fuzz.limit-message: <text>` | the message of the first such run |
 | `fuzz.trials: <n> seeds=<n> time=<s> execs/s=<n> steps=<n> steps/s=<n>` | trials run (seed runs included), time, trials per second, interpreter steps over all trials and per second ([Progress](#progress)) |
+| `fuzz.executor: name=<name> replays=<n> ledger=replays executor-counts=<fields>` | only from a driver of `fuzzWith` with its own executor, never from `sea-run`: the executor, the trials replayed in the interpreter, and the report fields that count trials not replayed ([Other executors](#other-executors)) |
 | `fuzz.ranges: <sites> value-sites=<n> assumes=<n> skipped=<n> draws=<n> mode=mix\|edge\|off share=<p> range-trials=<n> unread=<n>` | value sites with a range, of all value sites; the range assumes they come from, the recognized ones not used, and the values drawn from a range; the mode (`mix`: both generators, `edge`: range trials only, `off`: none, with `--fuzz-ranges=false` or a share of 0), the share of range trials asked for, the trials that were range trials, and the comparisons of sites that gave no range (`fuzz.range-unread` of `--fuzz-sites`) ([Ranges](#ranges)) |
 | `fuzz.status: halted=.. assert-failed=.. assume-blocked=.. step-limit=.. error=.. [lemma-violated=..] [memory-error=..]` | runs per status (`lemma-violated` when there are any, `memory-error` with `--defer-memory-errors`) |
 | `fuzz.deferred: <runs> memory-error=.. assume-blocked=.. step-limit=.. error=..` | `--defer-memory-errors`: the runs that went past a violation, by how they ended |
@@ -1021,6 +1022,17 @@ To write another strategy, keep `Server` and replace the loop: mutate kept
 inputs, solve one blocking condition with z3, or anything else.
 Throughput is bounded by the round trip of one request: a Python driver
 gets fewer runs per second than `--fuzz`, which runs in one process.
+
+## Other executors
+
+A project outside sea-mlir can run the trials with an executor of its own
+(compiled code for a fragment of sea) through the developer package and
+`sea::fuzzWith`, with the same strategies, files and report. The
+interpreter replays every trial with a first hit, every kept trial and
+the first failing or erring trial at each op; a difference stops the run
+with `fuzz.executor-mismatch`. The report has one more line,
+`fuzz.executor`. [Fuzzing with your own executor](../guide/fuzz-executors.md)
+describes it.
 
 ## Corpus files
 

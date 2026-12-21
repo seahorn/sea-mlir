@@ -14,6 +14,10 @@ Each item is described in full in its entry below.
   `edge:` and `path:` lines of `--fuzz-coverage-out`, and the `new`
   lists and `blocks_total` of `--fuzz-serve`. Programs without `sea.loop`
   keep their ids and output.
+- A new line, `fuzz.executor: name=<name> replays=<n> ledger=replays
+  executor-counts=<fields>`, right after `fuzz.trials` in the report of
+  `sea::fuzzWith` (a driver with its own executor that prints with
+  `sea::printFuzzReport`). `sea-run` does not print it.
 
 ### Changes
 
@@ -75,6 +79,21 @@ Each item is described in full in its entry below.
   sea-run does; `sea::fuzz` runs the interpreter through a
   library-private path, without replays. sea-run's output does not
   change.
+- Developer package: an example of an external fuzz executor,
+  `test/DevPackage/Inputs/fuzz-ext` (docs/design/FuzzGuidance.md, step 5
+  of its refactor plan): `sea-fuzz-ext`, a driver of `fuzzWith` built
+  against the package, whose executor compiles a fragment of sea (integer
+  code in CFG blocks with `sea.nondet` outside loops, `sea.assume`,
+  `sea.assert`) into a register machine and refuses everything else in
+  `prepare`. `just dev-package-check` builds it against the build tree
+  and an install, and runs it: a failing assert that the replay confirms,
+  the statuses and coverage of `sea-run` on the same seed, and the
+  refusal of a memory site. A new guide page,
+  docs/guide/fuzz-executors.md, describes the interface: the
+  headers, how to write an executor, the step rule, the refusals, the
+  replays and what a wrong executor can and cannot do, the errors and the
+  `fuzz.executor` line; docs/guide/extending.md and
+  docs/reference/fuzzing.md point to it.
 
 ### Fixes
 

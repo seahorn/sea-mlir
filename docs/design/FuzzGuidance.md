@@ -1,29 +1,28 @@
 # Fuzz guidance as a library (design)
 
-Status: steps 0 to 5 of the refactor plan (section 12) are
-implemented: the shared block numbering; the program map,
-`include/sea/Interp/FuzzMap.h` (`lib/Interp/FuzzMap.cpp`, unit test
-`unittests/FuzzMap`, run by `test/Interp/fuzz/fuzz-map.mlir`), from which
-the fuzzer and `--fuzz-serve` take their ids; the inputs,
+Status: implemented, all steps of the refactor plan (section 12): the
+shared block numbering; the program map, `include/sea/Interp/FuzzMap.h`
+(`lib/Interp/FuzzMap.cpp`, unit test `unittests/FuzzMap`, run by
+`test/Interp/fuzz/fuzz-map.mlir`), from which the fuzzer and
+`--fuzz-serve` take their ids; the inputs,
 `include/sea/Interp/FuzzInputs.h` (`lib/Interp/FuzzInputs.cpp`, with the
 library-private `lib/Interp/FuzzInputsImpl.h`), through which they read
 their input values; and the trace and the guidance,
 `include/sea/Interp/FuzzTrace.h` and `include/sea/Interp/FuzzGuidance.h`
 (`lib/Interp/FuzzTrace.cpp`, `lib/Interp/FuzzGuidance.cpp`, unit test
 `unittests/FuzzTrace`, run by `test/Interp/fuzz/fuzz-trace.mlir`): the
-interpreter records each trial into a trace, which the guidance reads;
-and the executor interface and `fuzzWith`,
-`include/sea/Interp/FuzzExecutor.h` (in `lib/Interp/Fuzz.cpp`, with the
-library-private path of `fuzz()` in `lib/Interp/FuzzRunner.h`, and the
-report printer `printFuzzReport` in `lib/Interp/FuzzReport.cpp`; test
-driver `unittests/FuzzExecutor`, run by
+interpreter records each trial into a trace, which the guidance reads; and
+the executor interface and `fuzzWith`, `include/sea/Interp/FuzzExecutor.h`
+(in `lib/Interp/Fuzz.cpp`, with the library-private path of `fuzz()` in
+`lib/Interp/FuzzRunner.h`, and the report printer `printFuzzReport` in
+`lib/Interp/FuzzReport.cpp`; test driver `unittests/FuzzExecutor`, run by
 `test/Interp/fuzz/fuzz-executor.mlir`). The object library
 `sea-fuzz-guidance-header-check` (`unittests/FuzzGuidance`) checks the
-properties of the public headers that no run shows; and the
-developer-package example, an external executor
-(`test/DevPackage/Inputs/fuzz-ext`, run by `just dev-package-check`).
-Step 6 (the user documentation) remains.
-Section 13 lists the decisions on the questions this design left open.
+properties of the public headers that no run shows. The
+developer-package example, an external executor, is
+`test/DevPackage/Inputs/fuzz-ext` (run by `just dev-package-check`); the
+user documentation is docs/guide/fuzz-executors.md. Section 13 lists the
+decisions on the questions this design left open.
 
 ## 1. Goal
 
@@ -941,6 +940,15 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      the end).
 6. **Documentation.** A section in docs/guide/extending.md and in
    docs/reference/fuzzing.md; this note's status.
+
+   Done: a guide page of its own, docs/guide/fuzz-executors.md (the
+   headers, how to write an executor, the step rule, the refusals, the
+   replays and the trust boundary, the errors, the `fuzz.executor` line,
+   the example), with short sections pointing to it in
+   docs/guide/extending.md ("Fuzzing with your own executor") and
+   docs/reference/fuzzing.md ("Other executors", and the `fuzz.executor`
+   row of the output table). A section of extending.md alone would have
+   been most of that page.
 
 ## 13. Decisions on the open questions
 

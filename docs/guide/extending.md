@@ -136,6 +136,15 @@ the option off again, also after a failure (about 30 seconds;
 `utils/dev-package-check.sh`). `check-sea` runs these tests only in a build
 with the option on; `just release-check` runs them on its Release build.
 
+## Fuzzing with your own executor
+
+The developer package also has the fuzz guidance library: a driver can
+run the trials of `sea-run --fuzz` with an executor of its own (compiled
+code for a fragment of sea) and keep the fuzzer's strategies and report;
+the interpreter replays the trials that matter. [Fuzzing with your own
+executor](fuzz-executors.md) describes the interface, and
+`test/DevPackage/Inputs/fuzz-ext` is a complete example.
+
 ## ABI: what must match
 
 The libraries and the external project must be compiled alike. What can
