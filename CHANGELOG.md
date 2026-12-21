@@ -73,8 +73,7 @@ Each item is described in full in its entry below.
   has a `fuzz.executor` line, and its ledger counts the replays only.
   `sea::printFuzzReport` prints the `fuzz.*` lines of a report, as
   sea-run does; `sea::fuzz` runs the interpreter through a
-  library-private path, without replays (no library entry point runs an
-  executor's trials without them). sea-run's output does not
+  library-private path, without replays. sea-run's output does not
   change.
 
 ### Fixes

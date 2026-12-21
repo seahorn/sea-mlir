@@ -572,7 +572,11 @@ full `RunResult` of each trial for the report, and serves the
 interpreter-only options (`reachTargets`, `deferMemoryErrors`). sea-run's
 output is unchanged (the gates of section 12). Soundness rests on no
 mark an executor could set: the public interface has none, and an
-external executor reaches the strategies only through `fuzzWith`.
+external executor reaches the strategies only through `fuzzWith`, the
+one entry point the installed headers declare. The library also has an
+internal entry point without replays, `fuzz_detail::fuzzUnreplayed`,
+used by the ceiling test only (section 12, step 4); no installed header
+declares it.
 
 `fuzzWith` refuses, before any trial, a module with seaimp ops
 (`findSeaImpOp`, as sea-run does), `reachTargets`, `deferMemoryErrors`,
@@ -806,13 +810,10 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    - The strategy runner is the fuzzer of before (`Fuzzer` in
      `lib/Interp/Fuzz.cpp`), over one of three trial sources: the
      interpreter (`fuzz()`, `--fuzz-serve`), an executor with the replays
-     (`fuzzWith`), an executor without them (`fuzzUnreplayed`, declared
-     in the library-private `lib/Interp/FuzzRunner.h` under
-     `SEA_FUZZ_UNREPLAYED`). The last is test-only: the ceiling driver
-     compiles its own copy of `Fuzz.cpp` with that macro
-     (`unittests/FuzzExecutor/FuzzUnreplayed.cpp`), and the installed
-     library has no symbol that runs an executor's trials without
-     replays. The interpreter executor, `FuzzInterpreter` in
+     (`fuzzWith`), an executor without them
+     (`fuzz_detail::fuzzUnreplayed`, declared only in the library-private
+     `lib/Interp/FuzzRunner.h`, used only by the ceiling test). The
+     interpreter executor, `FuzzInterpreter` in
      the same header, is a `FuzzExecutor` that also hands out the full
      `RunResult`; it runs the trials of `fuzz()` and the replays of
      `fuzzWith`.
@@ -919,8 +920,8 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
   makes a trial a reference run, and `fuzzWith` has no switch that turns
   the replays off. Only the library-private path of `fuzz()` runs
   unreplayed interpreter trials (section 8); the null-executor ceiling is
-  measured by an in-tree unit test that compiles its own unreplayed
-  entry point (step 4), which the library does not have.
+  measured by an in-tree unit test through the internal entry point
+  `fuzz_detail::fuzzUnreplayed`, which no installed header declares.
 - **Contexts.** No library tracker; the rules are documented (section 5)
   so that an executor can handle sites in loops.
 - **Steps.** The interpreter's count, exactly (section 4); no block

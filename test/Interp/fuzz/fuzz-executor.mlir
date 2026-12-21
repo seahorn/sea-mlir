@@ -74,8 +74,8 @@
 // REACH: error: fuzz.executor-refused: reach targets are interpreter-only
 //
 // The strategy ceiling (docs/design/FuzzGuidance.md, section 10): a null
-// executor on the test-only path (fuzzUnreplayed), nothing replayed; a
-// measurement.
+// executor on the library's internal entry point without replays
+// (fuzz_detail::fuzzUnreplayed), nothing replayed; a measurement.
 // RUN: sea-fuzz-executor-test %s --program=main --ceiling=200 | FileCheck %s --check-prefix=CEIL
 // CEIL: ceiling: @main trials=200 null-trials/s={{[0-9]+}} interpreter-trials/s={{[0-9]+}} interpreter-steps={{[0-9]+}}
 

@@ -1876,16 +1876,12 @@ FailureOr<FuzzReport> fuzzWith(ProgramOp program, FuzzExecutor &executor,
   return fuzzOn(program, executor, seeds, options, /*replays=*/true, error);
 }
 
-#ifdef SEA_FUZZ_UNREPLAYED
-// Test-only (FuzzRunner.h): compiled into sea-fuzz-executor-test, never
-// into the library.
-FailureOr<FuzzReport> fuzzUnreplayed(ProgramOp program, FuzzExecutor &executor,
-                                     llvm::ArrayRef<CorpusEntryText> seeds,
-                                     const FuzzOptions &options,
-                                     std::string &error) {
+FailureOr<FuzzReport>
+fuzz_detail::fuzzUnreplayed(ProgramOp program, FuzzExecutor &executor,
+                            llvm::ArrayRef<CorpusEntryText> seeds,
+                            const FuzzOptions &options, std::string &error) {
   return fuzzOn(program, executor, seeds, options, /*replays=*/false, error);
 }
-#endif
 
 //===----------------------------------------------------------------------===//
 // The interpreter as an executor

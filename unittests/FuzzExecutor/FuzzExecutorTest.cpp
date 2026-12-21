@@ -27,8 +27,9 @@
 // for sea-run's --reach-targets (which fuzzWith refuses). It prints the
 // report as sea-run does (printFuzzReport, with the fuzz.gate lines), or
 // the error of fuzzWith (exit 1). --ceiling=N: the strategy ceiling
-// instead, trials/s of the null executor on the test-only path
-// (fuzzUnreplayed, FuzzUnreplayed.cpp: nothing replayed) next to the
+// instead, trials/s of the null executor on the library's internal entry
+// point (fuzz_detail::fuzzUnreplayed, FuzzRunner.h: nothing replayed) next
+// to the
 // interpreter's (sea::fuzz), N trials each; a measurement, no threshold.
 
 #include "FuzzRunner.h"
@@ -384,7 +385,7 @@ int main(int argc, char **argv) {
     TestExecutor null(Kind::Null);
     sea::Stopwatch t0;
     FailureOr<sea::FuzzReport> a =
-        sea::fuzzUnreplayed(program, null, {}, fo, error);
+        sea::fuzz_detail::fuzzUnreplayed(program, null, {}, fo, error);
     double s0 = t0.seconds();
     if (failed(a)) {
       llvm::errs() << "error: " << error << "\n";
