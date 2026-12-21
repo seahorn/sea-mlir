@@ -477,15 +477,23 @@ the answer; the fuzzer does not go on past it. A finding's report (its
 op, message, location, the assumptions it used) comes from its replay.
 
 The replays check the coverage claims (every first hit), the corpus
-(every entry later trials mutate) and every finding. They do not check
-everything the strategy acts on: the MCMC chain accepts or rejects a
-proposal by its cost, and a proposal that reached nothing new is not
-replayed, so a wrong executor can steer the chain. That misguides the
-search only; it cannot make a finding, since findings are replayed.
+(every entry later trials mutate) and every finding (the first failing
+or erring trial at each op). They do not check everything the strategy
+acts on: the MCMC chain accepts or rejects a proposal by its cost, and a
+proposal that reached nothing new is not replayed, so a wrong executor
+can steer the chain. That misguides the search only; it cannot make a
+finding, since findings are replayed.
 
 The same principle as for external passes (docs/guide/extending.md,
 "The text boundary") holds: what the report calls a finding is a run of
-the interpreter. The executor only decides which inputs are tried.
+the interpreter. The executor decides which inputs are tried and, for
+the trials not replayed, which of them count as failing. So a wrong
+executor can hide a finding but cannot make one: a failing run it
+reports with another status and no first hit is not replayed, and
+nothing compares it. The report's `status` counts are the executor's
+(`executor-counts=` names them). Sampling extra
+replays to catch this would be a knob with no tuned value; the boundary
+is stated instead.
 
 The assumption ledger (`assume.*` lines, `FuzzReport::assumptions`) of a
 run with an external executor counts the replayed runs only, and the
@@ -799,8 +807,12 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      `lib/Interp/Fuzz.cpp`), over one of three trial sources: the
      interpreter (`fuzz()`, `--fuzz-serve`), an executor with the replays
      (`fuzzWith`), an executor without them (`fuzzUnreplayed`, declared
-     in the library-private `lib/Interp/FuzzRunner.h`, used only by the
-     ceiling measurement). The interpreter executor, `FuzzInterpreter` in
+     in the library-private `lib/Interp/FuzzRunner.h` under
+     `SEA_FUZZ_UNREPLAYED`). The last is test-only: the ceiling driver
+     compiles its own copy of `Fuzz.cpp` with that macro
+     (`unittests/FuzzExecutor/FuzzUnreplayed.cpp`), and the installed
+     library has no symbol that runs an executor's trials without
+     replays. The interpreter executor, `FuzzInterpreter` in
      the same header, is a `FuzzExecutor` that also hands out the full
      `RunResult`; it runs the trials of `fuzz()` and the replays of
      `fuzzWith`.
@@ -813,9 +825,11 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      count of every comparison bucket either side touched, the flip
      distances, the path hash. The first difference ends the run:
      `fuzz.executor-mismatch: trial <n> of executor <name>: <difference>;
-     executor: <end>; interpreter: <end>[; input: <file>]`, the input
-     written to `mismatch-<trial>.txt` in `--fuzz-out` when it is set
-     (the header's status is the replay's).
+     executor: <end>[ (<message>)]; interpreter: <end>[ (<message>)]`,
+     each message when not empty. With `--fuzz-out` set, the input is
+     written to `mismatch-<trial>.txt` there (the header's status is the
+     replay's) and the error ends with `; input: <file>`, or with
+     `; input not written: <why>` when writing failed.
    - An `Error` end without `at` from an executor is refused as
      `fuzz.trace-invalid: at: ...` before the guidance reads the trial.
      Only for executors: the interpreter can end with an error before its
@@ -845,10 +859,14 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      gives sea-run's report but for the `fuzz.executor` line, the ledger
      and the times, with the corpus strategy and with the MCMC chain; the
      wrong executors (`halted` for a failing run, a skipped `compare`, a
-     read of a key the run does not reach, a value site read in another
-     context, a value other than the one read, one step too many) each
-     stop with `fuzz.executor-mismatch`, and an `error` end without its op
-     with `fuzz.trace-invalid`; the refusals; the ceiling (below).
+     skipped `passAssume`, another gate for a blocked run, a read of a
+     key the run does not reach, a value site read in another context, a
+     value other than the one read, one step too many) each stop with
+     `fuzz.executor-mismatch`, and an `error` end without its op with
+     `fuzz.trace-invalid`; the replay of the first failing trial at an op
+     with no first hit (`@hide`); a seed value that does not fit, reported
+     with the lookup's error; the refusals (the executor's `prepare`,
+     seaimp, deferred memory errors, reach targets); the ceiling (below).
    - The ceiling, `sea-fuzz-executor-test <file> --ceiling=20000
      --seed=1` on a Release build, trials/s of the null executor and of the
      interpreter (`fuzz()`): 5.3M / 70k (`test/Interp/fuzz/cond.mlir`),
@@ -901,7 +919,8 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
   makes a trial a reference run, and `fuzzWith` has no switch that turns
   the replays off. Only the library-private path of `fuzz()` runs
   unreplayed interpreter trials (section 8); the null-executor ceiling is
-  measured on that path by an in-tree unit test.
+  measured by an in-tree unit test that compiles its own unreplayed
+  entry point (step 4), which the library does not have.
 - **Contexts.** No library tracker; the rules are documented (section 5)
   so that an executor can handle sites in loops.
 - **Steps.** The interpreter's count, exactly (section 4); no block

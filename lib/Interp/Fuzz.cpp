@@ -1159,7 +1159,8 @@ LogicalResult Fuzzer::trial(Entry preset,
                      seedName.str());
       return success();
     }
-    error = end.message;
+    // the lookup's own error: an executor's message need not carry it
+    error = source.impl().badSeedError;
     return failure();
   }
   // errors are grouped by their op: an executor must give it
@@ -1206,7 +1207,9 @@ LogicalResult Fuzzer::trial(Entry preset,
   if (replay) {
     // the replay rules (docs/design/FuzzGuidance.md, "Replays"): a first
     // hit of any kind, a kept trial, the first failing or erring trial at
-    // its op
+    // its op. A kept trial need not have a first hit: the frontier reason
+    // compares with the kept trials' frontier (FuzzGuidance::kept), which
+    // trails the deepest when the keep mask left deeper trials out.
     bool firstAtOp =
         failing  ? atOp(report.failures) == report.failures.end()
         : erring ? atOp(report.memoryChecks) == report.memoryChecks.end() &&
@@ -1873,12 +1876,16 @@ FailureOr<FuzzReport> fuzzWith(ProgramOp program, FuzzExecutor &executor,
   return fuzzOn(program, executor, seeds, options, /*replays=*/true, error);
 }
 
+#ifdef SEA_FUZZ_UNREPLAYED
+// Test-only (FuzzRunner.h): compiled into sea-fuzz-executor-test, never
+// into the library.
 FailureOr<FuzzReport> fuzzUnreplayed(ProgramOp program, FuzzExecutor &executor,
                                      llvm::ArrayRef<CorpusEntryText> seeds,
                                      const FuzzOptions &options,
                                      std::string &error) {
   return fuzzOn(program, executor, seeds, options, /*replays=*/false, error);
 }
+#endif
 
 //===----------------------------------------------------------------------===//
 // The interpreter as an executor

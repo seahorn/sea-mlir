@@ -91,6 +91,7 @@ void FuzzInputs::Impl::reset(Entry preset,
   used.clear();
   text = seedText;
   badSeed = false;
+  badSeedError.clear();
   lastFresh = false;
 }
 
@@ -124,6 +125,8 @@ FailureOr<APInt> FuzzInputs::Impl::lookup(const Key &key, unsigned width,
     if (failed(p)) {
       error = "corpus value '" + it->second + "' for " + key.text() +
               " is not an i" + std::to_string(width) + " value";
+      if (!badSeed) // the first: the run stopped there
+        badSeedError = error;
       badSeed = true;
       return failure();
     }

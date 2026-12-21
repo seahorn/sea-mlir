@@ -88,6 +88,9 @@ public:
   /// Set when a seed value did not fit its site (the run stopped with an
   /// error that is the corpus's, not the program's).
   bool badSeed = false;
+  /// The lookup's error then: the fuzzer reports it, not the run's
+  /// message (an external executor's message need not carry it).
+  std::string badSeedError;
   /// The last lookup made a fresh value.
   bool lastFresh = false;
 

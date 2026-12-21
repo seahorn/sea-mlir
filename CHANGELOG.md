@@ -65,12 +65,16 @@ Each item is described in full in its entry below.
   or erring trial at each op, on exactly the values the executor read; a
   difference in the keys and values read, the end or the trace stops the
   run with `fuzz.executor-mismatch` (the input written to
-  `mismatch-<trial>.txt` in `--fuzz-out`). It refuses seaimp ops, deferred
+  `mismatch-<trial>.txt` in `--fuzz-out`), and an `error` end without
+  its op stops it with `fuzz.trace-invalid`. A wrong executor can hide a
+  finding (a failing trial it reports otherwise and that has no first
+  hit is not replayed) but cannot make one. It refuses seaimp ops, deferred
   memory errors and reach targets (`fuzz.executor-refused`). Its report
   has a `fuzz.executor` line, and its ledger counts the replays only.
   `sea::printFuzzReport` prints the `fuzz.*` lines of a report, as
   sea-run does; `sea::fuzz` runs the interpreter through a
-  library-private path, without replays. sea-run's output does not
+  library-private path, without replays (no library entry point runs an
+  executor's trials without them). sea-run's output does not
   change.
 
 ### Fixes

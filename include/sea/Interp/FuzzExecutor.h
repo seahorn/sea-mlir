@@ -54,14 +54,20 @@ struct FuzzSemantics {
 /// FuzzTrace, gives the op of an Error end (FuzzTrialEnd::at), and uses no
 /// randomness of its own. fuzzWith replays trials of every executor in the
 /// interpreter; a disagreement is an error of the executor
-/// (fuzz.executor-mismatch), never a finding.
+/// (fuzz.executor-mismatch), never a finding. The executor decides which
+/// inputs are tried and, for the trials not replayed, which of them count
+/// as failing: a wrong executor can hide a finding but cannot make one (a
+/// failing run it reports with another status and no first hit is not
+/// replayed; the report's status counts are the executor's).
 class FuzzExecutor {
 public:
   virtual ~FuzzExecutor();
   /// A short name for the report (`fuzz.executor: name=`).
   virtual llvm::StringRef name() const = 0;
   /// Readies the executor for `program` (the program it runs: the one the
-  /// driver wrote out and the replays read), whose ids are `map`. Fails
+  /// driver wrote out and the replays read), whose ids are `map`; `map`
+  /// stays valid until fuzzWith returns (the executor may keep a pointer
+  /// to it for its runs). Fails
   /// (with `error`) on a program or setting it does not implement: an op
   /// outside its fragment, sites with dynamic contexts it does not track,
   /// memory sites, bounded math ops, sea.apply or trigger axioms (unless

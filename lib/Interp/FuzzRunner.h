@@ -4,9 +4,9 @@
 //===- FuzzRunner.h - the library-private path of the fuzzer ----*- C++ -*-===//
 //
 // Library-private (not installed; docs/design/FuzzGuidance.md, sections 8
-// and 11): the interpreter as a fuzz executor, and the strategies run on
-// an executor without replays. sea::fuzz (sea-run --fuzz) runs the
-// strategies on the interpreter this way: its trials are interpreter
+// and 11): the interpreter as a fuzz executor, and (test-only) the
+// strategies run on an executor without replays. sea::fuzz (sea-run --fuzz)
+// runs the strategies on the interpreter this way: its trials are interpreter
 // runs, so nothing is replayed and the report keeps each trial's full
 // RunResult. No public interface marks a trial as a reference run; an
 // external executor reaches the strategies only through fuzzWith
@@ -56,14 +56,19 @@ private:
   ProgramOp program;
 };
 
+#ifdef SEA_FUZZ_UNREPLAYED
 /// The strategies of fuzzWith on `executor`, with no replay: its trials are
 /// taken as they are, and the report's ledger is empty. For the ceiling
-/// measurement of the strategy (unittests/FuzzExecutor, a null executor),
-/// never for a finding. Refuses what fuzzWith refuses.
+/// measurement of the strategy (a null executor), never for a finding.
+/// Refuses what fuzzWith refuses. Test-only: defined when Fuzz.cpp is
+/// compiled with SEA_FUZZ_UNREPLAYED, which only sea-fuzz-executor-test
+/// does (unittests/FuzzExecutor); no symbol of the library runs an
+/// executor's trials without replays.
 mlir::FailureOr<FuzzReport>
 fuzzUnreplayed(ProgramOp program, FuzzExecutor &executor,
                llvm::ArrayRef<CorpusEntryText> seeds,
                const FuzzOptions &options, std::string &error);
+#endif
 
 } // namespace sea
 

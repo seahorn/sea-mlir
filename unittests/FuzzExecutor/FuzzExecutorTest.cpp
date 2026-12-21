@@ -11,6 +11,9 @@
 //   lie-status     honest, but a failing run reports halted
 //   skip-compare   records its events through the interpreter's hooks and
 //                  leaves out the first comparison event of each trial
+//   skip-assume    the same, leaving out the first passed assume instead
+//   lie-gate       a blocked run names the next gate of the map (mod the
+//                  number of gates) as the one that blocked it
 //   extra-read     reads a key the run does not reach (a site the program
 //                  does not have)
 //   wrong-key      reads each value site in context [0] instead of its own
@@ -20,10 +23,12 @@
 //   refuse-memory  refuses programs with memory sites in prepare()
 //   null           one enter(0), halted, no reads (--ceiling only)
 //
-// It prints the report as sea-run does (printFuzzReport, with the
-// fuzz.gate lines), or the error of fuzzWith (exit 1). --ceiling=N: the
-// strategy ceiling instead, trials/s of the null executor on the
-// library-private path (fuzzUnreplayed: nothing replayed) next to the
+// --corpus=<path> gives seeds (sea-run's --corpus), --reach-targets asks
+// for sea-run's --reach-targets (which fuzzWith refuses). It prints the
+// report as sea-run does (printFuzzReport, with the fuzz.gate lines), or
+// the error of fuzzWith (exit 1). --ceiling=N: the strategy ceiling
+// instead, trials/s of the null executor on the test-only path
+// (fuzzUnreplayed, FuzzUnreplayed.cpp: nothing replayed) next to the
 // interpreter's (sea::fuzz), N trials each; a measurement, no threshold.
 
 #include "FuzzRunner.h"
@@ -36,6 +41,7 @@
 #include "sea/Interp/FuzzExecutor.h"
 #include "sea/Interp/Interpreter.h"
 #include "sea/Interp/ParseInput.h"
+#include "sea/Interp/ReachTargets.h"
 #include "sea/Support/Diag.h"
 #include "sea/Support/Output.h"
 #include "sea/Support/Timer.h"
@@ -59,6 +65,8 @@ enum class Kind {
   Honest,
   LieStatus,
   SkipCompare,
+  SkipAssume,
+  LieGate,
   ExtraRead,
   WrongKey,
   LieValue,
@@ -181,8 +189,8 @@ public:
     }
     InputsSource source(inputs, kind == Kind::WrongKey, kind == Kind::LieValue);
     sea::RunOptions opts = options;
-    if (kind == Kind::SkipCompare)
-      recordByHooks(opts, trace);
+    if (kind == Kind::SkipCompare || kind == Kind::SkipAssume)
+      recordByHooks(opts, trace, kind == Kind::SkipAssume);
     else
       opts.fuzzTrace = &trace;
     sea::RunResult r = sea::interpret(program, source, opts);
@@ -190,8 +198,11 @@ public:
     end.at = r.at;
     end.steps = r.steps;
     end.message = r.message;
-    if (r.status == sea::RunStatus::AssumeBlocked)
+    if (r.status == sea::RunStatus::AssumeBlocked) {
       end.gate = map->gateId(r.at);
+      if (kind == Kind::LieGate && end.gate)
+        end.gate = (*end.gate + 1) % map->gates.size();
+    }
     if (kind == Kind::LieStatus && r.status == sea::RunStatus::AssertFailed)
       end.status = sea::RunStatus::Halted;
     if (kind == Kind::MiscountSteps)
@@ -207,22 +218,29 @@ public:
 
 private:
   /// The trace through the hooks (an external executor's view), without
-  /// the first comparison event of the trial.
-  void recordByHooks(sea::RunOptions &opts, sea::FuzzTrace &trace) {
+  /// the first comparison event of the trial, or (`skipAssume`) without
+  /// its first passed assume.
+  void recordByHooks(sea::RunOptions &opts, sea::FuzzTrace &trace,
+                     bool skipAssume) {
     const sea::FuzzMap &m = *map;
     opts.onBlock = [&m, &trace](Block *from, Block *to) {
       unsigned t = *m.blockId(to);
       int64_t f = from ? int64_t(*m.blockId(from)) : -1;
       trace.enter(*m.edgeId(f, t));
     };
-    opts.onAssume = [&m, &trace](sea::AssumeOp a) {
+    auto skipped = std::make_shared<bool>(false);
+    opts.onAssume = [&m, &trace, skipped, skipAssume](sea::AssumeOp a) {
+      if (skipAssume && !*skipped) {
+        *skipped = true;
+        return;
+      }
       trace.passAssume(*m.gateId(a));
     };
-    auto skipped = std::make_shared<bool>(false);
-    opts.onCmp = [&m, &trace, skipped](Operation &op, sea::ICmpPredicate p,
-                                       const APInt &a, const APInt &b) {
+    opts.onCmp = [&m, &trace, skipped,
+                  skipAssume](Operation &op, sea::ICmpPredicate p,
+                              const APInt &a, const APInt &b) {
       unsigned c = *m.cmpId(&op);
-      if (!*skipped) {
+      if (!skipAssume && !*skipped) {
         *skipped = true;
         return;
       }
@@ -279,6 +297,8 @@ int main(int argc, char **argv) {
       cl::values(clEnumValN(Kind::Honest, "honest", ""),
                  clEnumValN(Kind::LieStatus, "lie-status", ""),
                  clEnumValN(Kind::SkipCompare, "skip-compare", ""),
+                 clEnumValN(Kind::SkipAssume, "skip-assume", ""),
+                 clEnumValN(Kind::LieGate, "lie-gate", ""),
                  clEnumValN(Kind::ExtraRead, "extra-read", ""),
                  clEnumValN(Kind::WrongKey, "wrong-key", ""),
                  clEnumValN(Kind::LieValue, "lie-value", ""),
@@ -299,6 +319,9 @@ int main(int argc, char **argv) {
   cl::opt<bool> keepGoing("keep-going", cl::init(false));
   cl::opt<bool> defer("defer-memory-errors", cl::init(false));
   cl::opt<std::string> outDir("fuzz-out");
+  cl::list<std::string> corpus("corpus", cl::desc("seed corpus files"));
+  cl::opt<bool> reach("reach-targets", cl::init(false),
+                      cl::desc("the checks as reach targets"));
   cl::opt<uint64_t> ceiling(
       "ceiling", cl::init(0),
       cl::desc("measure the strategy ceiling with this many trials"));
@@ -339,6 +362,20 @@ int main(int argc, char **argv) {
   fo.keepGoing = keepGoing;
   fo.deferMemoryErrors = defer;
   fo.outDir = outDir;
+  std::vector<sea::CorpusEntryText> seeds;
+  sea::SiteNames siteNames = sea::SiteNames::of(program);
+  for (const std::string &c : corpus)
+    if (failed(sea::readCorpus(c, seeds, error, {&siteNames}))) {
+      llvm::errs() << error << "\n";
+      return 2;
+    }
+  std::vector<sea::ReachTarget> targets;
+  if (reach) {
+    sea::ReachKinds kinds;
+    kinds.checks = true;
+    targets = sea::collectReachTargets(program, kinds);
+    fo.reachTargets = sea::reachTargetOps(targets);
+  }
 
   if (ceiling) {
     // the strategy's own cost per trial: the null executor, nothing
@@ -371,14 +408,14 @@ int main(int argc, char **argv) {
 
   TestExecutor executor(kind);
   FailureOr<sea::FuzzReport> rep =
-      sea::fuzzWith(program, executor, {}, fo, error);
+      sea::fuzzWith(program, executor, seeds, fo, error);
   if (failed(rep)) {
     llvm::outs().flush();
     llvm::errs() << "error: " << error << "\n";
     return 1;
   }
   sea::out::Emitter out(llvm::outs(), sea::out::Format::Text);
-  sea::printFuzzReport(out, *rep, fo, {}, /*gateLines=*/true);
+  sea::printFuzzReport(out, *rep, fo, seeds, /*gateLines=*/true);
   out.flush();
   return 0;
 }

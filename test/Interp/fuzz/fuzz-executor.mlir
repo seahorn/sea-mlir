@@ -29,6 +29,10 @@
 // STATUS: error: fuzz.executor-mismatch: trial {{[0-9]+}} of executor test: end: the executor's is halted sea.assert at {{.*}}, the interpreter's assert-failed sea.assert at
 // RUN: not sea-fuzz-executor-test %s --program=main --seed=1 --executor=skip-compare 2>&1 | FileCheck %s --check-prefix=CMP
 // CMP: error: fuzz.executor-mismatch: trial 1 of executor test: trace: comparison 0 bucket {{.*}} evaluations for the interpreter, 0 for the executor
+// RUN: not sea-fuzz-executor-test %s --program=gates --seed=1 --executor=skip-assume 2>&1 | FileCheck %s --check-prefix=SKIPA
+// SKIPA: error: fuzz.executor-mismatch: trial {{[0-9]+}} of executor test: trace: assume passed
+// RUN: not sea-fuzz-executor-test %s --program=gates --seed=1 --executor=lie-gate 2>&1 | FileCheck %s --check-prefix=GATE
+// GATE: error: fuzz.executor-mismatch: trial 1 of executor test: end: the executor's is assume-blocked sea.assume at {{.*}} gate=0 steps={{[0-9]+}}, the interpreter's assume-blocked sea.assume at {{.*}} gate=1 steps=
 // RUN: not sea-fuzz-executor-test %s --program=main --seed=1 --executor=extra-read 2>&1 | FileCheck %s --check-prefix=EXTRA
 // EXTRA: error: fuzz.executor-mismatch: trial 1 of executor test: inputs: the executor read site 1, which the interpreter did not read
 // RUN: not sea-fuzz-executor-test %s --program=main --seed=1 --executor=wrong-key 2>&1 | FileCheck %s --check-prefix=KEY
@@ -37,6 +41,19 @@
 // STEPS: error: fuzz.executor-mismatch: trial 1 of executor test: end: the executor's is {{.*}} steps=[[N:[0-9]+]], the interpreter's {{.*}} steps=
 // RUN: not sea-fuzz-executor-test %s --program=main --seed=1 --executor=no-at 2>&1 | FileCheck %s --check-prefix=NOAT
 // NOAT: error: fuzz.trace-invalid: at: an error end without the op it stopped at
+//
+// A seed value that does not fit its site: the error is the lookup's, not
+// the executor's message (no-at ends every trial with message "no-at").
+// RUN: printf '0=300\n' > %t/wide.txt
+// RUN: not sea-fuzz-executor-test %s --program=main --executor=no-at --corpus=%t/wide.txt 2>&1 | FileCheck %s --check-prefix=WIDE
+// WIDE: error: {{.*}}wide.txt: corpus value '300' for site 0 is not an i8 value
+//
+// A failing trial with no first hit (the assert is in the entry block,
+// comparisons are off): replayed as the first failing trial at its op,
+// next to the first trial, and no other.
+// RUN: sea-fuzz-executor-test %s --program=hide --fuzz=2000 --seed=1 --fuzz-cmp=false --keep-going | FileCheck %s --check-prefix=HIDE
+// HIDE: fuzz.failure: {{[0-9]+}} trial={{[0-9]+}}
+// HIDE: fuzz.executor: name=test replays=2 ledger=replays
 //
 // A wrong value: the input that reproduces the reference run is written to
 // --fuzz-out, and sea-run replays it.
@@ -53,9 +70,12 @@
 // DEFER: error: fuzz.executor-refused: deferred memory errors are interpreter-only
 // RUN: not sea-fuzz-executor-test %S/Inputs/fuzz-executor-seaimp.mlir 2>&1 | FileCheck %s --check-prefix=IMP
 // IMP: error: fuzz.executor-refused: the module has seaimp ops (seaimp.var)
+// RUN: not sea-fuzz-executor-test %s --program=main --reach-targets 2>&1 | FileCheck %s --check-prefix=REACH
+// REACH: error: fuzz.executor-refused: reach targets are interpreter-only
 //
 // The strategy ceiling (docs/design/FuzzGuidance.md, section 10): a null
-// executor on the library-private path, nothing replayed; a measurement.
+// executor on the test-only path (fuzzUnreplayed), nothing replayed; a
+// measurement.
 // RUN: sea-fuzz-executor-test %s --program=main --ceiling=200 | FileCheck %s --check-prefix=CEIL
 // CEIL: ceiling: @main trials=200 null-trials/s={{[0-9]+}} interpreter-trials/s={{[0-9]+}} interpreter-steps={{[0-9]+}}
 
@@ -81,6 +101,28 @@ sea.program @main {
   sea.assert %f
   sea.halt
 ^ok:
+  sea.halt
+}
+
+// Two assumes (gates 0 and 1) that x can pass or be blocked by.
+sea.program @gates {
+  %x = sea.nondet "x" [0] : i8
+  %c100 = sea.const 100 : i8
+  %c3 = sea.const 3 : i8
+  %lt = sea.icmp ult, %x, %c100 : i8
+  sea.assume %lt
+  %gt = sea.icmp ugt, %x, %c3 : i8
+  sea.assume %gt
+  sea.halt
+}
+
+// A failing assert in the entry block: no trial with x == 6 has a first
+// hit when comparisons are off.
+sea.program @hide {
+  %x = sea.nondet "x" [0] : i8
+  %c6 = sea.const 6 : i8
+  %ne = sea.icmp ne, %x, %c6 : i8
+  sea.assert %ne
   sea.halt
 }
 
