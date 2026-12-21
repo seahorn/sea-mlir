@@ -126,6 +126,13 @@ RUN: not %{od} --old %sea_bin --new %t/one --matrix %t/runonly %t/multi.mlir | F
 LISTS: programs: multi error why=program-lists_old=first,second_new=first
 LISTS: status: incomplete
 
+// A program name that is not a bare identifier is not listed: the reason is
+// reported and the input does not run.
+RUN: not %{od} --old %sea_bin --new %sea_bin --matrix %t/runonly %t/quoted.mlir | FileCheck %s --check-prefix=QUOTED
+QUOTED: programs: quoted error why=program-lists_old=quoted-program-name="a_new=quoted-program-name="a
+QUOTED-NOT: quoted run
+QUOTED: status: incomplete
+
 // Listing needs sea-opt in both bin directories.
 RUN: mkdir -p %t/noopt && ln -s %sea_bin/sea-run %t/noopt/sea-run
 RUN: not %{od} --old %sea_bin --new %t/noopt --matrix %t/runonly %t/multi.mlir 2>&1 | FileCheck %s --check-prefix=NOOPT
@@ -170,6 +177,13 @@ sea.program @first {
 }
 sea.program @second {
   %y = sea.nondet "nd" [0] : i16
+  sea.halt
+}
+//--- quoted.mlir
+sea.program @"a b" {
+  sea.halt
+}
+sea.program @c {
   sea.halt
 }
 //--- opt-none.sh

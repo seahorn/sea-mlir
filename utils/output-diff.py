@@ -610,7 +610,7 @@ PROGRAM_OPTION = {"sea-vc": "--program", "sea-run": "--program"}
 # indented deeper): the tools take the programs among the module's
 # top-level ops
 PROGRAM_LINE = re.compile(r"^  sea\.program @(\S+?)(?=[ {]|$)", re.M)
-BARE_NAME = re.compile(r"[A-Za-z_][\w$.-]*")
+BARE_NAME = re.compile(r"[A-Za-z_][\w$.]*")
 
 
 def maybe_several(path):
@@ -660,6 +660,11 @@ def programs_of(path, sides, timeout):
         return None, None
     got = {side: list_programs(bindir, path, timeout) for side, bindir in sides}
     (old, why_o), (new, why_n) = got["old"], got["new"]
+    if why_o or why_n:
+        # a refused listing (a quoted name, a sea-opt failure) with several
+        # programs in the text: no job, never one job that hides the reason
+        what = lambda n, w: ",".join(n) if n is not None else w
+        return None, f"program-lists old={what(old, why_o)} new={what(new, why_n)}"
     if all(n is None or len(n) < 2 for n in (old, new)):
         # one job; where the builds differ, the job's comparison shows it
         return None, None
@@ -862,10 +867,10 @@ def self_test():
     # the programs of a module as sea-opt prints it: top-level ones only
     printed = (
         "module {\n  sea.program @a {\n    sea.halt\n  }\n"
-        "  sea.program @b.c-1 attributes {x} {\n  }\n"
+        "  sea.program @b.c1 attributes {x} {\n  }\n"
         "  builtin.module {\n    sea.program @inner {\n    }\n  }\n}\n"
     )
-    check("program names", PROGRAM_LINE.findall(printed), ["a", "b.c-1"])
+    check("program names", PROGRAM_LINE.findall(printed), ["a", "b.c1"])
     # jsonl: string fields, time-named decimals, stat values by key
     j1 = (
         '{"kind":"stat","key":"tool.version","value":"sea-mlir 0.1.0 (a)",'

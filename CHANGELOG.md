@@ -133,7 +133,9 @@ Each item is described in full in its entry below.
   (`sea-opt` must be in both bin dirs; builds listing different programs
   are an error of the input). A job both sides refuse with "pick one" is
   an error. A new `programs:` line counts the inputs with several
-  programs.
+  programs. When either build's listing fails with a reason (a quoted
+  program name), the input gives `programs: <input> error why=<reason>` and
+  does not run; the status is `incomplete`.
 - `utils/output-diff.py` masks the source paths of crash backtrace frames
   (the build and source dirs of each side, and a compile dir before
   `/../`, which ccache may take from another checkout): the same crash in
