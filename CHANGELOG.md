@@ -1,5 +1,116 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+Each item is described in full in its entry below.
+
+- The fuzzer's block ids of a program with `sea.loop` change: the blocks
+  of `sea.loop` bodies get ids of their own, in the order of
+  `sea-stamp-block-ids`, so the blocks after a loop are renumbered and
+  `blocks-total` counts the loop blocks. This changes `fuzz.coverage:`
+  (`blocks=`, `blocks-total=`, `edges=`), the `totals:`, `block:`,
+  `edge:` and `path:` lines of `--fuzz-coverage-out`, and the `new`
+  lists and `blocks_total` of `--fuzz-serve`. Programs without `sea.loop`
+  keep their ids and output.
+- A new line, `fuzz.executor: name=<name> replays=<n> ledger=replays
+  executor-counts=<fields>`, right after `fuzz.trials` in the report of
+  `sea::fuzzWith` (a driver with its own executor that prints with
+  `sea::printFuzzReport`). `sea-run` does not print it.
+
+### Changes
+
+- Developer package: `include/sea/Interp/FuzzMap.h`, the program map of
+  the fuzz guidance library (docs/design/FuzzGuidance.md, step 1 of its
+  refactor plan).
+  `sea::FuzzMap::of(program, error)` lists a program's CFG blocks, the
+  edges between them (id 0: the entry), its gates (`blockingOpsOf`), its
+  comparisons and their roles, and its input sites with their static and
+  dynamic contexts; the fuzzer and `--fuzz-serve` take their ids from it.
+  A failing postcondition (`fuzz-map.postcondition`) is a bug of the map.
+  `sea::FuzzServer` is made by `FuzzServer::create(program, options,
+  error)`, which fails only when the map's postcondition fails; its
+  constructor is private. Output does not change.
+- Developer package: `include/sea/Interp/FuzzInputs.h`, the inputs of the
+  fuzz guidance library (docs/design/FuzzGuidance.md, step 2 of its
+  refactor plan). `sea::FuzzInputs` is where an executor reads a trial's
+  input values: `value(site, ctx, width)`, `cell(site, ctx, object, addr,
+  cellWidth)` and `fnValue(fn, args, width)`. A key has one value per
+  trial; a key without one gets a fresh value from the strategy at its
+  first read. Only the library creates one. The fuzzer and
+  `--fuzz-serve` read their inputs through it, the interpreter through a
+  library-internal `NondetSource` wrapper that keeps the origins of the
+  values and moves the value of a bounded math op into its bound. Output does not change.
+- Developer package: `include/sea/Interp/FuzzTrace.h` and
+  `include/sea/Interp/FuzzGuidance.h`, the trace and the guidance of the
+  fuzz guidance library (docs/design/FuzzGuidance.md, step 3 of its
+  refactor plan). `sea::FuzzTrace` is a flat per-trial buffer that an
+  executor writes through inline recorders (`enter(edge)`,
+  `passAssume(gate)`, `compare(cmp, bucket)`, `distance(cmp, flip)`);
+  `sea::FuzzGuidance` reads it after each trial (`absorb`), keeps the
+  coverage, the keep rule and the MCMC cost, and fills the report. A
+  trace is made for one program map (`FuzzTrace(map, cmps)`) and its
+  buffers are private; `absorb` checks its shape first and refuses a
+  broken one (`fuzz.trace-invalid: <what>`), which stops the run. The
+  interpreter records into a trace when `RunOptions::fuzzTrace` is set;
+  the hooks `onBlock`, `onAssume` and `onCmp` stay. `FuzzReport` gains
+  `coveredEdges`, `coveredAssumes` and `pathHashes`. Output does not
+  change, except that a `--fuzz-sync` file skipped for a value that does
+  not fit its site no longer adds the coverage of its partial run.
+- Developer package: `include/sea/Interp/FuzzExecutor.h`, the executor
+  interface and the entry point of the fuzz guidance library
+  (docs/design/FuzzGuidance.md, step 4 of its refactor plan). An
+  executor (`sea::FuzzExecutor`) refuses what it does not implement in
+  `prepare(program, map, semantics)` and runs one trial in `run(inputs,
+  trace)`. `sea::fuzzWith(program, executor, seeds, options)` runs the
+  strategies of `sea-run --fuzz` on it and replays in the interpreter
+  every trial with a first hit, every kept trial and the first failing
+  or erring trial at each op, on exactly the values the executor read; a
+  difference in the keys and values read, the end or the trace stops the
+  run with `fuzz.executor-mismatch` (the input written to
+  `mismatch-<trial>.txt` in `--fuzz-out`), and an `error` end without
+  its op stops it with `fuzz.trace-invalid`. A wrong executor can hide a
+  finding (a failing trial it reports otherwise and that has no first
+  hit is not replayed) but cannot make one. It refuses seaimp ops, deferred
+  memory errors and reach targets (`fuzz.executor-refused`). Its report
+  has a `fuzz.executor` line, and its ledger counts the replays only.
+  `sea::printFuzzReport` prints the `fuzz.*` lines of a report, as
+  sea-run does; `sea::fuzz` runs the interpreter through a
+  library-private path, without replays. sea-run's output does not
+  change.
+- Developer package: an example of an external fuzz executor,
+  `test/DevPackage/Inputs/fuzz-ext` (docs/design/FuzzGuidance.md, step 5
+  of its refactor plan): `sea-fuzz-ext`, a driver of `fuzzWith` built
+  against the package, whose executor compiles a fragment of sea (integer
+  code in CFG blocks with `sea.nondet` outside loops (sites with a dynamic
+  context are refused), `sea.assume`, `sea.assert`) into a register
+  machine and refuses everything else in `prepare`.
+  `just dev-package-check` builds it against the build tree and an install, and
+  runs it: a failing assert that the replay confirms, the statuses and
+  coverage of `sea-run` on the same seed, and the refusal of a memory
+  site. A new guide page, docs/guide/fuzz-executors.md, describes the
+  interface: the headers, how to write an executor, the step rule, the
+  refusals, the replays and what a wrong executor can and cannot do, the
+  errors and the `fuzz.executor` line; docs/guide/extending.md and
+  docs/reference/fuzzing.md point to it.
+
+### Fixes
+
+- The fuzzer numbered only the blocks of the program body: every block
+  inside a `sea.loop` got id 0. `blocks=` could exceed `blocks-total=`,
+  `--fuzz-coverage-out` listed `block: 0` and `edge: 0 0` once per loop
+  block, the path hash did not tell loop paths apart, and `--fuzz-serve`
+  reported loop blocks as block 0. The fuzzer, `--fuzz-serve` and
+  `--fuzz-reachable` now share one numbering (`sea::cfgBlocks`, the
+  order of `sea-stamp-block-ids`): the program body and every `sea.loop`
+  body, nested ones included, a block followed by the body blocks of the
+  loop that ends it. Box bodies and the `inv` / `post` regions get no id;
+  a run never enters them as blocks. `--fuzz-reachable` still takes the
+  blocks of the program body only (the targets of
+  `--reach-targets=blocks`); a file naming a block inside a `sea.loop` is
+  refused as before.
+
 ## 0.13.1
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")

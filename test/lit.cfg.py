@@ -106,6 +106,9 @@ llvm_config.add_tool_substitutions(
         "sea-lift-loops-test",
         "sea-promote-allocas-test",
         "sea-block-order-test",
+        "sea-fuzz-map-test",
+        "sea-fuzz-trace-test",
+        "sea-fuzz-executor-test",
     ],
     [sea_test_bin_dir],
 )

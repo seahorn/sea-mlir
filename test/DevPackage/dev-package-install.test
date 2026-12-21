@@ -28,6 +28,15 @@ REMARK: remark: sea-ext: asserts=2
 RUN: sea-vc %t/out.mlir --lower | FileCheck %s --check-prefix=VC
 VC: {{^}}result: sat
 
+The external fuzz executor (dev-package-fuzz-executor.test) builds
+against the install too: the fuzz guidance library needs no header the
+package lacks.
+RUN: %dev_ext_cmake -S %S/Inputs/fuzz-ext -B %t/fuzz-ext -DSeaMLIR_DIR=%t/prefix/lib/cmake/sea-mlir > %t/fuzz-configure.log
+RUN: %cmake --build %t/fuzz-ext > %t/fuzz-build.log
+RUN: %t/fuzz-ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz=2000 --seed=1 | FileCheck %s --check-prefix=FUZZ
+FUZZ: {{^}}fuzz.executor: name=example replays={{[1-9][0-9]*}} ledger=replays
+FUZZ: {{^}}fuzz.status: {{.*}} assert-failed=1
+
 Remove the installed copy (about 400 MB in a Debug build).
 RUN: rm -rf %t/prefix
 

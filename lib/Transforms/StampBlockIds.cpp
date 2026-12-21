@@ -9,7 +9,8 @@
 // nested ones included; not the summary regions or box bodies, which are
 // no CFG blocks) gets ["<n>"] on its terminator, n counting from 0 in
 // pre-order: a block, then the body blocks of the sea.loop that ends it,
-// then the next block of its region. A loop is named by its head's id.
+// then the next block of its region (sea::cfgBlocks, which the fuzzer's
+// block ids share). A loop is named by its head's id.
 //
 // The order is the block order of the program after sea-inline-loops
 // (which moves a body's blocks right after the loop's block, in order,
@@ -49,19 +50,8 @@ namespace sea {
 static log::Tag logStamp("lower.stamp-block-ids", 2,
                          "sea-stamp-block-ids: blocks given position ids");
 
-/// The CFG blocks of `r` in the order above.
-static void cfgBlocks(Region &r, SmallVectorImpl<Block *> &out) {
-  for (Block &b : r) {
-    out.push_back(&b);
-    if (!b.empty())
-      if (auto loop = dyn_cast<LoopOp>(b.back()))
-        cfgBlocks(loop.getBody(), out);
-  }
-}
-
 uint64_t stampBlockIds(ProgramOp program) {
-  SmallVector<Block *> blocks;
-  cfgBlocks(program.getBody(), blocks);
+  SmallVector<Block *> blocks = cfgBlocks(program);
   auto has = [](Block *b) { return bool(blockIdsOf(b)); };
   if (llvm::any_of(blocks, has)) {
     if (!llvm::all_of(blocks, has))
@@ -95,9 +85,7 @@ public:
   void runOnOperation() override {
     uint64_t n = stampBlockIds(getOperation());
     llvm::StringSet<> ids;
-    SmallVector<Block *> blocks;
-    cfgBlocks(getOperation().getBody(), blocks);
-    for (Block *blk : blocks)
+    for (Block *blk : cfgBlocks(getOperation()))
       if (ArrayAttr a = blockIdsOf(blk))
         for (Attribute id : a)
           if (auto s = dyn_cast<StringAttr>(id);

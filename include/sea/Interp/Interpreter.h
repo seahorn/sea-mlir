@@ -590,6 +590,8 @@ void printAssertContext(llvm::raw_ostream &os, llvm::StringRef prefix,
 /// Facts of a program each run needs before it starts (one walk of the
 /// program). A caller that runs one program many times (sea-run --fuzz)
 /// computes them once and passes them in RunOptions::facts.
+class FuzzTrace;
+
 struct ProgramFacts {
   bool hasSegments = false;   ///< a placed program: track provenance
   bool hasWeakPrints = false; ///< print ops that name values
@@ -655,6 +657,13 @@ struct RunOptions {
   std::function<void(mlir::Operation &, ICmpPredicate, const llvm::APInt &,
                      const llvm::APInt &)>
       onCmp;
+  /// Fuzz guidance (sea-run --fuzz, --fuzz-serve; docs/design/
+  /// FuzzGuidance.md, section 4): the run records its block entries,
+  /// passed assumes and comparisons into this trace, with the ids of the
+  /// FuzzMap it was made for (FuzzTrace::map(), of this program). The
+  /// caller resets it before the run. Unset, it costs one test per block
+  /// entered, per assume passed and per pure op.
+  FuzzTrace *fuzzTrace = nullptr;
   /// Defer memory-safety violations (sea-run --defer-memory-errors): record
   /// the first (and count them) and go on, so a later assume can show the
   /// run infeasible. A load past a violation reads 0 (a pointer: null); a

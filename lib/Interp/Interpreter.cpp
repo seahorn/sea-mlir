@@ -9,6 +9,7 @@
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Dialect/Sea/Uf.h"
+#include "sea/Interp/FuzzTrace.h"
 #include "sea/Interp/ParseInput.h"
 #include "sea/Support/Diag.h"
 #include "sea/Transforms/Passes.h"
@@ -728,7 +729,8 @@ class Interpreter {
 public:
   Interpreter(ProgramOp program, NondetSource &nondets,
               const RunOptions &options)
-      : program(program), nondets(nondets), options(options) {
+      : program(program), nondets(nondets), options(options),
+        trace(options.fuzzTrace) {
     Object null;
     null.name = "null";
     null.kind = "null";
@@ -743,6 +745,20 @@ public:
   RunResult run();
 
 private:
+  /// RunOptions::fuzzTrace: the run entered block `to` from the block of
+  /// map id `from` (-1: the entry); returns the id of `to`.
+  int64_t traceEnter(int64_t from, Block *to) {
+    const FuzzMap &m = trace->map();
+    std::optional<unsigned> t = m.blockId(to), e;
+    if (t)
+      e = m.edgeId(from, *t);
+    if (LLVM_UNLIKELY(!e))
+      llvm::reportFatalInternalError(
+          "fuzz-map.postcondition: a run took an edge the fuzz map lacks");
+    trace->enter(*e);
+    return *t;
+  }
+
   RunResult &finish(RunStatus status, Operation *at, std::string message = {}) {
     result.status = status;
     result.at = at;
@@ -1418,6 +1434,8 @@ private:
   ProgramOp program;
   NondetSource &nondets;
   const RunOptions &options;
+  /// RunOptions::fuzzTrace (null: none)
+  FuzzTrace *trace;
   RunResult result;
   /// Recent executed branches with a file location, oldest first.
   SmallVector<SourcePositions> branchLocs;
@@ -3249,9 +3267,12 @@ RunResult Interpreter::run() {
   if (wto)
     runCtx.assign(wto->depth(block), 0);
   Block *from = nullptr;
+  int64_t traceFrom = -1; // the fuzz map's id of `from`
   while (true) {
     if (options.onBlock)
       options.onBlock(from, block);
+    if (trace)
+      traceFrom = traceEnter(traceFrom, block);
     Block *next = nullptr;
     bool loopEdge = false;
     for (Operation &op : *block) {
@@ -3340,6 +3361,13 @@ RunResult Interpreter::run() {
           return finish(RunStatus::AssumeBlocked, &op);
         if (options.onAssume)
           options.onAssume(assume);
+        if (trace) {
+          std::optional<unsigned> g = trace->map().gateId(&op);
+          if (LLVM_UNLIKELY(!g))
+            llvm::reportFatalInternalError("fuzz-map.postcondition: a run "
+                                           "passed a gate the fuzz map lacks");
+          trace->passAssume(*g);
+        }
         continue;
       }
       if (auto check = dyn_cast<AssertOp>(op)) {
@@ -3484,6 +3512,20 @@ RunResult Interpreter::run() {
         else if (auto cmp = dyn_cast<AddrCmpOp>(op))
           options.onCmp(op, cmp.getPredicate(), operands[0], operands[1]);
       }
+      // the comparison's bucket now; with role assume its flip distance
+      // once the result is defined
+      std::optional<unsigned> traceFlip;
+      if (trace && trace->cmps() && isa<ICmpOp, AddrCmpOp>(op)) {
+        std::optional<unsigned> c = trace->map().cmpId(&op);
+        if (LLVM_UNLIKELY(!c))
+          llvm::reportFatalInternalError(
+              "fuzz-map.postcondition: a run evaluated a comparison the fuzz "
+              "map lacks");
+        const FuzzMap::Cmp &mc = trace->map().cmps[*c];
+        trace->compare(*c, fuzzCmpBucket(mc.pred, operands[0], operands[1]));
+        if (mc.role == CmpRole::Assume)
+          traceFlip = c;
+      }
       FailureOr<std::optional<APInt>> fv = valueOf(op, operands, error);
       if (failed(fv))
         return finish(RunStatus::Error, &op, error);
@@ -3499,6 +3541,10 @@ RunResult Interpreter::run() {
                       "unsupported op '" + op.getName().getStringRef().str() +
                           "'");
       define(op.getResult(0), *v);
+      if (traceFlip)
+        trace->distance(*traceFlip,
+                        fuzzFlipDistance(trace->map().cmps[*traceFlip].pred,
+                                         operands[0], operands[1], v->isOne()));
       if (trackProv)
         propagateProv(op, operands);
       propagatePoison(op);

@@ -8,7 +8,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Interp/Fuzz.h"
+#include "FuzzInputsImpl.h"
+#include "FuzzRunner.h"
 #include "sea/Dialect/Sea/FpOps.h"
+#include "sea/Dialect/SeaImp/SeaImpDialect.h"
+#include "sea/Interp/FuzzGuidance.h"
+#include "sea/Interp/FuzzMap.h"
+#include "sea/Interp/FuzzTrace.h"
 #include "sea/Interp/ReachTargets.h"
 
 #include "sea/Support/Diag.h"
@@ -17,9 +23,7 @@
 #include "sea/Support/WriteFile.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/ADT/bit.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/JSON.h"
@@ -652,466 +656,61 @@ StringRef stringifyCmpRole(CmpRole r) {
   llvm_unreachable("unknown comparison role");
 }
 
-static bool isSignedPred(ICmpPredicate p) {
-  return p == ICmpPredicate::slt || p == ICmpPredicate::sle ||
-         p == ICmpPredicate::sgt || p == ICmpPredicate::sge;
-}
-
-/// The bucket of d = a - b (kCmpBucketNames), from its sign and magnitude.
-static unsigned bucketOf(bool negative, bool zero, bool one, bool small) {
-  if (zero)
-    return 3;
-  if (one)
-    return negative ? 2 : 4;
-  if (small)
-    return negative ? 1 : 5;
-  return negative ? 0 : 6;
-}
-
-/// The distance bucket of a comparison's operands (kCmpBuckets).
-static unsigned cmpBucket(ICmpPredicate p, const APInt &a, const APInt &b) {
-  unsigned w = a.getBitWidth();
-  bool sgn = isSignedPred(p);
-  if (w <= 64) {
-    // exact in 128 bits
-    __int128 x = sgn ? __int128(a.getSExtValue()) : __int128(a.getZExtValue());
-    __int128 y = sgn ? __int128(b.getSExtValue()) : __int128(b.getZExtValue());
-    __int128 d = x - y;
-    __int128 m = d < 0 ? -d : d;
-    return bucketOf(d < 0, m == 0, m == 1, m <= 16);
-  }
-  APInt x = sgn ? a.sext(w + 1) : a.zext(w + 1);
-  APInt y = sgn ? b.sext(w + 1) : b.zext(w + 1);
-  APInt d = x - y;
-  bool neg = d.isNegative();
-  APInt m = neg ? -d : d;
-  return bucketOf(neg, m.isZero(), m.isOne(), m.ule(16));
-}
-
-/// Whether predicate `p` holds on a difference in bucket `k`.
-static bool bucketOutcome(ICmpPredicate p, unsigned k) {
-  int sign = k < 3 ? -1 : k == 3 ? 0 : 1;
-  switch (p) {
-  case ICmpPredicate::eq:
-    return sign == 0;
-  case ICmpPredicate::ne:
-    return sign != 0;
-  case ICmpPredicate::slt:
-  case ICmpPredicate::ult:
-    return sign < 0;
-  case ICmpPredicate::sle:
-  case ICmpPredicate::ule:
-    return sign <= 0;
-  case ICmpPredicate::sgt:
-  case ICmpPredicate::ugt:
-    return sign > 0;
-  case ICmpPredicate::sge:
-  case ICmpPredicate::uge:
-    return sign >= 0;
-  }
-  llvm_unreachable("unknown predicate");
-}
-
-static ICmpPredicate inversePred(ICmpPredicate p) {
-  switch (p) {
-  case ICmpPredicate::eq:
-    return ICmpPredicate::ne;
-  case ICmpPredicate::ne:
-    return ICmpPredicate::eq;
-  case ICmpPredicate::slt:
-    return ICmpPredicate::sge;
-  case ICmpPredicate::sle:
-    return ICmpPredicate::sgt;
-  case ICmpPredicate::sgt:
-    return ICmpPredicate::sle;
-  case ICmpPredicate::sge:
-    return ICmpPredicate::slt;
-  case ICmpPredicate::ult:
-    return ICmpPredicate::uge;
-  case ICmpPredicate::ule:
-    return ICmpPredicate::ugt;
-  case ICmpPredicate::ugt:
-    return ICmpPredicate::ule;
-  case ICmpPredicate::uge:
-    return ICmpPredicate::ult;
-  }
-  llvm_unreachable("unknown predicate");
-}
-
-/// The branch distance of `p` on (a, b), which does not hold: how far one
-/// operand must move for it to hold (FuzzGateStats::bestDistance), at most
-/// 2^64 - 1.
-static uint64_t branchDistance(ICmpPredicate p, const APInt &a,
-                               const APInt &b) {
-  unsigned w = a.getBitWidth();
-  if (p == ICmpPredicate::ne)
-    return 1;
-  if (p == ICmpPredicate::eq) {
-    APInt x = a - b, y = b - a; // modulo 2^w: the short way round
-    return (x.ult(y) ? x : y).getLimitedValue();
-  }
-  bool sgn = isSignedPred(p);
-  APInt x = sgn ? a.sext(w + 2) : a.zext(w + 2);
-  APInt y = sgn ? b.sext(w + 2) : b.zext(w + 2);
-  APInt d = x - y, one(w + 2, 1);
-  APInt r;
-  switch (p) {
-  case ICmpPredicate::slt:
-  case ICmpPredicate::ult:
-    r = d + one; // a >= b: a must drop to b - 1
-    break;
-  case ICmpPredicate::sle:
-  case ICmpPredicate::ule:
-    r = d;
-    break;
-  case ICmpPredicate::sgt:
-  case ICmpPredicate::ugt:
-    r = one - d;
-    break;
-  default: // sge, uge
-    r = -d;
-    break;
-  }
-  // r > 0 when the predicate does not hold; clamp a stale negative to 0
-  if (r.isNegative())
-    return 0;
-  return r.getLimitedValue();
-}
-
-/// The comparison a condition is, through `sea.xor` with true (`negated`:
-/// an odd number of them); null if it is none.
-static Operation *conditionCmp(Value cond, bool &negated) {
-  negated = false;
-  for (unsigned depth = 0; depth < 8; ++depth) {
-    Operation *def = cond.getDefiningOp();
-    if (!def)
-      return nullptr;
-    if (isa<ICmpOp, AddrCmpOp>(def))
-      return def;
-    auto x = dyn_cast<XorOp>(def);
-    if (!x || !x.getType().isInteger(1))
-      return nullptr;
-    auto isTrue = [](Value v) {
-      auto c = v.getDefiningOp<ConstOp>();
-      auto attr = c ? dyn_cast<IntegerAttr>(c.getValue()) : IntegerAttr();
-      return attr && attr.getValue().isOne();
-    };
-    if (isTrue(x.getRhs()))
-      cond = x.getLhs();
-    else if (isTrue(x.getLhs()))
-      cond = x.getRhs();
-    else
-      return nullptr;
-    negated = !negated;
-  }
-  return nullptr;
-}
-
-static ICmpPredicate predOf(Operation *cmp) {
-  if (auto c = dyn_cast<ICmpOp>(cmp))
-    return c.getPredicate();
-  return cast<AddrCmpOp>(cmp).getPredicate();
-}
-
 namespace {
 
-/// A site (cell empty) or a memory cell, in a context (ctxText, `[]` for the
-/// empty context; empty: every context, in a given value): the key of an
-/// assignment.
-struct Key {
-  uint64_t site = 0;
-  std::string ctx, cell;
-  /// a sea.uf function's row (Assignment::fn): cell holds the arguments
-  std::string fn = {};
-  auto tie() const { return std::tie(site, ctx, cell, fn); }
-  bool operator<(const Key &o) const { return tie() < o.tie(); }
-  bool operator==(const Key &o) const { return tie() == o.tie(); }
-  /// `site 7`, `site 7 ctx [3,0]`, `cell 16 of memory site 7`
-  std::string text() const {
-    if (!fn.empty())
-      return "fn." + fn + "@" + cell;
-    std::string s =
-        cell.empty() ? "site " : "cell " + cell + " of memory site ";
-    s += std::to_string(site);
-    if (!ctx.empty() && ctx != "[]")
-      s += " ctx " + ctx;
-    return s;
-  }
-};
-/// ctxText of the context (Key::ctx; `[]` for the empty context).
-static std::string keyCtx(SiteCtx ctx) { return ctxText(ctx); }
-/// The values of one trial's inputs, by key (ordered: deterministic).
-using Entry = std::map<Key, APInt>;
-
-/// The nondet source of a trial: values preset by the entry, else the
-/// seed's text (parsed at the read width), else fresh ones. A key gets one
-/// value per trial.
-class FuzzSource : public NondetSource {
-public:
-  /// `fresh` makes the value of a key the trial has none for, at a width,
-  /// given the trial's values so far. It returns none when a key without a
-  /// value stops the run (serve mode, Missing::Error).
-  using Fresh =
-      std::function<std::optional<APInt>(const Key &, unsigned, const Entry &)>;
-  explicit FuzzSource(Fresh fresh) : fresh(std::move(fresh)) {}
-
-  /// The origin of a read value (NondetRead / CellRead): from the preset or
-  /// the text, and fresh.
-  std::string givenOrigin = "fuzz", freshOrigin = "fuzz";
-
-  /// Starts a trial on `preset` (and `text`, a seed's values).
-  void reset(Entry preset, const std::map<Key, std::string> *seedText) {
-    values = std::move(preset);
-    used.clear();
-    ufTaken = false;
-    text = seedText;
-    badSeed = false;
-  }
-
-  FailureOr<APInt> get(NondetOp op, SiteCtx ctx, std::string &origin,
-                       std::string &error) override {
-    return lookup({op.getSite(), keyCtx(ctx), ""},
-                  op.getType().getIntOrFloatBitWidth(), origin, error);
-  }
-  FailureOr<APInt> get(StructNondetOp op, SiteCtx ctx, std::string &origin,
-                       std::string &error) override {
-    return lookup({op.getSite(), keyCtx(ctx), ""}, op.getBitsWidth(), origin,
-                  error);
-  }
-  FailureOr<APInt> getCell(Operation *siteOp, SiteCtx ctx, const APInt &addr,
-                           StringRef object, unsigned cellWidth,
-                           std::string &origin, std::string &error) override {
-    std::string k = llvm::toString(addr, 10, /*Signed=*/false);
-    if (!object.empty())
-      k = (object + "+" + k).str();
-    return lookup({memSiteOf(siteOp), keyCtx(ctx), std::move(k)}, cellWidth,
-                  origin, error);
-  }
-  std::optional<APInt> peekCell(Operation *siteOp, SiteCtx ctx,
-                                const APInt &addr, StringRef object,
-                                unsigned cellWidth,
-                                std::string &origin) override {
-    std::string k = llvm::toString(addr, 10, /*Signed=*/false);
-    if (!object.empty())
-      k = (object + "+" + k).str();
-    auto it = find(values, {memSiteOf(siteOp), keyCtx(ctx), k});
-    if (it == values.end() || it->second.getBitWidth() != cellWidth)
-      return std::nullopt;
-    origin = givenOrigin;
-    return it->second;
-  }
-
-  /// A sea.uf call: a value of the trial, keyed by the function and the
-  /// arguments (Key::fn), as a site's: preset, the seed's text, else fresh
-  /// (mutated and kept as every input). A bounded math op (FpMath.md, 6.2)
-  /// alike, its value moved into the op's bound (fpMathDrawWithin, picked
-  /// by the value's low bits) and kept so; another op is computed.
-  FailureOr<std::optional<APInt>> ufValue(Operation *op, ArrayRef<APInt> args,
-                                          std::string &origin,
-                                          std::string &error) override {
-    if (isFpMathUf(op) && fpUlpOf(op) && args.size() == 1) {
-      Key key{0, "", ufArgsKey(args), ufNameOf(op)};
-      FailureOr<APInt> v =
-          lookup(key, op->getResult(0).getType().getIntOrFloatBitWidth(),
-                 origin, error);
-      if (failed(v))
-        return failure();
-      FpBoundCheck c = checkFpBound(op, args[0], *v);
-      APInt y = c.within ? *v
-                         : fpMathDrawWithin(op, args[0],
-                                            v->zextOrTrunc(64).getZExtValue());
-      values[key] = y;
-      used[key] = y;
-      // a value other than the reference: the run depends on the table
-      ufTaken = ufTaken || y != c.ref;
-      return std::optional<APInt>(y);
-    }
-    if (!ufCallee(op))
-      return std::optional<APInt>();
-    FailureOr<APInt> v = lookup(
-        {0, "", ufArgsKey(args), ufNameOf(op)},
-        op->getResult(0).getType().getIntOrFloatBitWidth(), origin, error);
-    if (failed(v))
-      return failure();
-    ufTaken = true;
-    return std::optional<APInt>(*v);
-  }
-
-  /// The values the trial read.
-  Entry used;
-  /// the trial took a value of a sea.uf function so far
-  bool ufTaken = false;
-
-private:
-  /// The entry of `key` in `m`, else, in a non-empty context, the entry of
-  /// the key without one (a value given for every context).
-  template <typename M>
-  static typename M::const_iterator find(const M &m, const Key &key) {
-    auto it = m.find(key);
-    if (it == m.end() && !key.ctx.empty())
-      it = m.find(Key{key.site, "", key.cell, key.fn});
-    return it;
-  }
-
-  FailureOr<APInt> lookup(Key key, unsigned width, std::string &origin,
-                          std::string &error) {
-    origin = givenOrigin;
-    if (auto it = find(values, key); it != values.end()) {
-      // a value of another width (the same key read at another width; a
-      // site has one width, so not expected): a fresh value then. A replay
-      // that differs is caught by sea-run's check (fuzz.replay-mismatch).
-      if (it->second.getBitWidth() == width) {
-        used[key] = it->second;
-        return it->second;
-      }
-    }
-    APInt v;
-    auto it =
-        text ? find(*text, key) : std::map<Key, std::string>::const_iterator();
-    if (text && it != text->end()) {
-      FailureOr<APInt> p = parseBitVector(it->second, width);
-      if (failed(p)) {
-        error = "corpus value '" + it->second + "' for " + key.text() +
-                " is not an i" + std::to_string(width) + " value";
-        badSeed = true;
-        return failure();
-      }
-      v = *p;
-    } else {
-      std::optional<APInt> f = fresh(key, width, values);
-      if (!f) {
-        error = std::string("no input for ") +
-                (key.cell.empty() ? "nondet " : "") + key.text();
-        return failure();
-      }
-      v = *f;
-      origin = freshOrigin;
-    }
-    values[key] = v;
-    used[key] = v;
-    return v;
-  }
-
-  Fresh fresh;
-  Entry values;
-  const std::map<Key, std::string> *text = nullptr;
-
-public:
-  /// Set when a seed value did not fit its site (the run stopped with an
-  /// error that is the corpus's, not the program's).
-  bool badSeed = false;
-};
+using fuzz_detail::Entry;
+using fuzz_detail::Key;
 
 class Fuzzer {
 public:
   ProgramOp programOp() const { return program; }
-  Fuzzer(ProgramOp program, const FuzzOptions &options)
-      : program(program), options(options), rng(options.seed),
-        source([this](const Key &k, unsigned w, const Entry &values) {
-          return std::optional(freshValue(k, w, values));
-        }) {
-    unsigned order = 0;
+  const FuzzMap &fuzzMap() const { return map; }
+  /// The strategies on the interpreter (`external` null: sea::fuzz,
+  /// --fuzz-serve), or on `external`, whose trials are replayed in the
+  /// interpreter by the rules of fuzzWith when `replays` is set (else
+  /// taken as they are: fuzzUnreplayed). `external` is prepared by the
+  /// caller, on fuzzMap().
+  Fuzzer(ProgramOp program, FuzzMap fuzzMap, const FuzzOptions &options,
+         FuzzExecutor *external = nullptr, bool replays = false)
+      : program(program), options(options), map(std::move(fuzzMap)),
+        rng(options.seed),
+        inputs(FuzzInputs::Impl::make(
+            [this](const Key &k, unsigned w, const Entry &values) {
+              return std::optional(freshValue(k, w, values));
+            })),
+        source(inputs), trace(map, options.cmpCoverage),
+        guidance(map, FuzzGuidanceOptions{options.cmpCoverage, options.keep}),
+        interp(program, options.deferMemoryErrors), external(external) {
+    if (external && replays) {
+      replay = std::make_unique<Replay>(map, options.cmpCoverage);
+      report.executor = FuzzExecutorStats{external->name().str(), 0};
+    }
     program.walk([&](Operation *op) {
-      opOrder[op] = order++;
-      if (isa<AssumeOp>(op)) {
-        ++report.assumesTotal;
-        if (isAssumeBeforeAssertFalse(op)) {
-          beforeAssertFalse.insert(op);
-          ++report.assumesBeforeAssertFalse;
-        }
-      }
       if (auto c = dyn_cast<ConstOp>(op))
         addDictionary(c);
     });
-    for (const InputSite &s : inputSitesOf(program))
-      report.valueSites += !s.memory;
+    for (const FuzzMap::Site &s : map.sites)
+      report.valueSites += !s.site.memory;
     std::vector<InputRange> rs = inputRangesOf(program, report.ranges);
     if (options.ranges)
       for (InputRange &r : rs)
         ranges.emplace(r.site, std::move(r));
-    for (Block &b : program.getBody())
-      blockId[&b] = report.blocksTotal++;
     report.dictionarySize = dict.size();
-    // the comparisons, by id, and their roles; the gates and their
-    // conditions
-    program.walk([&](Operation *op) {
-      if (!isa<ICmpOp, AddrCmpOp>(op))
-        return;
-      cmpIdx[op] = report.cmps.size();
-      report.cmps.push_back({});
-      report.cmps.back().op = op;
-    });
-    cmpLast.resize(report.cmps.size());
-    program.walk([&](CondBrOp br) {
-      bool neg;
-      if (Operation *c = conditionCmp(br.getCondition(), neg)) {
-        FuzzCmpStats &st = report.cmps[cmpIdx.lookup(c)];
-        if (st.role == CmpRole::Value)
-          st.role = CmpRole::Branch;
-      }
-    });
-    for (Operation *op : blockingOpsOf(program)) {
-      gateIdx[op] = report.gates.size();
-      report.gates.push_back({});
-      FuzzGateStats &g = report.gates.back();
-      g.op = op;
-      g.beforeAssertFalse = beforeAssertFalse.contains(op);
-      if (auto a = dyn_cast<AssumeOp>(op))
-        if (Operation *c = conditionCmp(a.getCond(), g.negated)) {
-          g.cmp = cmpIdx.lookup(c);
-          report.cmps[*g.cmp].role = CmpRole::Assume;
-        }
-    }
-    gateEpoch.assign(report.gates.size(), 0);
-    runOptions.maxSteps = options.maxSteps;
-    runOptions.deferMemoryErrors = options.deferMemoryErrors;
-    runOptions.addr0IsNull = options.addr0IsNull;
-    runOptions.memhavocNullNoop = options.memhavocNullNoop;
-    runOptions.facts = programFactsOf(program);
-    runOptions.prints = false;
-    runOptions.onBlock = [this](Block *from, Block *to) {
-      // the path: a hash of the ids of the blocks entered, in order
-      pathHash = (pathHash ^ (blockId.lookup(to) + 1)) * 0x100000001b3ULL;
-      pathHash ^= pathHash >> 29;
-      if (blocks.insert(to).second)
-        newBlocks.push_back(to);
-      if (edges.insert({from, to}).second)
-        newEdges.push_back({from, to});
-    };
-    runOptions.onAssume = [this](AssumeOp a) {
-      if (assumes.insert(a).second)
-        newAssumes.push_back(a);
-      // the frontier: distinct assumes passed in this run
-      unsigned i = gateIdx.lookup(a);
-      if (gateEpoch[i] != epoch) {
-        gateEpoch[i] = epoch;
-        ++report.gates[i].passed;
-        ++runFrontier;
-      }
-    };
-    if (options.cmpCoverage)
-      runOptions.onCmp = [this](Operation &op, ICmpPredicate p, const APInt &a,
-                                const APInt &b) {
-        unsigned i = cmpIdx.lookup(&op);
-        FuzzCmpStats &st = report.cmps[i];
-        if (st.counts[cmpBucket(p, a, b)]++ == 0) {
-          ++report.cmpBucketsHit;
-          ++runNewBuckets;
-        }
-        if (st.role == CmpRole::Assume) {
-          CmpLast &l = cmpLast[i];
-          l.epoch = epoch;
-          l.a = a;
-          l.b = b;
-        }
-      };
+    // the gates' mcmc counts are the strategy's; the guidance fills the
+    // rest of the coverage fields (fillReport)
+    report.gates.resize(map.gates.size());
+    // the interpreter runs every program it was made for
+    std::string unused;
+    [[maybe_unused]] LogicalResult prepared =
+        interp.prepare(program, map, semanticsOf(options), unused);
+    assert(succeeded(prepared) && "the interpreter refuses nothing");
     if (!options.reachTargets.empty()) {
       for (auto [i, op] : llvm::enumerate(options.reachTargets))
         targetIndex[op].push_back(i);
       report.reachHits.resize(options.reachTargets.size());
       // the top of a target: the op is about to execute (a cover: with its
       // condition 1)
-      runOptions.onOp = [this](Operation &op, auto value) {
+      interp.runOptions.onOp = [this](Operation &op, auto value) {
         auto it = targetIndex.find(&op);
         if (it == targetIndex.end() || !isReachedTarget(op, value))
           return;
@@ -1125,18 +724,33 @@ public:
   FailureOr<FuzzReport> run(llvm::ArrayRef<CorpusEntryText> seeds,
                             std::string &error);
 
-  /// One run on `src`, with the coverage hooks: the new* lists hold what
-  /// it reached first. The runner of the trials and of serve mode.
+  /// The run semantics of `options`, as prepare() takes them.
+  static FuzzSemantics semanticsOf(const FuzzOptions &options) {
+    return {options.maxSteps, options.addr0IsNull, options.memhavocNullNoop};
+  }
+
+  /// One interpreter run on `src`, recording its trace. The runner of the
+  /// interpreter's trials and of serve mode.
   RunResult runOn(NondetSource &src) {
-    newBlocks.clear();
-    newEdges.clear();
-    newAssumes.clear();
     runHits.clear();
-    pathHash = 0xcbf29ce484222325ULL;
-    ++epoch;
-    runFrontier = 0;
-    runNewBuckets = 0;
-    return interpret(program, src, runOptions);
+    return interp.runOn(src, trace);
+  }
+
+  /// The guidance reads the trace of the last interpreter run `r` into
+  /// `fb` (FuzzGuidance::absorb). The interpreter's trace is well-formed,
+  /// so this fails (fuzz.trace-invalid) only on a bug.
+  LogicalResult absorb(const RunResult &r, FuzzTrialFeedback &fb,
+                       std::string &error) {
+    return absorb(FuzzInterpreter::endOf(r, map), fb, error);
+  }
+  /// The guidance reads the trace of the last trial, which ended `end`.
+  LogicalResult absorb(const FuzzTrialEnd &end, FuzzTrialFeedback &fb,
+                       std::string &error) {
+    FailureOr<FuzzTrialFeedback> got = guidance.absorb(trace, end, error);
+    if (failed(got))
+      return failure();
+    fb = std::move(*got);
+    return success();
   }
 
   /// The running totals (FuzzOptions::onProgress).
@@ -1145,54 +759,30 @@ public:
     p.seconds = seconds;
     p.trials = report.trials;
     p.steps = report.steps;
-    p.blocksHit = blocks.size();
-    p.edgesHit = edges.size();
-    p.assumesPassed = assumes.size();
-    p.paths = paths.size();
-    p.pathsCapped = report.pathsCapped;
+    guidance.fillProgress(p);
     p.failures = failingTrials;
-    p.frontier = report.frontierDeepest;
-    p.cmpBuckets = report.cmpBucketsHit;
     p.corpus = corpus.size();
     p.mcmc = options.strategy == FuzzStrategy::Mcmc;
     if (chain.valid)
-      p.mcmcCost = chainCost(chain.frontier, chain.distance);
+      p.mcmcCost = guidance.mcmcCost(chain.frontier, chain.distance);
     return p;
   }
 
   /// Writes the coverage file to the stream opened before the trials.
   void writeCoverage(llvm::raw_fd_ostream &os);
 
-  /// The comparison totals derived from the bucket counts.
-  void finishCmps() {
-    report.cmpsReached = report.cmpOutcomesHit = 0;
-    for (FuzzCmpStats &c : report.cmps) {
-      ICmpPredicate p = predOf(c.op);
-      bool any = false;
-      for (unsigned k = 0; k < kCmpBuckets; ++k)
-        if (c.counts[k]) {
-          any = true;
-          (bucketOutcome(p, k) ? c.sawTrue : c.sawFalse) = true;
-        }
-      report.cmpsReached += any;
-      report.cmpOutcomesHit += c.sawTrue + c.sawFalse;
-    }
-  }
-
   ServeCoverage coverage() const {
+    FuzzProgress p;
+    guidance.fillProgress(p);
     ServeCoverage c;
-    c.blocksHit = blocks.size();
-    c.blocksTotal = report.blocksTotal;
-    c.edgesHit = edges.size();
-    c.assumesPassed = assumes.size();
-    c.assumesTotal = report.assumesTotal;
+    c.blocksHit = p.blocksHit;
+    c.blocksTotal = map.blocks.size();
+    c.edgesHit = p.edgesHit;
+    c.assumesPassed = p.assumesPassed;
+    for (const FuzzMap::Gate &g : map.gates)
+      c.assumesTotal += g.assume;
     return c;
   }
-
-  /// What the last run reached first.
-  std::vector<Block *> newBlocks;
-  std::vector<std::pair<Block *, Block *>> newEdges;
-  std::vector<AssumeOp> newAssumes;
 
 private:
   /// The program's integer constants used by comparisons and arithmetic,
@@ -1401,8 +991,10 @@ public:
 private:
   /// Writes `e` as a corpus file, whole; returns its path. `keep`: the
   /// reasons a new-coverage entry was kept (FuzzKeep), in its header.
-  FailureOr<std::string> write(StringRef kind, const Entry &e,
-                               const RunResult &r, std::string &error,
+  /// `status`: the trial's; `run`: the interpreter run whose assumptions
+  /// the header lists (the trial's or its replay; none: no such line).
+  FailureOr<std::string> write(StringRef kind, const Entry &e, RunStatus status,
+                               const RunResult *run, std::string &error,
                                unsigned keep = 0) {
     llvm::SmallString<128> path(options.outDir);
     llvm::sys::path::append(
@@ -1410,17 +1002,17 @@ private:
     std::string text;
     llvm::raw_string_ostream os(text);
     os << "# sea-run --fuzz: trial=" << report.trials
-       << " status=" << stringifyRunStatus(r.status);
+       << " status=" << stringifyRunStatus(status);
     // the reasons, unless only blocks can be one (the files of earlier
     // versions)
     if (keep && options.keep != kKeepBlocks)
       os << " keep=" << formatFuzzKeep(keep);
     os << "\n";
-    if (r.status == RunStatus::MemoryError)
+    if (status == RunStatus::MemoryError)
       os << "# replay with: sea-run --defer-memory-errors --input-file=<this "
             "file>\n";
     // what the run rested on (the replay needs the same options)
-    if (assume::Ledger used; used.useRun(r), used.anyUse())
+    if (assume::Ledger used; run && (used.useRun(*run), used.anyUse()))
       os << "# assume: " << used.runFields(/*withRuns=*/false) << "\n";
     for (const Assignment &a : assignmentsOf(e))
       os << formatAssignment(a) << "\n";
@@ -1438,22 +1030,29 @@ private:
                       StringRef seedName, bool &stop, std::string &error,
                       bool imported = false);
 
+  /// One trial of the executor (fuzzWith, fuzzUnreplayed) on `inputs`.
+  FuzzTrialEnd runExternal() {
+    trace.reset();
+    return external->run(inputs, trace);
+  }
+
+  /// fuzzWith: replays the last trial, which ended `end`, in the
+  /// interpreter (replay->result) and compares; fails with
+  /// fuzz.executor-mismatch on a difference.
+  LogicalResult replayTrial(const FuzzTrialEnd &end, std::string &error);
+  /// The first difference between the last trial (`end`) and its replay
+  /// (`ref`), empty if none.
+  std::string replayDifference(const FuzzTrialEnd &end,
+                               const FuzzTrialEnd &ref);
+
   /// FuzzStrategy::Mcmc: one trial of the chain, a move or a restart.
   LogicalResult mcmcStep(bool &stop, std::string &error);
 
-  /// The cost of an mcmc state against the deepest frontier so far
-  /// (kMcmcLevelWeight).
-  int64_t chainCost(unsigned frontier, int64_t distance) const {
-    return kMcmcLevelWeight *
-               (int64_t(report.frontierDeepest) - int64_t(frontier)) +
-           distance;
-  }
-
-  /// How the last trial ended (trial() sets them): its status class, the
-  /// gate that blocked it and the branch distance there.
+  /// How the last trial ended (trial() sets them): its status class and
+  /// what the guidance read from it (the frontier, the gate that blocked
+  /// it and the branch distance there).
   bool lastFailing = false, lastErring = false;
-  std::optional<unsigned> lastGate;
-  std::optional<uint64_t> lastDistance;
+  FuzzTrialFeedback last;
 
   /// The mcmc chain: the current input (the values its trial read), that
   /// trial's frontier, distance term and blocking gate; the chain's best
@@ -1487,55 +1086,54 @@ private:
 
   ProgramOp program;
   const FuzzOptions &options;
+  /// the ids (blocks, edges, gates, comparisons, sites)
+  FuzzMap map;
   std::mt19937_64 rng;
-  FuzzSource source;
-  RunOptions runOptions;
+  /// the trial's inputs, and the interpreter's source over them
+  FuzzInputs inputs;
+  FuzzNondetSource source;
+  /// the trial's events, and the coverage of all trials
+  FuzzTrace trace;
+  FuzzGuidance guidance;
+  /// the interpreter: the trials of sea::fuzz, the replays of fuzzWith
+  FuzzInterpreter interp;
+  /// fuzzWith, fuzzUnreplayed: the executor of the trials
+  FuzzExecutor *external;
+  /// fuzzWith: the replay of a trial, on exactly the values the executor
+  /// read (a key without one is no fresh value: the replay's error, and
+  /// `missing` names it), its trace and its run
+  struct Replay {
+    Replay(const FuzzMap &map, bool cmps)
+        : inputs(FuzzInputs::Impl::make(
+              [this](const Key &k, unsigned w,
+                     const Entry &) -> std::optional<APInt> {
+                missing = k.text() + " (i" + std::to_string(w) + ")";
+                return std::nullopt;
+              })),
+          source(inputs), trace(map, cmps) {}
+    FuzzInputs inputs;
+    FuzzNondetSource source;
+    FuzzTrace trace;
+    std::string missing;
+    RunResult result;
+  };
+  std::unique_ptr<Replay> replay;
   std::vector<APInt> dict;
   std::set<std::pair<unsigned, uint64_t>> dictSeen;
   /// FuzzOptions::ranges: the value sites' ranges, by site
   std::map<uint64_t, InputRange> ranges;
   /// whether the current trial draws from `ranges` (pickStrategy)
   bool trialRanges = false;
-  /// the assumes directly followed by assert false
-  llvm::DenseSet<Operation *> beforeAssertFalse;
-  llvm::DenseMap<Operation *, unsigned> opOrder;
   std::vector<Entry> corpus;
-  /// a block's id: its position in the program body
-  llvm::DenseMap<Block *, unsigned> blockId;
-  llvm::DenseSet<Block *> blocks;
-  llvm::DenseSet<std::pair<Block *, Block *>> edges;
-  /// the current run's path hash, and the distinct ones (kFuzzPathCap)
-  uint64_t pathHash = 0;
-  llvm::DenseSet<uint64_t> paths;
   uint64_t failingTrials = 0;
   /// the run's start (failure times, progress)
   Stopwatch start;
-  llvm::DenseSet<Operation *> assumes;
-  llvm::DenseMap<Operation *, uint64_t> blockedBy;
   /// FuzzOptions::reachTargets: op -> index; the targets the current run
   /// reached that no earlier one did (repeats possible)
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 1>> targetIndex;
   /// the targets the run reached, each with whether a sea.uf value was
-  /// taken before (FuzzSource::ufTaken)
+  /// taken before (FuzzNondetSource::ufTaken)
   std::vector<std::pair<size_t, bool>> runHits;
-  /// the blocking ops' ids (blockingOpsOf); the run (epoch) that last
-  /// passed each; the current run and its frontier
-  llvm::DenseMap<Operation *, unsigned> gateIdx;
-  std::vector<uint64_t> gateEpoch;
-  uint64_t epoch = 0;
-  unsigned runFrontier = 0;
-  /// the comparison buckets the current run covered first; the deepest
-  /// frontier of a corpus entry's trial (FuzzKeep)
-  unsigned runNewBuckets = 0;
-  unsigned corpusFrontier = 0;
-  /// the comparisons' ids; an assume's comparison's last operands, and the
-  /// run that computed them
-  llvm::DenseMap<Operation *, unsigned> cmpIdx;
-  struct CmpLast {
-    uint64_t epoch = 0;
-    APInt a, b;
-  };
-  std::vector<CmpLast> cmpLast;
   FuzzReport report;
 };
 
@@ -1546,8 +1144,11 @@ LogicalResult Fuzzer::trial(Entry preset,
                             StringRef seedName, bool &stop, std::string &error,
                             bool imported) {
   source.reset(std::move(preset), seedText);
-  RunResult r = runOn(source);
-  if (source.badSeed) {
+  // the trial: an interpreter run (r), or the executor's (r stays empty;
+  // each initialized in place: a RunResult is large to move)
+  RunResult r = external ? RunResult() : runOn(source);
+  FuzzTrialEnd end = external ? runExternal() : FuzzInterpreter::endOf(r, map);
+  if (source.impl().badSeed) {
     if (imported) {
       // a peer's file with a value that does not fit (another program?):
       // skipped, and not a trial
@@ -1558,89 +1159,93 @@ LogicalResult Fuzzer::trial(Entry preset,
                      seedName.str());
       return success();
     }
-    error = r.message;
+    // the lookup's own error: an executor's message need not carry it
+    error = source.impl().badSeedError;
     return failure();
   }
+  // errors are grouped by their op: an executor must give it
+  if (external && end.status == RunStatus::Error && !end.at) {
+    error = "fuzz.trace-invalid: at: an error end without the op it stopped "
+            "at";
+    return failure();
+  }
+  // a trial: the guidance reads its trace (a skipped sync file above is
+  // none, so its run counts nothing)
   ++report.trials;
   report.syncImported += imported;
-  lastGate.reset();
-  lastDistance.reset();
-  report.steps += r.steps;
-  if (!paths.contains(pathHash)) {
-    if (paths.size() < kFuzzPathCap)
-      paths.insert(pathHash);
-    else
-      report.pathsCapped = true;
-  }
+  FuzzTrialFeedback fb;
+  if (failed(absorb(end, fb, error)))
+    return failure();
+  report.steps += end.steps;
   for (auto [i, ufBefore] : runHits) {
     ReachHit &h = report.reachHits[i];
     if (h.trial)
       continue;
     h.trial = report.trials;
     h.seed = seedName.str();
-    h.input = assignmentsOf(source.used);
+    h.input = assignmentsOf(source.impl().used);
     h.addr0IsNullUses = r.addr0IsNullUses;
     h.memhavocNullNoopUses = r.memhavocNullNoopUses;
     h.fpNanBitsUses = r.fpNanBitsUses;
     h.fpToIntInRangeUses = r.fpToIntInRangeUses;
     h.ufDependent = ufBefore;
   }
-  ++report.statusCount[static_cast<unsigned>(r.status)];
-  report.assumptions.useRun(r);
-  if (r.deferredCount)
-    ++report.deferredStatusCount[static_cast<unsigned>(r.status)];
-  report.frontierSum += runFrontier;
-  if (runFrontier > report.frontierDeepest || report.trials == 1) {
-    report.frontierDeepest = runFrontier;
-    report.frontierTrial = report.trials;
-    report.frontierStatus = r.status;
-    report.frontierGate.reset();
-    if (r.status == RunStatus::AssumeBlocked && r.at)
-      report.frontierGate = gateIdx.lookup(r.at);
-  }
-  if (r.status == RunStatus::AssumeBlocked && r.at) {
-    ++blockedBy[r.at];
-    lastGate = gateIdx.lookup(r.at);
-    FuzzGateStats &g = report.gates[*lastGate];
-    ++g.blocked;
-    if (options.cmpCoverage && g.cmp && cmpLast[*g.cmp].epoch == epoch) {
-      const CmpLast &l = cmpLast[*g.cmp];
-      ICmpPredicate p = predOf(report.cmps[*g.cmp].op);
-      uint64_t d = branchDistance(g.negated ? inversePred(p) : p, l.a, l.b);
-      lastDistance = d;
-      ++g.distanceRuns;
-      if (!g.bestDistance || d < *g.bestDistance)
-        g.bestDistance = d;
-    }
-    if (beforeAssertFalse.contains(r.at)) {
-      ++report.blockedBeforeAssertFalse;
-      report.blockedBeforeAssertFalseDeferred += r.deferredCount != 0;
-    }
-  }
-  bool failing = r.status == RunStatus::AssertFailed ||
-                 r.status == RunStatus::MemoryError ||
-                 r.status == RunStatus::LemmaViolated;
-  bool erring = r.status == RunStatus::Error;
+  ++report.statusCount[static_cast<unsigned>(end.status)];
+  bool failing = end.status == RunStatus::AssertFailed ||
+                 end.status == RunStatus::MemoryError ||
+                 end.status == RunStatus::LemmaViolated;
+  bool erring = end.status == RunStatus::Error;
   lastFailing = failing;
-  lastErring = erring || r.status == RunStatus::StepLimit;
+  lastErring = erring || end.status == RunStatus::StepLimit;
+  auto atOp = [&](std::vector<FuzzFailure> &list) {
+    return llvm::find_if(list,
+                         [&](const FuzzFailure &f) { return f.at == end.at; });
+  };
+  // the interpreter run the report's details come from: the trial itself,
+  // or its replay (fuzzWith; none for a trial not replayed)
+  const RunResult *run = external ? nullptr : &r;
+  if (replay) {
+    // the replay rules (docs/design/FuzzGuidance.md, "Replays"): a first
+    // hit of any kind, a kept trial, the first failing or erring trial at
+    // its op. A kept trial need not have a first hit: the frontier reason
+    // compares with the kept trials' frontier (FuzzGuidance::kept), which
+    // trails the deepest when the keep mask left deeper trials out.
+    bool firstAtOp =
+        failing  ? atOp(report.failures) == report.failures.end()
+        : erring ? atOp(report.memoryChecks) == report.memoryChecks.end() &&
+                       atOp(report.limits) == report.limits.end()
+                 : false;
+    if (fb.anyFirstHit() || fb.keep || firstAtOp) {
+      if (failed(replayTrial(end, error)))
+        return failure();
+      run = &replay->result;
+      ++report.executor->replays;
+    }
+  }
+  if (run) {
+    report.assumptions.useRun(*run);
+    if (run->deferredCount)
+      ++report.deferredStatusCount[static_cast<unsigned>(run->status)];
+    // past a deferred violation (interpreter-only): not a passed check
+    if (fb.gate && map.gates[*fb.gate].beforeAssertFalse)
+      report.blockedBeforeAssertFalseDeferred += run->deferredCount != 0;
+  }
   // a memory-safety check that stopped the run (no deferMemoryErrors), or
-  // a limit (a layout error included)
-  bool memoryCheck = erring && isMemorySafetyError(r);
+  // a limit (a layout error included); a trial not replayed is grouped
+  // with the first at its op
+  bool memoryCheck =
+      erring && (run ? isMemorySafetyError(*run)
+                     : atOp(report.memoryChecks) != report.memoryChecks.end());
+  const std::string &message = run ? run->message : end.message;
   if (erring && !memoryCheck)
     diag::warn("fuzz.limit",
                "a trial stopped at an interpreter limit (not a finding; "
                "fuzz.limit lines count them per op): " +
-                   r.message,
-               r.at ? std::optional<Location>(r.at->getLoc()) : std::nullopt);
+                   message,
+               end.at ? std::optional<Location>(end.at->getLoc())
+                      : std::nullopt);
   // the keep rule (FuzzKeep): the reasons this trial has, of those asked for
-  unsigned keep = 0;
-  if (!newBlocks.empty() || !newEdges.empty() || !newAssumes.empty())
-    keep |= kKeepBlocks;
-  if (runNewBuckets)
-    keep |= kKeepCmp;
-  if (runFrontier > corpusFrontier)
-    keep |= kKeepFrontier;
-  keep &= options.keep;
+  unsigned keep = fb.keep;
   if (keep) {
     unsigned first = 0; // the first reason (kKeepNames order)
     while (!(keep & (1u << first)))
@@ -1650,55 +1255,56 @@ LogicalResult Fuzzer::trial(Entry preset,
     bool full = options.corpusMax && corpus.size() >= options.corpusMax;
     // the frontier rises with every kept trial, dropped or not: a later
     // trial is kept for it only when deeper than any kept trial
-    corpusFrontier = std::max(corpusFrontier, runFrontier);
+    guidance.kept(fb);
     if (full)
       ++report.corpusDropped;
     else
-      corpus.push_back(source.used);
+      corpus.push_back(source.impl().used);
     SEA_LOG(logFuzz, 2)
         .msg("new-coverage")
         .kv("trial", report.trials)
-        .kv("status", stringifyRunStatus(r.status))
+        .kv("status", stringifyRunStatus(end.status))
         .kv("keep", formatFuzzKeep(keep))
-        .kv("blocks", newBlocks.size())
-        .kv("edges", newEdges.size())
-        .kv("assumes", newAssumes.size())
-        .kv("cmp-buckets", runNewBuckets)
-        .kv("frontier", runFrontier)
+        .kv("blocks", fb.newBlocks.size())
+        .kv("edges", fb.newEdges.size())
+        .kv("assumes", fb.newAssumes.size())
+        .kv("cmp-buckets", fb.newCmpBuckets)
+        .kv("frontier", fb.frontier)
         .kv("corpus", corpus.size())
         .kv("dropped", full ? 1 : 0);
     // an imported entry stays in its peer's directory (no echo back)
     if (!options.outDir.empty() && !failing && !erring && !imported) {
       std::string kind =
           first == 0 ? "cov" : "cov-" + std::string(kKeepNames[first]);
-      if (failed(write(kind, source.used, r, error, keep)))
+      if (failed(write(kind, source.impl().used, end.status, run, error, keep)))
         return failure();
     }
   }
+  last = std::move(fb);
   if (!failing && !erring)
     return success();
   failingTrials += failing;
   std::vector<FuzzFailure> &list = failing       ? report.failures
                                    : memoryCheck ? report.memoryChecks
                                                  : report.limits;
-  auto it =
-      llvm::find_if(list, [&](const FuzzFailure &f) { return f.at == r.at; });
+  auto it = atOp(list);
   if (it != list.end()) {
     ++it->count;
   } else {
     FuzzFailure f;
     f.trial = report.trials;
-    f.status = r.status;
-    f.at = r.at;
-    f.message = r.message;
-    f.input = assignmentsOf(source.used);
+    f.status = end.status;
+    f.at = end.at;
+    f.message = message;
+    f.input = assignmentsOf(source.impl().used);
     f.count = 1;
     f.seconds = start.seconds();
     if (!options.outDir.empty()) {
-      FailureOr<std::string> p = write(failing       ? "failure"
-                                       : memoryCheck ? "memory-check"
-                                                     : "limit",
-                                       source.used, r, error);
+      FailureOr<std::string> p =
+          write(failing       ? "failure"
+                : memoryCheck ? "memory-check"
+                              : "limit",
+                source.impl().used, end.status, run, error);
       if (failed(p))
         return failure();
       f.file = *p;
@@ -1710,11 +1316,135 @@ LogicalResult Fuzzer::trial(Entry preset,
   return success();
 }
 
+/// `op` as `<name> at <location>`, `-` for none.
+static std::string describeAt(Operation *op) {
+  if (!op)
+    return "-";
+  std::string at = formatLoc(op->getLoc());
+  return op->getName().getStringRef().str() + " at " +
+         (at.empty() ? std::string("-") : at);
+}
+
+/// An end as `<status> <op> [gate=<g>] steps=<n>`.
+static std::string describeEnd(const FuzzTrialEnd &e) {
+  std::string s = stringifyRunStatus(e.status).str() + " " + describeAt(e.at);
+  if (e.gate)
+    s += " gate=" + std::to_string(*e.gate);
+  return s + " steps=" + std::to_string(e.steps);
+}
+
+std::string Fuzzer::replayDifference(const FuzzTrialEnd &end,
+                                     const FuzzTrialEnd &ref) {
+  Replay &rp = *replay;
+  // the keys and values read, in key order
+  if (!rp.missing.empty())
+    return "inputs: the interpreter read " + rp.missing +
+           ", which the executor did not read";
+  const Entry &mine = source.impl().used, &theirs = rp.source.impl().used;
+  auto value = [](const APInt &v) {
+    return "i" + std::to_string(v.getBitWidth()) + " " +
+           llvm::toString(v, 10, /*Signed=*/false);
+  };
+  for (auto a = mine.begin(), b = theirs.begin();
+       a != mine.end() || b != theirs.end(); ++a, ++b) {
+    if (b == theirs.end() || (a != mine.end() && a->first < b->first))
+      return "inputs: the executor read " + a->first.text() +
+             ", which the interpreter did not read";
+    if (a == mine.end() || b->first < a->first)
+      return "inputs: the interpreter read " + b->first.text() +
+             ", which the executor did not read";
+    if (a->second.getBitWidth() != b->second.getBitWidth() ||
+        a->second != b->second)
+      return "inputs: " + a->first.text() + " is " + value(a->second) +
+             " for the executor, " + value(b->second) + " for the interpreter";
+  }
+  // the end
+  if (end.status != ref.status || end.at != ref.at || end.gate != ref.gate ||
+      end.steps != ref.steps)
+    return "end: the executor's is " + describeEnd(end) +
+           ", the interpreter's " + describeEnd(ref);
+  // the trace
+  const FuzzTrace &t = trace, &u = rp.trace;
+  auto sequence = [](StringRef what, llvm::ArrayRef<uint32_t> xs,
+                     llvm::ArrayRef<uint32_t> ys) -> std::string {
+    for (size_t i = 0; i < std::max(xs.size(), ys.size()); ++i) {
+      auto at = [&](llvm::ArrayRef<uint32_t> zs) {
+        return i < zs.size() ? std::to_string(zs[i]) : std::string("none");
+      };
+      if (i >= xs.size() || i >= ys.size() || xs[i] != ys[i])
+        return "trace: " + what.str() + " " + std::to_string(i) +
+               " (first-hit order) is " + at(xs) + " for the executor, " +
+               at(ys) + " for the interpreter";
+    }
+    return {};
+  };
+  if (std::string d = sequence("edge", t.edgesTaken(), u.edgesTaken());
+      !d.empty())
+    return d;
+  if (std::string d =
+          sequence("assume passed", t.assumesPassed(), u.assumesPassed());
+      !d.empty())
+    return d;
+  auto counts = [&](const FuzzTrace &x, const FuzzTrace &y, const char *xName,
+                    const char *yName) -> std::string {
+    for (uint32_t slot : x.bucketsHit())
+      if (x.bucketCount(slot) != y.bucketCount(slot))
+        return "trace: comparison " + std::to_string(slot / kCmpBuckets) +
+               " bucket " + kCmpBucketNames[slot % kCmpBuckets] + " has " +
+               std::to_string(x.bucketCount(slot)) + " evaluations for the " +
+               xName + ", " + std::to_string(y.bucketCount(slot)) +
+               " for the " + yName;
+    for (uint32_t c : x.flipsRecorded())
+      if (x.flip(c) != y.flip(c))
+        return "trace: comparison " + std::to_string(c) +
+               " has flip distance " + std::to_string(*x.flip(c)) +
+               " for the " + xName + ", " +
+               (y.flip(c) ? std::to_string(*y.flip(c)) : std::string("none")) +
+               " for the " + yName;
+    return {};
+  };
+  if (std::string d = counts(t, u, "executor", "interpreter"); !d.empty())
+    return d;
+  if (std::string d = counts(u, t, "interpreter", "executor"); !d.empty())
+    return d;
+  if (t.pathHash() != u.pathHash())
+    return "trace: the path hash (the blocks entered, in order) differs";
+  return {};
+}
+
+LogicalResult Fuzzer::replayTrial(const FuzzTrialEnd &end, std::string &error) {
+  Replay &rp = *replay;
+  rp.missing.clear();
+  rp.source.reset(source.impl().used, nullptr);
+  rp.result = interp.runOn(rp.source, rp.trace);
+  std::string diff =
+      replayDifference(end, FuzzInterpreter::endOf(rp.result, map));
+  if (diff.empty())
+    return success();
+  // the executor's bug, not a finding: the run stops, with the input that
+  // reproduces the reference run (sea-run --input-file)
+  std::string file;
+  if (!options.outDir.empty()) {
+    std::string why;
+    FailureOr<std::string> p = write("mismatch", source.impl().used,
+                                     rp.result.status, &rp.result, why);
+    file = succeeded(p) ? "; input: " + *p : "; input not written: " + why;
+  }
+  error =
+      "fuzz.executor-mismatch: trial " + std::to_string(report.trials) +
+      " of executor " + external->name().str() + ": " + diff +
+      "; executor: " + describeEnd(end) +
+      (end.message.empty() ? "" : " (" + end.message + ")") +
+      "; interpreter: " + describeEnd(FuzzInterpreter::endOf(rp.result, map)) +
+      (rp.result.message.empty() ? "" : " (" + rp.result.message + ")") + file;
+  return failure();
+}
+
 LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
   FuzzMcmcStats &m = report.mcmc;
   bool restart = !chain.valid || (options.mcmcRestart &&
                                   chain.sinceBest >= options.mcmcRestart);
-  // the cost as kMcmcLevelWeight * -frontier + distance (chainCost minus a
+  // the cost as kMcmcLevelWeight * -frontier + distance (mcmcCost minus a
   // term every state shares)
   auto raw = [](unsigned frontier, int64_t d) {
     return -kMcmcLevelWeight * int64_t(frontier) + d;
@@ -1750,26 +1480,23 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
     // a failing trial (distance 0) becomes the chain's best state when its
     // frontier beats the best
     if (!m.bestCost ||
-        -kMcmcLevelWeight * int64_t(runFrontier) <
+        -kMcmcLevelWeight * int64_t(last.frontier) <
             -kMcmcLevelWeight * int64_t(m.bestFrontier) + m.bestDistance) {
       m.bestCost = 0;
       m.bestTrial = report.trials;
-      m.bestFrontier = runFrontier;
+      m.bestFrontier = last.frontier;
       m.bestDistance = 0;
     }
     if (from) {
       ++report.gates[*from].mcmcMoves;
       report.gates[*from].mcmcImproved +=
-          raw(runFrontier, 0) < raw(chain.frontier, chain.distance);
+          raw(last.frontier, 0) < raw(chain.frontier, chain.distance);
     }
     chain.valid = false;
     return success();
   }
-  int64_t distance = !lastGate ? 0
-                     : lastDistance
-                         ? int64_t(64 - llvm::countl_zero(*lastDistance))
-                         : kMcmcUnknownDistance;
-  int64_t cost = raw(runFrontier, distance);
+  int64_t distance = FuzzGuidance::mcmcDistance(last);
+  int64_t cost = raw(last.frontier, distance);
   bool accept;
   if (lastErring) {
     accept = false; // no cost: a limit or an error
@@ -1791,10 +1518,10 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
     return success();
   }
   m.accepted += !restart;
-  chain.entry = source.used;
-  chain.frontier = runFrontier;
+  chain.entry = source.impl().used;
+  chain.frontier = last.frontier;
   chain.distance = distance;
-  chain.gate = lastGate;
+  chain.gate = last.gate;
   if (!chain.valid || cost < chain.best) {
     chain.best = cost;
     chain.sinceBest = 0;
@@ -1805,7 +1532,7 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
   if (!m.bestCost || cost < raw(m.bestFrontier, m.bestDistance)) {
     m.bestCost = cost; // made relative at the end
     m.bestTrial = report.trials;
-    m.bestFrontier = runFrontier;
+    m.bestFrontier = last.frontier;
     m.bestDistance = distance;
   }
   return success();
@@ -2002,27 +1729,13 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
       return failure();
   }
   report.seconds = elapsed();
-  report.paths = paths.size();
+  guidance.fillReport(report);
   if (report.mcmc.bestCost)
     report.mcmc.bestCost =
-        chainCost(report.mcmc.bestFrontier, report.mcmc.bestDistance);
-  finishCmps();
+        guidance.mcmcCost(report.mcmc.bestFrontier, report.mcmc.bestDistance);
+  report.corpusSize = corpus.size();
   if (covOs)
     writeCoverage(*covOs);
-  report.blocksHit = blocks.size();
-  report.edgesHit = edges.size();
-  report.assumesPassed = assumes.size();
-  report.corpusSize = corpus.size();
-  for (Block *b : blocks)
-    report.coveredBlocks.push_back(blockId.lookup(b));
-  llvm::sort(report.coveredBlocks);
-  for (auto [op, n] : blockedBy)
-    report.blocked.push_back({op, n});
-  llvm::sort(report.blocked, [&](const auto &a, const auto &b) {
-    if (a.second != b.second)
-      return a.second > b.second;
-    return opOrder.lookup(a.first) < opOrder.lookup(b.first);
-  });
   SEA_LOG(logFuzz, 1)
       .msg("end")
       .kv("trials", report.trials)
@@ -2042,34 +1755,24 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
 }
 
 void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
-  // sorted ids, so equal coverage gives equal files
-  std::vector<unsigned> bs;
-  for (Block *b : blocks)
-    bs.push_back(blockId.lookup(b));
-  llvm::sort(bs);
+  // sorted ids, so equal coverage gives equal files (the report's lists
+  // are ascending)
   std::vector<std::pair<int64_t, unsigned>> es;
-  for (auto [from, to] : edges)
-    es.push_back(
-        {from ? int64_t(blockId.lookup(from)) : -1, blockId.lookup(to)});
+  for (unsigned id : report.coveredEdges)
+    es.push_back({map.edges[id].from, map.edges[id].to});
   llvm::sort(es);
-  std::vector<unsigned> as;
-  for (auto [id, op] : llvm::enumerate(blockingOpsOf(program)))
-    if (assumes.contains(op))
-      as.push_back(id);
-  std::vector<uint64_t> ps(paths.begin(), paths.end());
-  llvm::sort(ps);
   os << "# sea-run --fuzz coverage: program=@" << program.getSymName()
      << " trials=" << report.trials << "\n";
   os << "totals: blocks-total=" << report.blocksTotal
      << " assumes-total=" << report.assumesTotal
      << " paths-capped=" << (report.pathsCapped ? 1 : 0) << "\n";
-  for (unsigned b : bs)
+  for (unsigned b : report.coveredBlocks)
     os << "block: " << b << "\n";
   for (auto [from, to] : es)
     os << "edge: " << from << " " << to << "\n";
-  for (unsigned a : as)
+  for (unsigned a : report.coveredAssumes)
     os << "assume: " << a << "\n";
-  for (uint64_t p : ps)
+  for (uint64_t p : report.pathHashes)
     os << "path: " << llvm::format_hex(p, 18) << "\n";
   os << "frontier: deepest=" << report.frontierDeepest
      << " sum=" << report.frontierSum << "\n";
@@ -2087,7 +1790,7 @@ void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
   if (!options.cmpCoverage)
     return;
   for (auto [id, c] : llvm::enumerate(report.cmps)) {
-    os << "cmp: " << id << " pred=" << stringifyICmpPredicate(predOf(c.op))
+    os << "cmp: " << id << " pred=" << stringifyICmpPredicate(map.cmps[id].pred)
        << " role=" << stringifyCmpRole(c.role) << " counts=";
     for (unsigned k = 0; k < kCmpBuckets; ++k)
       os << (k ? "," : "") << c.counts[k];
@@ -2096,16 +1799,17 @@ void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
   }
 }
 
-FailureOr<FuzzReport> fuzz(ProgramOp program,
-                           llvm::ArrayRef<CorpusEntryText> seeds,
-                           const FuzzOptions &options, std::string &error) {
-  // a saved run of another program, applied by site number: say so
+/// The checks of the seeds before any trial: a saved run of another
+/// program, applied by site number, is named (a warning); the rows of
+/// sea.uf functions name a declaration and fit its types.
+static LogicalResult checkSeeds(ProgramOp program,
+                                llvm::ArrayRef<CorpusEntryText> seeds,
+                                std::string &error) {
   if (!seeds.empty()) {
     SiteNames names = SiteNames::of(program);
     for (const CorpusEntryText &s : seeds)
       checkInputCallees(names, s);
   }
-  // the rows of sea.uf functions name a declaration and fit its types
   for (const CorpusEntryText &s : seeds)
     for (const Assignment &a : s.assignments) {
       std::string kind;
@@ -2115,8 +1819,116 @@ FailureOr<FuzzReport> fuzz(ProgramOp program,
         return failure();
       }
     }
-  Fuzzer f(program, options);
+  return success();
+}
+
+FailureOr<FuzzReport> fuzz(ProgramOp program,
+                           llvm::ArrayRef<CorpusEntryText> seeds,
+                           const FuzzOptions &options, std::string &error) {
+  if (failed(checkSeeds(program, seeds, error)))
+    return failure();
+  FailureOr<FuzzMap> map = FuzzMap::of(program, error);
+  if (failed(map))
+    return failure();
+  Fuzzer f(program, std::move(*map), options);
   return f.run(seeds, error);
+}
+
+/// fuzzWith and fuzzUnreplayed: the strategies on `executor`.
+static FailureOr<FuzzReport> fuzzOn(ProgramOp program, FuzzExecutor &executor,
+                                    llvm::ArrayRef<CorpusEntryText> seeds,
+                                    const FuzzOptions &options, bool replays,
+                                    std::string &error) {
+  // what only the interpreter path serves (docs/design/FuzzGuidance.md,
+  // section 8), then the executor's own refusals, before any trial
+  auto refuse = [&](const std::string &why) {
+    error = "fuzz.executor-refused: " + why;
+    return failure();
+  };
+  Operation *root = program->getParentOfType<ModuleOp>();
+  if (Operation *imp = imp::findSeaImpOp(root ? root : program.getOperation()))
+    return refuse("the module has seaimp ops (" +
+                  imp->getName().getStringRef().str() +
+                  "), which have no run-time semantics: lower them first "
+                  "(sea-lower-seaimp)");
+  if (options.deferMemoryErrors)
+    return refuse("deferred memory errors are interpreter-only (sea-run "
+                  "--defer-memory-errors)");
+  if (!options.reachTargets.empty())
+    return refuse("reach targets are interpreter-only (sea-run "
+                  "--reach-targets)");
+  if (failed(checkSeeds(program, seeds, error)))
+    return failure();
+  FailureOr<FuzzMap> map = FuzzMap::of(program, error);
+  if (failed(map))
+    return failure();
+  Fuzzer f(program, std::move(*map), options, &executor, replays);
+  std::string why;
+  if (failed(executor.prepare(program, f.fuzzMap(),
+                              Fuzzer::semanticsOf(options), why)))
+    return refuse("executor " + executor.name().str() + ": " + why);
+  return f.run(seeds, error);
+}
+
+FailureOr<FuzzReport> fuzzWith(ProgramOp program, FuzzExecutor &executor,
+                               llvm::ArrayRef<CorpusEntryText> seeds,
+                               const FuzzOptions &options, std::string &error) {
+  return fuzzOn(program, executor, seeds, options, /*replays=*/true, error);
+}
+
+FailureOr<FuzzReport>
+fuzz_detail::fuzzUnreplayed(ProgramOp program, FuzzExecutor &executor,
+                            llvm::ArrayRef<CorpusEntryText> seeds,
+                            const FuzzOptions &options, std::string &error) {
+  return fuzzOn(program, executor, seeds, options, /*replays=*/false, error);
+}
+
+//===----------------------------------------------------------------------===//
+// The interpreter as an executor
+//===----------------------------------------------------------------------===//
+
+FuzzExecutor::~FuzzExecutor() = default;
+
+FuzzInterpreter::FuzzInterpreter(ProgramOp program, bool deferMemoryErrors)
+    : program(program) {
+  runOptions.deferMemoryErrors = deferMemoryErrors;
+  runOptions.prints = false;
+}
+
+LogicalResult FuzzInterpreter::prepare(ProgramOp p, const FuzzMap &,
+                                       const FuzzSemantics &semantics,
+                                       std::string &error) {
+  if (p != program) {
+    error = "the interpreter executor was made for program @" +
+            program.getSymName().str();
+    return failure();
+  }
+  runOptions.maxSteps = semantics.maxSteps;
+  runOptions.addr0IsNull = semantics.addr0IsNull;
+  runOptions.memhavocNullNoop = semantics.memhavocNullNoop;
+  runOptions.facts = programFactsOf(program);
+  return success();
+}
+
+FuzzTrialEnd FuzzInterpreter::run(FuzzInputs &inputs, FuzzTrace &trace) {
+  FuzzNondetSource source(inputs);
+  return endOf(runOn(source, trace), trace.map());
+}
+
+FuzzTrialEnd FuzzInterpreter::endOf(const RunResult &r, const FuzzMap &map) {
+  FuzzTrialEnd end;
+  end.status = r.status;
+  end.at = r.at;
+  end.steps = r.steps;
+  end.message = r.message;
+  if (r.status == RunStatus::AssumeBlocked && r.at) {
+    end.gate = map.gateId(r.at);
+    if (LLVM_UNLIKELY(!end.gate))
+      llvm::reportFatalInternalError(
+          "fuzz-map.postcondition: a run blocked at a gate the fuzz map "
+          "lacks");
+  }
+  return end;
 }
 
 //===----------------------------------------------------------------------===//
@@ -2125,19 +1937,16 @@ FailureOr<FuzzReport> fuzz(ProgramOp program,
 
 class FuzzServerImpl {
 public:
-  FuzzServerImpl(ProgramOp program, const FuzzOptions &options)
-      : options(options), fuzzer(program, this->options), rng(options.seed),
-        source([this](const Key &, unsigned w, const Entry &) {
-          return freshValue(w);
-        }) {
+  FuzzServerImpl(ProgramOp program, FuzzMap map, const FuzzOptions &options)
+      : options(options), fuzzer(program, std::move(map), this->options),
+        rng(options.seed), inputs(FuzzInputs::Impl::make(
+                               [this](const Key &, unsigned w, const Entry &) {
+                                 return freshValue(w);
+                               })),
+        source(inputs) {
     source.givenOrigin = "input";
-    unsigned i = 0;
-    for (Block &b : program.getBody())
-      blockId[&b] = i++;
-    for (auto [id, op] : llvm::enumerate(blockingOpsOf(program)))
-      blockerId[op] = id;
-    for (const InputSite &s : inputSitesOf(program))
-      sites[s.site] = s;
+    for (const FuzzMap::Site &s : fuzzer.fuzzMap().sites)
+      sites[s.site.site] = s.site;
   }
 
   FailureOr<ServeResult> run(const ServeRequest &req, std::string &error);
@@ -2163,11 +1972,11 @@ private:
   }
 
   std::mt19937_64 rng;
-  FuzzSource source;
+  /// the trial's inputs, and the interpreter's source over them
+  FuzzInputs inputs;
+  FuzzNondetSource source;
   InputSource::Missing missing = InputSource::Missing::Error;
   std::mt19937_64 *random = &rng; // this run's stream
-  llvm::DenseMap<Block *, unsigned> blockId;
-  llvm::DenseMap<Operation *, unsigned> blockerId;
   std::map<uint64_t, InputSite> sites;
 };
 
@@ -2223,21 +2032,31 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
   ServeResult out;
   out.run = fuzzer.runOn(source);
   random = &rng;
-  out.input = Fuzzer::assignmentsOf(source.used);
-  for (Block *b : fuzzer.newBlocks)
-    out.newBlocks.push_back(blockId.lookup(b));
-  for (auto [from, to] : fuzzer.newEdges)
-    out.newEdges.push_back(
-        {from ? int64_t(blockId.lookup(from)) : -1, blockId.lookup(to)});
-  for (AssumeOp a : fuzzer.newAssumes)
-    out.newAssumes.push_back(blockerId.lookup(a));
-  if (out.run.status == RunStatus::AssumeBlocked && out.run.at)
-    out.blocked = blockerId.lookup(out.run.at);
+  out.input = Fuzzer::assignmentsOf(source.impl().used);
+  const FuzzMap &map = fuzzer.fuzzMap();
+  FuzzTrialFeedback fb;
+  if (failed(fuzzer.absorb(out.run, fb, error)))
+    return failure();
+  out.newBlocks = std::move(fb.newBlocks);
+  for (unsigned e : fb.newEdges)
+    out.newEdges.push_back({map.edges[e].from, map.edges[e].to});
+  out.newAssumes = std::move(fb.newAssumes);
+  out.blocked = fb.gate;
   return out;
 }
 
-FuzzServer::FuzzServer(ProgramOp program, const FuzzOptions &options)
-    : impl(std::make_unique<FuzzServerImpl>(program, options)) {}
+FuzzServer::FuzzServer(std::unique_ptr<FuzzServerImpl> impl)
+    : impl(std::move(impl)) {}
+
+FailureOr<std::unique_ptr<FuzzServer>>
+FuzzServer::create(ProgramOp program, const FuzzOptions &options,
+                   std::string &error) {
+  FailureOr<FuzzMap> map = FuzzMap::of(program, error);
+  if (failed(map))
+    return failure();
+  return std::unique_ptr<FuzzServer>(new FuzzServer(
+      std::make_unique<FuzzServerImpl>(program, std::move(*map), options)));
+}
 
 FuzzServer::~FuzzServer() = default;
 

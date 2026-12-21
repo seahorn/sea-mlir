@@ -3028,6 +3028,28 @@ unsigned countBlocksWithoutIds(ProgramOp program, Operation **first) {
   return n;
 }
 
+static void cfgBlocksOf(Region &r, SmallVectorImpl<Block *> &out) {
+  for (Block &b : r) {
+    out.push_back(&b);
+    if (!b.empty())
+      if (auto loop = dyn_cast<LoopOp>(b.back()))
+        cfgBlocksOf(loop.getBody(), out);
+  }
+}
+
+SmallVector<Block *> cfgBlocks(ProgramOp program) {
+  SmallVector<Block *> out;
+  cfgBlocksOf(program.getBody(), out);
+  return out;
+}
+
+llvm::DenseMap<Block *, unsigned> cfgBlockIds(ProgramOp program) {
+  llvm::DenseMap<Block *, unsigned> ids;
+  for (auto [i, b] : llvm::enumerate(cfgBlocks(program)))
+    ids[b] = i;
+  return ids;
+}
+
 BlockIdNamer::BlockIdNamer(ProgramOp program) : ctx(program.getContext()) {
   for (Block &b : program.getBody())
     if (ArrayAttr ids = blockIdsOf(&b))

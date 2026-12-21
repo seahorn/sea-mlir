@@ -218,7 +218,13 @@ path: 0x6da0eba95f4570e7
 path: 0xaf63bc49fd1c5448
 ```
 
-A block's id is its position in the program body (the entry is 0); an
+A block's id is its position in the order of `sea-stamp-block-ids`: the
+blocks of the program body and of every `sea.loop` body, nested ones
+included, a block followed by the body blocks of the `sea.loop` that ends
+it (the entry is 0; a program without `sea.loop` numbers its blocks in
+body order). `blocks-total` counts these blocks. The bodies of
+`sea.box.all` and `sea.box.set` and the `inv` and `post` regions of a
+`sea.loop` have no id: a run never enters them as blocks. An
 edge is `<from> <to>`, `-1` for the entry of the run; an assume's id is
 the one `--fuzz-sites` lists. The ids are the same in every process on
 the same program file, so the files of several runs can be joined.
@@ -337,9 +343,10 @@ fuzz.uncovered: p.mlir:19:3 at=p.mlir:19:3
 ```
 
 The ids are those of `--reach-targets=blocks`. Every id of the file must
-be a block of the program: the output of another program or lowering is
-an error. Run `sea-vc` on the file you fuzz (a program in BMC form, or
-the lowered one: `sea-opt --sea-vc-lower='reach=true'`, the lowering of
+be a block of the program body: the output of another program or lowering
+is an error, and so is a block inside a `sea.loop`, which is no target.
+Run `sea-vc` on the file you fuzz (a program in BMC form, or the lowered
+one: `sea-opt --sea-vc-lower='reach=true'`, the lowering of
 `sea-vc --lower --reach`; the plain `--sea-vc-lower` is the safety
 lowering, which prunes edges no complete execution takes, so its blocks
 differ). `unknown`: blocks sea-vc did
@@ -669,6 +676,7 @@ fuzz.blocked: 30 op=sea.assume at=p.mlir:5:3 sites=0 cond=(eq s0 1234)
 | `fuzz.limit: <runs> trial=<n> [file=<path>] op=<op> [site=<n>] at=<where> time=<s>` | one per operation that stopped runs at an interpreter limit or a layout error |
 | `fuzz.limit-message: <text>` | the message of the first such run |
 | `fuzz.trials: <n> seeds=<n> time=<s> execs/s=<n> steps=<n> steps/s=<n>` | trials run (seed runs included), time, trials per second, interpreter steps over all trials and per second ([Progress](#progress)) |
+| `fuzz.executor: name=<name> replays=<n> ledger=replays executor-counts=<fields>` | only from a driver of `fuzzWith` with its own executor, never from `sea-run`: the executor, the trials replayed in the interpreter, and the report fields that count trials not replayed ([Other executors](#other-executors)) |
 | `fuzz.ranges: <sites> value-sites=<n> assumes=<n> skipped=<n> draws=<n> mode=mix\|edge\|off share=<p> range-trials=<n> unread=<n>` | value sites with a range, of all value sites; the range assumes they come from, the recognized ones not used, and the values drawn from a range; the mode (`mix`: both generators, `edge`: range trials only, `off`: none, with `--fuzz-ranges=false` or a share of 0), the share of range trials asked for, the trials that were range trials, and the comparisons of sites that gave no range (`fuzz.range-unread` of `--fuzz-sites`) ([Ranges](#ranges)) |
 | `fuzz.status: halted=.. assert-failed=.. assume-blocked=.. step-limit=.. error=.. [lemma-violated=..] [memory-error=..]` | runs per status (`lemma-violated` when there are any, `memory-error` with `--defer-memory-errors`) |
 | `fuzz.deferred: <runs> memory-error=.. assume-blocked=.. step-limit=.. error=..` | `--defer-memory-errors`: the runs that went past a violation, by how they ended |
@@ -956,7 +964,7 @@ All fields are optional. As in `--fuzz`, a site has one value per run.
 | `id` | the request's `id`, if it has one |
 | `status`, `loc`, `at`, `op`, `assert_ctx`, `path`, `reached`, `reached_at`, `message`, `deferred`, `deferred_kind`, `deferred_at` | the fields of the `status` record of `sea-run --format=jsonl` ([Output formats](output-formats.md)): `loc` is the `at:` line (where the run stopped), `at`, `op`, `assert_ctx` and `path` are `assert-at`, `assert-op`, `assert-ctx` and `assert-path`; the `deferred*` and `reached*` fields come with `--defer-memory-errors` |
 | `blocked`, `blocked_at` | for a blocked run, the id of the blocking `sea.assume` or `sea.unreachable` (the number of its `fuzz.assume` line in `--fuzz-sites`) and its location; join on the id, not on the location, which inlined code can share between several operations and which may carry `inlined-at=` |
-| `new` | what no earlier request reached: `blocks` (a block's position in the program body; the entry is 0), `edges` (`[from, to]`; from `-1` is the entry of the run), `assumes` (`sea.assume` ids that held) |
+| `new` | what no earlier request reached: `blocks` (block ids as in `--fuzz-coverage-out`, [Progress](#progress); the entry is 0), `edges` (`[from, to]`; from `-1` is the entry of the run), `assumes` (`sea.assume` ids that held) |
 | `coverage` | the totals over all requests so far, as in `fuzz.coverage`; `assumes` and `assumes_total` count `sea.assume` ops only, as `assumes=` of `fuzz.sites` |
 | `input` | every value the run read, in corpus syntax: written one per line, they are a corpus file that `sea-run --input-file` replays (with `--defer-memory-errors` for a `memory-error`) |
 | `reads` | with `trace_sites`: each read in order, `{"site", ["addr",] "width", "value", "origin"}`, origin `input`, `zero` or `random` |
@@ -1014,6 +1022,17 @@ To write another strategy, keep `Server` and replace the loop: mutate kept
 inputs, solve one blocking condition with z3, or anything else.
 Throughput is bounded by the round trip of one request: a Python driver
 gets fewer runs per second than `--fuzz`, which runs in one process.
+
+## Other executors
+
+A project outside sea-mlir can run the trials with an executor of its own
+(compiled code for a fragment of sea) through the developer package and
+`sea::fuzzWith`, with the same strategies, files and report. The
+interpreter replays every trial with a first hit, every kept trial and
+the first failing or erring trial at each op; a difference stops the run
+with `fuzz.executor-mismatch`. The report has one more line,
+`fuzz.executor`. [Fuzzing with your own executor](../guide/fuzz-executors.md)
+describes it.
 
 ## Corpus files
 

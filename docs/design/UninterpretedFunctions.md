@@ -359,7 +359,7 @@ As implemented (user declarations):
   `uf=real` (without `--fp-math=uf` run A is that run); a concrete run of
   `--reach-corpus` / `--reach-fuzz` alike: a target it reaches after
   taking a sea.uf value from its table is `uf=model`, one before any
-  `uf=real` (`ReachHit::ufDependent`, `FuzzSource::ufTaken`). A cut job whose sat depends on the table marks the cut
+  `uf=real` (`ReachHit::ufDependent`, `FuzzNondetSource::ufTaken`). A cut job whose sat depends on the table marks the cut
   `uf=model`: the cut is reached for that function (status 9 as before).
   A summarized program's sat that depends on the table ends its
   `summary-cex: unconfirmed` line with `uf=model`.
@@ -372,7 +372,7 @@ As implemented (user declarations):
   is sat, as for any part, with the dependence marked.
 - **sea-run** executes a call: its value is an input keyed by the
   function and the argument bits (`InputSource::ufValue`,
-  `FuzzSource::ufValue`), one per argument tuple in a run (the
+  `FuzzNondetSource::ufValue`), one per argument tuple in a run (the
   interpreter's table of the run: the source is asked once per tuple, so
   equal arguments give equal values, as the VC's congruence). Sources:
   rows `fn.<name>@<arg>[,<arg>...]=<value>` of `--input` / `--input-file`
