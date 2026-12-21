@@ -329,11 +329,12 @@ corpus entry with mutations, or a seed's text) and a callback that makes
 a fresh value for a key without one. The executor calls `value(site, ctx,
 width)`, `cell(site, ctx, object, addr, cellWidth)` and `fnValue(fn,
 args, width)` when the run reads an input; a key has one value per trial
-(asking again returns it). This is today's `FuzzSource`, moved, without
-the `NondetSource` base. The interpreter's executor wraps it in a
+(asking again returns it). This was `FuzzSource`, moved, without the
+`NondetSource` base. The interpreter's executor wraps it in a
 `NondetSource`; that wrapper, inside the library, keeps the origins of
 the values (for `nondet:` lines) and moves the value of a bounded math op
-into its bound (`fpMathDrawWithin`), as `FuzzSource::ufValue` does today.
+into its bound (`fpMathDrawWithin`; `FuzzNondetSource::ufValue`,
+`lib/Interp/FuzzInputsImpl.h`).
 
 The strategy owns the one random stream (`std::mt19937_64`, seeded by
 `FuzzOptions::seed`). Fresh values are drawn when the run first reads the

@@ -37,7 +37,7 @@ Each item is described in full in its entry below.
   first read. Only the library creates one. The fuzzer and
   `--fuzz-serve` read their inputs through it, the interpreter through a
   library-internal `NondetSource` wrapper that keeps the origins of the
-  values and the bounded math ops. Output does not change.
+  values and moves the value of a bounded math op into its bound. Output does not change.
 
 ### Fixes
 

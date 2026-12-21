@@ -58,8 +58,8 @@ public:
   /// The value of value site `site` (sea.nondet; sea.struct.nondet: the
   /// bits of its leaves) in context `ctx`, of `width` bits. Fails (the run
   /// ends with status Error at the site op) on a seed value that does not
-  /// fit the width, or when the strategy has no value to give (serve mode
-  /// with missing inputs an error).
+  /// fit the width, or when the strategy has no value to give (`--fuzz-serve`
+  /// with `--missing=error`).
   mlir::FailureOr<llvm::APInt> value(uint64_t site, SiteCtx ctx, unsigned width,
                                      std::string &error);
   /// The value of a cell of the memory made at memory site `site` (memSiteOf)
