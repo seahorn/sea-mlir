@@ -4,9 +4,7 @@
 // Compile check of the fuzz guidance design sketch (sketch/, CMakeLists.txt
 // here).
 
-#include "sea/Interp/FuzzGuidance.h"
-#include "sea/Interp/FuzzInputs.h"
-#include "sea/Interp/FuzzTrace.h"
+#include "sea/Interp/FuzzExecutor.h"
 
 #include <memory>
 #include <type_traits>

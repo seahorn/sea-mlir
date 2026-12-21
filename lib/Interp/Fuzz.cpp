@@ -10,7 +10,9 @@
 #include "sea/Interp/Fuzz.h"
 #include "FuzzInputsImpl.h"
 #include "sea/Dialect/Sea/FpOps.h"
+#include "sea/Interp/FuzzGuidance.h"
 #include "sea/Interp/FuzzMap.h"
+#include "sea/Interp/FuzzTrace.h"
 #include "sea/Interp/ReachTargets.h"
 
 #include "sea/Support/Diag.h"
@@ -19,9 +21,7 @@
 #include "sea/Support/WriteFile.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/ADT/bit.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/JSON.h"
@@ -654,152 +654,10 @@ StringRef stringifyCmpRole(CmpRole r) {
   llvm_unreachable("unknown comparison role");
 }
 
-static bool isSignedPred(ICmpPredicate p) {
-  return p == ICmpPredicate::slt || p == ICmpPredicate::sle ||
-         p == ICmpPredicate::sgt || p == ICmpPredicate::sge;
-}
-
-/// The bucket of d = a - b (kCmpBucketNames), from its sign and magnitude.
-static unsigned bucketOf(bool negative, bool zero, bool one, bool small) {
-  if (zero)
-    return 3;
-  if (one)
-    return negative ? 2 : 4;
-  if (small)
-    return negative ? 1 : 5;
-  return negative ? 0 : 6;
-}
-
-/// The distance bucket of a comparison's operands (kCmpBuckets).
-static unsigned cmpBucket(ICmpPredicate p, const APInt &a, const APInt &b) {
-  unsigned w = a.getBitWidth();
-  bool sgn = isSignedPred(p);
-  if (w <= 64) {
-    // exact in 128 bits
-    __int128 x = sgn ? __int128(a.getSExtValue()) : __int128(a.getZExtValue());
-    __int128 y = sgn ? __int128(b.getSExtValue()) : __int128(b.getZExtValue());
-    __int128 d = x - y;
-    __int128 m = d < 0 ? -d : d;
-    return bucketOf(d < 0, m == 0, m == 1, m <= 16);
-  }
-  APInt x = sgn ? a.sext(w + 1) : a.zext(w + 1);
-  APInt y = sgn ? b.sext(w + 1) : b.zext(w + 1);
-  APInt d = x - y;
-  bool neg = d.isNegative();
-  APInt m = neg ? -d : d;
-  return bucketOf(neg, m.isZero(), m.isOne(), m.ule(16));
-}
-
-/// Whether predicate `p` holds on a difference in bucket `k`.
-static bool bucketOutcome(ICmpPredicate p, unsigned k) {
-  int sign = k < 3 ? -1 : k == 3 ? 0 : 1;
-  switch (p) {
-  case ICmpPredicate::eq:
-    return sign == 0;
-  case ICmpPredicate::ne:
-    return sign != 0;
-  case ICmpPredicate::slt:
-  case ICmpPredicate::ult:
-    return sign < 0;
-  case ICmpPredicate::sle:
-  case ICmpPredicate::ule:
-    return sign <= 0;
-  case ICmpPredicate::sgt:
-  case ICmpPredicate::ugt:
-    return sign > 0;
-  case ICmpPredicate::sge:
-  case ICmpPredicate::uge:
-    return sign >= 0;
-  }
-  llvm_unreachable("unknown predicate");
-}
-
-static ICmpPredicate inversePred(ICmpPredicate p) {
-  switch (p) {
-  case ICmpPredicate::eq:
-    return ICmpPredicate::ne;
-  case ICmpPredicate::ne:
-    return ICmpPredicate::eq;
-  case ICmpPredicate::slt:
-    return ICmpPredicate::sge;
-  case ICmpPredicate::sle:
-    return ICmpPredicate::sgt;
-  case ICmpPredicate::sgt:
-    return ICmpPredicate::sle;
-  case ICmpPredicate::sge:
-    return ICmpPredicate::slt;
-  case ICmpPredicate::ult:
-    return ICmpPredicate::uge;
-  case ICmpPredicate::ule:
-    return ICmpPredicate::ugt;
-  case ICmpPredicate::ugt:
-    return ICmpPredicate::ule;
-  case ICmpPredicate::uge:
-    return ICmpPredicate::ult;
-  }
-  llvm_unreachable("unknown predicate");
-}
-
-/// The branch distance of `p` on (a, b), which does not hold: how far one
-/// operand must move for it to hold (FuzzGateStats::bestDistance), at most
-/// 2^64 - 1.
-static uint64_t branchDistance(ICmpPredicate p, const APInt &a,
-                               const APInt &b) {
-  unsigned w = a.getBitWidth();
-  if (p == ICmpPredicate::ne)
-    return 1;
-  if (p == ICmpPredicate::eq) {
-    APInt x = a - b, y = b - a; // modulo 2^w: the short way round
-    return (x.ult(y) ? x : y).getLimitedValue();
-  }
-  bool sgn = isSignedPred(p);
-  APInt x = sgn ? a.sext(w + 2) : a.zext(w + 2);
-  APInt y = sgn ? b.sext(w + 2) : b.zext(w + 2);
-  APInt d = x - y, one(w + 2, 1);
-  APInt r;
-  switch (p) {
-  case ICmpPredicate::slt:
-  case ICmpPredicate::ult:
-    r = d + one; // a >= b: a must drop to b - 1
-    break;
-  case ICmpPredicate::sle:
-  case ICmpPredicate::ule:
-    r = d;
-    break;
-  case ICmpPredicate::sgt:
-  case ICmpPredicate::ugt:
-    r = one - d;
-    break;
-  default: // sge, uge
-    r = -d;
-    break;
-  }
-  // r > 0 when the predicate does not hold; clamp a stale negative to 0
-  if (r.isNegative())
-    return 0;
-  return r.getLimitedValue();
-}
-
 namespace {
 
 using fuzz_detail::Entry;
 using fuzz_detail::Key;
-
-static unsigned gateIdOf(const FuzzMap &map, Operation *op) {
-  std::optional<unsigned> id = map.gateId(op);
-  if (LLVM_UNLIKELY(!id))
-    llvm::reportFatalInternalError(
-        "fuzz-map.postcondition: a run passed a gate the fuzz map lacks");
-  return *id;
-}
-
-static unsigned cmpIdOf(const FuzzMap &map, Operation *op) {
-  std::optional<unsigned> id = map.cmpId(op);
-  if (LLVM_UNLIKELY(!id))
-    llvm::reportFatalInternalError("fuzz-map.postcondition: a run evaluated a "
-                                   "comparison the fuzz map lacks");
-  return *id;
-}
 
 class Fuzzer {
 public:
@@ -812,10 +670,9 @@ public:
             [this](const Key &k, unsigned w, const Entry &values) {
               return std::optional(freshValue(k, w, values));
             })),
-        source(inputs) {
-    unsigned order = 0;
+        source(inputs),
+        guidance(map, FuzzGuidanceOptions{options.cmpCoverage, options.keep}) {
     program.walk([&](Operation *op) {
-      opOrder[op] = order++;
       if (auto c = dyn_cast<ConstOp>(op))
         addDictionary(c);
     });
@@ -825,87 +682,19 @@ public:
     if (options.ranges)
       for (InputRange &r : rs)
         ranges.emplace(r.site, std::move(r));
-    // the ids: blocks, edges, comparisons and their roles, gates and their
-    // conditions (FuzzMap)
-    report.blocksTotal = map.blocks.size();
-    blockSeen.assign(map.blocks.size(), 0);
-    edgeSeen.assign(map.edges.size(), 0);
     report.dictionarySize = dict.size();
-    for (const FuzzMap::Cmp &c : map.cmps) {
-      report.cmps.push_back({});
-      report.cmps.back().op = c.op;
-      report.cmps.back().role = c.role;
-    }
-    cmpLast.resize(report.cmps.size());
-    for (const FuzzMap::Gate &m : map.gates) {
-      report.assumesTotal += m.assume;
-      report.assumesBeforeAssertFalse += m.beforeAssertFalse;
-      report.gates.push_back({});
-      FuzzGateStats &g = report.gates.back();
-      g.op = m.op;
-      g.beforeAssertFalse = m.beforeAssertFalse;
-      g.cmp = m.cmp;
-      g.negated = m.negated;
-    }
-    gateEpoch.assign(report.gates.size(), 0);
+    // the gates' mcmc counts are the strategy's; the guidance fills the
+    // rest of the coverage fields (fillReport)
+    report.gates.resize(map.gates.size());
+    // the trial's events (FuzzTrace), recorded by the interpreter
+    trace.allocate(map, options.cmpCoverage);
     runOptions.maxSteps = options.maxSteps;
     runOptions.deferMemoryErrors = options.deferMemoryErrors;
     runOptions.addr0IsNull = options.addr0IsNull;
     runOptions.memhavocNullNoop = options.memhavocNullNoop;
     runOptions.facts = programFactsOf(program);
     runOptions.prints = false;
-    runOptions.onBlock = [this](Block *from, Block *to) {
-      std::optional<unsigned> t = map.blockId(to);
-      std::optional<unsigned> f;
-      if (from)
-        f = map.blockId(from);
-      std::optional<unsigned> e;
-      if (t && (f || !from))
-        e = map.edgeId(f ? int64_t(*f) : -1, *t);
-      if (LLVM_UNLIKELY(!e))
-        llvm::reportFatalInternalError(
-            "fuzz-map.postcondition: a run took an edge the fuzz map lacks");
-      // the path: a hash of the ids of the blocks entered, in order
-      pathHash = (pathHash ^ (*t + 1)) * 0x100000001b3ULL;
-      pathHash ^= pathHash >> 29;
-      if (!blockSeen[*t]) {
-        blockSeen[*t] = 1;
-        ++blocksHit;
-        newBlocks.push_back(*t);
-      }
-      if (!edgeSeen[*e]) {
-        edgeSeen[*e] = 1;
-        ++edgesHit;
-        newEdges.push_back(*e);
-      }
-    };
-    runOptions.onAssume = [this](AssumeOp a) {
-      if (assumes.insert(a).second)
-        newAssumes.push_back(a);
-      // the frontier: distinct assumes passed in this run
-      unsigned i = gateIdOf(map, a);
-      if (gateEpoch[i] != epoch) {
-        gateEpoch[i] = epoch;
-        ++report.gates[i].passed;
-        ++runFrontier;
-      }
-    };
-    if (options.cmpCoverage)
-      runOptions.onCmp = [this](Operation &op, ICmpPredicate p, const APInt &a,
-                                const APInt &b) {
-        unsigned i = cmpIdOf(map, &op);
-        FuzzCmpStats &st = report.cmps[i];
-        if (st.counts[cmpBucket(p, a, b)]++ == 0) {
-          ++report.cmpBucketsHit;
-          ++runNewBuckets;
-        }
-        if (st.role == CmpRole::Assume) {
-          CmpLast &l = cmpLast[i];
-          l.epoch = epoch;
-          l.a = a;
-          l.b = b;
-        }
-      };
+    runOptions.fuzzTrace = &trace;
     if (!options.reachTargets.empty()) {
       for (auto [i, op] : llvm::enumerate(options.reachTargets))
         targetIndex[op].push_back(i);
@@ -926,18 +715,30 @@ public:
   FailureOr<FuzzReport> run(llvm::ArrayRef<CorpusEntryText> seeds,
                             std::string &error);
 
-  /// One run on `src`, with the coverage hooks: the new* lists hold what
-  /// it reached first. The runner of the trials and of serve mode.
+  /// One run on `src`, recording its trace. The runner of the trials and
+  /// of serve mode.
   RunResult runOn(NondetSource &src) {
-    newBlocks.clear();
-    newEdges.clear();
-    newAssumes.clear();
     runHits.clear();
-    pathHash = 0xcbf29ce484222325ULL;
-    ++epoch;
-    runFrontier = 0;
-    runNewBuckets = 0;
+    trace.reset();
     return interpret(program, src, runOptions);
+  }
+
+  /// The guidance reads the trace of the last run `r` (FuzzGuidance::
+  /// absorb).
+  FuzzTrialFeedback absorb(const RunResult &r) {
+    FuzzTrialEnd end;
+    end.status = r.status;
+    end.at = r.at;
+    end.steps = r.steps;
+    end.message = r.message;
+    if (r.status == RunStatus::AssumeBlocked && r.at) {
+      end.gate = map.gateId(r.at);
+      if (LLVM_UNLIKELY(!end.gate))
+        llvm::reportFatalInternalError(
+            "fuzz-map.postcondition: a run blocked at a gate the fuzz map "
+            "lacks");
+    }
+    return guidance.absorb(trace, end);
   }
 
   /// The running totals (FuzzOptions::onProgress).
@@ -946,55 +747,30 @@ public:
     p.seconds = seconds;
     p.trials = report.trials;
     p.steps = report.steps;
-    p.blocksHit = blocksHit;
-    p.edgesHit = edgesHit;
-    p.assumesPassed = assumes.size();
-    p.paths = paths.size();
-    p.pathsCapped = report.pathsCapped;
+    guidance.fillProgress(p);
     p.failures = failingTrials;
-    p.frontier = report.frontierDeepest;
-    p.cmpBuckets = report.cmpBucketsHit;
     p.corpus = corpus.size();
     p.mcmc = options.strategy == FuzzStrategy::Mcmc;
     if (chain.valid)
-      p.mcmcCost = chainCost(chain.frontier, chain.distance);
+      p.mcmcCost = guidance.mcmcCost(chain.frontier, chain.distance);
     return p;
   }
 
   /// Writes the coverage file to the stream opened before the trials.
   void writeCoverage(llvm::raw_fd_ostream &os);
 
-  /// The comparison totals derived from the bucket counts.
-  void finishCmps() {
-    report.cmpsReached = report.cmpOutcomesHit = 0;
-    for (auto [id, c] : llvm::enumerate(report.cmps)) {
-      ICmpPredicate p = map.cmps[id].pred;
-      bool any = false;
-      for (unsigned k = 0; k < kCmpBuckets; ++k)
-        if (c.counts[k]) {
-          any = true;
-          (bucketOutcome(p, k) ? c.sawTrue : c.sawFalse) = true;
-        }
-      report.cmpsReached += any;
-      report.cmpOutcomesHit += c.sawTrue + c.sawFalse;
-    }
-  }
-
   ServeCoverage coverage() const {
+    FuzzProgress p;
+    guidance.fillProgress(p);
     ServeCoverage c;
-    c.blocksHit = blocksHit;
-    c.blocksTotal = report.blocksTotal;
-    c.edgesHit = edgesHit;
-    c.assumesPassed = assumes.size();
-    c.assumesTotal = report.assumesTotal;
+    c.blocksHit = p.blocksHit;
+    c.blocksTotal = map.blocks.size();
+    c.edgesHit = p.edgesHit;
+    c.assumesPassed = p.assumesPassed;
+    for (const FuzzMap::Gate &g : map.gates)
+      c.assumesTotal += g.assume;
     return c;
   }
-
-  /// What the last run reached first: block and edge ids (FuzzMap), the
-  /// assumes.
-  std::vector<unsigned> newBlocks;
-  std::vector<unsigned> newEdges;
-  std::vector<AssumeOp> newAssumes;
 
 private:
   /// The program's integer constants used by comparisons and arithmetic,
@@ -1243,19 +1019,11 @@ private:
   /// FuzzStrategy::Mcmc: one trial of the chain, a move or a restart.
   LogicalResult mcmcStep(bool &stop, std::string &error);
 
-  /// The cost of an mcmc state against the deepest frontier so far
-  /// (kMcmcLevelWeight).
-  int64_t chainCost(unsigned frontier, int64_t distance) const {
-    return kMcmcLevelWeight *
-               (int64_t(report.frontierDeepest) - int64_t(frontier)) +
-           distance;
-  }
-
-  /// How the last trial ended (trial() sets them): its status class, the
-  /// gate that blocked it and the branch distance there.
+  /// How the last trial ended (trial() sets them): its status class and
+  /// what the guidance read from it (the frontier, the gate that blocked
+  /// it and the branch distance there).
   bool lastFailing = false, lastErring = false;
-  std::optional<unsigned> lastGate;
-  std::optional<uint64_t> lastDistance;
+  FuzzTrialFeedback last;
 
   /// The mcmc chain: the current input (the values its trial read), that
   /// trial's frontier, distance term and blocking gate; the chain's best
@@ -1295,6 +1063,9 @@ private:
   /// the trial's inputs, and the interpreter's source over them
   FuzzInputs inputs;
   FuzzNondetSource source;
+  /// the trial's events, and the coverage of all trials
+  FuzzTrace trace;
+  FuzzGuidance guidance;
   RunOptions runOptions;
   std::vector<APInt> dict;
   std::set<std::pair<unsigned, uint64_t>> dictSeen;
@@ -1302,40 +1073,16 @@ private:
   std::map<uint64_t, InputRange> ranges;
   /// whether the current trial draws from `ranges` (pickStrategy)
   bool trialRanges = false;
-  llvm::DenseMap<Operation *, unsigned> opOrder;
   std::vector<Entry> corpus;
-  /// the blocks and edges reached (by FuzzMap id), and their numbers
-  std::vector<uint8_t> blockSeen, edgeSeen;
-  unsigned blocksHit = 0, edgesHit = 0;
-  /// the current run's path hash, and the distinct ones (kFuzzPathCap)
-  uint64_t pathHash = 0;
-  llvm::DenseSet<uint64_t> paths;
   uint64_t failingTrials = 0;
   /// the run's start (failure times, progress)
   Stopwatch start;
-  llvm::DenseSet<Operation *> assumes;
-  llvm::DenseMap<Operation *, uint64_t> blockedBy;
   /// FuzzOptions::reachTargets: op -> index; the targets the current run
   /// reached that no earlier one did (repeats possible)
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 1>> targetIndex;
   /// the targets the run reached, each with whether a sea.uf value was
   /// taken before (FuzzNondetSource::ufTaken)
   std::vector<std::pair<size_t, bool>> runHits;
-  /// the run (epoch) that last passed each gate (FuzzMap); the current run
-  /// and its frontier
-  std::vector<uint64_t> gateEpoch;
-  uint64_t epoch = 0;
-  unsigned runFrontier = 0;
-  /// the comparison buckets the current run covered first; the deepest
-  /// frontier of a corpus entry's trial (FuzzKeep)
-  unsigned runNewBuckets = 0;
-  unsigned corpusFrontier = 0;
-  /// an assume's comparison's last operands, and the run that computed them
-  struct CmpLast {
-    uint64_t epoch = 0;
-    APInt a, b;
-  };
-  std::vector<CmpLast> cmpLast;
   FuzzReport report;
 };
 
@@ -1361,17 +1108,12 @@ LogicalResult Fuzzer::trial(Entry preset,
     error = r.message;
     return failure();
   }
+  // a trial: the guidance reads its trace (a skipped sync file above is
+  // none, so its run counts nothing)
   ++report.trials;
   report.syncImported += imported;
-  lastGate.reset();
-  lastDistance.reset();
+  FuzzTrialFeedback fb = absorb(r);
   report.steps += r.steps;
-  if (!paths.contains(pathHash)) {
-    if (paths.size() < kFuzzPathCap)
-      paths.insert(pathHash);
-    else
-      report.pathsCapped = true;
-  }
   for (auto [i, ufBefore] : runHits) {
     ReachHit &h = report.reachHits[i];
     if (h.trial)
@@ -1389,34 +1131,9 @@ LogicalResult Fuzzer::trial(Entry preset,
   report.assumptions.useRun(r);
   if (r.deferredCount)
     ++report.deferredStatusCount[static_cast<unsigned>(r.status)];
-  report.frontierSum += runFrontier;
-  if (runFrontier > report.frontierDeepest || report.trials == 1) {
-    report.frontierDeepest = runFrontier;
-    report.frontierTrial = report.trials;
-    report.frontierStatus = r.status;
-    report.frontierGate.reset();
-    if (r.status == RunStatus::AssumeBlocked && r.at)
-      report.frontierGate = map.gateId(r.at);
-  }
-  if (r.status == RunStatus::AssumeBlocked && r.at) {
-    ++blockedBy[r.at];
-    lastGate = map.gateId(r.at);
-    FuzzGateStats &g = report.gates[*lastGate];
-    ++g.blocked;
-    if (options.cmpCoverage && g.cmp && cmpLast[*g.cmp].epoch == epoch) {
-      const CmpLast &l = cmpLast[*g.cmp];
-      ICmpPredicate p = map.cmps[*g.cmp].pred;
-      uint64_t d = branchDistance(g.negated ? inversePred(p) : p, l.a, l.b);
-      lastDistance = d;
-      ++g.distanceRuns;
-      if (!g.bestDistance || d < *g.bestDistance)
-        g.bestDistance = d;
-    }
-    if (g.beforeAssertFalse) {
-      ++report.blockedBeforeAssertFalse;
-      report.blockedBeforeAssertFalseDeferred += r.deferredCount != 0;
-    }
-  }
+  // past a deferred violation (interpreter-only): not a passed check
+  if (fb.gate && map.gates[*fb.gate].beforeAssertFalse)
+    report.blockedBeforeAssertFalseDeferred += r.deferredCount != 0;
   bool failing = r.status == RunStatus::AssertFailed ||
                  r.status == RunStatus::MemoryError ||
                  r.status == RunStatus::LemmaViolated;
@@ -1433,14 +1150,7 @@ LogicalResult Fuzzer::trial(Entry preset,
                    r.message,
                r.at ? std::optional<Location>(r.at->getLoc()) : std::nullopt);
   // the keep rule (FuzzKeep): the reasons this trial has, of those asked for
-  unsigned keep = 0;
-  if (!newBlocks.empty() || !newEdges.empty() || !newAssumes.empty())
-    keep |= kKeepBlocks;
-  if (runNewBuckets)
-    keep |= kKeepCmp;
-  if (runFrontier > corpusFrontier)
-    keep |= kKeepFrontier;
-  keep &= options.keep;
+  unsigned keep = fb.keep;
   if (keep) {
     unsigned first = 0; // the first reason (kKeepNames order)
     while (!(keep & (1u << first)))
@@ -1450,7 +1160,7 @@ LogicalResult Fuzzer::trial(Entry preset,
     bool full = options.corpusMax && corpus.size() >= options.corpusMax;
     // the frontier rises with every kept trial, dropped or not: a later
     // trial is kept for it only when deeper than any kept trial
-    corpusFrontier = std::max(corpusFrontier, runFrontier);
+    guidance.kept(fb);
     if (full)
       ++report.corpusDropped;
     else
@@ -1460,11 +1170,11 @@ LogicalResult Fuzzer::trial(Entry preset,
         .kv("trial", report.trials)
         .kv("status", stringifyRunStatus(r.status))
         .kv("keep", formatFuzzKeep(keep))
-        .kv("blocks", newBlocks.size())
-        .kv("edges", newEdges.size())
-        .kv("assumes", newAssumes.size())
-        .kv("cmp-buckets", runNewBuckets)
-        .kv("frontier", runFrontier)
+        .kv("blocks", fb.newBlocks.size())
+        .kv("edges", fb.newEdges.size())
+        .kv("assumes", fb.newAssumes.size())
+        .kv("cmp-buckets", fb.newCmpBuckets)
+        .kv("frontier", fb.frontier)
         .kv("corpus", corpus.size())
         .kv("dropped", full ? 1 : 0);
     // an imported entry stays in its peer's directory (no echo back)
@@ -1475,6 +1185,7 @@ LogicalResult Fuzzer::trial(Entry preset,
         return failure();
     }
   }
+  last = std::move(fb);
   if (!failing && !erring)
     return success();
   failingTrials += failing;
@@ -1514,7 +1225,7 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
   FuzzMcmcStats &m = report.mcmc;
   bool restart = !chain.valid || (options.mcmcRestart &&
                                   chain.sinceBest >= options.mcmcRestart);
-  // the cost as kMcmcLevelWeight * -frontier + distance (chainCost minus a
+  // the cost as kMcmcLevelWeight * -frontier + distance (mcmcCost minus a
   // term every state shares)
   auto raw = [](unsigned frontier, int64_t d) {
     return -kMcmcLevelWeight * int64_t(frontier) + d;
@@ -1550,26 +1261,23 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
     // a failing trial (distance 0) becomes the chain's best state when its
     // frontier beats the best
     if (!m.bestCost ||
-        -kMcmcLevelWeight * int64_t(runFrontier) <
+        -kMcmcLevelWeight * int64_t(last.frontier) <
             -kMcmcLevelWeight * int64_t(m.bestFrontier) + m.bestDistance) {
       m.bestCost = 0;
       m.bestTrial = report.trials;
-      m.bestFrontier = runFrontier;
+      m.bestFrontier = last.frontier;
       m.bestDistance = 0;
     }
     if (from) {
       ++report.gates[*from].mcmcMoves;
       report.gates[*from].mcmcImproved +=
-          raw(runFrontier, 0) < raw(chain.frontier, chain.distance);
+          raw(last.frontier, 0) < raw(chain.frontier, chain.distance);
     }
     chain.valid = false;
     return success();
   }
-  int64_t distance = !lastGate ? 0
-                     : lastDistance
-                         ? int64_t(64 - llvm::countl_zero(*lastDistance))
-                         : kMcmcUnknownDistance;
-  int64_t cost = raw(runFrontier, distance);
+  int64_t distance = FuzzGuidance::mcmcDistance(last);
+  int64_t cost = raw(last.frontier, distance);
   bool accept;
   if (lastErring) {
     accept = false; // no cost: a limit or an error
@@ -1592,9 +1300,9 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
   }
   m.accepted += !restart;
   chain.entry = source.impl().used;
-  chain.frontier = runFrontier;
+  chain.frontier = last.frontier;
   chain.distance = distance;
-  chain.gate = lastGate;
+  chain.gate = last.gate;
   if (!chain.valid || cost < chain.best) {
     chain.best = cost;
     chain.sinceBest = 0;
@@ -1605,7 +1313,7 @@ LogicalResult Fuzzer::mcmcStep(bool &stop, std::string &error) {
   if (!m.bestCost || cost < raw(m.bestFrontier, m.bestDistance)) {
     m.bestCost = cost; // made relative at the end
     m.bestTrial = report.trials;
-    m.bestFrontier = runFrontier;
+    m.bestFrontier = last.frontier;
     m.bestDistance = distance;
   }
   return success();
@@ -1802,27 +1510,13 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
       return failure();
   }
   report.seconds = elapsed();
-  report.paths = paths.size();
+  guidance.fillReport(report);
   if (report.mcmc.bestCost)
     report.mcmc.bestCost =
-        chainCost(report.mcmc.bestFrontier, report.mcmc.bestDistance);
-  finishCmps();
+        guidance.mcmcCost(report.mcmc.bestFrontier, report.mcmc.bestDistance);
+  report.corpusSize = corpus.size();
   if (covOs)
     writeCoverage(*covOs);
-  report.blocksHit = blocksHit;
-  report.edgesHit = edgesHit;
-  report.assumesPassed = assumes.size();
-  report.corpusSize = corpus.size();
-  for (auto [id, seen] : llvm::enumerate(blockSeen))
-    if (seen)
-      report.coveredBlocks.push_back(id);
-  for (auto [op, n] : blockedBy)
-    report.blocked.push_back({op, n});
-  llvm::sort(report.blocked, [&](const auto &a, const auto &b) {
-    if (a.second != b.second)
-      return a.second > b.second;
-    return opOrder.lookup(a.first) < opOrder.lookup(b.first);
-  });
   SEA_LOG(logFuzz, 1)
       .msg("end")
       .kv("trials", report.trials)
@@ -1842,34 +1536,24 @@ FailureOr<FuzzReport> Fuzzer::run(llvm::ArrayRef<CorpusEntryText> seeds,
 }
 
 void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
-  // sorted ids, so equal coverage gives equal files
-  std::vector<unsigned> bs;
-  for (auto [id, seen] : llvm::enumerate(blockSeen))
-    if (seen)
-      bs.push_back(id);
+  // sorted ids, so equal coverage gives equal files (the report's lists
+  // are ascending)
   std::vector<std::pair<int64_t, unsigned>> es;
-  for (auto [id, seen] : llvm::enumerate(edgeSeen))
-    if (seen)
-      es.push_back({map.edges[id].from, map.edges[id].to});
+  for (unsigned id : report.coveredEdges)
+    es.push_back({map.edges[id].from, map.edges[id].to});
   llvm::sort(es);
-  std::vector<unsigned> as;
-  for (auto [id, g] : llvm::enumerate(map.gates))
-    if (assumes.contains(g.op))
-      as.push_back(id);
-  std::vector<uint64_t> ps(paths.begin(), paths.end());
-  llvm::sort(ps);
   os << "# sea-run --fuzz coverage: program=@" << program.getSymName()
      << " trials=" << report.trials << "\n";
   os << "totals: blocks-total=" << report.blocksTotal
      << " assumes-total=" << report.assumesTotal
      << " paths-capped=" << (report.pathsCapped ? 1 : 0) << "\n";
-  for (unsigned b : bs)
+  for (unsigned b : report.coveredBlocks)
     os << "block: " << b << "\n";
   for (auto [from, to] : es)
     os << "edge: " << from << " " << to << "\n";
-  for (unsigned a : as)
+  for (unsigned a : report.coveredAssumes)
     os << "assume: " << a << "\n";
-  for (uint64_t p : ps)
+  for (uint64_t p : report.pathHashes)
     os << "path: " << llvm::format_hex(p, 18) << "\n";
   os << "frontier: deepest=" << report.frontierDeepest
      << " sum=" << report.frontierSum << "\n";
@@ -2025,13 +1709,12 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
   random = &rng;
   out.input = Fuzzer::assignmentsOf(source.impl().used);
   const FuzzMap &map = fuzzer.fuzzMap();
-  out.newBlocks = fuzzer.newBlocks;
-  for (unsigned e : fuzzer.newEdges)
+  FuzzTrialFeedback fb = fuzzer.absorb(out.run);
+  out.newBlocks = std::move(fb.newBlocks);
+  for (unsigned e : fb.newEdges)
     out.newEdges.push_back({map.edges[e].from, map.edges[e].to});
-  for (AssumeOp a : fuzzer.newAssumes)
-    out.newAssumes.push_back(gateIdOf(map, a));
-  if (out.run.status == RunStatus::AssumeBlocked && out.run.at)
-    out.blocked = map.gateId(out.run.at);
+  out.newAssumes = std::move(fb.newAssumes);
+  out.blocked = fb.gate;
   return out;
 }
 

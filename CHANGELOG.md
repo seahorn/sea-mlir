@@ -38,6 +38,19 @@ Each item is described in full in its entry below.
   `--fuzz-serve` read their inputs through it, the interpreter through a
   library-internal `NondetSource` wrapper that keeps the origins of the
   values and moves the value of a bounded math op into its bound. Output does not change.
+- Developer package: `include/sea/Interp/FuzzTrace.h` and
+  `include/sea/Interp/FuzzGuidance.h`, the trace and the guidance of the
+  fuzz guidance library (docs/design/FuzzGuidance.md, step 3 of its
+  refactor plan). `sea::FuzzTrace` is a flat per-trial buffer that an
+  executor writes through inline recorders (`enter(edge)`,
+  `passAssume(gate)`, `compare(cmp, bucket)`, `distance(cmp, flip)`);
+  `sea::FuzzGuidance` reads it after each trial (`absorb`), keeps the
+  coverage, the keep rule and the MCMC cost, and fills the report. The
+  interpreter records into a trace when `RunOptions::fuzzTrace` is set;
+  the hooks `onBlock`, `onAssume` and `onCmp` stay. `FuzzReport` gains
+  `coveredEdges`, `coveredAssumes` and `pathHashes`. Output does not
+  change, except that a `--fuzz-sync` file skipped for a value that does
+  not fit its site no longer adds the coverage of its partial run.
 
 ### Fixes
 

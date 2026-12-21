@@ -1,30 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-//===- FuzzTrace.h - the executor side of fuzz guidance ---------*- C++ -*-===//
+//===- FuzzTrace.h - what one fuzz trial did --------------------*- C++ -*-===//
 //
-// DESIGN SKETCH (docs/design/FuzzGuidance.md): declarations only. Nothing
-// here is implemented or used yet. The sketch lives outside include/ so the
-// developer package does not install it; each part moves to
-// include/sea/Interp/ in the step of the refactor plan that implements it
-// (the program map, FuzzMap, is include/sea/Interp/FuzzMap.h since step 1,
-// the inputs, FuzzInputs, include/sea/Interp/FuzzInputs.h since step 2).
-// Only the trivial inline recorders of FuzzTrace have bodies, because their
-// bodies are the event semantics.
-//
-// An executor runs one trial of a program on the inputs the strategy gives
-// it and records what the guidance needs in a flat per-trial buffer:
-//
-//   FuzzMap      the ids of the program's blocks, edges, gates (sea.assume,
-//                sea.unreachable), comparisons and input sites, computed
-//                from the program, so an executor that reads the same
-//                program gets the same ids (sea/Interp/FuzzMap.h);
-//   FuzzTrace    the per-trial buffer: edges taken, assumes passed,
-//                comparison buckets, branch distances, the path hash;
-//   FuzzInputs   where the executor reads the trial's input values
-//                (sea/Interp/FuzzInputs.h);
-//   FuzzExecutor the interface an executor implements; the interpreter is
-//                one executor, an external compiled executor another.
+// The trace of the fuzz guidance library (docs/design/FuzzGuidance.md,
+// section 4): a flat per-trial buffer that an executor writes while it
+// runs, through the inline recorders below, and the guidance
+// (FuzzGuidance.h) reads after the run; and FuzzTrialEnd, how the trial
+// ended. The interpreter records into one when RunOptions::fuzzTrace is
+// set (sea-run --fuzz, --fuzz-serve).
 //
 // No API stability promise (docs/guide/extending.md: pin a commit).
 //
@@ -34,29 +18,19 @@
 #define SEA_INTERP_FUZZTRACE_H
 
 #include "sea/Interp/Fuzz.h"
-#include "sea/Interp/FuzzInputs.h"
 #include "sea/Interp/FuzzMap.h"
-#include "sea/Interp/Interpreter.h"
 
 #include "llvm/ADT/APInt.h"
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/StringRef.h"
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace sea {
 
-//===----------------------------------------------------------------------===//
-// The per-trial buffer
-//===----------------------------------------------------------------------===//
-
 /// One step of the path hash: the hash of the blocks entered, in order,
-/// whatever ended the run (FuzzReport::paths). Start value
-/// kFuzzPathStart.
+/// whatever ended the run (FuzzReport::paths). Start value kFuzzPathStart.
 constexpr uint64_t kFuzzPathStart = 0xcbf29ce484222325ULL;
 inline uint64_t fuzzPathStep(uint64_t hash, unsigned toBlock) {
   hash = (hash ^ (uint64_t(toBlock) + 1)) * 0x100000001b3ULL;
@@ -68,19 +42,80 @@ inline uint64_t fuzzPathStep(uint64_t hash, unsigned toBlock) {
 /// predicate. The executor calls it per evaluation (FuzzTrace::compare).
 unsigned fuzzCmpBucket(ICmpPredicate p, const llvm::APInt &a,
                        const llvm::APInt &b);
-/// The same on operands of at most 64 bits, zero-extended in `a`, `b`.
-unsigned fuzzCmpBucket64(ICmpPredicate p, uint64_t a, uint64_t b,
-                         unsigned width);
+
+/// fuzzCmpBucket on operands of `width` bits, 1 <= width <= 64, given
+/// zero-extended in `a`, `b`.
+inline unsigned fuzzCmpBucket64(ICmpPredicate p, uint64_t a, uint64_t b,
+                                unsigned width) {
+  bool sgn = p == ICmpPredicate::slt || p == ICmpPredicate::sle ||
+             p == ICmpPredicate::sgt || p == ICmpPredicate::sge;
+  unsigned sh = 64 - width;
+  // exact in 128 bits
+  __int128 x = sgn ? __int128(int64_t(a << sh) >> sh) : __int128(a);
+  __int128 y = sgn ? __int128(int64_t(b << sh) >> sh) : __int128(b);
+  __int128 d = x - y;
+  __int128 m = d < 0 ? -d : d;
+  bool neg = d < 0;
+  if (m == 0)
+    return 3;
+  if (m == 1)
+    return neg ? 2 : 4;
+  if (m <= 16)
+    return neg ? 1 : 5;
+  return neg ? 0 : 6;
+}
 
 /// How far one operand must move for the outcome of `p` on (a, b) to
-/// change, `holds` being that outcome (FuzzGateStats::bestDistance, at
-/// most 2^64 - 1): the branch distance of the predicate that does not
-/// hold. The branch distance of a blocking gate is the flip distance of
-/// its comparison's last evaluation, whatever the gate's negation.
+/// change, `holds` being that outcome: the branch distance of the
+/// predicate that does not hold (`p` if !holds, else its inverse), as
+/// FuzzGateStats::bestDistance defines it, at most 2^64 - 1. The branch
+/// distance of a gate that blocked is the flip distance of its
+/// comparison's last evaluation, whatever the gate's negation.
 uint64_t fuzzFlipDistance(ICmpPredicate p, const llvm::APInt &a,
                           const llvm::APInt &b, bool holds);
-uint64_t fuzzFlipDistance64(ICmpPredicate p, uint64_t a, uint64_t b,
-                            unsigned width, bool holds);
+
+/// fuzzFlipDistance on operands of `width` bits, 1 <= width <= 64, given
+/// zero-extended in `a`, `b`.
+inline uint64_t fuzzFlipDistance64(ICmpPredicate p, uint64_t a, uint64_t b,
+                                   unsigned width, bool holds) {
+  if (p == ICmpPredicate::eq || p == ICmpPredicate::ne) {
+    // the predicate that does not hold is ne (distance 1) or eq (|a - b|
+    // modulo 2^w, the short way round)
+    if (holds == (p == ICmpPredicate::eq))
+      return 1;
+    uint64_t mask = width == 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
+    uint64_t x = (a - b) & mask, y = (b - a) & mask;
+    return x < y ? x : y;
+  }
+  bool sgn = p == ICmpPredicate::slt || p == ICmpPredicate::sle ||
+             p == ICmpPredicate::sgt || p == ICmpPredicate::sge;
+  unsigned sh = 64 - width;
+  __int128 x = sgn ? __int128(int64_t(a << sh) >> sh) : __int128(a);
+  __int128 y = sgn ? __int128(int64_t(b << sh) >> sh) : __int128(b);
+  __int128 d = x - y, r;
+  switch (p) {
+  case ICmpPredicate::slt:
+  case ICmpPredicate::ult:
+    r = holds ? -d : d + 1; // to fail: a up to b; to hold: a down to b - 1
+    break;
+  case ICmpPredicate::sle:
+  case ICmpPredicate::ule:
+    r = holds ? 1 - d : d;
+    break;
+  case ICmpPredicate::sgt:
+  case ICmpPredicate::ugt:
+    r = holds ? d : 1 - d;
+    break;
+  default: // sge, uge
+    r = holds ? d + 1 : -d;
+    break;
+  }
+  // r > 0 for the predicate that does not hold; clamp as APInt's
+  // getLimitedValue does
+  if (r < 0)
+    return 0;
+  return r > __int128(~uint64_t(0)) ? ~uint64_t(0) : uint64_t(r);
+}
 
 /// What one trial did, as the guidance reads it. The executor writes it
 /// through the recorders below while it runs; the guidance reads it after
@@ -88,10 +123,19 @@ uint64_t fuzzFlipDistance64(ICmpPredicate p, uint64_t a, uint64_t b,
 /// so a compiled executor may embed their addresses. Each recorder is a
 /// test and at most a few stores; reset() and the guidance cost the number
 /// of entries the trial touched, not the size of the program.
+///
+/// Events (docs/design/FuzzGuidance.md, "Order and meaning"): enter(0)
+/// first, then enter(edge) before the first op of each block entered;
+/// passAssume after a sea.assume held; compare once per evaluation of a
+/// comparison of a CFG block (not those of bodies run as nested ops:
+/// sea.call, sea.apply, box bodies) and distance after the result of one
+/// whose role is Assume. A failed assume is no event: it ends the run
+/// (FuzzTrialEnd). An op the step limit stopped records nothing.
 class FuzzTrace {
 public:
-  /// Sizes the arrays for `map`; `cmps`: comparison coverage is on
-  /// (FuzzOptions::cmpCoverage). Leaves the trace reset.
+  /// Sizes the arrays for `map`, which must outlive the trace; `cmps`:
+  /// comparison coverage is on (FuzzOptions::cmpCoverage), else compare()
+  /// and distance() record nothing. Leaves the trace reset.
   void allocate(const FuzzMap &map, bool cmps);
   /// Clears what the last trial touched.
   void reset();
@@ -137,6 +181,8 @@ public:
     }
   }
 
+  /// The map allocate() sized the trace for (its ids).
+  const FuzzMap *map = nullptr;
   // The buffer. Per edge, gate and comparison of the map; the *Order
   // arrays list what the trial touched first, in the order touched, so
   // the first entries of a block and the first passes of an assume keep
@@ -166,13 +212,13 @@ struct FuzzTrialEnd {
   /// only from an executor that implements axiom instances
   /// (FuzzMap::Gate::axiom), sea.apply or trigger axioms (an ensures that
   /// is 0; a requires that is 0 is AssertFailed at the applying op).
-  /// MemoryError never (deferred memory errors are interpreter-only).
+  /// MemoryError only from the interpreter (deferred memory errors).
   RunStatus status = RunStatus::Error;
   /// The op the run stopped at: the failing assert, the blocking gate's
   /// op, the op of the step limit, the op of an error. Required for Error
-  /// (errors are grouped by it and the first of each group is replayed).
+  /// (errors are grouped by it).
   mlir::Operation *at = nullptr;
-  /// AssumeBlocked: the gate id.
+  /// AssumeBlocked: the gate id (FuzzMap::gates) of `at`.
   std::optional<unsigned> gate;
   /// Steps by the interpreter's rule (docs/design/FuzzGuidance.md,
   /// "Steps"), exact: a step limit stops the run at the same op, with
@@ -180,50 +226,8 @@ struct FuzzTrialEnd {
   uint64_t steps = 0;
   /// Error: why.
   std::string message;
-  // No field marks a trial as a reference run: fuzzWith replays the trials
-  // of every executor it is given (docs/design/FuzzGuidance.md,
-  // "Replays"). Only the library-private path of sea::fuzz knows its
-  // trials are interpreter runs.
-};
-
-//===----------------------------------------------------------------------===//
-// Executors
-//===----------------------------------------------------------------------===//
-
-/// The run semantics options every trial uses (FuzzOptions). An executor
-/// that does not implement a setting refuses it in prepare(). Deferred
-/// memory errors are not here: fuzzWith refuses them with any executor but
-/// the interpreter.
-struct FuzzSemantics {
-  uint64_t maxSteps = 1'000'000;
-  bool addr0IsNull = true;
-  bool memhavocNullNoop = true;
-};
-
-/// Runs trials of one program. The contract (docs/design/FuzzGuidance.md,
-/// "The executor contract"): on every program prepare() accepts, a run
-/// computes what sea-run computes on the same inputs (sea semantics, total
-/// ops, bit-vector results), counts steps by the interpreter's rule, reads
-/// its inputs from FuzzInputs in execution order, records the events of
-/// FuzzTrace, and uses no randomness of its own. fuzzWith replays
-/// trials of every executor in the interpreter; a disagreement is an error
-/// of the executor (fuzz.executor-mismatch), never a finding.
-class FuzzExecutor {
-public:
-  virtual ~FuzzExecutor();
-  /// A short name for the report (`executor=`).
-  virtual llvm::StringRef name() const = 0;
-  /// Readies the executor for `program` (the program it runs: the one the
-  /// driver wrote out and the replays read), whose ids are `map`. Fails
-  /// (with `error`) on a program or setting it does not implement: an op
-  /// outside its fragment, sites with dynamic contexts it does not track,
-  /// memory sites, bounded math ops, sea.apply or trigger axioms (unless
-  /// it implements their exact rule), a semantics option.
-  virtual mlir::LogicalResult prepare(ProgramOp program, const FuzzMap &map,
-                                      const FuzzSemantics &semantics,
-                                      std::string &error) = 0;
-  /// Runs one trial. `trace` is reset; the executor only records into it.
-  virtual FuzzTrialEnd run(FuzzInputs &inputs, FuzzTrace &trace) = 0;
+  // No field marks a trial as a reference run (docs/design/
+  // FuzzGuidance.md, "Replays").
 };
 
 } // namespace sea

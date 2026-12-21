@@ -1,18 +1,23 @@
 # Fuzz guidance as a library (design)
 
-Status: steps 0 to 2 of the refactor plan (section 12) are
+Status: steps 0 to 3 of the refactor plan (section 12) are
 implemented: the shared block numbering; the program map,
 `include/sea/Interp/FuzzMap.h` (`lib/Interp/FuzzMap.cpp`, unit test
 `unittests/FuzzMap`, run by `test/Interp/fuzz/fuzz-map.mlir`), from which
-the fuzzer and `--fuzz-serve` take their ids; and the inputs,
+the fuzzer and `--fuzz-serve` take their ids; the inputs,
 `include/sea/Interp/FuzzInputs.h` (`lib/Interp/FuzzInputs.cpp`, with the
 library-private `lib/Interp/FuzzInputsImpl.h`), through which they read
-their input values. The rest of the API is
-sketched in `unittests/FuzzGuidance/sketch/sea/Interp/FuzzTrace.h` and
-`FuzzGuidance.h` (declarations; the object library
-`sea-fuzz-guidance-header-check` compiles them). Each part stays out of
-`include/`, which the developer package installs as a whole, until the
-step that implements it moves it there. Section 13 lists the decisions on
+their input values; and the trace and the guidance,
+`include/sea/Interp/FuzzTrace.h` and `include/sea/Interp/FuzzGuidance.h`
+(`lib/Interp/FuzzTrace.cpp`, `lib/Interp/FuzzGuidance.cpp`, unit test
+`unittests/FuzzTrace`, run by `test/Interp/fuzz/fuzz-trace.mlir`): the
+interpreter records each trial into a trace, which the guidance reads.
+The rest of the API (the executor interface and `fuzzWith`) is sketched
+in `unittests/FuzzGuidance/sketch/sea/Interp/FuzzExecutor.h`
+(declarations; the object library `sea-fuzz-guidance-header-check`
+compiles them). Each part stays out of `include/`, which the developer
+package installs as a whole, until the step that implements it moves it
+there. Section 13 lists the decisions on
 the questions this design left open.
 
 ## 1. Goal
@@ -504,15 +509,21 @@ corpus. `absorb(trace, end)` returns `FuzzTrialFeedback`:
 - the keep reasons (`kKeepBlocks`, `kKeepCmp`, `kKeepFrontier`) of those
   asked for.
 
-`kept(feedback)` records a kept trial for the frontier rule. `mcmcCost`
-is today's `chainCost`: `kMcmcLevelWeight * (deepest - frontier)` plus
-the bit length of the distance (`kMcmcUnknownDistance` for a gate without
-one, 0 for an unblocked trial). `fillReport` writes the coverage fields of
-`FuzzReport`.
+`kept(feedback)` records a kept trial for the frontier rule. The MCMC
+cost is the former `chainCost` in two parts: `mcmcDistance(feedback)`,
+the distance term (the bit length of the distance, `kMcmcUnknownDistance`
+for a gate without one, 0 for an unblocked trial), and
+`mcmcCost(frontier, distance)`, `kMcmcLevelWeight * (deepest - frontier)`
+plus that term against the deepest frontier so far. The chain keeps a
+state's frontier and distance term, not its cost, because the deepest
+frontier moves between the trials whose costs it compares.
+`fillReport` writes the coverage fields of `FuzzReport` (the gates' mcmc
+counts stay the strategy's), `fillProgress` those of `FuzzProgress`.
 
-The functions are today's: `cmpBucket`, `bucketOutcome`, `inversePred`,
-`branchDistance`, `conditionCmp`, `predOf`, the keep rule of
-`Fuzzer::trial`, `chainCost`. They move; they do not change.
+The functions are the fuzzer's before step 3, moved: `cmpBucket` (now
+`fuzzCmpBucket`), `bucketOutcome`, `branchDistance` (now
+`fuzzFlipDistance`, section 4), the keep rule of `Fuzzer::trial`,
+`chainCost`. `conditionCmp` moved into the map in step 1.
 
 ## 8. The strategies
 
@@ -608,10 +619,19 @@ Rejected:
   steps (up to `maxSteps`, a million by default), and the guidance would
   read every event instead of every distinct entry.
 
-The interpreter can use the same recorders: the refactor sets a
-`FuzzTrace *` in `RunOptions` next to the hooks, and the interpreter
-records directly, with ids precomputed per block and op. Whether that is
-faster than the hooks is measured in step 3 of the plan, not assumed.
+The interpreter uses the same recorders: `RunOptions::fuzzTrace` sits
+next to the hooks, and the interpreter records directly, taking its ids
+from the map's lookups (a block's id and its edge at each block entry, a
+gate's at each passed assume, a comparison's at each evaluation). Step 3
+measured it against the hooks (Release builds, `sea-run --fuzz=20000
+--seed=1`, three runs per side interleaved, on a shared machine under
+load): the median `steps/s` of the head over the base was 1.03
+(`test/Interp/fuzz/cond.mlir`), 1.02 (`fuzz/cmp-wide.mlir`), 1.03
+(`fuzz/blocked.mlir`), 1.06 (`loop-context.mlir`), 1.13
+(`print/scopes.mlir`), and on the bench corpus 1.01
+(`vcc/array_eq_ignore_case.mlir`) and 1.02
+(`vcc/array_list_capacity.mlir`). No program was slower. The output of
+those runs was the same on both sides.
 
 ## 11. What stays private
 
@@ -678,7 +698,35 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    byte-identical; throughput: `steps/s` of `sea-run --fuzz=20000 --seed=1`
    on five programs of `test/Interp` and two of the bench corpus, three
    runs each on a Release build, base and head; a slowdown is explained or
-   fixed before merge.
+   fixed before merge. Done: `FuzzTrace` (with `FuzzTrialEnd` and the
+   bucket and flip-distance functions) in `include/sea/Interp/FuzzTrace.h`,
+   `FuzzGuidance` (with `FuzzTrialFeedback`) in
+   `include/sea/Interp/FuzzGuidance.h`; the sketch keeps `FuzzSemantics`,
+   `FuzzExecutor` and `fuzzWith` in `FuzzExecutor.h`. Choices made here:
+   - The interpreter records into the trace itself
+     (`RunOptions::fuzzTrace`, no `std::function` call per event); the
+     trace keeps a pointer to the map it was allocated for
+     (`FuzzTrace::map`), from which the interpreter takes its ids by the
+     map's lookups. The hooks `onBlock`, `onAssume` and `onCmp` stay for
+     other users (the map's unit test); the fuzzer sets none of them.
+   - The 64-bit fast paths (`fuzzCmpBucket64`, `fuzzFlipDistance64`) are
+     inline in the header, and the `APInt` functions use them up to 64
+     bits. The interpreter computes a flip distance at every evaluation of
+     a comparison whose role is assume, where the fuzzer before computed
+     one branch distance per blocked trial; the fast path keeps that
+     cheap for operands of at most 64 bits.
+   - The coverage file is written from the report: `FuzzReport` gains
+     `coveredEdges`, `coveredAssumes` and `pathHashes` beside
+     `coveredBlocks`. `fuzz.blocked` is ordered from the per-gate counts
+     (most first, then gate id, which is program order).
+   - A `--fuzz-sync` file skipped for a value that does not fit its site
+     is no trial, so the guidance does not read its run. Before step 3,
+     the hooks had already counted the blocks, edges, assumes and
+     comparison buckets of its partial run. This is the one output change
+     of the step; no test or matrix input reaches it.
+   - Serve mode absorbs each run too; it reads only the new blocks,
+     edges and assumes and the blocking gate of the feedback, and the
+     totals of `coverage()`.
 4. **FuzzExecutor and fuzzWith.** `fuzzWith` with the replays and
    `fuzz.executor-mismatch`; the private interpreter path of `fuzz()`; the
    report printer moves into the library. Gates:

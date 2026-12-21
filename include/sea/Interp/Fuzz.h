@@ -570,6 +570,11 @@ struct FuzzReport {
   std::vector<ReachHit> reachHits;
   /// The covered blocks, by id (position in cfgBlocks), ascending.
   std::vector<unsigned> coveredBlocks;
+  /// The covered edges (FuzzMap::edges ids), the assumes passed (ids of
+  /// `gates`) and the distinct path hashes, ascending (the coverage file,
+  /// FuzzOptions::coverageOut).
+  std::vector<unsigned> coveredEdges, coveredAssumes;
+  std::vector<uint64_t> pathHashes;
   /// Per blocking op (blockingOpsOf order).
   std::vector<FuzzGateStats> gates;
   /// The assume frontier (approach level): the distinct sea.assume ops a
