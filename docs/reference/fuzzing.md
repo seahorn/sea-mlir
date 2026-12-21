@@ -344,8 +344,9 @@ fuzz.uncovered: p.mlir:19:3 at=p.mlir:19:3
 
 The ids are those of `--reach-targets=blocks`. Every id of the file must
 be a block of the program body: the output of another program or lowering
-is an error, and so is a block inside a `sea.loop`, which is no target. Run `sea-vc` on the file you fuzz (a program in BMC form, or
-the lowered one: `sea-opt --sea-vc-lower='reach=true'`, the lowering of
+is an error, and so is a block inside a `sea.loop`, which is no target.
+Run `sea-vc` on the file you fuzz (a program in BMC form, or the lowered
+one: `sea-opt --sea-vc-lower='reach=true'`, the lowering of
 `sea-vc --lower --reach`; the plain `--sea-vc-lower` is the safety
 lowering, which prunes edges no complete execution takes, so its blocks
 differ). `unknown`: blocks sea-vc did

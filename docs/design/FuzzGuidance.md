@@ -143,7 +143,9 @@ fuzz.coverage: blocks=5 blocks-total=2 edges=6 ...
 Five blocks are counted against a total of two, and the coverage lists
 `block: 0` four times and `edge: 0 0` four times. The same lookup feeds
 the path hash and the `new.blocks` / `new.edges` of `--fuzz-serve`, and
-`--fuzz-reachable` reads the coverage of a loop block as that of block 0.
+`--fuzz-reachable` gave no wrong answer: its target files name only
+body blocks (a loop block is refused), and only its id map was
+body-only.
 
 The map numbers every CFG block in the order of `sea-stamp-block-ids`, the
 one block numbering rule sea-mlir already has. The pass's comment says
@@ -626,17 +628,17 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
 
 0. **Block ids of `sea.loop` programs.** One numbering in the order of
    `sea-stamp-block-ids`, used by `Fuzzer`, `FuzzServerImpl` and
-   `--fuzz-reachable` in sea-run. `cfgBlocks` is a static function of
-   `lib/Transforms/StampBlockIds.cpp`; sharing it means exporting it (a
-   declaration in a header of the transforms library, or a copy in
-   `lib/Interp` with a test that the two orders agree). The comments that
+   `--fuzz-reachable` in sea-run. `sea::cfgBlocks` /
+   `sea::cfgBlockIds` are declared in `include/sea/Dialect/Sea/SeaOps.h`
+   and used by `sea-stamp-block-ids` too. The comments that
    state the old rule change with it: `FuzzReport::coveredBlocks` and
    `ServeResult` in `include/sea/Interp/Fuzz.h` ("position in the program
    body") and the coverage section of docs/reference/fuzzing.md ("A
    block's id is its position in the program body"). Gate: new lit tests
    on a `sea.loop` program (blocks hit at most `blocks-total`, distinct
-   `block:` ids; a served run's `new.blocks` distinct; a
-   `--fuzz-reachable` file naming a loop block), failing on the base;
+   `block:` ids; a served run's `new.blocks` distinct), failing on the
+   base; `--fuzz-reachable` stays body-only (letting it name loop blocks
+   means widening `collectReachTargets`, a separate change);
    byte-identical on every program without `sea.loop`; the differences on
    `sea.loop` programs listed.
 1. **FuzzMap.** Implement the map and its postcondition; `Fuzzer` and
