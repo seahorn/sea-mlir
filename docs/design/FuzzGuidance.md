@@ -498,7 +498,8 @@ the deferred lines need nothing from an external executor.
 the blocks, edges and assumes reached, the path hashes (capped at
 `kFuzzPathCap`), the per-gate passes, blocks and least distances, the
 per-comparison bucket counts, the deepest frontier and the frontier of the
-corpus. `absorb(trace, end)` returns `FuzzTrialFeedback`:
+corpus. `absorb(trace, end, error)` first checks the shape of the trace
+and the end (below), then returns `FuzzTrialFeedback`:
 
 - the new blocks, edges and assumes, in first-hit order;
 - the number of new comparison buckets, whether the frontier is a new
@@ -508,6 +509,23 @@ corpus. `absorb(trace, end)` returns `FuzzTrialFeedback`:
   for the gate's comparison in this trial, if any);
 - the keep reasons (`kKeepBlocks`, `kKeepCmp`, `kKeepFrontier`) of those
   asked for.
+
+The shape checks cost the entries the trial touched: the trace is one of
+the guidance's map and comparison setting; its first edge is the entry
+edge 0 (no edge at all only for an `Error` end, a run that stopped before
+its entry block); every gate it passed is a `sea.assume`; every
+comparison with a flip distance has role assume; `end.gate` is set
+exactly for `AssumeBlocked`, is a gate of the map and is no axiom
+instance (a false one ends the run as `LemmaViolated`; a
+`sea.unreachable` gate can block, it is never passed). A trace that
+breaks one is refused: `absorb` fails with `fuzz.trace-invalid: <what>`
+and changes nothing, and the fuzzer stops with that error rather than
+read it. The interpreter's traces never break them. Ids out of range are
+not among these checks: a recorder writes at the id, so a bad id is
+undefined behaviour, checked only in builds with expensive checks
+(`SEA_EXPENSIVE_CHECKS`). What
+a well-formed trace claims, the edges and assumes and buckets of a run,
+is what the replays of section 6 check.
 
 `kept(feedback)` records a kept trial for the frontier rule. The MCMC
 cost is the former `chainCost` in two parts: `mcmcDistance(feedback)`,
@@ -565,7 +583,7 @@ user.
 | `dictionary`, `dictShare`, `ranges`, `rangeShare` | strategy (fresh values and mutations in `FuzzInputs`) |
 | `strategy`, `mcmcBeta`, `mcmcRestart`, `mcmcShare` | strategy (cost from the guidance) |
 | `outDir`, `coverageOut`, `corpusMax`, `syncDirs`, `syncSeconds` | strategy |
-| `cmpCoverage`, `keep` | guidance (and `FuzzTrace::allocate`: no comparison events when off) |
+| `cmpCoverage`, `keep` | guidance (and the `FuzzTrace` constructor: no comparison events when off) |
 | `maxSteps`, `addr0IsNull`, `memhavocNullNoop` | `FuzzSemantics`, given to `prepare`; an executor refuses what it does not implement |
 | `deferMemoryErrors`, `reachTargets` | the private interpreter path of `fuzz()` only; refused by `fuzzWith` |
 
@@ -624,12 +642,12 @@ next to the hooks, and the interpreter records directly, taking its ids
 from the map's lookups (a block's id and its edge at each block entry, a
 gate's at each passed assume, a comparison's at each evaluation). Step 3
 measured it against the hooks (Release builds, `sea-run --fuzz=20000
---seed=1`, three runs per side interleaved, on a shared machine under
-load): the median `steps/s` of the head over the base was 1.03
-(`test/Interp/fuzz/cond.mlir`), 1.02 (`fuzz/cmp-wide.mlir`), 1.03
-(`fuzz/blocked.mlir`), 1.06 (`loop-context.mlir`), 1.13
-(`print/scopes.mlir`), and on the bench corpus 1.01
-(`vcc/array_eq_ignore_case.mlir`) and 1.02
+--seed=1`, five runs per side interleaved, with the trace's shape checks
+of section 7): the median `steps/s` of the head over the base was 1.02
+(`test/Interp/fuzz/cond.mlir`), 1.01 (`fuzz/cmp-wide.mlir`), 1.03
+(`fuzz/blocked.mlir`), 1.03 (`loop-context.mlir`), 1.14
+(`print/scopes.mlir`), and on the bench corpus 1.08
+(`vcc/array_eq_ignore_case.mlir`) and 1.03
 (`vcc/array_list_capacity.mlir`). No program was slower. The output of
 those runs was the same on both sides.
 
@@ -703,15 +721,33 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    `FuzzGuidance` (with `FuzzTrialFeedback`) in
    `include/sea/Interp/FuzzGuidance.h`; the sketch keeps `FuzzSemantics`,
    `FuzzExecutor` and `fuzzWith` in `FuzzExecutor.h`. Choices made here:
+   - A trace is made for one map and one comparison setting,
+     `FuzzTrace(map, cmps)`, and keeps them (`map()`, `cmps()`); its
+     buffers are private, sized by the constructor, and never resize or
+     move (the trace is neither copied nor moved). The guidance reads it
+     through `ArrayRef` accessors of what the trial touched
+     (`edgesTaken`, `assumesPassed`, `bucketsHit`, `flipsRecorded`) and
+     `bucketCount`, `flip`, `pathHash`. The recorders stay public and
+     inline and check their ids only with `SEA_EXPENSIVE_CHECKS`
+     (sea-mlir's Debug builds), not with `assert` alone: a Release build
+     against an LLVM with assertions keeps `assert` on, and the check per
+     event cost about 5% of `steps/s` on small programs (measured). No accessor
+     hands out the buffers' addresses: a compiled executor that writes
+     them directly has no user yet, and would bypass the recorders.
    - The interpreter records into the trace itself
-     (`RunOptions::fuzzTrace`, no `std::function` call per event); the
-     trace keeps a pointer to the map it was allocated for
-     (`FuzzTrace::map`), from which the interpreter takes its ids by the
-     map's lookups. The hooks `onBlock`, `onAssume` and `onCmp` stay for
-     other users (the map's unit test); the fuzzer sets none of them.
+     (`RunOptions::fuzzTrace`, no `std::function` call per event) and
+     takes its ids from the trace's map by the map's lookups. The hooks
+     `onBlock`, `onAssume` and `onCmp` stay for other users (the map's
+     unit test); the fuzzer sets none of them.
+   - `absorb` checks the shape of each trace (section 7) and reports a
+     broken one as an error of its own result, `FailureOr` with the
+     `fuzz.trace-invalid: <what>` text; the fuzzer and serve mode stop on
+     it. No diagnostic kind is printed by the library itself, so the
+     caller decides how the error ends its run.
    - The 64-bit fast paths (`fuzzCmpBucket64`, `fuzzFlipDistance64`) are
-     inline in the header, and the `APInt` functions use them up to 64
-     bits. The interpreter computes a flip distance at every evaluation of
+     inline in the header and read the low `width` bits of their operands
+     (a sign-extended operand gives the same answer), and the `APInt`
+     functions use them up to 64 bits. The interpreter computes a flip distance at every evaluation of
      a comparison whose role is assume, where the fuzzer before computed
      one branch distance per blocked trial; the fast path keeps that
      cheap for operands of at most 64 bits.
@@ -723,7 +759,10 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      is no trial, so the guidance does not read its run. Before step 3,
      the hooks had already counted the blocks, edges, assumes and
      comparison buckets of its partial run. This is the one output change
-     of the step; no test or matrix input reaches it.
+     of the step. `test/Interp/fuzz/sync.mlir` reaches the skip, but its
+     partial run enters only the entry block, so no test output changes;
+     `test/Interp/fuzz/sync-skip.mlir` pins the change (a skipped file
+     whose run passes a rare branch before its bad value).
    - Serve mode absorbs each run too; it reads only the new blocks,
      edges and assumes and the blocking gate of the feedback, and the
      totals of `coverage()`.

@@ -26,6 +26,7 @@
 
 #include "sea/Interp/FuzzTrace.h"
 #include "sea/Dialect/Sea/SeaOps.h"
+#include "sea/Interp/FuzzGuidance.h"
 #include "sea/Interp/FuzzMap.h"
 #include "sea/Interp/Interpreter.h"
 
@@ -190,20 +191,31 @@ void checkPair(const APInt &a, const APInt &b) {
     unsigned bucket = refBucket(p, a, b);
     CHECK(sea::fuzzCmpBucket(p, a, b) == bucket,
           "bucket " << sea::stringifyICmpPredicate(p) << " w=" << w);
-    if (w <= 64)
+    if (w <= 64) {
       CHECK(sea::fuzzCmpBucket64(p, a.getZExtValue(), b.getZExtValue(), w) ==
                 bucket,
             "bucket64 " << sea::stringifyICmpPredicate(p) << " w=" << w);
+      // only the low `width` bits are read: sign-extended operands too
+      CHECK(sea::fuzzCmpBucket64(p, a.sext(64).getZExtValue(),
+                                 b.sext(64).getZExtValue(), w) == bucket,
+            "bucket64 sext " << sea::stringifyICmpPredicate(p) << " w=" << w);
+    }
     for (bool holds : {false, true}) {
       uint64_t flip = refFlip(p, a, b, holds);
       CHECK(sea::fuzzFlipDistance(p, a, b, holds) == flip,
             "flip " << sea::stringifyICmpPredicate(p) << " w=" << w
                     << " holds=" << holds);
-      if (w <= 64)
+      if (w <= 64) {
         CHECK(sea::fuzzFlipDistance64(p, a.getZExtValue(), b.getZExtValue(), w,
                                       holds) == flip,
               "flip64 " << sea::stringifyICmpPredicate(p) << " w=" << w
                         << " holds=" << holds);
+        CHECK(sea::fuzzFlipDistance64(p, a.sext(64).getZExtValue(),
+                                      b.sext(64).getZExtValue(), w,
+                                      holds) == flip,
+              "flip64 sext " << sea::stringifyICmpPredicate(p) << " w=" << w
+                             << " holds=" << holds);
+      }
     }
   }
 }
@@ -255,46 +267,39 @@ struct Expected {
 
 void compare(const sea::FuzzTrace &t, const Expected &e, bool cmps,
              const std::string &at) {
-  CHECK(t.edgesTouched == e.edgeOrder.size(), at << ": edges touched");
-  for (uint32_t i = 0; i < t.edgesTouched && i < e.edgeOrder.size(); ++i)
-    CHECK(t.edgeOrder[i] == e.edgeOrder[i], at << ": edge order " << i);
-  CHECK(t.gatesTouched == e.gateOrder.size(), at << ": gates touched");
-  for (uint32_t i = 0; i < t.gatesTouched && i < e.gateOrder.size(); ++i)
-    CHECK(t.gateOrder[i] == e.gateOrder[i], at << ": gate order " << i);
-  CHECK(t.pathHash == e.pathHash, at << ": path hash");
+  CHECK(t.edgesTaken().vec() == e.edgeOrder, at << ": edges in order");
+  CHECK(t.assumesPassed().vec() == e.gateOrder, at << ": assumes in order");
+  CHECK(t.pathHash() == e.pathHash, at << ": path hash");
   if (!cmps) {
-    CHECK(t.cmpsTouched == 0 && t.flipsTouched == 0,
+    CHECK(t.bucketsHit().empty() && t.flipsRecorded().empty(),
           at << ": no comparison events with comparison coverage off");
     return;
   }
-  CHECK(t.cmpsTouched == e.cmpCount.size(), at << ": buckets touched");
-  for (uint32_t i = 0; i < t.cmpsTouched; ++i) {
-    uint32_t slot = t.cmpOrder[i];
+  CHECK(t.bucketsHit().size() == e.cmpCount.size(), at << ": buckets touched");
+  for (uint32_t slot : t.bucketsHit()) {
     auto it = e.cmpCount.find(slot);
-    CHECK(it != e.cmpCount.end() && it->second == t.cmpCount[slot],
+    CHECK(it != e.cmpCount.end() && it->second == t.bucketCount(slot),
           at << ": the count of slot " << slot);
   }
-  CHECK(t.flipsTouched == e.flip.size(), at << ": flips touched");
-  for (uint32_t i = 0; i < t.flipsTouched; ++i) {
-    uint32_t c = t.flipOrder[i];
+  CHECK(t.flipsRecorded().size() == e.flip.size(), at << ": flips touched");
+  for (uint32_t c : t.flipsRecorded()) {
     auto it = e.flip.find(c);
-    CHECK(it != e.flip.end() && it->second == t.flipDistance[c],
+    CHECK(it != e.flip.end() && t.flip(c) == std::optional(it->second),
           at << ": the flip distance of comparison " << c);
   }
 }
 
+/// After reset(): nothing touched, every count and flip distance cleared.
 void checkClear(const sea::FuzzTrace &t, const std::string &at) {
-  bool clear = t.edgesTouched == 0 && t.gatesTouched == 0 &&
-               t.cmpsTouched == 0 && t.flipsTouched == 0 &&
-               t.pathHash == sea::kFuzzPathStart;
-  for (uint8_t s : t.edgeSeen)
-    clear &= s == 0;
-  for (uint8_t s : t.gateSeen)
-    clear &= s == 0;
-  for (uint64_t n : t.cmpCount)
-    clear &= n == 0;
-  for (uint8_t s : t.flipSeen)
-    clear &= s == 0;
+  bool clear = t.edgesTaken().empty() && t.assumesPassed().empty() &&
+               t.bucketsHit().empty() && t.flipsRecorded().empty() &&
+               t.pathHash() == sea::kFuzzPathStart;
+  if (t.cmps())
+    for (unsigned c = 0; c < t.map().cmps.size(); ++c) {
+      clear &= !t.flip(c).has_value();
+      for (unsigned k = 0; k < sea::kCmpBuckets; ++k)
+        clear &= t.bucketCount(c * sea::kCmpBuckets + k) == 0;
+    }
   CHECK(clear, at << ": reset clears the trace");
 }
 
@@ -302,8 +307,7 @@ void checkRuns(const sea::FuzzMap &m, sea::ProgramOp p, unsigned runs) {
   std::string at = "@" + p.getSymName().str();
   uint64_t events = 0;
   for (bool cmps : {true, false}) {
-    sea::FuzzTrace trace;
-    trace.allocate(m, cmps);
+    sea::FuzzTrace trace(m, cmps);
     Expected e;
     sea::RunOptions opts;
     opts.maxSteps = 200;
@@ -341,13 +345,137 @@ void checkRuns(const sea::FuzzMap &m, sea::ProgramOp p, unsigned runs) {
                           (cmps ? " cmp" : " nocmp") + " status " +
                           sea::stringifyRunStatus(r.status).str();
       compare(trace, e, cmps, where);
-      events += trace.edgesTouched + trace.gatesTouched + trace.cmpsTouched;
+      events += trace.edgesTaken().size() + trace.assumesPassed().size() +
+                trace.bucketsHit().size();
     }
     trace.reset();
     checkClear(trace, at);
   }
   llvm::outs() << "checked: @" << p.getSymName() << " runs=" << runs
                << " events=" << events << "\n";
+}
+
+//===- The shape checks of FuzzGuidance::absorb
+//----------------------------===//
+
+// Gates: 0 an axiom instance, 1 an assume, 2 a sea.unreachable.
+// Comparisons: 0 and 1 role assume, 2 role branch. Edges: 0 (-1, 0),
+// 1 (0, 1), 2 (0, 2).
+const char *kShapeProgram = R"mlir(
+sea.program @shape attributes {sea.axioms = ["ax"]} {
+  %x = sea.nondet "x" [1] : i8
+  %z = sea.const 0 : i8
+  %ge = sea.icmp uge, %x, %z : i8
+  sea.assume %ge {sea.axiom = "ax"}
+  %c = sea.icmp ule, %z, %x : i8
+  sea.assume %c
+  %b = sea.icmp eq, %x, %z : i8
+  sea.cond_br %b, ^u, ^h
+^u:
+  sea.unreachable
+^h:
+  sea.halt
+}
+)mlir";
+
+/// absorb of a trace that `record` builds and of `end` is refused with
+/// `fuzz.trace-invalid: <tag>:`, or accepted when `tag` is empty.
+void expectAbsorb(sea::FuzzGuidance &g, const sea::FuzzTrace &t,
+                  const sea::FuzzTrialEnd &end, const std::string &tag,
+                  const std::string &what) {
+  std::string error;
+  FailureOr<sea::FuzzTrialFeedback> fb = g.absorb(t, end, error);
+  if (tag.empty()) {
+    CHECK(succeeded(fb), what << ": accepted, got '" << error << "'");
+    return;
+  }
+  CHECK(failed(fb) && llvm::StringRef(error).starts_with(
+                          "fuzz.trace-invalid: " + tag + ":"),
+        what << ": refused as " << tag << ", got '" << error << "'");
+}
+
+void checkShapes(MLIRContext &ctx) {
+  OwningOpRef<ModuleOp> module =
+      parseSourceString<ModuleOp>(kShapeProgram, &ctx);
+  CHECK(module, "the shape program parses");
+  if (!module)
+    return;
+  sea::ProgramOp p = *module->getOps<sea::ProgramOp>().begin();
+  std::string error;
+  FailureOr<sea::FuzzMap> m = sea::FuzzMap::of(p, error),
+                          other = sea::FuzzMap::of(p, error);
+  CHECK(succeeded(m) && succeeded(other) && m->gates.size() == 3 &&
+            m->cmps.size() == 3 && m->edges.size() == 3 && m->gates[0].axiom &&
+            m->gates[1].assume && !m->gates[2].assume &&
+            m->cmps[2].role == sea::CmpRole::Branch,
+        "the shape program's map");
+  if (failed(m) || failed(other))
+    return;
+  sea::FuzzGuidance g(*m, {/*cmpCoverage=*/true, sea::kKeepBlocks});
+  auto endOf = [](sea::RunStatus st, std::optional<unsigned> gate) {
+    sea::FuzzTrialEnd e;
+    e.status = st;
+    e.gate = gate;
+    return e;
+  };
+  sea::FuzzTrialEnd halted = endOf(sea::RunStatus::Halted, std::nullopt);
+  {
+    sea::FuzzTrace t(*other, true);
+    t.enter(0);
+    expectAbsorb(g, t, halted, "map", "a trace of another map");
+  }
+  {
+    sea::FuzzTrace t(*m, false);
+    t.enter(0);
+    expectAbsorb(g, t, halted, "cmps", "comparison coverage off");
+  }
+  sea::FuzzTrace t(*m, true);
+  expectAbsorb(g, t, halted, "entry", "no block entered, halted");
+  t.enter(1);
+  expectAbsorb(g, t, halted, "entry", "the first edge is not 0");
+  t.reset();
+  t.enter(0);
+  t.passAssume(2);
+  expectAbsorb(g, t, halted, "pass", "a sea.unreachable gate passed");
+  t.reset();
+  t.enter(0);
+  t.distance(2, 5);
+  expectAbsorb(g, t, halted, "distance", "a branch comparison's distance");
+  t.reset();
+  t.enter(0);
+  expectAbsorb(g, t, endOf(sea::RunStatus::Halted, 1u), "gate",
+               "a gate for halted");
+  expectAbsorb(g, t, endOf(sea::RunStatus::AssumeBlocked, std::nullopt), "gate",
+               "no gate for assume-blocked");
+  expectAbsorb(g, t, endOf(sea::RunStatus::AssumeBlocked, 3u), "gate",
+               "a gate out of range");
+  expectAbsorb(g, t, endOf(sea::RunStatus::AssumeBlocked, 0u), "gate",
+               "an axiom instance blocking");
+  // nothing was read so far: the first accepted trial is trial 1 and
+  // reaches block 0 first
+  sea::FuzzReport before;
+  g.fillReport(before);
+  CHECK(before.blocksHit == 0 && before.paths == 0,
+        "a refused trace changes nothing");
+  // well-formed: a sea.unreachable gate blocks; an error before the entry
+  // block enters none
+  t.reset();
+  t.enter(0);
+  t.passAssume(0);
+  t.passAssume(1);
+  t.distance(1, 7);
+  t.enter(1);
+  expectAbsorb(g, t, endOf(sea::RunStatus::AssumeBlocked, 2u), "",
+               "blocked at sea.unreachable");
+  t.reset();
+  expectAbsorb(g, t, endOf(sea::RunStatus::Error, std::nullopt), "",
+               "an error before the entry block");
+  sea::FuzzReport after;
+  g.fillReport(after);
+  CHECK(after.blocksHit == 2 && after.frontierTrial == 1 &&
+            after.frontierDeepest == 2 && after.gates[2].blocked == 1,
+        "the accepted traces are read");
+  llvm::outs() << "shapes: checked\n";
 }
 
 } // namespace
@@ -362,6 +490,7 @@ int main(int argc, char **argv) {
   checkFunctions();
   MLIRContext ctx;
   ctx.loadDialect<sea::SeaDialect>();
+  checkShapes(ctx);
   for (const std::string &file : files) {
     OwningOpRef<ModuleOp> module = parseSourceFile<ModuleOp>(file, &ctx);
     if (!module) {

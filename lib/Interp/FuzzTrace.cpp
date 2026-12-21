@@ -105,38 +105,34 @@ uint64_t fuzzFlipDistance(ICmpPredicate p, const APInt &a, const APInt &b,
   return r.getLimitedValue();
 }
 
-void FuzzTrace::allocate(const FuzzMap &m, bool cmps) {
-  map = &m;
+FuzzTrace::FuzzTrace(const FuzzMap &m, bool cmps) : map_(&m), cmps_(cmps) {
   size_t edges = m.edges.size(), gates = m.gates.size(),
          ncmps = cmps ? m.cmps.size() : 0;
-  edgeTo.resize(edges);
+  edgeTo_.resize(edges);
   for (size_t i = 0; i < edges; ++i)
-    edgeTo[i] = m.edges[i].to;
-  edgeSeen.assign(edges, 0);
-  edgeOrder.assign(edges, 0);
-  gateSeen.assign(gates, 0);
-  gateOrder.assign(gates, 0);
-  cmpsOn = cmps;
-  cmpCount.assign(ncmps * kCmpBuckets, 0);
-  cmpOrder.assign(ncmps * kCmpBuckets, 0);
-  flipDistance.assign(ncmps, 0);
-  flipSeen.assign(ncmps, 0);
-  flipOrder.assign(ncmps, 0);
-  edgesTouched = gatesTouched = cmpsTouched = flipsTouched = 0;
-  pathHash = kFuzzPathStart;
+    edgeTo_[i] = m.edges[i].to;
+  edgeSeen_.assign(edges, 0);
+  edgeOrder_.assign(edges, 0);
+  gateSeen_.assign(gates, 0);
+  gateOrder_.assign(gates, 0);
+  cmpCount_.assign(ncmps * kCmpBuckets, 0);
+  cmpOrder_.assign(ncmps * kCmpBuckets, 0);
+  flipDistance_.assign(ncmps, 0);
+  flipSeen_.assign(ncmps, 0);
+  flipOrder_.assign(ncmps, 0);
 }
 
 void FuzzTrace::reset() {
-  for (uint32_t i = 0; i < edgesTouched; ++i)
-    edgeSeen[edgeOrder[i]] = 0;
-  for (uint32_t i = 0; i < gatesTouched; ++i)
-    gateSeen[gateOrder[i]] = 0;
-  for (uint32_t i = 0; i < cmpsTouched; ++i)
-    cmpCount[cmpOrder[i]] = 0;
-  for (uint32_t i = 0; i < flipsTouched; ++i)
-    flipSeen[flipOrder[i]] = 0;
-  edgesTouched = gatesTouched = cmpsTouched = flipsTouched = 0;
-  pathHash = kFuzzPathStart;
+  for (uint32_t e : edgesTaken())
+    edgeSeen_[e] = 0;
+  for (uint32_t g : assumesPassed())
+    gateSeen_[g] = 0;
+  for (uint32_t slot : bucketsHit())
+    cmpCount_[slot] = 0;
+  for (uint32_t c : flipsRecorded())
+    flipSeen_[c] = 0;
+  edgesTouched_ = gatesTouched_ = cmpsTouched_ = flipsTouched_ = 0;
+  pathHash_ = kFuzzPathStart;
 }
 
 } // namespace sea

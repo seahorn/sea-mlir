@@ -748,7 +748,7 @@ private:
   /// RunOptions::fuzzTrace: the run entered block `to` from the block of
   /// map id `from` (-1: the entry); returns the id of `to`.
   int64_t traceEnter(int64_t from, Block *to) {
-    const FuzzMap &m = *trace->map;
+    const FuzzMap &m = trace->map();
     std::optional<unsigned> t = m.blockId(to), e;
     if (t)
       e = m.edgeId(from, *t);
@@ -3362,7 +3362,7 @@ RunResult Interpreter::run() {
         if (options.onAssume)
           options.onAssume(assume);
         if (trace) {
-          std::optional<unsigned> g = trace->map->gateId(&op);
+          std::optional<unsigned> g = trace->map().gateId(&op);
           if (LLVM_UNLIKELY(!g))
             llvm::reportFatalInternalError("fuzz-map.postcondition: a run "
                                            "passed a gate the fuzz map lacks");
@@ -3515,13 +3515,13 @@ RunResult Interpreter::run() {
       // the comparison's bucket now; with role assume its flip distance
       // once the result is defined
       std::optional<unsigned> traceFlip;
-      if (trace && trace->cmpsOn && isa<ICmpOp, AddrCmpOp>(op)) {
-        std::optional<unsigned> c = trace->map->cmpId(&op);
+      if (trace && trace->cmps() && isa<ICmpOp, AddrCmpOp>(op)) {
+        std::optional<unsigned> c = trace->map().cmpId(&op);
         if (LLVM_UNLIKELY(!c))
           llvm::reportFatalInternalError(
               "fuzz-map.postcondition: a run evaluated a comparison the fuzz "
               "map lacks");
-        const FuzzMap::Cmp &mc = trace->map->cmps[*c];
+        const FuzzMap::Cmp &mc = trace->map().cmps[*c];
         trace->compare(*c, fuzzCmpBucket(mc.pred, operands[0], operands[1]));
         if (mc.role == CmpRole::Assume)
           traceFlip = c;
@@ -3543,7 +3543,7 @@ RunResult Interpreter::run() {
       define(op.getResult(0), *v);
       if (traceFlip)
         trace->distance(*traceFlip,
-                        fuzzFlipDistance(trace->map->cmps[*traceFlip].pred,
+                        fuzzFlipDistance(trace->map().cmps[*traceFlip].pred,
                                          operands[0], operands[1], v->isOne()));
       if (trackProv)
         propagateProv(op, operands);

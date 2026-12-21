@@ -660,7 +660,7 @@ struct RunOptions {
   /// Fuzz guidance (sea-run --fuzz, --fuzz-serve; docs/design/
   /// FuzzGuidance.md, section 4): the run records its block entries,
   /// passed assumes and comparisons into this trace, with the ids of the
-  /// FuzzMap it was allocated for (FuzzTrace::map, of this program). The
+  /// FuzzMap it was made for (FuzzTrace::map(), of this program). The
   /// caller resets it before the run. Unset, it costs one test per block
   /// entered, per assume passed and per pure op.
   FuzzTrace *fuzzTrace = nullptr;

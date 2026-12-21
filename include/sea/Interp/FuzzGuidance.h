@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace sea {
@@ -77,7 +78,16 @@ public:
   /// Reads `trace` and `end` of one trial, updates the totals and returns
   /// what the trial reached first. Costs the entries the trial touched.
   /// The trials are numbered by their absorb (FuzzReport::frontierTrial).
-  FuzzTrialFeedback absorb(const FuzzTrace &trace, const FuzzTrialEnd &end);
+  /// First checks their shape (FuzzTrace.h, "The contract"): the trace is
+  /// one of this guidance's map and comparison setting; it entered the
+  /// entry edge first (or no block, for an Error end); it passed only
+  /// sea.assume gates and has flip distances only of assume conditions;
+  /// `end.gate` is set exactly for AssumeBlocked, a gate of the map and no
+  /// axiom instance. A trace that breaks it is refused with `error`
+  /// `fuzz.trace-invalid: <what>`, and nothing changes: the caller stops
+  /// (the trial was not read). The interpreter's traces never break it.
+  mlir::FailureOr<FuzzTrialFeedback>
+  absorb(const FuzzTrace &trace, const FuzzTrialEnd &end, std::string &error);
 
   /// The trial of `feedback` was kept (joined the corpus, or was dropped
   /// for a full corpus): the frontier rule compares later trials with it.

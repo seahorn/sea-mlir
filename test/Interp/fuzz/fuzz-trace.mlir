@@ -9,6 +9,7 @@
 // RUN: sea-fuzz-trace-test %s %S/fuzz-map.mlir | FileCheck %s
 
 // CHECK: functions: checked={{[1-9][0-9]*}}
+// CHECK: shapes: checked
 // CHECK: checked: @wide runs=64
 // CHECK: checked: @cfg runs=64
 // CHECK: failures: 0

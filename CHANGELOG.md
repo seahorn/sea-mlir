@@ -45,7 +45,10 @@ Each item is described in full in its entry below.
   executor writes through inline recorders (`enter(edge)`,
   `passAssume(gate)`, `compare(cmp, bucket)`, `distance(cmp, flip)`);
   `sea::FuzzGuidance` reads it after each trial (`absorb`), keeps the
-  coverage, the keep rule and the MCMC cost, and fills the report. The
+  coverage, the keep rule and the MCMC cost, and fills the report. A
+  trace is made for one program map (`FuzzTrace(map, cmps)`) and its
+  buffers are private; `absorb` checks its shape first and refuses a
+  broken one (`fuzz.trace-invalid: <what>`), which stops the run. The
   interpreter records into a trace when `RunOptions::fuzzTrace` is set;
   the hooks `onBlock`, `onAssume` and `onCmp` stay. `FuzzReport` gains
   `coveredEdges`, `coveredAssumes` and `pathHashes`. Output does not

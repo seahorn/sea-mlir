@@ -13,7 +13,12 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/bit.h"
 
+#include <string>
+
 #include <algorithm>
+
+using mlir::failure;
+using mlir::FailureOr;
 
 namespace sea {
 
@@ -91,16 +96,73 @@ FuzzGuidance::FuzzGuidance(const FuzzMap &map, FuzzGuidanceOptions options)
 
 FuzzGuidance::~FuzzGuidance() = default;
 
-FuzzTrialFeedback FuzzGuidance::absorb(const FuzzTrace &trace,
-                                       const FuzzTrialEnd &end) {
+/// The shape of a trace and its end that absorb reads (FuzzTrace.h, "The
+/// contract"): empty when they are well-formed, else what is wrong. Costs
+/// the entries the trial touched.
+static std::string traceShapeError(const FuzzMap &map,
+                                   const FuzzGuidanceOptions &options,
+                                   const FuzzTrace &trace,
+                                   const FuzzTrialEnd &end) {
+  if (&trace.map() != &map)
+    return "map: the trace was made for another program map";
+  if (trace.cmps() != options.cmpCoverage)
+    return std::string("cmps: the trace records comparisons ") +
+           (trace.cmps() ? "on" : "off") +
+           ", the guidance's comparison "
+           "coverage is " +
+           (options.cmpCoverage ? "on" : "off");
+  llvm::ArrayRef<uint32_t> edges = trace.edgesTaken();
+  // a run that stops before its entry block (an error of the program as
+  // a whole) enters no block
+  if (edges.empty() && end.status != RunStatus::Error)
+    return "entry: no block entered, and the trial did not end with an "
+           "error";
+  if (!edges.empty() && edges.front() != 0)
+    return "entry: the first edge taken is " + std::to_string(edges.front()) +
+           ", not the entry edge 0";
+  for (uint32_t g : trace.assumesPassed())
+    if (!map.gates[g].assume)
+      return "pass: gate " + std::to_string(g) +
+             " was passed and is no sea.assume";
+  for (uint32_t c : trace.flipsRecorded())
+    if (map.cmps[c].role != CmpRole::Assume)
+      return "distance: comparison " + std::to_string(c) +
+             " has a flip distance and is no assume's condition";
+  if (end.gate.has_value() != (end.status == RunStatus::AssumeBlocked))
+    return std::string("gate: ") +
+           (end.gate ? "a blocking gate for status "
+                     : "no blocking gate for status ") +
+           stringifyRunStatus(end.status).str();
+  if (end.gate) {
+    if (*end.gate >= map.gates.size())
+      return "gate: blocking gate " + std::to_string(*end.gate) +
+             " is not a gate of the map (" + std::to_string(map.gates.size()) +
+             ")";
+    // a false axiom instance ends the run as lemma-violated
+    if (map.gates[*end.gate].axiom)
+      return "gate: blocking gate " + std::to_string(*end.gate) +
+             " is an axiom instance (a false one is lemma-violated)";
+  }
+  return {};
+}
+
+FailureOr<FuzzTrialFeedback> FuzzGuidance::absorb(const FuzzTrace &trace,
+                                                  const FuzzTrialEnd &end,
+                                                  std::string &error) {
   Impl &s = *impl;
-  assert(trace.map == &s.map && "a trace of another map");
+  // a trace that breaks its contract changes nothing; the interpreter's
+  // never does (the replays of step 4 check what a well-formed one claims)
+  if (std::string why = traceShapeError(s.map, s.options, trace, end);
+      !why.empty()) {
+    error = "fuzz.trace-invalid: " + why;
+    return failure();
+  }
   FuzzTrialFeedback fb;
   ++s.trials;
   // the edges in first-taken order; a block's first entry is by the first
   // edge into it that the trial took
-  for (uint32_t i = 0; i < trace.edgesTouched; ++i) {
-    unsigned e = trace.edgeOrder[i], to = trace.edgeTo[e];
+  for (uint32_t e : trace.edgesTaken()) {
+    unsigned to = s.map.edges[e].to;
     if (!s.blockSeen[to]) {
       s.blockSeen[to] = 1;
       ++s.blocksHit;
@@ -114,8 +176,7 @@ FuzzTrialFeedback FuzzGuidance::absorb(const FuzzTrace &trace,
   }
   // the assumes passed: each gate's passes count once per trial; the
   // frontier is their number
-  for (uint32_t i = 0; i < trace.gatesTouched; ++i) {
-    unsigned g = trace.gateOrder[i];
+  for (uint32_t g : trace.assumesPassed()) {
     ++s.gates[g].passed;
     if (!s.assumeSeen[g]) {
       s.assumeSeen[g] = 1;
@@ -123,20 +184,19 @@ FuzzTrialFeedback FuzzGuidance::absorb(const FuzzTrace &trace,
       fb.newAssumes.push_back(g);
     }
   }
-  fb.frontier = trace.gatesTouched;
+  fb.frontier = trace.assumesPassed().size();
   if (s.options.cmpCoverage)
-    for (uint32_t i = 0; i < trace.cmpsTouched; ++i) {
-      unsigned slot = trace.cmpOrder[i];
+    for (uint32_t slot : trace.bucketsHit()) {
       uint64_t &n = s.cmps[slot / kCmpBuckets].counts[slot % kCmpBuckets];
       if (n == 0) {
         ++s.cmpBucketsHit;
         ++fb.newCmpBuckets;
       }
-      n += trace.cmpCount[slot];
+      n += trace.bucketCount(slot);
     }
-  if (!s.paths.contains(trace.pathHash)) {
+  if (!s.paths.contains(trace.pathHash())) {
     if (s.paths.size() < kFuzzPathCap) {
-      s.paths.insert(trace.pathHash);
+      s.paths.insert(trace.pathHash());
       fb.newPath = true;
     } else {
       s.pathsCapped = true;
@@ -157,8 +217,9 @@ FuzzTrialFeedback FuzzGuidance::absorb(const FuzzTrace &trace,
     // the branch distance: the flip distance of the comparison's last
     // evaluation in this trial (the gate blocked, so the predicate it
     // needed did not hold there, whatever its negation)
-    if (s.options.cmpCoverage && g.cmp && trace.flipSeen[*g.cmp]) {
-      uint64_t d = trace.flipDistance[*g.cmp];
+    if (std::optional<uint64_t> flip =
+            g.cmp ? trace.flip(*g.cmp) : std::nullopt) {
+      uint64_t d = *flip;
       fb.distance = d;
       ++g.distanceRuns;
       if (!g.bestDistance || d < *g.bestDistance)

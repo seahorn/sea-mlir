@@ -670,7 +670,7 @@ public:
             [this](const Key &k, unsigned w, const Entry &values) {
               return std::optional(freshValue(k, w, values));
             })),
-        source(inputs),
+        source(inputs), trace(map, options.cmpCoverage),
         guidance(map, FuzzGuidanceOptions{options.cmpCoverage, options.keep}) {
     program.walk([&](Operation *op) {
       if (auto c = dyn_cast<ConstOp>(op))
@@ -686,8 +686,6 @@ public:
     // the gates' mcmc counts are the strategy's; the guidance fills the
     // rest of the coverage fields (fillReport)
     report.gates.resize(map.gates.size());
-    // the trial's events (FuzzTrace), recorded by the interpreter
-    trace.allocate(map, options.cmpCoverage);
     runOptions.maxSteps = options.maxSteps;
     runOptions.deferMemoryErrors = options.deferMemoryErrors;
     runOptions.addr0IsNull = options.addr0IsNull;
@@ -723,9 +721,11 @@ public:
     return interpret(program, src, runOptions);
   }
 
-  /// The guidance reads the trace of the last run `r` (FuzzGuidance::
-  /// absorb).
-  FuzzTrialFeedback absorb(const RunResult &r) {
+  /// The guidance reads the trace of the last run `r` into `fb`
+  /// (FuzzGuidance::absorb). The interpreter's trace is well-formed, so
+  /// this fails (fuzz.trace-invalid) only on a bug.
+  LogicalResult absorb(const RunResult &r, FuzzTrialFeedback &fb,
+                       std::string &error) {
     FuzzTrialEnd end;
     end.status = r.status;
     end.at = r.at;
@@ -738,7 +738,11 @@ public:
             "fuzz-map.postcondition: a run blocked at a gate the fuzz map "
             "lacks");
     }
-    return guidance.absorb(trace, end);
+    FailureOr<FuzzTrialFeedback> got = guidance.absorb(trace, end, error);
+    if (failed(got))
+      return failure();
+    fb = std::move(*got);
+    return success();
   }
 
   /// The running totals (FuzzOptions::onProgress).
@@ -1112,7 +1116,9 @@ LogicalResult Fuzzer::trial(Entry preset,
   // none, so its run counts nothing)
   ++report.trials;
   report.syncImported += imported;
-  FuzzTrialFeedback fb = absorb(r);
+  FuzzTrialFeedback fb;
+  if (failed(absorb(r, fb, error)))
+    return failure();
   report.steps += r.steps;
   for (auto [i, ufBefore] : runHits) {
     ReachHit &h = report.reachHits[i];
@@ -1709,7 +1715,9 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
   random = &rng;
   out.input = Fuzzer::assignmentsOf(source.impl().used);
   const FuzzMap &map = fuzzer.fuzzMap();
-  FuzzTrialFeedback fb = fuzzer.absorb(out.run);
+  FuzzTrialFeedback fb;
+  if (failed(fuzzer.absorb(out.run, fb, error)))
+    return failure();
   out.newBlocks = std::move(fb.newBlocks);
   for (unsigned e : fb.newEdges)
     out.newEdges.push_back({map.edges[e].from, map.edges[e].to});
