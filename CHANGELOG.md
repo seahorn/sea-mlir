@@ -124,6 +124,20 @@ Each item is described in full in its entry below.
   blocks of the program body only (the targets of
   `--reach-targets=blocks`); a file naming a block inside a `sea.loop` is
   refused as before.
+- `utils/output-diff.py` compared nothing on a module of several
+  programs: both builds refused it ("several programs; pick one with
+  --program") and the job counted as identical, about half of `test/VC`
+  and `test/Interp`. Such an input now runs every entry once per program
+  with `--program=<name>`, job `<input>@<name>`; the programs are the
+  top-level `sea.program` ops as each build's `sea-opt` prints the module
+  (`sea-opt` must be in both bin dirs; builds listing different programs
+  are an error of the input). A job both sides refuse with "pick one" is
+  an error. A new `programs:` line counts the inputs with several
+  programs.
+- `utils/output-diff.py` masks the source paths of crash backtrace frames
+  (the build and source dirs of each side, and a compile dir before
+  `/../`, which ccache may take from another checkout): the same crash in
+  two checkouts compares identical. Lines and columns are kept.
 
 ## 0.13.1
 

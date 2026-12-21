@@ -45,6 +45,15 @@ CORPUS (no inputs): $SEA_BENCH_SUITES/vcc, and the standalone programs of
   build was configured from (--old, then the working directory, then this
   script's tree, when it has none). A directory is searched
   recursively for *.mlir; files with `// -----` or `//---` are skipped.
+PROGRAMS: an input whose text holds `sea.program` twice or more is listed
+  by each build's `sea-opt <input>` (the top-level sea.program ops of the
+  module the tools parse; sea-opt must be in both bin dirs). With two or
+  more programs every entry runs once per program with --program=<name>,
+  job `<input>@<name>`; an entry whose ARGS hold --program runs once.
+  Builds listing different programs: `programs: <input> error why=..`, no
+  job. A job both sides refuse with "several programs; pick one with
+  --program" is an error (why=several-programs), never identical.
+  --jobs / --exclude / --sample select inputs, before the listing.
   Every input runs every matrix entry; --quick drops the heavy entries only
   for inputs under $SEA_BENCH_SUITES (the bench corpus): the small programs of
   test/VC and test/Interp run every entry, heavy ones included.
@@ -71,7 +80,11 @@ MASKS (both sides): a number keeps its shape: sign and number of fraction
   <name>time[:] <d.ddd>, time= execs/s= steps/s=, rss-mb= vm-mb= peak-rss-mb=,
   slowest-op[-at]=, `<key>-mb[:] <n>`, the tool.version line, the bin dir,
   the load address and the module offset of a crash backtrace frame
-  (` #N 0x...`, `(<bin>/sea-vc+0x...)`; macOS `N  sea-vc  0x...`);
+  (` #N 0x...`, `(<bin>/sea-vc+0x...)`; macOS `N  sea-vc  0x...`); in
+  ` #N` frame lines only, the source paths: the side's build and source
+  dirs (its CMakeCache.txt) and any dir before a `/../` (a compile dir;
+  ccache may name another checkout's) -> <src>/ (`<src>/lib/X.cpp:187:48`;
+  file, line and column kept);
   JSON-object lines (jsonl stdout, jsonl log events on stderr): every
   string field masked as text, a decimal field whose name contains `time`
   (timeout stays), an integer field whose name ends in -mb / _mb, and the
@@ -81,6 +94,9 @@ MASKS (both sides): a number keeps its shape: sign and number of fraction
   lines (stderr; under jsonl, the stat records among the stdout lines, masked
   like any record) compared and their key lists taken from there.
 OUTPUT (stdout):
+  programs: inputs=<n> multi=<inputs with several> programs=<inputs, each
+      counted once per program>
+  programs: <input> error why=program-lists_old=<names>_new=<names>
   <job> <entry> <format> identical [rc=<n>]
   <job> <entry> <format> DIFF [stdout] [stderr] [rc=<old>/<new>]
       [keys=+k,-k] [brunch=+k,-k]  then indented first differing lines
@@ -175,6 +191,13 @@ FRAME = re.compile(r"^( *#[0-9]+ )0x[0-9a-f]+", re.M)
 FRAME_OFFSET = re.compile(r"^( *#[0-9]+ .*\([^()\s]*\+)0x[0-9a-f]+(\))$", re.M)
 # macOS style: `3  sea-vc  0x0000000104a3c1b0 symbol + 56`
 FRAME_MAC = re.compile(r"^([0-9]+ +\S+ +)0x[0-9a-f]+", re.M)
+# a frame's source path: the directory the object was compiled in, then
+# `../` (sources compiled relative to the build dir, as with ccache's
+# base_dir): ccache hands out an object compiled in another checkout, so
+# the directory names whichever checkout compiled it first. Masked up to
+# the first `/../`: `<src>/lib/X.cpp:187:48` (mask_frame_paths).
+FRAME_LINE = re.compile(r"^ *#[0-9]+ .*$", re.M)
+COMPILE_DIR = re.compile(r"(?<![\w.<>-])/[^\s:()]*?/(?=\.\./)")
 KEY = re.compile(r"^([A-Za-z_][\w.\-/]*):(?: |$)")
 BRUNCH = re.compile(r"^BRUNCH_STAT (\S+)")
 DECIMAL = re.compile(r"(-?)[0-9]+\.([0-9]+)")
@@ -194,12 +217,33 @@ def mask_numbers(s):
     return SLOWEST.sub(r"\1X", s)
 
 
-def mask_text(s, bindir=None):
+def mask_frame_paths(s, roots=()):
+    """The source paths of crash backtrace frames (` #N ...` lines only):
+    the side's build and source directories (`roots`, from its
+    CMakeCache.txt) -> <build>/ and <src>/, any directory before a `/../`
+    -> <build>/, and <build>/../ -> <src>/ (the build dir a child of the
+    source tree; a build with absolute paths names <src>/lib/X.cpp). File
+    names, lines and columns are kept: a moved line in a frame is a
+    difference."""
+
+    def frame(m):
+        line = m.group(0)
+        for path, tag in roots:
+            line = line.replace(path.rstrip("/") + "/", tag + "/")
+        line = COMPILE_DIR.sub("<build>/", line)
+        # a build compiled with absolute paths names <src>/lib/X.cpp
+        return line.replace("<build>/../", "<src>/")
+
+    return FRAME_LINE.sub(frame, s)
+
+
+def mask_text(s, bindir=None, roots=()):
     """Text with timings, memory sizes and the version masked."""
     if bindir:
         s = s.replace(bindir.rstrip("/") + "/", "<bin>/")
     s = mask_numbers(s)
     s = MB_LINE.sub(r"\1M", s)
+    s = mask_frame_paths(s, roots)
     s = FRAME.sub(r"\1ADDR", s)
     s = FRAME_OFFSET.sub(r"\1OFF\2", s)
     s = FRAME_MAC.sub(r"\1ADDR", s)
@@ -248,17 +292,17 @@ def _num_mask(v, name):
     return None
 
 
-def mask_json(x, bindir=None):
+def mask_json(x, bindir=None, roots=()):
     """A parsed jsonl record (numbers as Num) with timings masked."""
     if isinstance(x, list):
-        return [mask_json(v, bindir) for v in x]
+        return [mask_json(v, bindir, roots) for v in x]
     if not isinstance(x, dict):
-        return mask_text(x, bindir) if isinstance(x, str) else x
+        return mask_text(x, bindir, roots) if isinstance(x, str) else x
     key = x.get("key") if isinstance(x.get("key"), str) else ""
     out = {}
     for k, v in x.items():
         if isinstance(v, (dict, list)):
-            out[k] = mask_json(v, bindir)
+            out[k] = mask_json(v, bindir, roots)
         elif k == "value" and key == "tool.version":
             out[k] = "V"
         elif _num_mask(v, k) is not None:
@@ -266,7 +310,7 @@ def mask_json(x, bindir=None):
         elif k == "value" and _num_mask(v, key) is not None:
             out[k] = _num_mask(v, key)
         elif isinstance(v, str):
-            out[k] = mask_text(v, bindir)
+            out[k] = mask_text(v, bindir, roots)
         else:
             out[k] = v
     return out
@@ -299,7 +343,7 @@ def parse_record(line):
     return r if isinstance(r, dict) else None
 
 
-def mask_lines(text, bindir, raw_text=False):
+def mask_lines(text, bindir, raw_text=False, roots=()):
     """Text with every JSON-object line masked as a record, the other
     lines as text (jsonl stdout, and the jsonl log events on stderr), or
     as they are (raw_text: the query of --smt2)."""
@@ -307,16 +351,19 @@ def mask_lines(text, bindir, raw_text=False):
     for line in text.splitlines():
         r = parse_record(line) if line.startswith("{") else None
         if r is not None:
-            lines.append(dump(mask_json(r, bindir)))
+            lines.append(dump(mask_json(r, bindir, roots)))
         else:
-            lines.append(line if raw_text else mask_text(line, bindir))
+            lines.append(line if raw_text else mask_text(line, bindir, roots))
     return "".join(x + "\n" for x in lines)
 
 
-def normalize(stdout, stderr, smt2, bindir):
+def normalize(stdout, stderr, smt2, bindir, roots=()):
     """(stdout, stderr) as compared. --smt2: stdout is the query, kept as
     it is; the jsonl records among its lines (the stat records) are masked."""
-    return mask_lines(stdout, bindir, raw_text=smt2), mask_lines(stderr, bindir)
+    return (
+        mask_lines(stdout, bindir, raw_text=smt2, roots=roots),
+        mask_lines(stderr, bindir, roots=roots),
+    )
 
 
 def stdout_texts(stdout, fmt):
@@ -503,6 +550,28 @@ def _is_root(d):
     )
 
 
+def build_tree(bindir):
+    """(build dir, source dir) of the CMakeCache.txt at most two levels
+    above bindir, or (None, None)."""
+    d = os.path.abspath(bindir) if bindir else None
+    for _ in range(3 if d else 0):
+        cache = os.path.join(d, "CMakeCache.txt")
+        if os.path.isfile(cache):
+            for line in open(cache, errors="replace"):
+                if line.startswith("CMAKE_HOME_DIRECTORY:"):
+                    return d, line.split("=", 1)[1].strip()
+            return d, None
+        d = os.path.dirname(d)
+    return None, None
+
+
+def frame_roots(bindir):
+    """The masks of a side's backtrace paths: [(dir, tag)], the build dir
+    first (it lies inside the source tree)."""
+    build, src = build_tree(bindir)
+    return [(p, t) for p, t in ((build, "<build>"), (src, "<src>")) if p]
+
+
 def repo_root(bindirs):
     """The source tree of the default inputs: the one the --new (then
     --old) build was configured from (CMAKE_HOME_DIRECTORY of the
@@ -511,17 +580,9 @@ def repo_root(bindirs):
     script. The inputs belong to the build under test, not to wherever the
     script is run from."""
     for b in bindirs:
-        d = os.path.abspath(b) if b else None
-        for _ in range(3 if d else 0):
-            cache = os.path.join(d, "CMakeCache.txt")
-            if os.path.isfile(cache):
-                for line in open(cache, errors="replace"):
-                    if line.startswith("CMAKE_HOME_DIRECTORY:"):
-                        home = line.split("=", 1)[1].strip()
-                        if _is_root(home):
-                            return home
-                break
-            d = os.path.dirname(d)
+        home = build_tree(b)[1]
+        if home and _is_root(home):
+            return home
     d = os.getcwd()
     while True:
         if _is_root(d):
@@ -537,6 +598,75 @@ def default_inputs(root):
     if not vcc or not os.path.isdir(vcc):
         return None
     return [vcc, os.path.join(root, "test", "VC"), os.path.join(root, "test", "Interp")]
+
+
+# ----------------------------------------------------------------- programs
+# What sea-vc and sea-run say for a module of several programs without
+# --program: both sides fail alike, which would compare identical.
+PICK_ONE = "several programs; pick one with --program"
+# the option of each tool that picks one program of several
+PROGRAM_OPTION = {"sea-vc": "--program", "sea-run": "--program"}
+# a top-level op of the module as sea-opt prints it (nested ops are
+# indented deeper): the tools take the programs among the module's
+# top-level ops
+PROGRAM_LINE = re.compile(r"^  sea\.program @(\S+?)(?=[ {]|$)", re.M)
+BARE_NAME = re.compile(r"[A-Za-z_][\w$.-]*")
+
+
+def maybe_several(path):
+    """Whether the text of path may hold several programs: `sea.program`
+    occurs at least twice (one occurrence or none: one program at most)."""
+    try:
+        return open(path, errors="replace").read().count("sea.program") > 1
+    except OSError:
+        return False
+
+
+def list_programs(bindir, path, timeout):
+    """The programs of path as this build sees them: the names of the
+    top-level sea.program ops of the module that its sea-opt parses and
+    prints. (names, None), or (None, why) when sea-opt fails."""
+    try:
+        p = subprocess.run(
+            [os.path.join(bindir, "sea-opt"), path],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "sea-opt-timeout"
+    except OSError as e:
+        return None, str(e).replace(" ", "_")
+    if p.returncode:
+        return None, f"sea-opt-rc={p.returncode}"
+    names = PROGRAM_LINE.findall(p.stdout)
+    odd = [n for n in names if not BARE_NAME.fullmatch(n)]
+    if odd:
+        # a quoted symbol name: not read back here; never guessed
+        return None, "quoted-program-name=" + odd[0]
+    return names, None
+
+
+def programs_of(path, sides, timeout):
+    """(programs, error) of an input: None for one job without --program
+    (neither build lists two programs or more: one program at most, or
+    sea-opt does not parse it, and a PICK_ONE answer of both sides is then
+    an error of the job); a list of two or more names for one job per
+    program; an error when the builds list different programs and one of
+    them two or more."""
+    if not maybe_several(path):
+        return None, None
+    got = {side: list_programs(bindir, path, timeout) for side, bindir in sides}
+    (old, why_o), (new, why_n) = got["old"], got["new"]
+    if all(n is None or len(n) < 2 for n in (old, new)):
+        # one job; where the builds differ, the job's comparison shows it
+        return None, None
+    if old != new:
+        what = lambda n, w: ",".join(n) if n is not None else w
+        return None, f"program-lists old={what(old, why_o)} new={what(new, why_n)}"
+    return old, None
 
 
 # --------------------------------------------------------------------- jobs
@@ -560,8 +690,10 @@ def run_side(bindir, tool, path, args, timeout):
 
 
 def one(task, a):
-    (job, path), entry, fmt = task
+    (job, path, program), entry, fmt = task
     args = entry.args + a.common[entry.tool] + [f"--format={fmt}"]
+    if program is not None:
+        args = [f"{PROGRAM_OPTION[entry.tool]}={program}"] + args
     smt2 = "--smt2" in entry.args
     sides = {}
     sides["old"] = run_side(a.old, entry.tool, path, args, a.timeout)
@@ -583,8 +715,14 @@ def one(task, a):
         r["cls"] = "timeout"
         r["details"] = ["side=old (new not run)" if rc_o is None else "side=new"]
         return r
-    no, eo = normalize(out_o, err_o, smt2, a.old)
-    nn, en = normalize(out_n, err_n, smt2, a.new)
+    if PICK_ONE in out_o + err_o and PICK_ONE in out_n + err_n:
+        # both sides refuse alike: nothing was compared (one side alone: a
+        # DIFF below)
+        r["cls"] = "error"
+        r["details"] = ["why=several-programs"]
+        return r
+    no, eo = normalize(out_o, err_o, smt2, a.old, a.roots["old"])
+    nn, en = normalize(out_n, err_n, smt2, a.new, a.roots["new"])
     # --smt2: stdout is the query; the stat lines are on stderr (text), or
     # records among the stdout lines (jsonl)
     stat_err = smt2 and fmt != "jsonl"
@@ -676,6 +814,58 @@ def self_test():
         True,
     )
     check("offset elsewhere kept", mask_text("x+0x10\n"), "x+0x10\n")
+    # a frame's source path: the compile dir of another checkout (ccache)
+    b1 = (
+        " #5 0x000055d1 sea::Interp::step() /w/sea-a/build/../lib/Interp/X.cpp:187:48\n"
+    )
+    b2 = b1.replace("/w/sea-a/", "/w/sea-other/").replace("55d1", "77e2")
+    check("frame path", mask_text(b1), mask_text(b2))
+    check("frame path form", "<src>/lib/Interp/X.cpp:187:48" in mask_text(b1), True)
+    check(
+        "frame line kept",
+        mask_text(b1) != mask_text(b1.replace(":187:", ":188:")),
+        True,
+    )
+    check(
+        "frame file kept",
+        mask_text(b1) != mask_text(b1.replace("X.cpp", "Y.cpp")),
+        True,
+    )
+    b3 = b1.replace("/build/../lib/", "/build/../../llvm-project/mlir/lib/")
+    check("frame path up", "<src>/../llvm-project/mlir/" in mask_text(b3), True)
+    # a side's own trees (a build with absolute source paths)
+    a1 = " #2 0x1 f() /w/sea-a/lib/X.cpp:3:1\n"
+    ra, rb = (
+        [("/w/sea-a/build", "<build>"), ("/w/sea-a", "<src>")],
+        [
+            ("/w/sea-b/b2", "<build>"),
+            ("/w/sea-b", "<src>"),
+        ],
+    )
+    check(
+        "frame own root",
+        mask_text(a1, None, ra),
+        mask_text(a1.replace("sea-a", "sea-b"), None, rb),
+    )
+    check(
+        "frame own root = compile dir",
+        mask_text(a1, None, ra),
+        mask_text(
+            b1.replace(
+                " #5 0x000055d1 sea::Interp::step() /w/sea-a/build/../lib/Interp/X.cpp:187:48",
+                " #2 0x1 f() /w/sea-a/build/../lib/X.cpp:3:1",
+            )
+        ),
+    )
+    nf = "error: /w/sea-a/build/../in.mlir:3:1\n"
+    check("path outside frames kept", mask_text(nf, None, ra), nf)
+    # the programs of a module as sea-opt prints it: top-level ones only
+    printed = (
+        "module {\n  sea.program @a {\n    sea.halt\n  }\n"
+        "  sea.program @b.c-1 attributes {x} {\n  }\n"
+        "  builtin.module {\n    sea.program @inner {\n    }\n  }\n}\n"
+    )
+    check("program names", PROGRAM_LINE.findall(printed), ["a", "b.c-1"])
     # jsonl: string fields, time-named decimals, stat values by key
     j1 = (
         '{"kind":"stat","key":"tool.version","value":"sea-mlir 0.1.0 (a)",'
@@ -910,24 +1100,86 @@ def main():
     if not jobs:
         print("error: no inputs selected", file=sys.stderr)
         return 2
-    errors = check_flags(matrix, (("old", a.old), ("new", a.new)), a.common)
+    sides = (("old", a.old), ("new", a.new))
+    errors = check_flags(matrix, sides, a.common)
     if errors:
         for e in errors:
             print(f"error: {e}", file=sys.stderr)
         return 2
+    if a.timeout is None:
+        a.timeout = QUICK_TIMEOUT if a.quick else 300
+    a.roots = {side: frame_roots(bindir) for side, bindir in sides}
+    # the programs of each input: one job per program when it has several
+    candidates = [j for j in jobs if maybe_several(j[1])]
+    if candidates:
+        missing = [
+            os.path.join(b, "sea-opt")
+            for _, b in sides
+            if not os.access(os.path.join(b, "sea-opt"), os.X_OK)
+        ]
+        if missing:
+            for m in missing:
+                print(
+                    f"error: no executable {m} (it lists the programs of "
+                    f"{len(candidates)} inputs with several)",
+                    file=sys.stderr,
+                )
+            return 2
+    with cf.ThreadPoolExecutor(a.par) as ex:
+        listed = dict(
+            zip(
+                [j[0] for j in candidates],
+                ex.map(lambda j: programs_of(j[1], sides, a.timeout), candidates),
+            )
+        )
+    tot = collections.Counter()
+    multi = {}
+    for job, (names, why) in listed.items():
+        if why:
+            print(f"programs: {job} error why={why.replace(' ', '_')}")
+            tot["error"] += 1
+        elif names:
+            multi[job] = names
+    jobs = [j for j in jobs if not listed.get(j[0], (None, None))[1]]
+    pins = {
+        e.name: any(
+            x == "--program" or x.startswith("--program=")
+            for x in e.args + a.common[e.tool]
+        )
+        for e in matrix
+    }
+    if multi:
+        errors = check_flags(
+            [
+                Entry(
+                    e.name, e.tool, e.flags, [PROGRAM_OPTION.get(e.tool, "--program")]
+                )
+                for e in matrix
+                if not pins[e.name]
+            ],
+            sides,
+            {t: [] for t in TOOLS},
+        )
+        if errors:
+            for e in errors:
+                print(f"error: {e} (one job per program)", file=sys.stderr)
+            return 2
     print(
         f"output-diff: old={a.old} new={a.new} inputs={len(jobs)} "
         f"entries={len(matrix)} formats={','.join(formats)} par={a.par}",
         flush=True,
     )
-    # --quick: a heavy entry is dropped for the inputs of the bench corpus only
-    if a.timeout is None:
-        a.timeout = QUICK_TIMEOUT if a.quick else 300
+    print(
+        f"programs: inputs={len(jobs)} multi={len(multi)} "
+        f"programs={sum(len(multi.get(j[0], [None])) for j in jobs)}",
+        flush=True,
+    )
     tasks, skipped = [], collections.Counter()
     excluded = collections.defaultdict(list)
     nonterm = collections.defaultdict(list)
     for e in matrix:
         for j in jobs:
+            # --quick: a heavy entry is dropped for the bench corpus only
             if a.quick and e.heavy and is_bench(j[1]):
                 skipped[e.name] += len(e.formats(formats))
                 continue
@@ -938,10 +1190,18 @@ def main():
             if not a.include_nonterminating and (e.name, j[0]) in NONTERMINATING:
                 nonterm[j[0]].append(e.name)
                 continue
-            tasks += [(j, e, f) for f in e.formats(formats)]
+            if j[0] not in multi or pins[e.name]:
+                # one program, or the entry names its program itself
+                runs = [(j[0], j[1], None)]
+            elif e.tool not in PROGRAM_OPTION:
+                print(f"programs: {j[0]} {e.name} error why=no-program-option")
+                tot["error"] += 1
+                continue
+            else:
+                runs = [(f"{j[0]}@{n}", j[1], n) for n in multi[j[0]]]
+            tasks += [(r, e, f) for r in runs for f in e.formats(formats)]
     t0 = time.monotonic()
     per = {e.name: collections.Counter() for e in matrix}
-    tot = collections.Counter()
     with cf.ThreadPoolExecutor(a.par) as ex:
         for r in ex.map(lambda t: one(t, a), tasks):
             e = r["entry"]

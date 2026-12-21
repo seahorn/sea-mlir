@@ -485,6 +485,22 @@ list was measured once
 (one side, text, `--timeout 30`); re-measure when the quick run
 over `test/VC` and `test/Interp` grows well past ten minutes.
 
+An input of several programs runs every entry once per program, with
+`--program=<name>`, as the job `<input>@<name>` (an entry whose arguments
+name `--program` runs once). The programs are the top-level `sea.program`
+ops of the module as each build's `sea-opt` prints it, so `sea-opt` must be
+in both bin directories; it runs only on inputs whose text holds
+`sea.program` twice or more. Builds that list different programs give
+`programs: <input> error why=...` and no job. A job that both sides refuse
+with "several programs; pick one with --program" is an error, never
+identical. The `programs:` line counts the inputs with several programs.
+
+Crash backtraces compare across checkouts: in ` #N` frame lines the
+source paths are masked to `<src>/` (each side's build and source
+directories, and any directory before a `/../`: with ccache an object may
+come from another checkout's build). File, line and column stay, so a
+moved line in a frame is a difference.
+
 An input that is neither a directory nor a file is an error
 (`error: no input <path>`, status 2).
 
