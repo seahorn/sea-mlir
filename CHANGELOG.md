@@ -104,9 +104,12 @@ Each item is described in full in its entry below.
   `!sea.addr` or `!sea.ptr`): the condition writer took the load's width
   as an integer's. A load of an address now shows as
   `(load:<w> s<N>@<addr>)`, `w` the address's width, as an integer load;
-  a load of a pointer stops the walk with `?` (a pointer is no bit pattern
-  of its cells; docs/reference/fuzzing.md, "For agents"). No output of a
-  program without such a load changes.
+  a load of a pointer stops the walk with `?` (a pointer is not a bit pattern
+  of its cells; docs/reference/fuzzing.md, "For agents"). For the same
+  reason a pointer field of a struct (`struct.extract` of a `!sea.ptr`)
+  now stops the walk with `?`: it showed as `(struct.extract s<N> <i>)`
+  and listed site N in `sites=`, though the pointer leaves of a
+  `sea.struct.nondet` are null, not its bits. No other output changes.
 
 - The fuzzer numbered only the blocks of the program body: every block
   inside a `sea.loop` got id 0. `blocks=` could exceed `blocks-total=`,

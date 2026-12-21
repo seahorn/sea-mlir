@@ -7,8 +7,10 @@
 // agents"): the input sites of a program (--fuzz-sites), and a blocking
 // assume's condition written over them (the cond= field of fuzz.blocked).
 // The condition is a bounded backward walk, not a symbolic execution: it
-// stops (`?`) at memory, at block arguments with several incoming values,
-// at ops with effects, and at the depth and node bounds.
+// stops (`?`) at memory other than a load from a sea.mem.nondet that only
+// loads use, at pointers the text would show as input bits (a pointer
+// load, a pointer field of a struct), at block arguments with several
+// incoming values, at ops with effects, and at the depth and node bounds.
 //
 //===----------------------------------------------------------------------===//
 
@@ -171,6 +173,12 @@ std::string CondWriter::render(Value v, unsigned depth) {
   if (auto s = dyn_cast<SegmentOp>(op))
     return llvm::toString(s.getBase(), 10, /*Signed=*/false);
   if (depth >= kConditionDepth)
+    return "?";
+  // a pointer field of a struct is a pointer put there or, from a
+  // sea.struct.nondet, the null pointer (no input bits make it): the
+  // struct's text cannot tell which, and would name the struct's site for
+  // a value that does not depend on its bits
+  if (auto e = dyn_cast<StructExtractOp>(op); e && isa<PtrType>(e.getType()))
     return "?";
   if (auto l = dyn_cast<LoadOp>(op)) {
     // only a load from the initial memory of a sea.mem.nondet that nothing
