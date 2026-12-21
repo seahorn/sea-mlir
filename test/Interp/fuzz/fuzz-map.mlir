@@ -211,6 +211,81 @@ sea.program @axiom attributes {sea.axioms = ["ax"]} {
   sea.halt loc("h")
 }
 
+// A sea.loop with loop.exit 1 inside a CFG loop, and a sea.unreachable gate.
+// CHECK-LABEL: program: @mix blocks=11 edges=14 gates=1 cmps=2 sites=4
+// CHECK-NEXT: block: 0 entry loop=-
+// CHECK-NEXT: block: 1 head loop=-
+// CHECK-NEXT: block: 2 lp loop=-
+// CHECK-NEXT: block: 3 lhead loop=lp
+// CHECK-NEXT: block: 4 lb loop=lp
+// CHECK-NEXT: block: 5 lnext loop=lp
+// CHECK-NEXT: block: 6 lexit1 loop=lp
+// CHECK-NEXT: block: 7 lexit0 loop=lp
+// CHECK-NEXT: block: 8 d1 loop=-
+// CHECK-NEXT: block: 9 d2 loop=-
+// CHECK-NEXT: block: 10 unr loop=-
+// CHECK-NEXT: edge: 0 -1 0
+// CHECK-NEXT: edge: 1 0 1
+// CHECK-NEXT: edge: 2 1 2
+// CHECK-NEXT: edge: 3 1 10
+// CHECK-NEXT: edge: 4 2 3
+// CHECK-NEXT: edge: 5 3 4
+// CHECK-NEXT: edge: 6 3 7
+// CHECK-NEXT: edge: 7 4 6
+// CHECK-NEXT: edge: 8 4 5
+// CHECK-NEXT: edge: 9 5 3
+// CHECK-NEXT: edge: 10 6 9
+// CHECK-NEXT: edge: 11 7 8
+// CHECK-NEXT: edge: 12 8 1
+// CHECK-NEXT: edge: 13 9 1
+// CHECK-NEXT: gate: 0 unr assume=0 axiom=0 before-assert-false=0 cmp=- negated=0
+// CHECK-NEXT: cmp: 0 lt pred=ult width=8 role=branch
+// CHECK-NEXT: cmp: 1 jl pred=ult width=32 role=branch
+// CHECK-NEXT: site: 0 n site=1 memory=0 ctx=- dynamic=0
+// CHECK-NEXT: site: 1 b site=2 memory=0 ctx=- dynamic=1
+// CHECK-NEXT: site: 2 c site=3 memory=0 ctx=- dynamic=1
+// CHECK-NEXT: site: 3 k site=4 memory=0 ctx=- dynamic=0
+// CHECK-NEXT: checked: @mix runs=64 edges-taken=14
+sea.program @mix {
+  %n = sea.nondet "n" [1] : i8 loc("n")
+  %z = sea.const 0 : i8
+  sea.br ^h(%z : i8) loc("entry")
+^h(%i: i8):
+  %lt = sea.icmp ult, %i, %n : i8 loc("lt")
+  sea.cond_br %lt, ^body, ^exit loc("head")
+^body:
+  %z2 = sea.const 0 : i32
+  %two = sea.const 2 : i32
+  sea.loop iter(%z2 : i32) ins(%two : i32) exits [^d1, ^d2] {
+  ^lh(%j: i32, %m: i32):
+    %b = sea.nondet "b" [2] : i1 loc("b")
+    %jl = sea.icmp ult, %j, %m : i32 loc("jl")
+    sea.cond_br %jl, ^lb, ^lo loc("lhead")
+  ^lb:
+    %one = sea.const 1 : i32
+    %j1 = sea.add %j, %one : i32
+    sea.cond_br %b, ^lo2, ^ln loc("lb")
+  ^ln:
+    sea.loop.next %j1 : i32 loc("lnext")
+  ^lo2:
+    sea.loop.exit 1 loc("lexit1")
+  ^lo:
+    sea.loop.exit 0 loc("lexit0")
+  } loc("lp")
+^d1:
+  %c = sea.nondet "c" [3] : i8 loc("c")
+  %o = sea.const 1 : i8
+  %i1 = sea.add %i, %o : i8
+  sea.br ^h(%i1 : i8) loc("d1")
+^d2:
+  %o2 = sea.const 1 : i8
+  %i2 = sea.add %i, %o2 : i8
+  sea.br ^h(%i2 : i8) loc("d2")
+^exit:
+  %k = sea.nondet "k" [4] : i8 loc("k")
+  sea.unreachable loc("unr")
+}
+
 // CHECK: failures: 0
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors

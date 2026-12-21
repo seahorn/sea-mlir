@@ -71,9 +71,11 @@ static std::string where(Operation *op) {
 
 FailureOr<FuzzMap> FuzzMap::of(ProgramOp program, std::string &error) {
   FuzzMap m;
-  auto fail = [&](const std::string &what) {
-    error = "fuzz-map.postcondition: @" + program.getSymName().str() + ": " +
-            what + " (a bug of the fuzz map: an op it does not know yet)";
+  auto fail = [&](const std::string &what, bool unknownOp = true) {
+    error =
+        "fuzz-map.postcondition: @" + program.getSymName().str() + ": " + what;
+    if (unknownOp)
+      error += " (a bug of the fuzz map: an op it does not know yet)";
     return failure();
   };
 
@@ -86,7 +88,7 @@ FailureOr<FuzzMap> FuzzMap::of(ProgramOp program, std::string &error) {
     m.blocks.push_back({b, loop});
   }
   if (m.blocks.empty())
-    return fail("the program has no block");
+    return fail("the program has no block", false);
 
   // edges: the entry, then per block its terminator's transfers
   auto addEdge = [&](int64_t from, mlir::Block *to) -> LogicalResult {
@@ -136,8 +138,9 @@ FailureOr<FuzzMap> FuzzMap::of(ProgramOp program, std::string &error) {
       uint64_t j = exit.getExit();
       if (j >= loop.getExits().size())
         return fail(where(t) + " names exit " + std::to_string(j) +
-                    " of a loop with " +
-                    std::to_string(loop.getExits().size()));
+                        " of a loop with " +
+                        std::to_string(loop.getExits().size()),
+                    false);
       targets.push_back(loop.getExits()[j]);
     } else if (!isa<HaltOp, UnreachableOp>(t)) {
       return fail("block " + std::to_string(i) + " ends in " + where(t) +

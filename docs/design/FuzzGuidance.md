@@ -89,8 +89,8 @@ program, and existing `sea.block_ids` attributes are not read.
 
 | List | Order (the id) | Today |
 |---|---|---|
-| blocks | the order of `sea-stamp-block-ids` (a block, then the blocks of the `sea.loop` that ends it, recursively, then the next block of its region) | position in the program body |
-| edges | id 0 is the entry (-1, 0); then per block in id order the transfers of its terminator in successor order, each (from, to) pair once | (from, to) pairs, no ids |
+| blocks | the order of `sea-stamp-block-ids` (a block, then the blocks of the `sea.loop` that ends it, recursively, then the next block of its region) | same (step 0) |
+| edges | id 0 is the entry (-1, 0); then per block in id order the transfers of its terminator in successor order, each (from, to) pair once | same (step 1) |
 | gates | `blockingOpsOf`: `sea.assume` and `sea.unreachable` in walk order | same |
 | comparisons | `sea.icmp` and `sea.addr.cmp` in walk order | same (`FuzzReport::cmps`) |
 | input sites | `inputSitesOf`; keyed by the site number on the op | same |
@@ -132,11 +132,11 @@ with any (`run.seaimp`, in `tools/sea-run/sea-run.cpp`), not `fuzz()`, so
 
 ### Block numbering, and a bug it fixes
 
-Today block ids are positions in `program.getBody()` at three places:
+Before step 0, block ids were positions in `program.getBody()` at three places:
 `Fuzzer`'s `blockId` and `FuzzServerImpl`'s `blockId` in
 `lib/Interp/Fuzz.cpp`, and the `blockId` of `--fuzz-reachable` in
 `tools/sea-run/sea-run.cpp` (the reachable-block coverage). The blocks of
-`sea.loop` regions are in none of these maps, so `lookup` gives them
+`sea.loop` regions were in none of these maps, so `lookup` gave them
 id 0. On `test/Interp/sea-loop.mlir`, program `@iter`:
 
 ```console

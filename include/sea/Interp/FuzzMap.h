@@ -71,7 +71,7 @@ struct FuzzMap {
     /// isAssumeBeforeAssertFalse.
     bool beforeAssertFalse = false;
     /// The comparison the condition is, through sea.xor with true
-    /// (negated: an odd number of them, at most 8); none for other
+    /// (negated: an odd number of them, at most 7); none for other
     /// conditions and for sea.unreachable.
     std::optional<unsigned> cmp;
     bool negated = false;

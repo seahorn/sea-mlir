@@ -968,6 +968,22 @@ public:
   bool badSeed = false;
 };
 
+static unsigned gateIdOf(const FuzzMap &map, Operation *op) {
+  std::optional<unsigned> id = map.gateId(op);
+  if (LLVM_UNLIKELY(!id))
+    llvm::reportFatalInternalError(
+        "fuzz-map.postcondition: a run passed a gate the fuzz map lacks");
+  return *id;
+}
+
+static unsigned cmpIdOf(const FuzzMap &map, Operation *op) {
+  std::optional<unsigned> id = map.cmpId(op);
+  if (LLVM_UNLIKELY(!id))
+    llvm::reportFatalInternalError("fuzz-map.postcondition: a run evaluated a "
+                                   "comparison the fuzz map lacks");
+  return *id;
+}
+
 class Fuzzer {
 public:
   ProgramOp programOp() const { return program; }
@@ -1048,7 +1064,7 @@ public:
       if (assumes.insert(a).second)
         newAssumes.push_back(a);
       // the frontier: distinct assumes passed in this run
-      unsigned i = *map.gateId(a);
+      unsigned i = gateIdOf(map, a);
       if (gateEpoch[i] != epoch) {
         gateEpoch[i] = epoch;
         ++report.gates[i].passed;
@@ -1058,7 +1074,7 @@ public:
     if (options.cmpCoverage)
       runOptions.onCmp = [this](Operation &op, ICmpPredicate p, const APInt &a,
                                 const APInt &b) {
-        unsigned i = *map.cmpId(&op);
+        unsigned i = cmpIdOf(map, &op);
         FuzzCmpStats &st = report.cmps[i];
         if (st.counts[cmpBucket(p, a, b)]++ == 0) {
           ++report.cmpBucketsHit;
@@ -2016,8 +2032,8 @@ void Fuzzer::writeCoverage(llvm::raw_fd_ostream &os) {
       es.push_back({map.edges[id].from, map.edges[id].to});
   llvm::sort(es);
   std::vector<unsigned> as;
-  for (auto [id, op] : llvm::enumerate(blockingOpsOf(program)))
-    if (assumes.contains(op))
+  for (auto [id, g] : llvm::enumerate(map.gates))
+    if (assumes.contains(g.op))
       as.push_back(id);
   std::vector<uint64_t> ps(paths.begin(), paths.end());
   llvm::sort(ps);
@@ -2189,7 +2205,7 @@ FailureOr<ServeResult> FuzzServerImpl::run(const ServeRequest &req,
   for (unsigned e : fuzzer.newEdges)
     out.newEdges.push_back({map.edges[e].from, map.edges[e].to});
   for (AssumeOp a : fuzzer.newAssumes)
-    out.newAssumes.push_back(*map.gateId(a));
+    out.newAssumes.push_back(gateIdOf(map, a));
   if (out.run.status == RunStatus::AssumeBlocked && out.run.at)
     out.blocked = map.gateId(out.run.at);
   return out;

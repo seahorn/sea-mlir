@@ -24,10 +24,10 @@ Each item is described in full in its entry below.
   edges between them (id 0: the entry), its gates (`blockingOpsOf`), its
   comparisons and their roles, and its input sites with their static and
   dynamic contexts; the fuzzer and `--fuzz-serve` take their ids from it.
-  Its postcondition failing is a bug of the map,
-  `fuzz-map.postcondition`. `sea::FuzzServer` is made by
-  `FuzzServer::create(program, options, error)`, which fails only there;
-  its constructor is private. Output does not change.
+  A failing postcondition (`fuzz-map.postcondition`) is a bug of the map.
+  `sea::FuzzServer` is made by `FuzzServer::create(program, options,
+  error)`, which fails only when the map's postcondition fails; its
+  constructor is private. Output does not change.
 
 ### Fixes
 
