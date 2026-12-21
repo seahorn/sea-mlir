@@ -211,8 +211,8 @@ driver decides how to print it and how the run ends:
 | Error | Meaning |
 |---|---|
 | `fuzz.executor-refused: <why>` | before any trial: the module has seaimp ops, deferred memory errors or reach targets were asked for, or `prepare` refused the program (`executor <name>: <why>`) |
-| `fuzz.trace-invalid: <what>` | a trace or end breaks its shape: a trace made for another map or comparison setting, no edge for an end other than `Error`, a first edge other than 0, a passed gate that is no `sea.assume`, a flip distance of a comparison whose role is not assume, a gate set for a status other than `AssumeBlocked` (or missing for it), an axiom instance as the blocking gate, an `Error` end without `at` |
-| `fuzz.executor-mismatch: trial <n> of executor <name>: <difference>; executor: <end>; interpreter: <end>` | a replay disagrees; with `outDir` set, the input is written to `mismatch-<n>.txt` there and the error ends with `; input: <file>`, and `sea-run --input-file=<file>` reproduces the reference run |
+| `fuzz.trace-invalid: <what>` | a trace or end breaks its shape: a trace made for another map or comparison setting, no edge for an end other than `Error`, a first edge other than 0, a passed gate that is no `sea.assume`, a flip distance of a comparison whose role is not assume, a gate set for a status other than `AssumeBlocked` (or missing for it), a blocking gate that is not a gate of the map, an axiom instance as the blocking gate, an `Error` end without `at` |
+| `fuzz.executor-mismatch: trial <n> of executor <name>: <difference>; executor: <end>; interpreter: <end>` | a replay disagrees; with `outDir` set, the input is written to `mismatch-<n>.txt` there and the error ends with `; input: <file>` (or `; input not written: <why>` when writing failed), and `sea-run --input-file=<file>` reproduces the reference run |
 
 ## The report
 
@@ -244,10 +244,11 @@ memory errors, bounded math ops and `--fuzz-serve`.
 program into a register machine in `prepare` and runs it, without the
 interpreter. Its fragment is integer code in CFG blocks: `sea.const`,
 integer arithmetic, casts and `sea.select` (through `evalPureOp`),
-`sea.icmp`, `sea.nondet` outside loops, `sea.assume`, `sea.assert`,
-`sea.br`, `sea.cond_br` and `sea.halt`; it refuses everything else.
-`--program-out` writes the fuzzed program. `just dev-package-check` builds
-it against the build tree and against an install and runs it
+`sea.icmp`, `sea.nondet` outside loops (sites with a dynamic context are
+refused), `sea.assume`, `sea.assert`, `sea.br`, `sea.cond_br` and
+`sea.halt`; it refuses everything else. `--program-out` writes the fuzzed
+program once `prepare` accepts it. `just dev-package-check` builds it
+against the build tree and against an install and runs it
 (`test/DevPackage/dev-package-fuzz-executor.test`): it finds a failing
 assert that the replay confirms, gives the statuses and coverage of
 `sea-run` on the same seed, and refuses a program with a memory site.

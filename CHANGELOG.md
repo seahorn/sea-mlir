@@ -83,16 +83,16 @@ Each item is described in full in its entry below.
   `test/DevPackage/Inputs/fuzz-ext` (docs/design/FuzzGuidance.md, step 5
   of its refactor plan): `sea-fuzz-ext`, a driver of `fuzzWith` built
   against the package, whose executor compiles a fragment of sea (integer
-  code in CFG blocks with `sea.nondet` outside loops, `sea.assume`,
-  `sea.assert`) into a register machine and refuses everything else in
-  `prepare`. `just dev-package-check` builds it against the build tree
-  and an install, and runs it: a failing assert that the replay confirms,
-  the statuses and coverage of `sea-run` on the same seed, and the
-  refusal of a memory site. A new guide page,
-  docs/guide/fuzz-executors.md, describes the interface: the
-  headers, how to write an executor, the step rule, the refusals, the
-  replays and what a wrong executor can and cannot do, the errors and the
-  `fuzz.executor` line; docs/guide/extending.md and
+  code in CFG blocks with `sea.nondet` outside loops (sites with a dynamic
+  context are refused), `sea.assume`, `sea.assert`) into a register
+  machine and refuses everything else in `prepare`.
+  `just dev-package-check` builds it against the build tree and an install, and
+  runs it: a failing assert that the replay confirms, the statuses and
+  coverage of `sea-run` on the same seed, and the refusal of a memory
+  site. A new guide page, docs/guide/fuzz-executors.md, describes the
+  interface: the headers, how to write an executor, the step rule, the
+  refusals, the replays and what a wrong executor can and cannot do, the
+  errors and the `fuzz.executor` line; docs/guide/extending.md and
   docs/reference/fuzzing.md point to it.
 
 ### Fixes

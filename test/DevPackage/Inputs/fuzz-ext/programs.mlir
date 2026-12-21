@@ -79,5 +79,47 @@ sea.program @loopsite {
   sea.halt
 }
 
+// In the fragment: a use comes before its definition in text order
+// (^use is written before ^def, which dominates it). x | 1 is 255 for
+// x = 254 or 255.
+sea.program @order {
+  %x = sea.nondet "x" [0] : i8
+  %c255 = sea.const 255 : i8
+  sea.br ^def
+^use:
+  %ok = sea.icmp ne, %v, %c255 : i8
+  sea.assert %ok
+  sea.halt
+^def:
+  %c1 = sea.const 1 : i8
+  %v = sea.or %x, %c1 : i8
+  sea.br ^use
+}
+
+// Outside the fragment: a sea.loop.
+sea.program @structured {
+  %z = sea.const 0 : i8
+  sea.loop iter(%z : i8) exits [^done] {
+  ^h(%i: i8):
+    %three = sea.const 3 : i8
+    %lt = sea.icmp ult, %i, %three : i8
+    sea.cond_br %lt, ^b, ^o
+  ^b:
+    %one = sea.const 1 : i8
+    %i1 = sea.add %i, %one : i8
+    sea.loop.next %i1 : i8
+  ^o:
+    sea.loop.exit 0 (%i : i8)
+  }
+^done(%r: i8):
+  sea.halt
+}
+
+// Outside the fragment: a float value.
+sea.program @float {
+  %f = sea.nondet "f" [0] : f32
+  sea.halt
+}
+
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

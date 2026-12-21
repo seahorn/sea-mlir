@@ -29,9 +29,10 @@
 //
 // prints the report of sea-run --fuzz (printFuzzReport) with its
 // fuzz.executor line, or `error: <why>` and exit 1. --program-out writes
-// the program it fuzzed (with locations), so that `sea-run <that file>
-// --input-file=<a finding>` reproduces each finding; it must not be inside
-// --fuzz-out or a corpus directory (FuzzGuidance.md, "Stability").
+// the program it fuzzed (with locations) once prepare() accepts it, so that
+// `sea-run <that file> --input-file=<a finding>` reproduces each finding;
+// it must not be inside --fuzz-out or a corpus directory, symbolic links
+// resolved (FuzzGuidance.md, "Stability").
 //
 //===----------------------------------------------------------------------===//
 
@@ -56,6 +57,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -103,6 +105,10 @@ bool isPureOp(Operation *op) {
 
 class ExampleExecutor : public sea::FuzzExecutor {
 public:
+  /// Called when prepare() accepts the program, before any trial: the
+  /// driver writes the program there. Its failure is prepare()'s.
+  std::function<LogicalResult(std::string &)> onAccepted;
+
   StringRef name() const override { return "example"; }
 
   LogicalResult prepare(sea::ProgramOp program, const sea::FuzzMap &map,
@@ -146,15 +152,23 @@ public:
         error = "sea.loop is outside the fragment";
         return failure();
       }
+      // a slot for every value first: a use may come before its
+      // definition in text order (dominance is not text order)
       for (BlockArgument a : map.blocks[b].block->getArguments())
         if (failed(slotOf(a, error)))
           return failure();
+      for (Operation &op : *map.blocks[b].block)
+        for (Value r : op.getResults())
+          if (failed(slotOf(r, error)))
+            return failure();
     }
     for (unsigned b = 0; b < map.blocks.size(); ++b)
       for (Operation &op : *map.blocks[b].block)
         if (failed(compile(op, b, map, error)))
           return failure();
     regs.assign(slots.size(), APInt());
+    if (onAccepted)
+      return onAccepted(error);
     return success();
   }
 
@@ -274,11 +288,8 @@ private:
                         std::string &error) {
     Inst in;
     in.op = &op;
-    for (Value r : op.getResults())
-      if (failed(slotOf(r, error)))
-        return failure();
     for (Value a : op.getOperands())
-      in.args.push_back(slots.lookup(a)); // defined before (dominance)
+      in.args.push_back(slots.lookup(a)); // every value has its slot (prepare)
     if (op.getNumResults() == 1)
       in.result = slots.lookup(op.getResult(0));
     if (isa<sea::ConstOp>(op) || isPureOp(&op)) {
@@ -334,14 +345,26 @@ private:
   std::vector<APInt> regs;
 };
 
-/// Whether `path` is `dir` or inside it.
-bool isInside(StringRef path, StringRef dir) {
-  llvm::SmallString<256> p(path), d(dir);
-  if (llvm::sys::fs::make_absolute(p) || llvm::sys::fs::make_absolute(d))
-    return false;
+/// `path` with its symbolic links resolved: real_path of the longest
+/// existing prefix, the rest appended (a file or directory not made yet).
+std::string resolved(StringRef path) {
+  llvm::SmallString<256> p(path), real;
+  llvm::sys::fs::make_absolute(p);
   llvm::sys::path::remove_dots(p, true);
-  llvm::sys::path::remove_dots(d, true);
-  return p == d || StringRef(p).starts_with(std::string(d) + "/");
+  if (!llvm::sys::fs::real_path(p, real))
+    return std::string(real);
+  StringRef parent = llvm::sys::path::parent_path(p);
+  if (parent.empty() || parent == p)
+    return std::string(p);
+  llvm::SmallString<256> out(resolved(parent));
+  llvm::sys::path::append(out, llvm::sys::path::filename(p));
+  return std::string(out);
+}
+
+/// Whether `path` is `dir` or inside it, symbolic links resolved.
+bool isInside(StringRef path, StringRef dir) {
+  std::string p = resolved(path), d = resolved(dir);
+  return p == d || StringRef(p).starts_with(d + "/");
 }
 
 } // namespace
@@ -406,24 +429,26 @@ int main(int argc, char **argv) {
     if (failed(sea::readCorpus(c, seeds, error, {&siteNames})))
       return fail(error);
 
-  // the program the trials run, written where no corpus reader looks
+  // the program the trials run, written where no corpus reader looks,
+  // once prepare() has accepted it
+  ExampleExecutor executor;
   if (!programOut.empty()) {
     if (!outDir.empty() && isInside(programOut, outDir))
       return fail("--program-out is inside --fuzz-out");
     for (const std::string &c : corpus)
       if (llvm::sys::fs::is_directory(c) && isInside(programOut, c))
         return fail("--program-out is inside corpus directory " + c);
-    if (failed(sea::writeFileAtomic(
-            programOut,
-            [&](llvm::raw_ostream &os) {
-              module->print(os, OpPrintingFlags().enableDebugInfo());
-              return success();
-            },
-            error)))
-      return fail(error);
+    executor.onAccepted = [&](std::string &why) {
+      return sea::writeFileAtomic(
+          programOut,
+          [&](llvm::raw_ostream &os) {
+            module->print(os, OpPrintingFlags().enableDebugInfo());
+            return success();
+          },
+          why);
+    };
   }
 
-  ExampleExecutor executor;
   FailureOr<sea::FuzzReport> report =
       sea::fuzzWith(program, executor, seeds, fo, error);
   if (failed(report))

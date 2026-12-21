@@ -1,28 +1,29 @@
 # Fuzz guidance as a library (design)
 
-Status: implemented, all steps of the refactor plan (section 12): the
-shared block numbering; the program map, `include/sea/Interp/FuzzMap.h`
-(`lib/Interp/FuzzMap.cpp`, unit test `unittests/FuzzMap`, run by
-`test/Interp/fuzz/fuzz-map.mlir`), from which the fuzzer and
-`--fuzz-serve` take their ids; the inputs,
+Status: implemented, all steps of the refactor plan (section 12):
+the shared block numbering; the program map,
+`include/sea/Interp/FuzzMap.h` (`lib/Interp/FuzzMap.cpp`, unit test
+`unittests/FuzzMap`, run by `test/Interp/fuzz/fuzz-map.mlir`), from which
+the fuzzer and `--fuzz-serve` take their ids; the inputs,
 `include/sea/Interp/FuzzInputs.h` (`lib/Interp/FuzzInputs.cpp`, with the
 library-private `lib/Interp/FuzzInputsImpl.h`), through which they read
 their input values; and the trace and the guidance,
 `include/sea/Interp/FuzzTrace.h` and `include/sea/Interp/FuzzGuidance.h`
 (`lib/Interp/FuzzTrace.cpp`, `lib/Interp/FuzzGuidance.cpp`, unit test
 `unittests/FuzzTrace`, run by `test/Interp/fuzz/fuzz-trace.mlir`): the
-interpreter records each trial into a trace, which the guidance reads; and
-the executor interface and `fuzzWith`, `include/sea/Interp/FuzzExecutor.h`
-(in `lib/Interp/Fuzz.cpp`, with the library-private path of `fuzz()` in
-`lib/Interp/FuzzRunner.h`, and the report printer `printFuzzReport` in
-`lib/Interp/FuzzReport.cpp`; test driver `unittests/FuzzExecutor`, run by
+interpreter records each trial into a trace, which the guidance reads;
+and the executor interface and `fuzzWith`,
+`include/sea/Interp/FuzzExecutor.h` (in `lib/Interp/Fuzz.cpp`, with the
+library-private path of `fuzz()` in `lib/Interp/FuzzRunner.h`, and the
+report printer `printFuzzReport` in `lib/Interp/FuzzReport.cpp`; test
+driver `unittests/FuzzExecutor`, run by
 `test/Interp/fuzz/fuzz-executor.mlir`). The object library
 `sea-fuzz-guidance-header-check` (`unittests/FuzzGuidance`) checks the
 properties of the public headers that no run shows. The
 developer-package example, an external executor, is
 `test/DevPackage/Inputs/fuzz-ext` (run by `just dev-package-check`); the
-user documentation is docs/guide/fuzz-executors.md. Section 13 lists the
-decisions on the questions this design left open.
+user documentation is docs/guide/fuzz-executors.md.
+Section 13 lists the decisions on the questions this design left open.
 
 ## 1. Goal
 
@@ -913,8 +914,9 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
    Choices made here:
    - `prepare` compiles the program into a register machine (a slot per
      SSA value, an instruction per op, the map's edge, gate, comparison
-     and site ids resolved once); `run` executes it and never calls the
-     interpreter. Values are `APInt`; the comparison bucket takes the
+     and site ids resolved once; every value gets its slot before any op
+     is compiled, since a use can come before its definition in text
+     order); `run` executes it and never calls the interpreter. Values are `APInt`; the comparison bucket takes the
      64-bit fast path.
    - The fragment is the planned one plus `sea.select`, `sea.zext`,
      `sea.sext` and `sea.trunc` (through `evalPureOp`, as the
@@ -927,14 +929,17 @@ plus the existing fuzz lit tests and `--fuzz-serve` tests.
      The `addr0IsNull` and `memhavocNullNoop` settings change no op of the
      fragment, so every `FuzzSemantics` is accepted.
    - The program is fuzzed unchanged; `--program-out=<file>` writes it with
-     locations and refuses a path inside `--fuzz-out` or a corpus
-     directory. The test reproduces the finding with `sea-run <that file>
+     locations once `prepare` accepts it (a write failure is a refusal of
+     `prepare`), and refuses a path inside `--fuzz-out` or a corpus
+     directory, symbolic links resolved. The test reproduces the finding with `sea-run <that file>
      --input-file=<the failure file>`.
    - The test checks the finding (the failing assert of `@find`), that the
-     statuses, coverage and comparison buckets equal sea-run's on the same
-     seed, a step-limit run, a run without failures, the two refusals
-     (`@mem`, a memory site; `@loopsite`, a site in a loop) and the
-     `--program-out` refusal. No `fuzz.executor-mismatch` in any run.
+     trials, steps, statuses, coverage and comparison buckets equal
+     sea-run's on the same seed, a use before its definition in text order
+     (`@order`), a step-limit run, a run without failures, the refusals
+     (`@mem`, a memory site; `@loopsite`, a site in a loop; `@structured`,
+     a `sea.loop`, with no program written; `@float`, a float value) and
+     the `--program-out` refusal, also through a symbolic link. No `fuzz.executor-mismatch` in any run.
      Checked by hand, not in the test: the example with one step fewer per
      `sea.br` stops at trial 1 with `fuzz.executor-mismatch` (the steps of
      the end).

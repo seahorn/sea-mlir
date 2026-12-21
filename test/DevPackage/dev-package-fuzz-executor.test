@@ -25,11 +25,17 @@ RUN: sea-run %t/fuzzed.mlir --program=find --input-file=%t/failure.txt | FileChe
 REPRO: {{^}}status: assert-failed
 
 A correct executor runs the trials sea-run runs on the same seed: the
-same statuses, coverage and comparison buckets.
+same trials and steps, statuses, coverage and comparison buckets.
 RUN: sea-run %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz=2000 --seed=1 > %t/run.txt
-RUN: grep -e '^fuzz.status' -e '^fuzz.coverage' -e '^fuzz.cmp' %t/run.txt > %t/run.cmp
-RUN: grep -e '^fuzz.status' -e '^fuzz.coverage' -e '^fuzz.cmp' %t/find.txt > %t/find.cmp
+RUN: grep -e '^fuzz.trials' -e '^fuzz.status' -e '^fuzz.coverage' -e '^fuzz.cmp' %t/run.txt | sed -E 's/(time|execs\/s|steps\/s)=[0-9.]+//g' > %t/run.cmp
+RUN: grep -e '^fuzz.trials' -e '^fuzz.status' -e '^fuzz.coverage' -e '^fuzz.cmp' %t/find.txt | sed -E 's/(time|execs\/s|steps\/s)=[0-9.]+//g' > %t/find.cmp
 RUN: diff %t/run.cmp %t/find.cmp
+
+A use before its definition in text order (^use is written before ^def,
+which dominates it): the executor reads the defined value.
+RUN: %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=order --fuzz=1000 --seed=1 --keep-going 2>&1 | FileCheck %s --check-prefix=ORDER --implicit-check-not=fuzz.executor-mismatch
+ORDER: {{^}}fuzz.executor: name=example replays={{[1-9][0-9]*}}
+ORDER: {{^}}fuzz.status: halted={{[0-9]+}} assert-failed={{[1-9][0-9]*}}
 
 No failure; casts, a select and two gates. And trials that end at the
 step limit: the executor counts steps by the interpreter's rule.
@@ -41,16 +47,24 @@ LIMIT: {{^}}fuzz.executor: name=example replays={{[1-9][0-9]*}}
 LIMIT: {{^}}fuzz.status: {{.*}} step-limit={{[1-9][0-9]*}}
 
 Refused in prepare(), before any trial: a memory site, an input in a
-loop.
+loop, a sea.loop, a float value. The program is not written.
 RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=mem 2>&1 | FileCheck %s --check-prefix=MEM
 MEM: error: fuzz.executor-refused: executor example: memory site 1: memory is outside the fragment
 RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=loopsite 2>&1 | FileCheck %s --check-prefix=LOOP
 LOOP: error: fuzz.executor-refused: executor example: site 0 is in a loop: this executor tracks no contexts
+RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=structured --program-out=%t/structured.mlir 2>&1 | FileCheck %s --check-prefix=STRUCT
+STRUCT: error: fuzz.executor-refused: executor example: sea.loop is outside the fragment
+RUN: not test -e %t/structured.mlir
+RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=float 2>&1 | FileCheck %s --check-prefix=FLOAT
+FLOAT: error: fuzz.executor-refused: executor example: a value of type f32: only integers are supported
 
 The fuzzed program is not written into --fuzz-out (a corpus reader would
 take it for an input).
 RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz-out=%t/out2 --program-out=%t/out2/p.mlir 2>&1 | FileCheck %s --check-prefix=INSIDE
 INSIDE: error: --program-out is inside --fuzz-out
+Also through a symbolic link to the --fuzz-out directory.
+RUN: mkdir -p %t/out3 && ln -s %t/out3 %t/link3
+RUN: not %t/ext/bin/sea-fuzz-ext %S/Inputs/fuzz-ext/programs.mlir --program=find --fuzz-out=%t/out3 --program-out=%t/link3/p.mlir 2>&1 | FileCheck %s --check-prefix=INSIDE
 
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
