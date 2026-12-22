@@ -37,10 +37,12 @@ over 0 and 3. With `--ack-stride`, 4 takes precedence over 2.
 sea-vc runs again in a weaker mode after a `sat` under
 `--ptr-companion=assume`, for a `--reach` model that breaks a GEP promise,
 and under `--seam-out-of-object=fallback`. The checks of `--seam-check` and
-`--narrow-check` count for the run that answers: a firing or index that a
-retried run left unknown, unexpressible, not proven or premise-false gives
-no status. An invalid one gives 5 whichever run found it: it is a bug. The
-parts of a split add up.
+`--narrow-check` count for the run that answers: a firing, fill expansion
+(`seam-check-failed`) or index that a retried run left unknown,
+unexpressible, not proven or premise-false gives no status; its warnings
+(`seam.check-premise-false`, `seam.check-unexpressible`) are still printed.
+An invalid one gives 5 whichever run found it: it is a bug. The parts of a
+split add up.
 
 <a id="with-reach"></a>
 
