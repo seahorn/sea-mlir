@@ -20,7 +20,8 @@
 #ifndef SEA_VC_TOOL_ARMSTEP_H
 #define SEA_VC_TOOL_ARMSTEP_H
 
-#include "AckOptions.h"
+#include "OptionRules.h"
+#include "RunMode.h"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/AddrRangeMap.hh"
 #include "sea/Expr/BaseRegistry.hh"
@@ -62,6 +63,52 @@ public:
 
 private:
   expr::AddrRangeAnalysis analysis;
+};
+
+/// Whether --ack-arm runs, which classes of pairs it may drop (ArmApart,
+/// Ackermann.hh), and why not all. --seam is no reason here:
+/// optionRules refuse --ack-arm without it.
+class ArmGate {
+public:
+  enum class Reason {
+    NotAsked,   // no --ack-arm
+    SeamWords,  // off: the words path records no access origins
+    NoPremises, // the exact class only: the others rest on A-INB
+    On,         // every class
+  };
+
+  ArmGate(const Checked<AckOptions> &options, bool seamWords,
+          const RunMode &mode)
+      : why(!options->arm    ? Reason::NotAsked
+            : seamWords      ? Reason::SeamWords
+            : !mode.premises ? Reason::NoPremises
+                             : Reason::On) {}
+
+  Reason reason() const { return why; }
+  /// --ack-arm is given, whether or not it runs.
+  bool asked() const { return why != Reason::NotAsked; }
+  /// ARM drops pairs: those of the exact class at least.
+  bool on() const { return why == Reason::NoPremises || why == Reason::On; }
+  /// It also drops those that rest on A-INB and A-OWN.
+  bool premiseClasses() const { return why == Reason::On; }
+
+  /// The value of `vc.ack-arm`; empty when the option is not given.
+  llvm::StringRef status() const {
+    switch (why) {
+    case Reason::NotAsked:
+      return "";
+    case Reason::SeamWords:
+      return "off-seam-words";
+    case Reason::NoPremises:
+      return "exact-only";
+    case Reason::On:
+      return "on";
+    }
+    llvm_unreachable("a reason of ArmGate");
+  }
+
+private:
+  Reason why;
 };
 
 class ArmStep {

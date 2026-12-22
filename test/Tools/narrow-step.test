@@ -1,9 +1,7 @@
-// --narrow-offsets as a step of a sea-vc run (tools/sea-vc/NarrowOptions.h,
-// NarrowStep.h): the conditions on the options; when the step runs, also
-// after a retry; that every read index is counted once, for one reason, and
+// --narrow-offsets as a step of a sea-vc run (tools/sea-vc/NarrowStep.h): when
+// the step runs, also after a retry; that every read index is counted once, for one reason, and
 // from zero in a new step; and what the step reports and assumes.
 RUN: sea-narrow-step-test | FileCheck %s
-CHECK: check: ok
 CHECK: gate: ok
 CHECK: counters: ok
 CHECK: report: ok

@@ -1,8 +1,10 @@
-// The Ackermann options of sea-vc (tools/sea-vc/AckOptions.h): the check of
-// --ack-arm, and its gate: the reason, for every combination of its inputs,
-// and in the run after a fallback.
+// The Ackermann and narrowing options of sea-vc: the table of the rules
+// between them (tools/sea-vc/OptionRules.h), over every combination of what it
+// reads, with the error of each rule and the place it is reported at; and the
+// gate of --ack-arm.
 RUN: sea-ack-options-test | FileCheck %s
-CHECK: check: ok
+CHECK: rules: ok
+CHECK: reports: ok
 CHECK: gate: ok
 CHECK: retry: ok
 CHECK: failures: 0

@@ -8,7 +8,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "AckOptions.h"
 #include "AgentGuideText.h"
 #include "ArithStats.h"
 #include "ArmStep.h"
@@ -16,8 +15,8 @@
 #include "EqAudit.h"
 #include "MemWatch.h"
 #include "NarrowCheck.h"
-#include "NarrowOptions.h"
 #include "NarrowStep.h"
+#include "OptionRules.h"
 #include "RunMode.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
@@ -563,12 +562,6 @@ static cl::opt<WordsMode> seamWords(
         clEnumValN(WordsMode::All, "all", "every eligible array")),
     cl::init(WordsMode::Off), cl::cat(catSeam));
 
-static cl::opt<std::string>
-    ackDumpPairs("ack-dump-pairs",
-                 cl::desc("With Ackermann on: write lowered reads and "
-                          "constrained pairs to a file; default none"),
-                 cl::value_desc("file"), cl::cat(catAckermann));
-
 static cl::opt<bool>
     wordsCheck("words-check",
                cl::desc("With --seam-words: check word vs byte query (exit 2 "
@@ -855,80 +848,14 @@ static cl::opt<bool>
                  cl::desc("With --seam: the --simplify rules; default on"),
                  cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
 
-static cl::opt<bool> ackStride("ack-stride",
-                               cl::desc("With --seam: Ackermann stride rule "
-                                        "(trusted GEP promises); default on"),
-                               cl::init(true), cl::cat(catAckermann),
-                               sea::helpPageOnly);
-
-static cl::opt<bool>
-    ackDecider("ack-decider",
-               cl::desc("Ackermann difference decider (exact); default on"),
-               cl::init(true), cl::cat(catAckermann), sea::helpPageOnly);
-
-static cl::opt<unsigned> ackDeciderLeaves(
-    "ack-decider-leaves",
-    cl::desc("--ack-decider: leaves per index node; default 256"),
-    cl::init(256), cl::cat(catAckermann), sea::helpPageOnly);
-
-static cl::opt<unsigned> ackDeciderLeafPairs(
-    "ack-decider-leaf-pairs",
-    cl::desc("--ack-decider: leaf pairs per read pair; default 16384"),
-    cl::init(16384), cl::cat(catAckermann), sea::helpPageOnly);
-
-static cl::opt<bool> ackOwn("ack-own",
-                            cl::desc("With --seam: Ackermann ownership drop "
-                                     "(sat rests on A-INB); default off"),
-                            cl::init(false), cl::cat(catAckermann),
-                            sea::helpPageOnly);
-
-// --ack-arm
+// --ackermannize, --ack-*, --ro-arrays
 static sea::vcrun::AckOptions ackOptions{catAckermann};
-
-static cl::opt<bool>
-    ackCellsPlan("ack-cells-plan",
-                 cl::desc("With --seam: count what cell representatives would "
-                          "change; default off"),
-                 cl::init(false), cl::cat(catAckermann), sea::helpPageOnly);
 
 // --ack-cells-plan: one event per (array, object) of the plan
 static sea::log::Tag logCellsPlan(
     "vc.cells-plan", 2,
     "--ack-cells-plan: per group of objects: reads by source, unknown "
     "reads, cells, arms, keep, both costs and both modes");
-
-static cl::opt<std::string>
-    ackRelax("ack-relax",
-             cl::desc("Lazy Ackermann constraints (diagnosis), selector (e.g. "
-                      "all); default off"),
-             cl::value_desc("selector"), cl::init(""), cl::cat(catAckermann));
-
-static cl::opt<unsigned> ackRelaxRounds(
-    "ack-relax-rounds",
-    cl::desc("--ack-relax: relaxed solves before the whole query; default 50"),
-    cl::init(50), cl::cat(catAckermann), sea::helpPageOnly);
-
-static cl::opt<unsigned> ackRelaxTestExpire(
-    "ack-relax-test-expire",
-    cl::desc("Test only: --ack-relax budget gone after this many solves"),
-    cl::init(0), cl::Hidden, cl::cat(catAckermann));
-
-enum class AckRelaxMode { Fresh, Incremental };
-static cl::opt<AckRelaxMode> ackRelaxMode(
-    "ack-relax-mode",
-    cl::desc("--ack-relax: fresh (default) or incremental solver"),
-    cl::values(clEnumValN(AckRelaxMode::Fresh, "fresh",
-                          "a new solver per round"),
-               clEnumValN(AckRelaxMode::Incremental, "incremental",
-                          "one solver; broken candidates are asserted into "
-                          "it")),
-    cl::init(AckRelaxMode::Fresh), cl::cat(catAckermann), sea::helpPageOnly);
-
-static cl::opt<std::string> ackRelaxSmt2(
-    "ack-relax-smt2",
-    cl::desc(
-        "--ack-relax: write the last solve's query to this file; default none"),
-    cl::value_desc("file"), cl::init(""), cl::cat(catAckermann));
 
 /// vc.ackermann-inconsistent when the pairs at fault are --ack-own drops
 /// (or --ack-arm's premise classes)
@@ -948,19 +875,6 @@ static cl::opt<bool>
                cl::desc("With --seam: R-STRIDE, skip store-map entries by GEP "
                         "promises; default off"),
                cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-enum class AckMode { Auto, On, Off };
-static cl::opt<AckMode> ackermannize(
-    "ackermannize",
-    cl::desc("Lower read-only array reads to constants; default auto"),
-    cl::values(
-        clEnumValN(
-            AckMode::Auto, "auto",
-            "on when the query has no store, not with bitwuzla (default)"),
-        clEnumValN(AckMode::On, "on",
-                   "always (arrays used other than by select are kept)"),
-        clEnumValN(AckMode::Off, "off", "never")),
-    cl::init(AckMode::Auto), sea::helpMain, cl::cat(catAckermann));
 
 // sea.fp.exp (docs/design/UninterpretedFunctions.md, section 5)
 static cl::opt<unsigned> ufPairsWarn(
@@ -1011,14 +925,6 @@ static cl::opt<uint64_t> ufInstanceSizeWarn(
              "ops in requires / when / ensures; 0: never; default 64 "
              "(untuned)"),
     cl::init(64), sea::helpPageOnly, cl::cat(catUf));
-
-enum class RoArrays { Array, Uf };
-static cl::opt<RoArrays> roArrays(
-    "ro-arrays",
-    cl::desc("Read-only arrays not lowered: array (default) or uf"),
-    cl::values(clEnumValN(RoArrays::Array, "array", "arrays (default)"),
-               clEnumValN(RoArrays::Uf, "uf", "uninterpreted functions")),
-    cl::init(RoArrays::Array), cl::cat(catAckermann), sea::helpPageOnly);
 
 static cl::opt<bool>
     vcFoldTopEqs("vc-fold-top-eqs",
@@ -4549,40 +4455,22 @@ int main(int argc, char **argv) {
     return fail("--seam-words needs --seam");
   if (wordsCheck && seamWords == WordsMode::Off)
     return fail("--words-check needs --seam-words");
-  if (std::optional<std::string> violated = narrowOptions.violatedByCheck())
-    return fail(*violated);
-  if (ackOwn && !seam)
-    return fail("--ack-own needs --seam (it rests on A-INB and A-OWN of the "
-                "accesses SeaM records)");
-  if (std::optional<std::string> violated = ackOptions.check(seam))
-    return fail(*violated);
-  if (ackCellsPlan && !seam)
-    return fail("--ack-cells-plan needs --seam (its objects are those of "
-                "the accesses SeaM records)");
-  std::optional<expr::AckRelaxSelector> relaxSel;
-  if (ackRelax.getNumOccurrences()) {
-    std::string err;
-    relaxSel = expr::AckRelaxSelector::parse(ackRelax, err);
-    if (!relaxSel)
-      return fail(err);
-    if (queryOut() || vcgenOnly || reach)
-      return fail(
-          "--ack-relax solves the query in rounds: not with --smt2, "
-          "--terms, --vcgen-only or --reach (--ack-relax-smt2 writes the last "
-          "round's query)");
-    // a context in one-shot mode takes no assertion after a check
-    if (ackRelaxMode == AckRelaxMode::Incremental &&
-        backend == Backend::Yices &&
-        llvm::any_of(yicesConfig, [](const std::string &kv) {
-          return kv == "mode=one-shot";
-        }))
-      return fail("--ack-relax-mode=incremental asserts after a check: not "
-                  "with --yices-config mode=one-shot");
-  } else if (ackRelaxRounds.getNumOccurrences() || !ackRelaxSmt2.empty() ||
-             ackRelaxMode.getNumOccurrences()) {
-    return fail("--ack-relax-rounds, --ack-relax-mode and --ack-relax-smt2 "
-                "need --ack-relax");
-  }
+  // the rules of the Ackermann and narrowing options (OptionRules.h),
+  // reported at three places: the first violated condition on the command
+  // line is the error, whichever options it is about
+  using Place = sea::vcrun::OptionRule::Place;
+  const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
+  sea::vcrun::GivenOptions given{ackOptions, narrowOptions, seam};
+  given.seamWords = seamWords != WordsMode::Off;
+  given.noSolve = queryOut() || vcgenOnly;
+  given.reach = reach;
+  given.yicesOneShot =
+      backend == Backend::Yices &&
+      llvm::is_contained(yicesConfig, std::string("mode=one-shot"));
+  given.split = splitOn || splitCandidatesOpt;
+  const sea::vcrun::OptionCheck optionCheck(given);
+  if (const std::string *error = optionCheck.firstAt(Place::Seam))
+    return fail(*error);
   if (!z3Logic.empty()) {
     if (backend != Backend::Z3)
       return fail("--z3-logic needs --solver=z3");
@@ -4592,9 +4480,8 @@ int main(int argc, char **argv) {
     if (!sea::solver::parseLogic(z3Logic, why))
       return fail("--z3-logic: unknown logic '" + z3Logic + "': " + why);
   }
-  if (std::optional<std::string> violated =
-          narrowOptions.violatedByOffsets(seam, seamWords != WordsMode::Off))
-    return fail(*violated);
+  if (const std::string *error = optionCheck.firstAt(Place::AfterZ3Logic))
+    return fail(*error);
   if (vcJoinCases && joinEncoding != sea::JoinEncoding::Ite)
     return fail("--vc-join-cases builds the ite joins: needs --vc-join=ite");
   if ((vcCasesReorder || vcCasesDropDefault) && !vcJoinCases)
@@ -4637,7 +4524,6 @@ int main(int argc, char **argv) {
                 "(the Yices and Bitwuzla marshalers refuse lambdas; the "
                 "arena takes bit-vectors only)");
   // case splitting (sea/VC/Split.h)
-  const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
   gSplitRun = splitOn;
   if (splitCandidatesOpt) {
     if (splitOn)
@@ -4676,7 +4562,7 @@ int main(int argc, char **argv) {
                 "--split-leaves or --split-auto (each part is an encoding)");
   if (!iteStats && iteStatsMax.getNumOccurrences())
     return fail("--ite-stats-max needs --ite-stats");
-  if (vcFoldTopEqs && relaxSel)
+  if (vcFoldTopEqs && ackOptions.relaxGiven())
     return fail("--vc-fold-top-eqs: not with --ack-relax (its rounds "
                 "rebuild the lowered query)");
   if (vcFoldTopEqs && !simplify)
@@ -4693,7 +4579,7 @@ int main(int argc, char **argv) {
     foldTopEqsStatus = vcFoldTopEqs ? "on" : "off-flag";
   else if (reach)
     foldTopEqsStatus = "off-reach";
-  else if (relaxSel)
+  else if (ackOptions.relaxGiven())
     foldTopEqsStatus = "off-ack-relax";
   else if (!simplify)
     foldTopEqsStatus = "off-no-simplify";
@@ -4706,9 +4592,14 @@ int main(int argc, char **argv) {
     return fail(std::string("--vc-fold-concat-ite needs the fold of "
                             "--vc-fold-top-eqs (vc.fold-top-eqs-status: ") +
                 foldTopEqsStatus + ")");
-  if ((splitOn || splitCandidatesOpt) && relaxSel)
-    return fail("--ack-relax: not with --split, --split-leaves, --split-auto "
-                "or --split-candidates");
+  if (const std::string *error = optionCheck.firstAt(Place::AfterSplit))
+    return fail(*error);
+  const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
+  const sea::vcrun::Checked<sea::vcrun::NarrowOptions> narrowOpts =
+      optionCheck.narrow();
+  std::string relaxError; // none: a rule
+  const std::optional<expr::AckRelaxSelector> relaxSel =
+      ackOpts->relaxSelector(relaxError);
   if (splitOn && (queryOut() || reach || lambdaMem))
     return fail("--split, --split-leaves and --split-auto: not with --smt2 "
                 "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
@@ -4935,7 +4826,8 @@ int main(int argc, char **argv) {
       return fail(programName.empty()
                       ? "no sea.program in input"
                       : "no program named '" + programName + "'");
-    if (checkInb && (!lower || !seam || ackermannize != AckMode::Off)) {
+    if (checkInb &&
+        (!lower || !seam || ackOpts->lower != sea::vcrun::AckMode::Off)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb runs with --lower --seam "
                        "--ackermannize=off (the premises of each check's "
@@ -6265,7 +6157,7 @@ int main(int argc, char **argv) {
                             sea::vcrun::CheckResults &runChecks) -> RunOutcome {
     const bool inb = mode.premises;
     const bool strideOn = mode.stride;
-    const sea::vcrun::ArmGate armGate(ackOptions, seamWords != WordsMode::Off,
+    const sea::vcrun::ArmGate armGate(ackOpts, seamWords != WordsMode::Off,
                                       mode);
     const bool pickRun = mode.kind == RunKind::SplitPick;
     const bool consistencyRun =
@@ -6288,7 +6180,7 @@ int main(int argc, char **argv) {
     };
     expr::ExprFactory efac;
     // after efac: it holds terms
-    sea::vcrun::NarrowStep narrowStep(narrowOptions, mode);
+    sea::vcrun::NarrowStep narrowStep(narrowOpts, mode);
     sea::ValueNames names(program);
     expr::SeaMOptions seamOpts;
     seamOpts.assumePremises = inb;
@@ -6304,8 +6196,9 @@ int main(int argc, char **argv) {
     // stride rule's model check (AckermannModel::strideBroken); --ack-arm
     // asks for them on the words path too, where it is off: no effect on the
     // query, but on the counts of nodes and cache hits
-    seamOpts.trackOwnReads = narrowStep.asked() || ackOwn || ackStride ||
-                             ackCellsPlan || armGate.asked();
+    seamOpts.trackOwnReads = narrowStep.asked() || ackOpts->own ||
+                             ackOpts->stride || ackOpts->cellsPlan ||
+                             armGate.asked();
     seamOpts.layoutDecide = seamLayout;
     seamOpts.pruneSize0 = seamPruneSize0;
     seamOpts.wideAccess = seamWide;
@@ -6328,7 +6221,7 @@ int main(int argc, char **argv) {
     // --ack-dump-pairs; sea/VC/Origins.h), followed through the stages
     // below; declared before sem, which holds it
     sea::ExprOrigins origins;
-    const bool originsOn = arithStats || !ackDumpPairs.empty();
+    const bool originsOn = arithStats || !ackOpts->dumpPairs.empty();
     sea::SeaOpSem sem(efac, names, nativeMulOverflow, seam, &seamOpts);
     if (originsOn)
       sem.setOrigins(&origins);
@@ -7250,12 +7143,12 @@ int main(int argc, char **argv) {
     // words path expands the nodes first and record nothing)
     expr::AccessOrigins accessOrigins;
     // --ack-own: with the premises only (A-INB implies them)
-    const bool ownOn = ackOwn && inb && sem.seamRewriter();
+    const bool ownOn = ackOpts->own && inb && sem.seamRewriter();
     // a pair may be dropped on A-INB + A-OWN (the model's own-broken)
     const bool ownDropOn = ownOn || armGate.premiseClasses();
     // --ack-cells-plan: the same premises (A-INB, A-SEP); not on the words
     // path (it records no access origins)
-    const bool cellsPlanOn = ackCellsPlan && inb && sem.seamRewriter() &&
+    const bool cellsPlanOn = ackOpts->cellsPlan && inb && sem.seamRewriter() &&
                              seamWords == WordsMode::Off;
     if (seamWords != WordsMode::Off)
       words = std::make_unique<expr::InitialWords>(
@@ -7464,9 +7357,9 @@ int main(int argc, char **argv) {
     if (sem.ufAny()) {
       Phase ufPhase("uf-ackermann");
       expr::DiffDecider::Options ufDeciderOpt;
-      ufDeciderOpt.maxLeaves = ackDeciderLeaves;
-      ufDeciderOpt.maxLeafPairs = ackDeciderLeafPairs;
-      ufAck.setDecider(ackDecider, ufDeciderOpt);
+      ufDeciderOpt.maxLeaves = ackOpts->deciderLeaves;
+      ufDeciderOpt.maxLeafPairs = ackOpts->deciderLeafPairs;
+      ufAck.setDecider(ackOpts->decider, ufDeciderOpt);
       ufAck.analyze(query);
       if (ufAck.applicationTerms() && ufAck.binders()) {
         sea::diag::error(
@@ -7531,9 +7424,9 @@ int main(int argc, char **argv) {
     expr::Ackermannizer ack;
     ack.setValues(layoutValues);
     expr::DiffDecider::Options deciderOpt;
-    deciderOpt.maxLeaves = ackDeciderLeaves;
-    deciderOpt.maxLeafPairs = ackDeciderLeafPairs;
-    ack.setDecider(ackDecider, deciderOpt);
+    deciderOpt.maxLeaves = ackOpts->deciderLeaves;
+    deciderOpt.maxLeafPairs = ackOpts->deciderLeafPairs;
+    ack.setDecider(ackOpts->decider, deciderOpt);
     narrowStep.apply(ack);
     if (ownOn)
       ack.setOwn(&ownTable);
@@ -7550,9 +7443,9 @@ int main(int argc, char **argv) {
     ack.analyze(query);
     // auto: not for Bitwuzla, whose own array handling (lemmas on demand)
     // beat the eager constraints on every measured query (Ackermann.md)
-    const bool ackOn = (ackermannize == AckMode::On ||
-                        (ackermannize == AckMode::Auto && !ack.hasStore() &&
-                         backend != Backend::Bitwuzla));
+    const bool ackOn = (ackOpts->lower == sea::vcrun::AckMode::On ||
+                        (ackOpts->lower == sea::vcrun::AckMode::Auto &&
+                         !ack.hasStore() && backend != Backend::Bitwuzla));
     // --eq-audit: the constrained pairs (of the lowering itself, or of a
     // lowering made only for the audit when this run does not lower)
     std::unique_ptr<expr::Ackermannizer> auditAck;
@@ -7562,19 +7455,19 @@ int main(int argc, char **argv) {
       } else if (!ack.hasStore()) {
         auditAck = std::make_unique<expr::Ackermannizer>();
         auditAck->setValues(layoutValues);
-        auditAck->setDecider(ackDecider, deciderOpt);
+        auditAck->setDecider(ackOpts->decider, deciderOpt);
         auditAck->recordPairs(true);
         (void)auditAck->lower(query);
       }
     }
-    if (ackOn && !ackDumpPairs.empty())
+    if (ackOn && !ackOpts->dumpPairs.empty())
       ack.recordPairs(true);
     if (ackOn && originsOn)
       ack.keepImages(true);
     // --ack-relax: the constraints are candidates, the rounds rebuild the
     // query from the body and the kept ones
-    const bool relaxOn = relaxSel && ackOn;
-    if (relaxSel && !relaxOn && !ackRelaxSmt2.empty())
+    const bool relaxOn = ackOpts->relaxGiven() && ackOn;
+    if (ackOpts->relaxGiven() && !relaxOn && !ackOpts->relaxSmt2.empty())
       sea::diag::warn("vc.ack-relax-off",
                       "--ack-relax-smt2: no file written (the query is not "
                       "Ackermann-lowered)");
@@ -7582,7 +7475,7 @@ int main(int argc, char **argv) {
       ack.recordConstraints(true);
     // --ro-arrays=uf: the arrays the eager lowering would take, as
     // functions, when it does not run (with it on there are none left)
-    const bool ufOn = roArrays == RoArrays::Uf && !ackOn;
+    const bool ufOn = ackOpts->roArrays == sea::vcrun::RoArrays::Uf && !ackOn;
     if (ufOn) {
       ack.setUf(true);
       if (originsOn)
@@ -7604,7 +7497,7 @@ int main(int argc, char **argv) {
     if (cellsPlanOn && ackOn && !ufOn) {
       expr::Ackermannizer dry;
       dry.setValues(layoutValues);
-      dry.setDecider(ackDecider, deciderOpt);
+      dry.setDecider(ackOpts->decider, deciderOpt);
       narrowStep.apply(dry);
       if (ownOn)
         dry.setOwn(&ownTable);
@@ -7708,7 +7601,7 @@ int main(int argc, char **argv) {
       origins =
           origins.through([&](const expr::Expr &n) { return ack.image(n); });
     }
-    if (ackOn && !ackDumpPairs.empty()) {
+    if (ackOn && !ackOpts->dumpPairs.empty()) {
       auto body = [&](llvm::raw_ostream &os) {
         const auto &arrs = ack.arrays();
         for (size_t a = 0; a < arrs.size(); ++a) {
@@ -7739,8 +7632,8 @@ int main(int argc, char **argv) {
         return success();
       };
       if (!consistencyRun &&
-          failed(sea::writeFileAtomic(ackDumpPairs, body, "vc.ack-dump-pairs",
-                                      "--ack-dump-pairs")))
+          failed(sea::writeFileAtomic(ackOpts->dumpPairs, body,
+                                      "vc.ack-dump-pairs", "--ack-dump-pairs")))
         return Status::Error;
     }
     lap("ackermannize");
@@ -8296,16 +8189,16 @@ int main(int argc, char **argv) {
         r.line("vc.ackermann").value(ackOn ? "on" : "off");
         if (ackOn)
           ack.stats().report(r, "vc.ackermann-",
-                             strideOn    ? Stride::On
-                             : ackStride ? Stride::Fallback
-                                         : Stride::Off);
+                             strideOn          ? Stride::On
+                             : ackOpts->stride ? Stride::Fallback
+                                               : Stride::Off);
       }
       // --fp-math=uf: per uninterpreted function, its lowering's counters
       if (ufLowered)
         ufAck.report(r, "vc.ackermann-uf");
       // --ro-arrays=uf: the arrays stated as functions, the arrays kept
       // (used otherwise), or none because the eager lowering ran
-      if (roArrays == RoArrays::Uf) {
+      if (ackOpts->roArrays == sea::vcrun::RoArrays::Uf) {
         auto &l = r.line("vc.ro-arrays");
         if (ufOn)
           l.kv("uf", ack.stats().lowered)
@@ -8316,7 +8209,7 @@ int main(int argc, char **argv) {
       }
       // --ack-own: whether it ran (and why not); its counters are
       // vc.ackermann-own-*
-      if (ackOwn) {
+      if (ackOpts->own) {
         r.line("vc.ack-own")
             .value(!ownOn   ? "off-no-premises"
                    : !ackOn ? "off-no-ackermann"
@@ -8331,7 +8224,7 @@ int main(int argc, char **argv) {
       }
       armStep.report(r, ackOn);
       // --ack-cells-plan: whether it ran (and why not), its counters
-      if (ackCellsPlan) {
+      if (ackOpts->cellsPlan) {
         r.line("vc.cells-plan")
             .value(seamWords != WordsMode::Off ? "off-seam-words"
                    : !cellsPlanOn              ? "off-no-premises"
@@ -8342,7 +8235,7 @@ int main(int argc, char **argv) {
       }
       // --ack-relax: whether it runs, over how many candidates (the rounds
       // are reported after the solve)
-      if (relaxSel) {
+      if (ackOpts->relaxGiven()) {
         r.line("vc.ack-relax")
             .value(ackOn ? relaxSel->str() : "off-no-ackermann");
         if (relaxOn)
@@ -8927,9 +8820,9 @@ int main(int argc, char **argv) {
     // (--seam-check or --narrow-check; no rule trail needed). False: as
     // runSeamCheck
     auto runNarrowCheck = [&]() -> bool {
-      if ((!checkOn && !narrowOptions.check) || !narrowStep.on() || !ackOn)
+      if ((!checkOn && !narrowOpts->check) || !narrowStep.on() || !ackOn)
         return true;
-      const uint64_t rlimit = narrowOptions.checkRlimit;
+      const uint64_t rlimit = narrowOpts->checkRlimit;
       auto makeCheckSolver = [&] {
         sea::solver::Limits limits;
         limits.rlimit = rlimit;
@@ -8946,7 +8839,7 @@ int main(int argc, char **argv) {
       sea::vcrun::NarrowCheck check = sea::vcrun::checkNarrowed(
           narrowStep.sites(), ack, sem, makeCheckSolver, limitHit, os);
       runChecks.invalid += check.invalid;
-      if (narrowOptions.check)
+      if (narrowOpts->check)
         runChecks.narrowUnproven += check.unknown + check.unexpressible;
       return check.complete;
     };
@@ -9334,7 +9227,8 @@ int main(int argc, char **argv) {
     bool relaxTimedOut = false; // --ack-relax: --timeout of the loop expired
     if (relaxOn) {
       sea::Stopwatch relaxClock;
-      const bool incremental = ackRelaxMode == AckRelaxMode::Incremental;
+      const bool incremental =
+          ackOpts->relaxMode == sea::vcrun::AckRelaxMode::Incremental;
       std::unique_ptr<sea::solver::Solver> last;
       bool addFailed = false;
       // --timeout bounds the whole loop: each solve gets what is left
@@ -9349,7 +9243,7 @@ int main(int argc, char **argv) {
       auto expired = [&]() {
         if (roundTimedOut)
           return true;
-        if (ackRelaxTestExpire && solvesDone >= ackRelaxTestExpire)
+        if (ackOpts->relaxTestExpire && solvesDone >= ackOpts->relaxTestExpire)
           return true;
         return solveTimeout && solveClock.seconds() >= solveTimeout;
       };
@@ -9393,7 +9287,7 @@ int main(int argc, char **argv) {
         }
       };
       relaxOut = expr::runAckRelax(
-          relaxQ.facts.size(), *relaxSel, ackRelaxRounds,
+          relaxQ.facts.size(), *relaxSel, ackOpts->relaxRounds,
           [&](const std::vector<bool> &keep, std::vector<size_t> &broken) {
             expr::AckRelaxRound rd;
             ++solvesDone;
@@ -9545,9 +9439,9 @@ int main(int argc, char **argv) {
               .brunch(sea::stats::Brunch::Value);
         r.print(vout(), brunchStats);
       }
-      if (!ackRelaxSmt2.empty() && !consistencyRun &&
+      if (!ackOpts->relaxSmt2.empty() && !consistencyRun &&
           failed(sea::writeFileAtomic(
-              ackRelaxSmt2,
+              ackOpts->relaxSmt2,
               [&](llvm::raw_ostream &os) {
                 solver->to_smt_lib(os, smt2Dialect);
                 return success();
@@ -9629,7 +9523,7 @@ int main(int argc, char **argv) {
       const char *skipped = !withInstances || !ufAxiomsConsistency ? nullptr
                             : splitOn                              ? "split"
                             : unrollCheckCuts ? "unroll-check-cuts"
-                            : checkOn || narrowOptions.check || auditOn
+                            : checkOn || narrowOpts->check || auditOn
                                 ? "check-mode"
                                 : nullptr;
       const bool consistencyDue =
@@ -10744,7 +10638,7 @@ int main(int argc, char **argv) {
   };
   RunMode startMode;
   startMode.premises = seamPremises;
-  startMode.stride = ackStride;
+  startMode.stride = ackOpts->stride;
   startMode.companion = ptrCompanion;
   Status status = Status::Ok;
   if (splitCandidatesOpt) {
@@ -11115,7 +11009,7 @@ int main(int argc, char **argv) {
     statOut() << checks.audit;
     gOut->flush();
   }
-  if (checkOn || narrowOptions.check) {
+  if (checkOn || narrowOpts->check) {
     statOut() << checks.report;
     gOut->flush();
     const uint64_t notValid = checks.invalid + checks.fillUnproved;

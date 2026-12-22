@@ -21,7 +21,7 @@
 #ifndef SEA_VC_TOOL_NARROWSTEP_H
 #define SEA_VC_TOOL_NARROWSTEP_H
 
-#include "NarrowOptions.h"
+#include "OptionRules.h"
 #include "RunMode.h"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/BaseRegistry.hh"
@@ -142,9 +142,9 @@ public:
 
   /// With the premises only (A-INB implies them): a run without them, such
   /// as the one after an out-of-object fallback, narrows nothing. --seam is
-  /// no condition here: NarrowOptions refuses --narrow-offsets without it.
-  NarrowStep(const NarrowOptions &options, const RunMode &mode)
-      : isAsked(options.offsets), isOn(options.offsets && mode.premises) {}
+  /// no condition here: optionRules refuse --narrow-offsets without it.
+  NarrowStep(const Checked<NarrowOptions> &options, const RunMode &mode)
+      : isAsked(options->offsets), isOn(options->offsets && mode.premises) {}
   // the Ackermannizers hold a pointer to the table
   NarrowStep(const NarrowStep &) = delete;
   NarrowStep &operator=(const NarrowStep &) = delete;

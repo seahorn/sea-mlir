@@ -3,93 +3,154 @@
 
 //===- AckOptions.h - sea-vc's Ackermann options ----------------*- C++ -*-===//
 //
-// The options of the Ackermann lowering, from the command line to a run:
-//
-//  AckOptions  what was given: the cl::opt objects (they register
-//              themselves, so --help and --help-page list them), and
-//              check(), the conditions on them, run once before any use.
-//  ArmGate     what --ack-arm means in one run, with the reason: made once
-//              from the options and the RunMode, read by whatever depends on
-//              it, printed as `vc.ack-arm`.
-//
-// Only --ack-arm is here; the other --ack-* options are statics of
-// sea-vc.cpp. The step that does the work is in ArmStep.h.
+// The options of the Ackermann lowering, as given on the command line: the
+// cl::opt objects of the help page `ackermann` (they register themselves, so
+// --help and --help-page list them). The conditions on them: OptionRules.h.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_VC_TOOL_ACKOPTIONS_H
 #define SEA_VC_TOOL_ACKOPTIONS_H
 
-#include "OptionChecks.h"
-#include "RunMode.h"
+#include "sea/Expr/AckRelax.hh"
 #include "sea/Support/HelpPages.h"
 
-#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <optional>
 #include <string>
 
 namespace sea::vcrun {
 
+/// --ackermannize
+enum class AckMode { Auto, On, Off };
+/// --ack-relax-mode
+enum class AckRelaxMode { Fresh, Incremental };
+/// --ro-arrays
+enum class RoArrays { Array, Uf };
+
 struct AckOptions {
   /// the help category (and page) of the options below
   llvm::cl::OptionCategory &category;
+
+  llvm::cl::opt<AckMode> lower{
+      "ackermannize",
+      llvm::cl::desc("Lower read-only array reads to constants; default auto"),
+      llvm::cl::values(
+          clEnumValN(
+              AckMode::Auto, "auto",
+              "on when the query has no store, not with bitwuzla (default)"),
+          clEnumValN(AckMode::On, "on",
+                     "always (arrays used other than by select are kept)"),
+          clEnumValN(AckMode::Off, "off", "never")),
+      llvm::cl::init(AckMode::Auto),
+      sea::helpMain,
+      llvm::cl::cat(category)};
+
+  llvm::cl::opt<RoArrays> roArrays{
+      "ro-arrays",
+      llvm::cl::desc("Read-only arrays not lowered: array (default) or uf"),
+      llvm::cl::values(
+          clEnumValN(RoArrays::Array, "array", "arrays (default)"),
+          clEnumValN(RoArrays::Uf, "uf", "uninterpreted functions")),
+      llvm::cl::init(RoArrays::Array),
+      llvm::cl::cat(category),
+      sea::helpPageOnly};
+
+  // which pairs of reads get no constraint
+
+  llvm::cl::opt<bool> decider{
+      "ack-decider",
+      llvm::cl::desc("Ackermann difference decider (exact); default on"),
+      llvm::cl::init(true), llvm::cl::cat(category), sea::helpPageOnly};
+
+  llvm::cl::opt<unsigned> deciderLeaves{
+      "ack-decider-leaves",
+      llvm::cl::desc("--ack-decider: leaves per index node; default 256"),
+      llvm::cl::init(256), llvm::cl::cat(category), sea::helpPageOnly};
+
+  llvm::cl::opt<unsigned> deciderLeafPairs{
+      "ack-decider-leaf-pairs",
+      llvm::cl::desc("--ack-decider: leaf pairs per read pair; default 16384"),
+      llvm::cl::init(16384), llvm::cl::cat(category), sea::helpPageOnly};
+
+  llvm::cl::opt<bool> stride{
+      "ack-stride",
+      llvm::cl::desc("With --seam: Ackermann stride rule "
+                     "(trusted GEP promises); default on"),
+      llvm::cl::init(true), llvm::cl::cat(category), sea::helpPageOnly};
+
+  llvm::cl::opt<bool> own{
+      "ack-own",
+      llvm::cl::desc("With --seam: Ackermann ownership drop "
+                     "(sat rests on A-INB); default off"),
+      llvm::cl::init(false), llvm::cl::cat(category), sea::helpPageOnly};
 
   llvm::cl::opt<bool> arm{
       "ack-arm",
       llvm::cl::desc("With --seam: Ackermann ARM separation; default off"),
       llvm::cl::init(false), llvm::cl::cat(category), sea::helpPageOnly};
 
-  /// The first violated condition, as an error message.
-  std::optional<std::string> check(const llvm::cl::opt<bool> &seam) const {
-    return needs(arm, seam, "its maps are those of the accesses SeaM records");
+  // --ack-relax: the constraints are added in rounds
+
+  llvm::cl::opt<std::string> relax{
+      "ack-relax",
+      llvm::cl::desc("Lazy Ackermann constraints (diagnosis), selector (e.g. "
+                     "all); default off"),
+      llvm::cl::value_desc("selector"), llvm::cl::init(""),
+      llvm::cl::cat(category)};
+
+  llvm::cl::opt<unsigned> relaxRounds{
+      "ack-relax-rounds",
+      llvm::cl::desc(
+          "--ack-relax: relaxed solves before the whole query; default 50"),
+      llvm::cl::init(50), llvm::cl::cat(category), sea::helpPageOnly};
+
+  llvm::cl::opt<unsigned> relaxTestExpire{
+      "ack-relax-test-expire",
+      llvm::cl::desc(
+          "Test only: --ack-relax budget gone after this many solves"),
+      llvm::cl::init(0), llvm::cl::Hidden, llvm::cl::cat(category)};
+
+  llvm::cl::opt<AckRelaxMode> relaxMode{
+      "ack-relax-mode",
+      llvm::cl::desc("--ack-relax: fresh (default) or incremental solver"),
+      llvm::cl::values(
+          clEnumValN(AckRelaxMode::Fresh, "fresh", "a new solver per round"),
+          clEnumValN(AckRelaxMode::Incremental, "incremental",
+                     "one solver; broken candidates are asserted "
+                     "into it")),
+      llvm::cl::init(AckRelaxMode::Fresh),
+      llvm::cl::cat(category),
+      sea::helpPageOnly};
+
+  llvm::cl::opt<std::string> relaxSmt2{
+      "ack-relax-smt2",
+      llvm::cl::desc("--ack-relax: write the last solve's query to this file; "
+                     "default none"),
+      llvm::cl::value_desc("file"), llvm::cl::init(""),
+      llvm::cl::cat(category)};
+
+  // reports
+
+  llvm::cl::opt<bool> cellsPlan{
+      "ack-cells-plan",
+      llvm::cl::desc("With --seam: count what cell representatives would "
+                     "change; default off"),
+      llvm::cl::init(false), llvm::cl::cat(category), sea::helpPageOnly};
+
+  llvm::cl::opt<std::string> dumpPairs{
+      "ack-dump-pairs",
+      llvm::cl::desc("With Ackermann on: write lowered reads and "
+                     "constrained pairs to a file; default none"),
+      llvm::cl::value_desc("file"), llvm::cl::cat(category)};
+
+  /// --ack-relax is given (its empty value is an unknown selector).
+  bool relaxGiven() const { return relax.getNumOccurrences() > 0; }
+  /// The selector of --ack-relax; none, and \p error, if it is not one.
+  std::optional<expr::AckRelaxSelector>
+  relaxSelector(std::string &error) const {
+    return expr::AckRelaxSelector::parse(relax, error);
   }
-};
-
-/// Whether --ack-arm runs, which classes of pairs it may drop (ArmApart,
-/// Ackermann.hh), and why not all. --seam is no reason here:
-/// AckOptions::check refuses --ack-arm without it.
-class ArmGate {
-public:
-  enum class Reason {
-    NotAsked,   // no --ack-arm
-    SeamWords,  // off: the words path records no access origins
-    NoPremises, // the exact class only: the others rest on A-INB
-    On,         // every class
-  };
-
-  ArmGate(const AckOptions &options, bool seamWords, const RunMode &mode)
-      : why(!options.arm     ? Reason::NotAsked
-            : seamWords      ? Reason::SeamWords
-            : !mode.premises ? Reason::NoPremises
-                             : Reason::On) {}
-
-  Reason reason() const { return why; }
-  /// --ack-arm is given, whether or not it runs.
-  bool asked() const { return why != Reason::NotAsked; }
-  /// ARM drops pairs: those of the exact class at least.
-  bool on() const { return why == Reason::NoPremises || why == Reason::On; }
-  /// It also drops those that rest on A-INB and A-OWN.
-  bool premiseClasses() const { return why == Reason::On; }
-
-  /// The value of `vc.ack-arm`; empty when the option is not given.
-  llvm::StringRef status() const {
-    switch (why) {
-    case Reason::NotAsked:
-      return "";
-    case Reason::SeamWords:
-      return "off-seam-words";
-    case Reason::NoPremises:
-      return "exact-only";
-    case Reason::On:
-      return "on";
-    }
-    llvm_unreachable("a reason of ArmGate");
-  }
-
-private:
-  Reason why;
 };
 
 } // namespace sea::vcrun
