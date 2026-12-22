@@ -20,6 +20,13 @@
   stride rule. No verdict was wrong. The runs of `sea-vc` and their
   retries are now one table (`tools/sea-vc/RunMode.h`), and a retry can
   no longer end as an exit status.
+- Fix: `sea-vc --seam --seam-arm=0` no longer changes which pairs
+  `--ack-arm` drops, or which reads `--ack-cells-plan` counts as unknown
+  (`vc.cells-plan-reads-inb-gap`), for a read whose address has an ARM
+  provenance that no A-INB condition names. With the rule off, the lowering
+  dropped such a pair as `cross-base` or `size0` although
+  docs/design/Ackermann.md ("ARM separation") says it keeps it. An `unsat`
+  was not affected (a dropped constraint only adds models).
 - `utils/output-diff.py`, `utils/fuzz-vc.py` and `utils/bench.py` report an
   exit status that the tool does not document as a failure (`sea-vc`;
   `sea-run` in the first two). output-diff did not name one that both

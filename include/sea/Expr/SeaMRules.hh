@@ -2545,9 +2545,11 @@ public:
   /// pointer's: refused whatever its intervals, also when every entry is
   /// inside its object (armAllIn), the case the A-INB gap alone does not
   /// cover (counted once per address, arm.prov-refused).
+  ///
+  /// A property of the term, whatever --seam-arm: the Ackermann lowering's
+  /// ARM separation and the cells plan ask for it too. Only the counter
+  /// belongs to the ARM rule, and stays off with it.
   bool armInbGap(const Expr &addr, uint64_t units) const {
-    if (!m_opts.arm)
-      return false;
     auto pointerPart = [&](const Expr &p) {
       const AddrRangeMap &m = m_arm.alpha(p);
       return !m.isTop() && m.hasBases();
@@ -2587,7 +2589,7 @@ public:
       return false;
     // the gap the A-INB condition alone left (before the provenance rule):
     // not a sum, some entry outside its object
-    if ((viaSum || armAllIn(addr, units)) &&
+    if (m_opts.arm && (viaSum || armAllIn(addr, units)) &&
         (m_stats.trail || m_armProvRefused.insert(addr.get()).second)) {
       m_armProvPin.push_back(addr);
       ++m_stats.rules["arm.prov-refused"]; // bookkeeping: not in the trail

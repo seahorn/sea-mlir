@@ -485,8 +485,10 @@ Three classes (`armApart`, `Ackermann.hh`):
 The premise classes need SeaM's premises on and a read whose every
 provenance an A-INB condition names: a read with an address of
 `Rules::armInbGap` (a node over an absolute base whose stride-1 index
-holds a base) takes only the exact class. They run after the ownership
-drop, on what it leaves.
+holds a base) takes only the exact class. This is a property of the
+address: `--seam-arm=0`, which turns off the rewriter's ARM decisions, does
+not change it, here or in the plan. They run after the ownership drop, on
+what it leaves.
 
 Why not a second ownership drop. The premise classes are the ownership
 drop with ARM identifying the objects, and share all of its accounting:
