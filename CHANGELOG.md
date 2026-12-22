@@ -16,6 +16,9 @@
   default (`--vc-common`): on a module of several programs a build differed
   from itself in the order of log lines and diagnostics. Order differences
   of the parallel lowering are not checked.
+- `utils/output-diff.py` masks the times that the jsonl part records of
+  `--check-inb` and `--split-asserts` write as strings; two builds with the
+  same output differed in them.
 - `utils/bench.py establish` writes no provenance on a job whose run it does
   not record (an unsat of a `premise-class: B` job, an undocumented exit
   status).

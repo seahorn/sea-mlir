@@ -94,7 +94,9 @@ MASKS (both sides): a number keeps its shape: sign and number of fraction
   file, line and column kept);
   JSON-object lines (jsonl stdout, jsonl log events on stderr): every
   string field masked as text, a decimal field whose name contains `time`
-  (timeout stays), an integer field whose name ends in -mb / _mb, and the
+  (timeout stays), a string field whose name ends in `time` and that holds
+  a decimal only ("time":"0.012", the part records of --check-inb and
+  --split-asserts; it stays a string), an integer field whose name ends in -mb / _mb, and the
   value of a stat record whose key does. Types are kept (3 and "3" differ);
   a line with a duplicate key is compared as text; spacing between tokens of
   a record is masked. --smt2 jobs: the query on stdout unmasked, the stat
@@ -304,7 +306,11 @@ def _object(pairs):
 
 
 def _num_mask(v, name):
-    """The mask of number v of field `name` (a Num), or None."""
+    """The mask of the time or memory size v of field `name`, or None: a Num
+    for a number, a string for a time written as one ("time":"0.012")."""
+    if isinstance(v, str) and name.endswith("time"):
+        m = DECIMAL.fullmatch(v)
+        return f"{m.group(1)}T.{len(m.group(2))}" if m else None
     if not isinstance(v, Num):
         return None
     if not v.integer and _timeish(name):
@@ -934,6 +940,33 @@ def self_test():
         normalize(j1, "", False, None) != normalize(j3, "", False, None),
         True,
     )
+    # the job records of --check-inb / --split-asserts: times as strings
+    p1 = (
+        '{"kind":"check-inb.part","part":0,"result":"unsat","status":0,"time":"0.012",'
+        '"solve_time":"0.001","text":"check-inb.part: 0 result=unsat status=0 '
+        'time=0.012 solve-time=0.001"}\n'
+        '{"kind":"split-asserts.parts","total":2,"unsat":2,"median_time":"0.012",'
+        '"max_time":"0.012","solve_time":"0.001","time":"0.012",'
+        '"text":"split-asserts.parts: total=2 unsat=2 median-time=0.012"}\n'
+    )
+
+    def part(a, b):
+        assert a in p1
+        return normalize(p1, "", False, None) == normalize(
+            p1.replace(a, b), "", False, None
+        )
+
+    check("string time", part("0.012", "1.345"), True)
+    check("string solve_time", part("0.001", "0.020"), True)
+    # field by field: the text is left as it is, so only the field differs
+    check("string verdict kept", part('"result":"unsat"', '"result":"sat"'), False)
+    check("string status kept", part('"status":0', '"status":3'), False)
+    check("string count kept", part('"unsat":2', '"unsat":1'), False)
+    check("string time digits", part('"time":"0.012"', '"time":"0.01"'), False)
+    check("string time not a number", part('"time":"0.012"', '"time":"-"'), False)
+    check("string time vs number", part('"time":"0.012"', '"time":0.012'), False)
+    other = {"at": "0.5", "timeout": "2.5"}
+    check("decimal string of another name kept", mask_json(other), other)
     # jsonl log events on stderr
     e1 = '{"log":"vc.phase","time":0.002,"rss-mb":14,"ops":8,"text":"log: time=0.002"}'
     e2 = e1.replace("0.002", "0.004").replace("14", "15")

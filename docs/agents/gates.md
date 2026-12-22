@@ -550,8 +550,10 @@ the sign and the number of fraction digits (`0.061` becomes `T.3`, `-0.1`
 `-T.1`, an integer `T`), so `time=2` and `time=0.002` differ, and so do
 `0.061` and `0.061000`. In a JSON-object line (jsonl stdout, and the
 jsonl log events on stderr) every string field is masked as text, a
-decimal field whose name contains `time` and an integer field whose name
-ends in `-mb` or `_mb` are masked, and so is the value of a stat record
+decimal field whose name contains `time`, a string field whose name ends in
+`time` and that holds only a decimal (the part records of `--check-inb` and
+`--split-asserts`), and an integer field whose name ends in `-mb` or `_mb`
+are masked, and so is the value of a stat record
 with such a key. JSON types are kept (`3` and `"3"` differ); a line with a
 duplicate key is compared as text; the spacing between the tokens of a
 record is masked. The stdout of a `--smt2` job (the query) is compared
