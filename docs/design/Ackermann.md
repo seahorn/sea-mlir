@@ -256,8 +256,9 @@ Where: after every other rule (the exact drops, the decider and the stride
 rule), on the index the lowering compares (with `--narrow-offsets` too: two
 narrowed reads of different objects are compared at w bits, and the drop
 applies to them). It needs the premises on (`vc.ack-own: off-no-premises`
-under `--seam-premises=0` or the out-of-object fallback) and the lowering
-(`off-no-ackermann`).
+under `--seam-premises=0` or the out-of-object fallback), the lowering
+(`off-no-ackermann`) and the read addresses, which the boundary of
+`--seam-words` does not record (`off-seam-words`).
 
 Soundness. Unsat: dropping a constraint only weakens the lowered query, so
 an unsat holds with no premise at all. Sat: `AckermannModel` compares every

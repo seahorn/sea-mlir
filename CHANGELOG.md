@@ -21,9 +21,16 @@
   the errors about `--z3-logic`, `--vc-join-cases`, `--mem=lambda`,
   `--split-candidates` and the other options checked after `--ack-*`. The
   exit status is 1, as before.
+- `sea-vc`: `--ack-own` with `--seam-words` prints `vc.ack-own:
+  off-seam-words`, as `--ack-arm` does (see the fix below), and no
+  `vc.ackermann-own-*`, `vc.ack-own-indices`, `vc.ack-own-boundary-indices`,
+  `own-broken=` or `own-excused=`.
 
 ### Changes
 
+- Fix: `sea-vc --ack-own` with `--seam-words` no longer reports `vc.ack-own:
+  on`. The words boundary records no read addresses, so the rule dropped no
+  pair; no query and no verdict changes.
 - Fix: `sea-vc` no longer counts the unproven checks of a run it retries. With
   `--ptr-companion=assume` and `--narrow-check`, a confirmed counterexample
   ended in `result: unknown` and exit status 7 when a narrowed index of the

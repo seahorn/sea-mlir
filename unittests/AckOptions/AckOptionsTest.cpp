@@ -291,10 +291,10 @@ static void testPlan() {
        false,
        {premises, exact, premises, premises, fallback, on_}},
       // --narrow-offsets is refused with --seam-words
-      {true, true, true, {on_, words, words, nullptr, on_, on_}},
-      {true, true, false, {on_, words, words, nullptr, fallback, on_}},
-      {true, false, true, {premises, words, words, nullptr, on_, on_}},
-      {true, false, false, {premises, words, words, nullptr, fallback, on_}},
+      {true, true, true, {words, words, words, nullptr, on_, on_}},
+      {true, true, false, {words, words, words, nullptr, fallback, on_}},
+      {true, false, true, {words, words, words, nullptr, on_, on_}},
+      {true, false, false, {words, words, words, nullptr, fallback, on_}},
   };
   const expr::Ackermannizer::Stats counters;
   std::set<Reason> reached;
@@ -330,8 +330,8 @@ static void testPlan() {
              "tracksOwnReads: " + at);
       expect(plan.recordsAddresses() == addresses, "recordsAddresses: " + at);
       expect(plan.dropsOnOwnership() ==
-                 (c.premises &&
-                  ((set >> Own & 1) || ((set >> Arm & 1) && !c.seamWords))),
+                 (c.premises && !c.seamWords &&
+                  ((set >> Own & 1) || (set >> Arm & 1))),
              "dropsOnOwnership: " + at);
     }
   expect(reached.size() == 7, "a reason no case reaches");

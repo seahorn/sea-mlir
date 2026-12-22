@@ -110,12 +110,12 @@ private:
       : stride(!ack->stride   ? Reason::NotAsked
                : !mode.stride ? Reason::StrideRetry
                               : Reason::On),
-        own(premised(ack->own, mode)), arm(!ack->arm        ? Reason::NotAsked
-                                           : seamWords      ? Reason::SeamWords
-                                           : !mode.premises ? Reason::ExactOnly
-                                                            : Reason::On),
-        cells(ack->cellsPlan && seamWords ? Reason::SeamWords
-                                          : premised(ack->cellsPlan, mode)),
+        own(addressed(ack->own, seamWords, mode)),
+        arm(!ack->arm        ? Reason::NotAsked
+            : seamWords      ? Reason::SeamWords
+            : !mode.premises ? Reason::ExactOnly
+                             : Reason::On),
+        cells(addressed(ack->cellsPlan, seamWords, mode)),
         narrow(premised(narrow->offsets, mode)),
         relax(ack->relaxGiven() ? Reason::On : Reason::NotAsked) {}
 
@@ -124,6 +124,10 @@ private:
     return !given           ? Reason::NotAsked
            : !mode.premises ? Reason::NoPremises
                             : Reason::On;
+  }
+  /// The same, of one that also needs the addresses of the reads.
+  static Reason addressed(bool given, bool seamWords, const RunMode &mode) {
+    return given && seamWords ? Reason::SeamWords : premised(given, mode);
   }
 };
 

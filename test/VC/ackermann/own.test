@@ -122,6 +122,15 @@
 // NOPREM-NOT: vc.ackermann-own
 // NOPREM: vc.ack-own: off-no-premises
 // NOPREM: result: unsat
+// The words boundary (--seam-words, either mode) records no read addresses:
+// nothing is dropped, and nothing but the status is reported.
+// RUN: sea-vc %t/cross.mlir --lower --seam --seam-words=all --ack-own 2>&1 | FileCheck %s --check-prefix=WORDS
+// RUN: sea-vc %t/cross.mlir --lower --seam --seam-words=auto --ack-own 2>&1 | FileCheck %s --check-prefix=WORDS
+// WORDS-NOT: vc.ackermann-own
+// WORDS: vc.ack-own: off-seam-words
+// WORDS-NOT: vc.ack-own
+// WORDS-NOT: own-broken=
+// WORDS: result: sat
 // RUN: not sea-vc %t/broken.mlir --lower --ack-own 2>&1 | FileCheck %s --check-prefix=NOSEAM
 // NOSEAM: --ack-own needs --seam
 
