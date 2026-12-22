@@ -27,6 +27,13 @@
   dropped such a pair as `cross-base` or `size0` although
   docs/design/Ackermann.md ("ARM separation") says it keeps it. An `unsat`
   was not affected (a dropped constraint only adds models).
+- Fix: `sea-vc --reach --unroll-check-cuts` no longer answers the cuts for
+  a run it abandons because the model breaks a GEP promise
+  (`vc.ack-stride-reach-retry`). It printed `unroll-cuts: error`, and
+  `unroll-bound-reached:` lines when that run had reached a cut, and wrote
+  the loops file (`--unroll-loops-out`) before running again without the
+  stride rule. Now only the last run answers. The exit status was that of
+  the last run already.
 - `utils/output-diff.py`, `utils/fuzz-vc.py` and `utils/bench.py` report an
   exit status that the tool does not document as a failure (`sea-vc`;
   `sea-run` in the first two). output-diff did not name one that both

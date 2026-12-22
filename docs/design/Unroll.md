@@ -477,7 +477,11 @@ The allowed combinations:
   reach's status; reach's other statuses (1, 2, 4) stand, with
   `unroll-cuts: error`. Here a finding and a reached cut come together:
   the reachable targets stand, and status 9 says that the unreachable
-  ones hold within the bound only.
+  ones hold within the bound only. A run abandoned because its model
+  breaks a GEP promise the stride rule relied on
+  (`vc.ack-stride-reach-retry`) gives no cut answer: the run without the
+  rule does, and the loops file gets its cuts only. Test
+  `VC/unroll-check-cuts-reach-retry.mlir`.
 
 Refused, each with error `unroll.cut-check-job` and its reason:
 

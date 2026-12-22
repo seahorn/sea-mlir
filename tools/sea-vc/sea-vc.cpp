@@ -9614,14 +9614,16 @@ int main(int argc, char **argv) {
         gMemWatch->disarm();
       SEA_PHASE_END(reachPhase).kv("targets", reachTargets.size());
       printArenaStats();
+      // before the cut check: an abandoned run answers nothing, and the cut
+      // answer (and the loops file) is written once, by the last run
+      if (reachRetry)
+        return RunOutcome::retry(*reachRetry);
       // --unroll-check-cuts: the cuts are targets of this run (Unroll.md,
       // "Composition with a job")
       if (unrollCheckCuts)
         rc = writeReachedCuts(sea::cutcheck::reachAnswer(
             cutList, sea::reachTargetOps(reachTargets), reachVerdicts, rc,
             &cutAnswer, *gOut, reachUfModel));
-      if (reachRetry)
-        return RunOutcome::retry(*reachRetry);
       return sea::vcrun::statusOf(rc);
     }
     Phase solvePhase("solve");
