@@ -458,7 +458,12 @@ built-in matrix (`--print-matrix`) holds the default encoding, `--seam`
 with `--seam-stats --brunch-stats`, `--mem=lambda`, `--seam-words=auto --words-check`,
 `--eq-audit`, `--split-auto`, `--reach`, `--smt2`, and two `sea-run`
 entries (`--missing=zero`, `--fuzz=200 --seed=1`); each `sea-vc` run adds
-`--log=vc.phase,lower.pass,vc.solve` (`--vc-common`). The entries that run
+`--log=vc.phase,lower.pass,vc.solve --mlir-disable-threading`
+(`--vc-common`). The lowering runs on the programs of a module in parallel,
+so without the second flag the order of log lines and error diagnostics and
+the location of a warning printed once change from run to run, and a build
+differs from itself. The flag hides order differences of the parallel
+lowering: this gate does not check them. The entries that run
 extra solver checks, the encodings without SeaM (`default`,
 `--mem=lambda`), which take minutes
 on some vcc jobs, are `heavy`;

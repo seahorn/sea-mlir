@@ -73,7 +73,10 @@ PROGRAMS: an input whose text holds `sea.program` twice or more is listed
 MATRIX: one entry per line, `NAME TOOL [FLAGS]: ARGS` (# comments);
   TOOL sea-vc | sea-run; FLAGS: heavy (skipped by --quick on bench inputs), text / jsonl
   (only that format). --vc-common / --run-common are appended to every
-  entry of that tool (default sea-vc: --log=vc.phase,lower.pass,vc.solve).
+  entry of that tool (default sea-vc: --log=vc.phase,lower.pass,vc.solve
+  --mlir-disable-threading: one thread lowers the programs of a module, so
+  the order of log lines and diagnostics is fixed. A difference in the order
+  that only the parallel lowering shows is not seen).
   Before any job, every --flag of the matrix must be an option of both
   binaries (--help-hidden), else status 2: a flag one side does not know
   would make both sides fail alike and compare identical.
@@ -183,6 +186,14 @@ smt2 sea-vc text:{V} --seam --smt2
 run sea-run: --missing=zero
 fuzz sea-run: --fuzz=200 --seed=1
 """
+
+# Appended to every sea-vc entry. --mlir-disable-threading: the lowering runs
+# on the programs of a module in parallel, so the order of its log lines and
+# error diagnostics, and the first location of a warning printed once, change
+# from run to run, and a build differs from itself. One thread fixes the
+# order; it also hides order differences of the parallel lowering, which this
+# gate therefore does not see.
+VC_COMMON = "--log=vc.phase,lower.pass,vc.solve --mlir-disable-threading"
 
 # Masks keep the shape of a number: sign, and the number of fraction digits
 # (0.061 -> T.3, -0.1 -> -T.1, an integer -> T), so a time printed as an
@@ -1047,7 +1058,7 @@ def main():
         help="also run the jobs of NONTERMINATING (up to 96 GB each, never end)",
     )
     ap.add_argument("--formats", default="text,jsonl")
-    ap.add_argument("--vc-common", default="--log=vc.phase,lower.pass,vc.solve")
+    ap.add_argument("--vc-common", default=VC_COMMON)
     ap.add_argument("--run-common", default="")
     ap.add_argument("--par", type=int, default=2, help="jobs at once (default: 2)")
     ap.add_argument(
