@@ -77,8 +77,10 @@
 //     whose versions are used linearly in a loop-free CFG (FreshIndex,
 //     which has the conditions and the argument that its answers are those
 //     of the rules above). What grows faster: memories live across the
-//     whole program (blocks x such memories), and accesses of one object on
-//     many paths that exclude each other. A memhavoc of any other memory (a
+//     whole program (blocks x such memories), accesses of one object on
+//     many paths that exclude each other, and memhavocs of an object
+//     allocated in one branch x the accesses through unknown pointers
+//     before the allocation. A memhavoc of any other memory (a
 //     loop, two roots joined, an earlier version used after an update) is
 //     decided by a walk of the program of its own (WalkDecider), counted in
 //     the pass statistic `walks`. SEA_EXPENSIVE_CHECKS compares both in

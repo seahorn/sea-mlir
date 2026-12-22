@@ -193,7 +193,7 @@
   no longer quadratic in the number of memhavocs times the size of the
   program, in time, nor in the number of blocks, in memory: 27,000 memhavocs
   of 10,000 objects took 30 s, and 4 minutes and 3 GB with a branch per
-  object, now 0.2 s or less. It drops the same memhavocs, with the same
+  object, now well under a second. It drops the same memhavocs, with the same
   `assume.a-sep` and `assume.memhavoc-null-noop` counts and warnings. A
   memhavoc in a program with a loop, or of a memory with two roots or with
   an earlier version used after an update, still costs a walk of the program;
