@@ -8,8 +8,10 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "AckOptions.h"
 #include "AgentGuideText.h"
 #include "ArithStats.h"
+#include "ArmStep.h"
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "MemWatch.h"
@@ -877,10 +879,8 @@ static cl::opt<bool> ackOwn("ack-own",
                             cl::init(false), cl::cat(catAckermann),
                             sea::helpPageOnly);
 
-static cl::opt<bool>
-    ackArm("ack-arm",
-           cl::desc("With --seam: Ackermann ARM separation; default off"),
-           cl::init(false), cl::cat(catAckermann), sea::helpPageOnly);
+// --ack-arm
+static sea::vcrun::AckOptions ackOptions{catAckermann};
 
 static cl::opt<bool>
     ackCellsPlan("ack-cells-plan",
@@ -4565,9 +4565,8 @@ int main(int argc, char **argv) {
   if (ackOwn && !seam)
     return fail("--ack-own needs --seam (it rests on A-INB and A-OWN of the "
                 "accesses SeaM records)");
-  if (ackArm && !seam)
-    return fail("--ack-arm needs --seam (its maps are those of the accesses "
-                "SeaM records)");
+  if (std::optional<std::string> violated = ackOptions.check(seam))
+    return fail(*violated);
   if (ackCellsPlan && !seam)
     return fail("--ack-cells-plan needs --seam (its objects are those of "
                 "the accesses SeaM records)");
@@ -6284,6 +6283,8 @@ int main(int argc, char **argv) {
   auto runVc = [&](const RunMode &mode) -> RunOutcome {
     const bool inb = mode.premises;
     const bool strideOn = mode.stride;
+    const sea::vcrun::ArmGate armGate(ackOptions, seamWords != WordsMode::Off,
+                                      mode);
     const bool pickRun = mode.kind == RunKind::SplitPick;
     const bool consistencyRun =
         mode.kind == RunKind::ConsWith || mode.kind == RunKind::ConsWithout;
@@ -6316,9 +6317,11 @@ int main(int argc, char **argv) {
     seamOpts.shadowKeyCopy = seamShadowKeyCopy;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
-    // stride rule's model check (AckermannModel::strideBroken)
+    // stride rule's model check (AckermannModel::strideBroken); --ack-arm
+    // asks for them on the words path too, where it is off: no effect on the
+    // query, but on the counts of nodes and cache hits
     seamOpts.trackOwnReads =
-        narrowOffsets || ackOwn || ackStride || ackCellsPlan || ackArm;
+        narrowOffsets || ackOwn || ackStride || ackCellsPlan || armGate.asked();
     seamOpts.layoutDecide = seamLayout;
     seamOpts.pruneSize0 = seamPruneSize0;
     seamOpts.wideAccess = seamWide;
@@ -7267,12 +7270,8 @@ int main(int argc, char **argv) {
     const bool narrowOn = narrowOffsets && inb && sem.seamRewriter();
     // --ack-own: the same premises
     const bool ownOn = ackOwn && inb && sem.seamRewriter();
-    // --ack-arm: the exact class needs no premise; the others A-INB (inb).
-    // Not on the words path (it records no access origins)
-    const bool armOn =
-        ackArm && sem.seamRewriter() && seamWords == WordsMode::Off;
     // a pair may be dropped on A-INB + A-OWN (the model's own-broken)
-    const bool ownDropOn = ownOn || (armOn && inb);
+    const bool ownDropOn = ownOn || armGate.premiseClasses();
     // --ack-cells-plan: the same premises (A-INB, A-SEP); not on the words
     // path (it records no access origins)
     const bool cellsPlanOn = ackCellsPlan && inb && sem.seamRewriter() &&
@@ -7380,7 +7379,7 @@ int main(int argc, char **argv) {
     } else {
       // the stride rule's record: the address each read had before the
       // nodes were expanded (the query only); also --narrow-offsets'
-      if ((strideOn || narrowOn || ownOn || cellsPlanOn || armOn) &&
+      if ((strideOn || narrowOn || ownOn || cellsPlanOn || armGate.on()) &&
           sem.seamRewriter())
         sem.seamRewriter()->recordAccesses(&accessOrigins);
       query = sem.solverTerm(query);
@@ -7558,45 +7557,13 @@ int main(int argc, char **argv) {
         narrowSites.push_back(std::move(site));
       }
     }
-    // ARM over the reads' addresses (--ack-arm, --ack-cells-plan): per read
-    // index, the join of the ARM maps of the addresses its selects had
-    // before the boundary, and whether one has a provenance no A-INB
-    // condition names (Rules::armInbGap); none for an index with more than
-    // kMaxAddrs addresses, a shadow read, or no address
-    std::optional<expr::AddrRangeAnalysis> armAnalysis;
-    if (armOn || cellsPlanOn)
-      armAnalysis.emplace(vcgen.baseRegistry());
-    auto armOfIndex = [&](const expr::AccessOrigins::Entry &e)
-        -> std::optional<expr::ArmTable::Entry> {
-      if (e.many || e.shadow || e.addrs.empty())
-        return std::nullopt;
-      const auto &rules = sem.seamRewriter()->rules();
-      std::optional<expr::ArmTable::Entry> r;
-      for (const expr::Expr &ad : e.addrs) {
-        const expr::AddrRangeMap &x = armAnalysis->alpha(ad);
-        if (!r)
-          r = expr::ArmTable::Entry{x, false};
-        else
-          r->map = r->map.join(x);
-        r->gap = r->gap || rules.armInbGap(ad, 1);
-      }
-      return r;
-    };
-    // --ack-arm's table (docs/design/Ackermann.md, "ARM separation")
-    expr::ArmTable armTable;
-    if (armOn) {
-      const expr::BaseRegistry &reg = vcgen.baseRegistry();
-      const auto &rules = sem.seamRewriter()->rules();
-      for (const auto &kv : accessOrigins.byIndex)
-        if (auto e = armOfIndex(kv.second))
-          armTable.byIndex.emplace(kv.first, std::move(*e));
-      for (const expr::ObjectBase &o : reg.objects())
-        armTable.keyOf.emplace(rules.erase(o.term).get(), o.order);
-      armTable.nonZero = [&reg](unsigned key) {
-        return key < reg.size() && !reg.objects()[key].size.isZero();
-      };
-      armTable.premises = inb;
-    }
+    // ARM over the reads' addresses, for --ack-arm and --ack-cells-plan
+    std::optional<sea::vcrun::ReadArmMaps> armMaps;
+    if (armGate.on() || cellsPlanOn)
+      armMaps.emplace(vcgen.baseRegistry(), sem.seamRewriter()->rules());
+    sea::vcrun::ArmStep armStep(armGate);
+    if (armGate.on())
+      armStep.build(accessOrigins, *armMaps);
     // uninterpreted functions (--fp-math=uf, sea.uf calls; docs/design/
     // UninterpretedFunctions.md, sections 5 and 7): every application
     // lowered eagerly, whatever --ackermannize says and for every solver
@@ -7681,8 +7648,7 @@ int main(int argc, char **argv) {
       ack.setNarrow(&narrowTable);
     if (ownOn)
       ack.setOwn(&ownTable);
-    if (armOn)
-      ack.setArm(&armTable);
+    armStep.apply(ack);
     if (strideOn && !accessOrigins.byIndex.empty()) {
       ack.setAccessOrigins(&accessOrigins);
       std::unordered_set<expr::ENode *> size0;
@@ -7754,8 +7720,7 @@ int main(int argc, char **argv) {
         dry.setNarrow(&narrowTable);
       if (ownOn)
         dry.setOwn(&ownTable);
-      if (armOn)
-        dry.setArm(&armTable);
+      armStep.apply(dry);
       if (strideOn && !accessOrigins.byIndex.empty()) {
         dry.setAccessOrigins(&accessOrigins);
         std::unordered_set<expr::ENode *> size0;
@@ -7779,7 +7744,7 @@ int main(int argc, char **argv) {
               o.size.getActiveBits() <= 63, o.align, o.name};
       uint64_t inbGapReads = 0;
       // the join of the ARM maps of the access addresses of every select
-      // merged into the read (armOfIndex); none if one has no usable record
+      // merged into the read (ReadArmMaps); none if one has no usable record
       auto readMap = [&](size_t a,
                          size_t k) -> std::optional<expr::AddrRangeMap> {
         const auto &rd = dry.arrays()[a].reads[k];
@@ -7788,7 +7753,7 @@ int main(int argc, char **argv) {
           auto it = accessOrigins.byIndex.find(sel->arg(1));
           if (it == accessOrigins.byIndex.end())
             return std::nullopt;
-          std::optional<expr::ArmTable::Entry> e = armOfIndex(it->second);
+          std::optional<expr::ArmTable::Entry> e = armMaps->of(it->second);
           if (!e)
             return std::nullopt;
           // a provenance no A-INB condition names (Rules::armInbGap): the
@@ -8476,15 +8441,7 @@ int main(int argc, char **argv) {
           r.line("vc.ack-own-boundary-indices").value(ownBoundaryIndices);
         }
       }
-      // --ack-arm: whether it ran, with the premise classes or the exact one
-      // only (and why not); its counters are vc.ackermann-arm-*
-      if (ackArm)
-        r.line("vc.ack-arm")
-            .value(seamWords != WordsMode::Off ? "off-seam-words"
-                   : !armOn                    ? "off-no-seam"
-                   : !ackOn                    ? "off-no-ackermann"
-                   : !inb                      ? "exact-only"
-                                               : "on");
+      armStep.report(r, ackOn);
       // --ack-cells-plan: whether it ran (and why not), its counters
       if (ackCellsPlan) {
         r.line("vc.cells-plan")

@@ -520,10 +520,9 @@ at one index is impossible, and would be a lowering bug
 (`vc.ackermann-inconsistent`, status 2, not `own-broken`). Size0 and
 cross-base: as the ownership drop.
 
-`vc.ack-arm: on | exact-only | off-no-seam | off-no-ackermann |
-off-seam-words`; with the switch, `vc.ackermann-arm-reads` (reads with a
-map) and the three pair counters. Not on the words path (`--seam-words`
-records no access origins).
+`vc.ack-arm: on | exact-only | off-no-ackermann | off-seam-words`; with the
+switch, `vc.ackermann-arm-reads` (reads with a map) and the three pair
+counters. Not on the words path (`--seam-words` records no access origins).
 
 Measured (`--lower --seam`, one run each, Debug build): nki
 `sweep-scatter-N2-D5-K3-pmax2-fmax1-good` 0 interval, 0 size0, 2442
