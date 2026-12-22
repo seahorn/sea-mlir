@@ -1,5 +1,78 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+- `sea-vc`: the note of `seam.premises: off (fallback: ...)` names every
+  retry before the run, in order, separated by `; `, not only the last
+  (`(fallback: an access leaves its object; sat under A-PTRINT)`). A run
+  after one retry prints what it did before.
+- `sea-vc`: after a retry, the `seam-check*`, `narrow-check*` and `eq-audit*`
+  lines are those of the run that answers. The `seam-check*` and
+  `narrow-check*` lines of a retried run are printed only when it has an
+  invalid check, between `check-retried-run: begin (<reason>)` and
+  `check-retried-run: end`.
+
+### Changes
+
+- Fix: `sea-vc` no longer counts the unproven checks of a run it retries. With
+  `--ptr-companion=assume` and `--narrow-check`, a confirmed counterexample
+  ended in `result: unknown` and exit status 7 when a narrowed index of the
+  first run was not proven, although the run with the exact companion, which
+  answers, had proved all of its own; an index both runs left open was counted
+  twice. The same for the premise-false firings and unproved fill expansions of
+  `--seam-check` (exit status 5). An invalid check still counts, whichever run
+  found it. No `sat` or `unsat` was wrong.
+- Fix: `sea-vc` ends with exit status 1 when `--narrow-check` or
+  `--seam-check` cannot make its solver (such as a `--yices-param` that Yices
+  rejects). With `--vcgen-only` (`--narrow-check`) or `--terms`, it printed the
+  error, checked nothing more and ended with 0.
+- Fix: `sea-vc` makes the retries that follow a
+  `--seam-out-of-object=fallback` run. With `--ptr-companion=assume`, a
+  `sat` of the run without the premises ended in `result: unknown` and
+  exit status 253 (also as a part of a split) instead of running again
+  with the exact companion; with `--reach`, a model that breaks a GEP
+  promise ended the job with 254 instead of running again without the
+  stride rule. No verdict was wrong. The runs of `sea-vc` and their
+  retries are now one table (`tools/sea-vc/RunMode.h`), and a retry can
+  no longer end as an exit status.
+- Fix: `sea-vc --seam --seam-arm=0` no longer changes which pairs
+  `--ack-arm` drops, or which reads `--ack-cells-plan` counts as unknown
+  (`vc.cells-plan-reads-inb-gap`), for a read whose address has an ARM
+  provenance that no A-INB condition names. With the rule off, the lowering
+  dropped such a pair as `cross-base` or `size0` although
+  docs/design/Ackermann.md ("ARM separation") says it keeps it. An `unsat`
+  was not affected (a dropped constraint only adds models).
+- Fix: `sea-vc --reach --unroll-check-cuts` no longer answers the cuts for
+  a run it abandons because the model breaks a GEP promise
+  (`vc.ack-stride-reach-retry`). It printed `unroll-cuts: error`, and
+  `unroll-bound-reached:` lines when that run had reached a cut, and wrote
+  the loops file (`--unroll-loops-out`) before running again without the
+  stride rule. Now only the last run answers. The exit status was that of
+  the last run already.
+- `utils/output-diff.py`, `utils/fuzz-vc.py` and `utils/bench.py` report an
+  exit status that the tool does not document as a failure (`sea-vc`;
+  `sea-run` in the first two). output-diff did not name one that both
+  builds share (now a job `UNDOCUMENTED`, and `undocumented=` on the
+  `total:` line), nor a crash by the same signal on both sides (now a job
+  `SIGNAL` that names it, and `signal=`). bench.py has the verdict
+  `undocumented-status`, which fails the gate on every tier and which
+  `establish` does not record.
+- `utils/output-diff.py` runs sea-vc with `--mlir-disable-threading` by
+  default (`--vc-common`): on a module of several programs a build differed
+  from itself in the order of log lines and diagnostics. Order differences
+  of the parallel lowering are not checked.
+- `utils/output-diff.py` masks the times that the jsonl part records of
+  `--check-inb` and `--split-asserts` write as strings; two builds with the
+  same output differed in them.
+- Fix: a timeout of `utils/output-diff.py` ends the child processes of the
+  run too. It killed only `sea-vc`, and the parts of `--split-asserts`,
+  `--check-inb` and `--unroll-check-cuts` ran on until they were done.
+- `utils/bench.py establish` writes no provenance on a job whose run it does
+  not record (an unsat of a `premise-class: B` job, an undocumented exit
+  status).
+
 ## 0.14.0
 
 A minor release with the pins of 0.13.1 (docs/Release.md, "Version numbers

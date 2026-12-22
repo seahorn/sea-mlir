@@ -101,11 +101,15 @@ ninja -C build-asan check-sea
   `lib/Reduce/SeaReductionTree.cpp`).
 - LeakSanitizer is on (the ASan default) and `check-sea` reports no leaks.
   Paths that leave through `_exit` (`sea-vc`'s limit handlers) are not
-  checked.
+  checked. The report files (`log_path`, below) hold small leaks of
+  `sea-nary-marshal-test refuse z3` and `refuse yices`: the marshaller
+  refuses an argument count with `exit(1)` while its callers hold
+  expressions.
 - The features `asan` and `ubsan` are set. A test that sets `RLIMIT_AS`
   (`sea-vc --mem-limit`, and the memory caps of `bench.py` and
   `reduce-test.py`) is `UNSUPPORTED: asan`, because ASan reserves
-  terabytes of address space at startup.
+  terabytes of address space at startup; when only some of its RUN lines
+  do, those are under `%if !asan`.
 - A test that expects a tool to fail (`not sea-vc ...`) also passes when
   the sanitizer stops the tool. Write the reports to files and read
   them: `UBSAN_OPTIONS=log_path=<dir>/san` (in a combined build it
@@ -141,7 +145,9 @@ agree, that every `sat` replays with every value equal to the model's, and
 that every `unsat` survives random interpreter runs. `fuzz-seam` compares
 SeaM with the plain encoding. Its `addr-forms` mode checks completeness:
 the SeaM counters must not depend on how an address is written. A failure
-is a bug; reduce it ([Minimizing a problem](minimizing.md)).
+is a bug; reduce it ([Minimizing a problem](minimizing.md)). In `fuzz-vc`
+a run of `sea-vc` or `sea-run` that ends in an exit status the tool does
+not document is a failure too (`undocumented exit status <n> of <tool>`).
 
 ## Floating point
 
@@ -456,7 +462,12 @@ built-in matrix (`--print-matrix`) holds the default encoding, `--seam`
 with `--seam-stats --brunch-stats`, `--mem=lambda`, `--seam-words=auto --words-check`,
 `--eq-audit`, `--split-auto`, `--reach`, `--smt2`, and two `sea-run`
 entries (`--missing=zero`, `--fuzz=200 --seed=1`); each `sea-vc` run adds
-`--log=vc.phase,lower.pass,vc.solve` (`--vc-common`). The entries that run
+`--log=vc.phase,lower.pass,vc.solve --mlir-disable-threading`
+(`--vc-common`). The lowering runs on the programs of a module in parallel,
+so without the second flag the order of log lines and error diagnostics and
+the location of a warning printed once change from run to run, and a build
+differs from itself. The flag hides order differences of the parallel
+lowering: this gate does not check them. The entries that run
 extra solver checks, the encodings without SeaM (`default`,
 `--mem=lambda`), which take minutes
 on some vcc jobs, are `heavy`;
@@ -543,8 +554,10 @@ the sign and the number of fraction digits (`0.061` becomes `T.3`, `-0.1`
 `-T.1`, an integer `T`), so `time=2` and `time=0.002` differ, and so do
 `0.061` and `0.061000`. In a JSON-object line (jsonl stdout, and the
 jsonl log events on stderr) every string field is masked as text, a
-decimal field whose name contains `time` and an integer field whose name
-ends in `-mb` or `_mb` are masked, and so is the value of a stat record
+decimal field whose name contains `time`, a string field whose name ends in
+`time` and that holds only a decimal (the part records of `--check-inb` and
+`--split-asserts`), and an integer field whose name ends in `-mb` or `_mb`
+are masked, and so is the value of a stat record
 with such a key. JSON types are kept (`3` and `"3"` differ); a line with a
 duplicate key is compared as text; the spacing between the tokens of a
 record is masked. The stdout of a `--smt2` job (the query) is compared
@@ -557,9 +570,20 @@ both sides' output.
 Each `entry:` line counts `rc-nonzero`, the jobs that failed alike on both
 sides. Partial failures are allowed and reported; an entry whose every job
 failed alike checks nothing, so an `entry: <name> all-failed` line follows
-and the status is `incomplete`. The exit status is 1
-when a job is a `DIFF`, 2 on an all-failed entry, a timeout (`--timeout`, per run; NEW is not
-run after an OLD timeout), a run that
+and the status is `incomplete`.
+
+An exit status that the tool does not document
+([sea-vc](sea-vc/status.md), [sea-run](sea-run/status.md); the sets are in
+`utils/exit_status.py`) is a failure even when both sides agree: the job is
+`UNDOCUMENTED undocumented-status=old:<n>,new:<n>` instead of `identical`.
+Likewise a job that a signal ends on both sides, a crash, is
+`SIGNAL signal=old:SIGSEGV,new:SIGSEGV`. A `DIFF` or `timeout` line has the
+same fields when a side ended so, and the `total:` line counts these jobs
+(`undocumented=`, `signal=`).
+
+The exit status is 1 when a job is a `DIFF` or has an undocumented exit
+status or a side ended by a signal, 2 on an all-failed entry, a timeout
+(`--timeout`, per run; NEW is not run after an OLD timeout), a run that
 could not start or a matrix flag a build refuses, and 0 when every job is
 identical. `--self-test` checks the masks and key lists without a build.
 

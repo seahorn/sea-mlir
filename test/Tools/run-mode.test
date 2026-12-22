@@ -1,0 +1,12 @@
+// The runs of sea-vc (tools/sea-vc/RunMode.h): every retry reason that can
+// occur in a mode has a next mode, every chain of retries ends, the note of
+// `seam.premises: off` names each fallback, and a retry is no exit status.
+RUN: sea-run-mode-test | FileCheck %s
+CHECK: table: ok
+CHECK: termination: ok
+CHECK: chain: ok
+CHECK: outcome: ok
+CHECK: failures: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

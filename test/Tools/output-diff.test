@@ -155,6 +155,12 @@ BTLINE: status: fail
 RUN: %{od} --agent | FileCheck %s --check-prefix=AGENT
 AGENT: STATUS:
 
+// A timeout ends the child processes of the run too.
+RUN: mkdir %t/hang && sed 's|@BIN@|%sea_bin|' %t/wrap-hang.sh > %t/hang/sea-vc && chmod +x %t/hang/sea-vc
+RUN: not %{od} --old %t/hang --new %t/hang %sea_src_root/test/VC/abs.mlir --matrix %t/hang.matrix --timeout 1 | FileCheck %s --check-prefix=HANG
+HANG: timeout side=old (new not run)
+RUN: %python -c "import os, sys; pids = open(sys.argv[1]).read().split(); live = [p for p in pids if os.path.exists('/proc/' + p)] if sys.platform == 'linux' else []; sys.exit(not pids or bool(live))" %t/hang/child.pids
+
 //--- matrix
 seam sea-vc: --lower --seam --seam-stats --brunch-stats
 plain sea-vc: --brunch-stats
@@ -227,6 +233,17 @@ exit $rc
 rc=$?
 echo 'one extra line' >&2
 exit $rc
+//--- hang.matrix
+plain sea-vc: --brunch-stats
+//--- wrap-hang.sh
+#!/bin/sh
+# a run with a child process, as --split-asserts; the child ignores SIGTERM
+case " $* " in
+*--help-hidden*) exec "@BIN@/sea-vc" "$@" ;;
+esac
+(trap '' TERM; exec sleep 300) &
+echo $! >> "$(dirname "$0")/child.pids"
+wait
 //--- wrap-rc.sh
 #!/bin/sh
 "@BIN@/sea-vc" "$@"

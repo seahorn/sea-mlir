@@ -18,6 +18,12 @@
 // RUN: sea-vc %s --program=mixed --lower --seam --seam-stats --ack-stride | FileCheck %s --check-prefix=MIXED
 // RUN: sea-vc %s --program=plain --lower --seam --seam-stats --ack-stride | FileCheck %s --check-prefix=PLAIN
 // RUN: sea-vc %s --program=split --lower --seam --seam-stats --ack-stride | FileCheck %s --check-prefix=SPLIT
+// The run @reach abandons for a broken promise reports no checks: one
+// summary, the answering run's.
+// RUN: sea-vc %s --program=reach --lower --seam --reach --seam-check > %t.reachcheck 2>&1
+// RUN: grep -c 'vc.ack-stride-reach-retry' %t.reachcheck | FileCheck %s --check-prefix=REACHCHECK
+// RUN: grep -c '^seam-check: ' %t.reachcheck | FileCheck %s --check-prefix=REACHCHECK
+// REACHCHECK: {{^}}1{{$}}
 // The stride rule in the Ackermann lowering (docs/design/PtrIndex.md
 // section 5). @apart: reads of the initial memory at e[i].f (stride 24,
 // field 8) and e[j].g (field 16), inbounds: 24i + 8 = 24j + 16 has no

@@ -239,6 +239,13 @@ RUN: printf -- '--log --log-file\n' > %t/root/docs/agents/sea-vc/x.md
 RUN: printf 'x: X (docs/agents/sea-vc/x.md):\n  --only-here - x\n  --log - x\n  --log-file - x\n' > %t/hh.txt
 RUN: not %python %S/Inputs/agent-options-check.py %t/root %t/hh.txt | FileCheck %s --check-prefix=NODOC
 NODOC: options.missing-docs: only-here docs/agents/sea-vc/x.md
+# Also one that is a member of an options struct in a header.
+RUN: mkdir -p %t/root-header/tools/sea-vc %t/root-header/docs/agents/sea-vc
+RUN: printf '#include "A.h"\n' > %t/root-header/tools/sea-vc/sea-vc.cpp
+RUN: printf 'struct S { llvm::cl::opt<bool> a{"only-here", llvm::cl::desc("x")}; };\n' > %t/root-header/tools/sea-vc/A.h
+RUN: cp %t/root/docs/agents/sea-vc/x.md %t/root-header/docs/agents/sea-vc/x.md
+RUN: not %python %S/Inputs/agent-options-check.py %t/root-header %t/hh.txt | FileCheck %s --check-prefix=NODOC-HEADER
+NODOC-HEADER: options.missing-docs: only-here docs/agents/sea-vc/x.md
 RUN: printf 'General options:\n  --only-here - x\n' > %t/hh2.txt
 RUN: not %python %S/Inputs/agent-options-check.py %t/root %t/hh2.txt | FileCheck %s --check-prefix=NOHELP
 NOHELP: options.missing-help: only-here

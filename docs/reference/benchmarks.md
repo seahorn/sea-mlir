@@ -155,6 +155,9 @@ timeout is the configuration's, capped by its tier (smoke 60 s, quick
 
 The gate fails (exit status 1) on:
 
+- an exit status of `sea-vc` that
+  [Exit status codes](../agents/sea-vc/status.md) does not list
+  (`undocumented-status`), on every job and tier;
 - a verdict other than the expected one for a `sat` or `unsat` job
   (`WRONG` for a flipped verdict; a timeout, unknown or error counts too);
 - a replay mismatch (`sea-vc` exit status 2), unless a premise violation
@@ -192,7 +195,9 @@ parallel by default.
 `bench.py establish <suite|family>...` runs the default configuration and
 writes `expected`, `tier`, `time` and `established` into the manifests.
 `sat` and `unsat` become the expected verdict; a timeout, unknown,
-memory-out or error becomes `unknown-ok` with tier `hard`. It prints
+memory-out or error becomes `unknown-ok` with tier `hard`. A run with an
+undocumented exit status is not recorded (`UNDOCUMENTED-STATUS:`, exit
+status 1). It prints
 `HARNESS-DISAGREE:` when a verdict differs from `harness-expected`. An
 expected verdict is an observation: review the diff in the benchmark
 repository before committing it, and explain any verdict that disagrees

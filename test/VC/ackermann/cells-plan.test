@@ -91,6 +91,15 @@
 // GAP: vc.cells-plan-reads-unknown: 1
 // GAP: vc.cells-plan-reads-inb-gap: 1
 // GAP: vc.cells-plan-groups: 1
+// The answer is about the address, not SeaM's ARM rule: the same without it.
+// RUN: sea-vc %t/gap.mlir --ack-cells-plan --lower --seam --seam-arm=0 2>&1 | FileCheck %s --check-prefix=GAP
+// Nor does ARM separation (--ack-arm) drop the pair, with or without the
+// rule; the rule's counters stay off with the rule.
+// RUN: sea-vc %t/gap.mlir --lower --seam --ackermannize=on --ack-arm 2>&1 | FileCheck %s --check-prefix=GAPARM
+// RUN: sea-vc %t/gap.mlir --lower --seam --seam-stats --ackermannize=on --ack-arm --seam-arm=0 2>&1 | FileCheck %s --check-prefix=GAPARM --implicit-check-not=seam.rule.arm.
+// GAPARM: vc.ackermann-arm-cross-base-pairs: 0
+// GAPARM: vc.ackermann-constraints: 1
+// GAPARM: vc.ack-arm: on
 //
 // big: a read at b2 + i, b2 of size 2^63 (too big for the plan), and one
 // at b1 + j: the first is unknown, not planned on another base. ARM still

@@ -917,7 +917,7 @@ int runReach(ProgramOp program, llvm::ArrayRef<ReachTarget> targets,
         if (rc) {
           // a rerun (sea-vc's retries) prints its own records; an error
           // prints the targets answered so far
-          if (rc > 0)
+          if (rc != kReachRerun)
             emitRecords();
           return rc;
         }

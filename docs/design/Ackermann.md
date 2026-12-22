@@ -485,8 +485,18 @@ Three classes (`armApart`, `Ackermann.hh`):
 The premise classes need SeaM's premises on and a read whose every
 provenance an A-INB condition names: a read with an address of
 `Rules::armInbGap` (a node over an absolute base whose stride-1 index
-holds a base) takes only the exact class. They run after the ownership
-drop, on what it leaves.
+holds a base) takes only the exact class. This is a property of the
+address: `--seam-arm=0`, which turns off the rewriter's ARM decisions, does
+not change it, here or in the plan. They run after the ownership drop, on
+what it leaves.
+
+With `--seam-arm=0` the run does not state the A-INB condition of an
+address that only ARM reads as a pointer (it has no pointer view):
+`conditions=` of `seam.premises:` does not count it, `seam.out-of-object:`
+and `--seam-out-of-object=fallback` do not see its violation, and
+`--eq-audit` may leave its pairs undecided. An unsat does not rest on it (a
+dropped constraint only adds models), and a sat is still checked against
+the dropped pairs.
 
 Why not a second ownership drop. The premise classes are the ownership
 drop with ARM identifying the objects, and share all of its accounting:
@@ -520,10 +530,9 @@ at one index is impossible, and would be a lowering bug
 (`vc.ackermann-inconsistent`, status 2, not `own-broken`). Size0 and
 cross-base: as the ownership drop.
 
-`vc.ack-arm: on | exact-only | off-no-seam | off-no-ackermann |
-off-seam-words`; with the switch, `vc.ackermann-arm-reads` (reads with a
-map) and the three pair counters. Not on the words path (`--seam-words`
-records no access origins).
+`vc.ack-arm: on | exact-only | off-no-ackermann | off-seam-words`; with the
+switch, `vc.ackermann-arm-reads` (reads with a map) and the three pair
+counters. Not on the words path (`--seam-words` records no access origins).
 
 Measured (`--lower --seam`, one run each, Debug build): nki
 `sweep-scatter-N2-D5-K3-pmax2-fmax1-good` 0 interval, 0 size0, 2442

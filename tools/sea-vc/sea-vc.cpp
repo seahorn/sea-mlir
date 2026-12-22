@@ -8,11 +8,17 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "AckOptions.h"
 #include "AgentGuideText.h"
 #include "ArithStats.h"
+#include "ArmStep.h"
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "MemWatch.h"
+#include "NarrowCheck.h"
+#include "NarrowOptions.h"
+#include "NarrowStep.h"
+#include "RunMode.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
@@ -128,6 +134,13 @@
 
 using namespace mlir;
 using namespace llvm;
+using sea::vcrun::Answer;
+using sea::vcrun::CompanionMode;
+using sea::vcrun::RetryReason;
+using sea::vcrun::RunKind;
+using sea::vcrun::RunMode;
+using sea::vcrun::RunOutcome;
+using sea::vcrun::Status;
 
 // The --help categories: one per docs page docs/agents/sea-vc/<name>.md
 // (the option details); --agent gives the workflows.
@@ -869,10 +882,8 @@ static cl::opt<bool> ackOwn("ack-own",
                             cl::init(false), cl::cat(catAckermann),
                             sea::helpPageOnly);
 
-static cl::opt<bool>
-    ackArm("ack-arm",
-           cl::desc("With --seam: Ackermann ARM separation; default off"),
-           cl::init(false), cl::cat(catAckermann), sea::helpPageOnly);
+// --ack-arm
+static sea::vcrun::AckOptions ackOptions{catAckermann};
 
 static cl::opt<bool>
     ackCellsPlan("ack-cells-plan",
@@ -929,22 +940,8 @@ static constexpr const char *ownBrokenMessage =
     "object; the answer is not built on it (run without --ack-own / "
     "--ack-arm)";
 
-static cl::opt<bool>
-    narrowOffsets("narrow-offsets",
-                  cl::desc("With --seam + Ackermann: compare in-object reads "
-                           "at k bits (rests on A-INB); default off"),
-                  cl::init(false), cl::cat(catSeam));
-
-static cl::opt<uint64_t> narrowCheckRlimit(
-    "narrow-check-rlimit",
-    cl::desc("z3 rlimit per --narrow-check obligation; default 50000000"),
-    cl::init(50000000), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    narrowCheck("narrow-check",
-                cl::desc("With --narrow-offsets: prove each narrowed index "
-                         "(exit 7 if unproven); default off"),
-                cl::init(false), cl::cat(catSeam));
+// --narrow-offsets, --narrow-check, --narrow-check-rlimit
+static sea::vcrun::NarrowOptions narrowOptions{catSeam};
 
 static cl::opt<bool>
     seamStride("seam-stride",
@@ -1354,7 +1351,6 @@ static cl::opt<bool> seamLeafSplitPartial(
     cl::desc("With --seam: R-LEAVES with undecided leaves too; default off"),
     cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
-enum class CompanionMode { Off, Exact, Check, Assume };
 static cl::opt<CompanionMode> ptrCompanion(
     "ptr-companion",
     cl::desc(
@@ -4553,14 +4549,13 @@ int main(int argc, char **argv) {
     return fail("--seam-words needs --seam");
   if (wordsCheck && seamWords == WordsMode::Off)
     return fail("--words-check needs --seam-words");
-  if (narrowCheck && !narrowOffsets)
-    return fail("--narrow-check needs --narrow-offsets");
+  if (std::optional<std::string> violated = narrowOptions.violatedByCheck())
+    return fail(*violated);
   if (ackOwn && !seam)
     return fail("--ack-own needs --seam (it rests on A-INB and A-OWN of the "
                 "accesses SeaM records)");
-  if (ackArm && !seam)
-    return fail("--ack-arm needs --seam (its maps are those of the accesses "
-                "SeaM records)");
+  if (std::optional<std::string> violated = ackOptions.check(seam))
+    return fail(*violated);
   if (ackCellsPlan && !seam)
     return fail("--ack-cells-plan needs --seam (its objects are those of "
                 "the accesses SeaM records)");
@@ -4597,12 +4592,9 @@ int main(int argc, char **argv) {
     if (!sea::solver::parseLogic(z3Logic, why))
       return fail("--z3-logic: unknown logic '" + z3Logic + "': " + why);
   }
-  if (narrowOffsets && !seam)
-    return fail("--narrow-offsets needs --seam (it rests on A-INB of the "
-                "accesses SeaM records)");
-  if (narrowOffsets && seamWords != WordsMode::Off)
-    return fail("--narrow-offsets does not support --seam-words (the words "
-                "boundary records no read addresses)");
+  if (std::optional<std::string> violated =
+          narrowOptions.violatedByOffsets(seam, seamWords != WordsMode::Off))
+    return fail(*violated);
   if (vcJoinCases && joinEncoding != sea::JoinEncoding::Ite)
     return fail("--vc-join-cases builds the ite joins: needs --vc-join=ite");
   if ((vcCasesReorder || vcCasesDropDefault) && !vcJoinCases)
@@ -4786,15 +4778,10 @@ int main(int argc, char **argv) {
     trail.setTrace(std::vector<std::string>(seamTrace.begin(), seamTrace.end()),
                    &errs());
   trail.setKeep(checkOn || auditOn);
-  // the report of --seam-check (printed after the verdict) and its verdict
-  std::string checkReport;
-  std::string auditReport;
-  uint64_t checkInvalid = 0;
-  // of checkInvalid: premise-false firings (--seam-check)
-  uint64_t checkPremiseFalse = 0;
-  // --narrow-check: narrowed indices whose obligation is not proven valid
-  // (unknown, unexpressible)
-  uint64_t narrowUnproven = 0;
+  // the self-checks of the runs so far, as far as they count for the answer
+  // (CheckResults.h says which do); printed after the verdict. runToEnd and
+  // checkAxiomConsistency add to it, no run does
+  sea::vcrun::CheckResults checks;
   if (!program)
     return fail(programName.empty() ? "no sea.program in input"
                                     : "no program named '" + programName + "'");
@@ -5974,7 +5961,6 @@ int main(int argc, char **argv) {
     unsigned leafStructural = 0;
   } splitPart;
   // --split-auto: the pick run (no solver) and its ranking
-  bool splitPickRun = false;
   struct SplitCandidate {
     Value value;
     std::string name, loc;
@@ -6024,24 +6010,6 @@ int main(int argc, char **argv) {
   bool iteStatsDone = false;
   uint64_t splitArithNodes = 0;
   size_t splitIntRecorded = 0;
-  // One run of the VC and the solver. Returns kRetryWithoutPremises when an
-  // access leaves its object statically and --seam-out-of-object=fallback.
-  constexpr int kRetryWithoutPremises = -1;
-  // --reach: a model that breaks a GEP promise the stride rule relied on
-  // reruns every query without the rule (a counterexample does not: it is
-  // an answer, PtrIndex.md section 5)
-  constexpr int kRetryWithoutStride = -2;
-  // a sat answer under A-PTRINT: rerun with the exact companion (the
-  // counterexample may rest on the premise)
-  constexpr int kRetryExactCompanion = -3;
-  // an unsat whose query has axiom instances: the consistency query is due
-  // before the verdict (UninterpretedFunctions.md, 9.6); and the consistency
-  // runs (the query's side conditions, with or without the instances), whose
-  // answer is a status: 0 sat, kUfConsUnsat unsat, 3 unknown
-  constexpr int kCheckAxiomConsistency = -4;
-  constexpr int kUfConsUnsat = 20;
-  enum class UfCons { Off, With, Without };
-  UfCons ufConsRun = UfCons::Off;
   // --replay-original: the confirmed counterexample of the lowered program,
   // run on the input program as it was before any pass (sea::replayOriginal).
   // It must fail the same assertion (its own location, stopLocOf): else the
@@ -6051,7 +6019,7 @@ int main(int argc, char **argv) {
   auto replayOnOriginal = [&](sea::solver::Model &replayModel,
                               sea::SeaOpSem &sem, sea::OpSemContext &ctx,
                               const sea::RunResult &lowRun,
-                              bool ptrIntCheck) -> int {
+                              bool ptrIntCheck) -> Status {
     const char *skip = nullptr;
     if (!lower && !sinkAssumes)
       skip = "no lowering: the same program";
@@ -6065,7 +6033,7 @@ int main(int argc, char **argv) {
       rec.text = std::string("replay.original: skipped (") + skip + ")";
       gOut->emit(rec);
       gOut->flush();
-      return 0;
+      return Status::Ok;
     }
     sea::ProgramOp orig;
     for (auto p : originalModule->getOps<sea::ProgramOp>())
@@ -6075,7 +6043,7 @@ int main(int argc, char **argv) {
       sea::diag::error("vc.replay-original-impossible",
                        "no program named '" + program.getSymName().str() +
                            "' in the input");
-      return 1;
+      return Status::Error;
     }
     Phase phase("replay-original");
     sea::OriginalReplay o =
@@ -6257,14 +6225,14 @@ int main(int argc, char **argv) {
     }
     gOut->flush();
     if (match || otherAssert)
-      return 0;
+      return Status::Ok;
     if (undetermined) {
       sea::diag::warn("vc.replay-original-undetermined",
                       Twine("sat, but the replay on the original program "
                             "decides nothing: ") +
                           undetermined +
                           (o.run.message.empty() ? "" : ": " + o.run.message));
-      return 0;
+      return Status::Ok;
     }
     if (o.run.deferredCount) {
       sea::diag::error(
@@ -6277,7 +6245,7 @@ int main(int argc, char **argv) {
               "inconclusive and the program has a memory-safety error",
           o.run.deferredAt ? std::optional<Location>(o.run.deferredAt->getLoc())
                            : std::nullopt);
-      return 4;
+      return Status::PremiseBroken;
     }
     sea::diag::error(
         "vc.replay-original-mismatch",
@@ -6288,12 +6256,23 @@ int main(int argc, char **argv) {
             ": the lowering changed what the program does (a bug in a pass, "
             "or a program whose behavior depends on where placement puts "
             "its objects, such as a pointer compare across objects)");
-    return 6;
+    return Status::OriginalMismatch;
   };
-  CompanionMode companionMode = ptrCompanion;
-  bool strideOn = ackStride;
   unsigned vcRuns = 0; // vc.phase run=
-  auto runVc = [&](bool inb, bool mayRetry, const char *note) -> int {
+  // one encoding and solver run in a mode (RunMode.h), its self-checks'
+  // results in runChecks; called by runVc below only
+  auto encodeAndSolve = [&](const RunMode &mode,
+                            sea::vcrun::CheckResults &runChecks) -> RunOutcome {
+    const bool inb = mode.premises;
+    const bool strideOn = mode.stride;
+    const sea::vcrun::ArmGate armGate(ackOptions, seamWords != WordsMode::Off,
+                                      mode);
+    const bool pickRun = mode.kind == RunKind::SplitPick;
+    const bool consistencyRun =
+        mode.kind == RunKind::ConsWith || mode.kind == RunKind::ConsWithout;
+    auto fail = [](const Twine &msg) -> RunOutcome {
+      return sea::vcrun::statusOf(::fail(msg));
+    };
     checkIrUnchanged("before a VC run");
     ++vcRuns;
     // vc-time: this run's (a retry or a split part starts from zero)
@@ -6308,6 +6287,8 @@ int main(int argc, char **argv) {
       vcLaps.lap(name);
     };
     expr::ExprFactory efac;
+    // after efac: it holds terms
+    sea::vcrun::NarrowStep narrowStep(narrowOptions, mode);
     sea::ValueNames names(program);
     expr::SeaMOptions seamOpts;
     seamOpts.assumePremises = inb;
@@ -6320,9 +6301,11 @@ int main(int argc, char **argv) {
     seamOpts.shadowKeyCopy = seamShadowKeyCopy;
     seamOpts.checkInbPremise = seamCheckInbPremise;
     // own reads with their loads' execution conditions: also for the
-    // stride rule's model check (AckermannModel::strideBroken)
-    seamOpts.trackOwnReads =
-        narrowOffsets || ackOwn || ackStride || ackCellsPlan || ackArm;
+    // stride rule's model check (AckermannModel::strideBroken); --ack-arm
+    // asks for them on the words path too, where it is off: no effect on the
+    // query, but on the counts of nodes and cache hits
+    seamOpts.trackOwnReads = narrowStep.asked() || ackOwn || ackStride ||
+                             ackCellsPlan || armGate.asked();
     seamOpts.layoutDecide = seamLayout;
     seamOpts.pruneSize0 = seamPruneSize0;
     seamOpts.wideAccess = seamWide;
@@ -6376,9 +6359,9 @@ int main(int argc, char **argv) {
                                                  : WalkResult::advance();
                        })
                        .wasInterrupted());
-    sem.setPtrCompanion(companionMode != CompanionMode::Off,
-                        companionMode == CompanionMode::Assume,
-                        companionMode == CompanionMode::Check);
+    sem.setPtrCompanion(mode.companion != CompanionMode::Off,
+                        mode.companion == CompanionMode::Assume,
+                        mode.companion == CompanionMode::Check);
     sem.setLambdaMemory(lambdaMem);
     // --mem=lambda: SeaHorn's per-write simplification (docs/design/Lambda.md):
     // one z3 context and simplifier cache for the VC, `:rewriter.flat false`;
@@ -6476,7 +6459,7 @@ int main(int argc, char **argv) {
     // candidates of --split-auto's pick run (ite-valued addresses)
     std::unique_ptr<sea::SplitRun> splitRun;
     std::unique_ptr<sea::SplitCensus> census;
-    if (splitPickRun) {
+    if (pickRun) {
       // the Boolean candidates only for --split-candidates (--split-auto's
       // pick run installs no guard hook)
       census = std::make_unique<sea::SplitCensus>(splitCandidatesOpt);
@@ -6508,14 +6491,14 @@ int main(int argc, char **argv) {
           [&meter](const sea::EncodeProgress &p) { (*meter)(p); });
     }
     if (failed(vcgen.genVc(program, ctx)))
-      return 1;
+      return Status::Error;
     lap("encode");
     if (splitRun) {
       if (!splitRun->failure().empty()) {
         sea::diag::error(splitRun->unstable() ? "vc.split-unstable"
                                               : "vc.split-target",
                          "cannot split: " + splitRun->failure());
-        return 1;
+        return Status::Error;
       }
       splitPart.levels.clear();
       for (const sea::SplitLevel &l : splitRun->levels()) {
@@ -6568,14 +6551,14 @@ int main(int argc, char **argv) {
         sea::diag::error("vc.rewrite-log-runs",
                          "--rewrite-log: one VC run with --simplify per "
                          "process (this one makes another)");
-        return 1;
+        return Status::Error;
       }
       if (sem.seamRewriter()->cache().size()) {
         sea::diag::error("vc.rewrite-log-cache",
                          "--rewrite-log: the rewriter's cache is not empty "
                          "before the final pass (a cached result would not "
                          "be in the log)");
-        return 1;
+        return Status::Error;
       }
       rwRawQuery = sea::mkQuery(ctx);
       rwLog = std::make_unique<expr::arena::RewriteLog>(efac);
@@ -6583,7 +6566,7 @@ int main(int argc, char **argv) {
       std::string err;
       if (!rwLog->start({rwRawQuery}, rewriteLog, err)) {
         sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
-        return 1;
+        return Status::Error;
       }
       rwRawSides.assign(side.begin(), side.end());
       rwRawProps.assign(ctx.guarantees().begin(), ctx.guarantees().end());
@@ -6611,10 +6594,10 @@ int main(int argc, char **argv) {
     expr::Expr query = reach ? sea::mkReachQuery(ctx) : sea::mkQuery(ctx);
     // the consistency query of axiom instances: the side conditions without
     // the negated property, and without the instances (Without)
-    if (ufConsRun != UfCons::Off) {
+    if (consistencyRun) {
       const auto &ax = sem.axiomSidePositions();
       std::set<size_t> skip;
-      if (ufConsRun == UfCons::Without)
+      if (mode.kind == RunKind::ConsWithout)
         skip.insert(ax.begin(), ax.end());
       expr::ExprVector kept;
       for (size_t x = 0; x < side.size(); ++x)
@@ -6670,13 +6653,13 @@ int main(int argc, char **argv) {
                 "': the prefix fn. is reserved for uninterpreted functions "
                 "(docs/design/UninterpretedFunctions.md, D6); the VC makes "
                 "every constant name, so this is a bug in the naming");
-        return 1;
+        return Status::Error;
       }
       sea::diag::error("vc.ptr-erase-name-clash",
                        "two distinct VC constants are both named '" + clash +
                            "' (after the pointer sort is erased they would "
                            "be one constant)");
-      return 1;
+      return Status::Error;
     }
     lap("mkquery");
     if (rwLog) {
@@ -6718,7 +6701,7 @@ int main(int argc, char **argv) {
         sea::diag::error("vc.ack-reduction-name-clash",
                          "--simplify-ackermann: a fresh constant's name '" +
                              clash + "' is taken");
-        return 1;
+        return Status::Error;
       }
       const auto &st = ackReduction->stats();
       if (st.arrays != st.reduced)
@@ -6740,7 +6723,7 @@ int main(int argc, char **argv) {
         if (!rwLog->ackermann(query, reduced, ackReduction->body(), arrays,
                               reads, ackReduction->lemmas(), err)) {
           sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
-          return 1;
+          return Status::Error;
         }
       }
       query = reduced;
@@ -6773,12 +6756,12 @@ int main(int argc, char **argv) {
                          "--rewrite-log: rule calls inside a rule call (" +
                              std::to_string(st.nested) +
                              "): their cached results are not in the log");
-        return 1;
+        return Status::Error;
       }
       std::string err;
       if (!rwLog->finish({query}, err)) {
         sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
-        return 1;
+        return Status::Error;
       }
       rwLogLines = [st](sea::stats::Report &r) {
         r.line("rwlog.firings").value(st.firings);
@@ -6859,7 +6842,7 @@ int main(int argc, char **argv) {
     // the unknown hint counts its open alias questions (only then: a DAG
     // walk after the solver); a reference, the nodes are hash-consed
     expr::Expr hintQuery;
-    if (!splitOn && !splitPickRun && !reach && sem.seamRewriter())
+    if (!splitOn && !pickRun && !reach && sem.seamRewriter())
       hintQuery = query;
     if (simplifyPhase)
       SEA_PHASE_END(*simplifyPhase).kv("nodes-made", efac.nodesMade());
@@ -7023,14 +7006,14 @@ int main(int argc, char **argv) {
         if (sameObjectOpen.count(n)) {
           ++aliasOpen["same-object"];
           ++aliasOpen["all"];
-          if (splitPickRun)
+          if (pickRun)
             ++splitSameObjectOpen;
         }
         if (expr::isOpX<expr::IS_OVERLAP>(n) && sem.seamRewriter()) {
           ++aliasOpen[aliasKind(expr::Expr(n->arg(0)), expr::Expr(n->arg(2)),
                                 aliasOpenPairs)];
           ++aliasOpen["all"];
-          if (splitPickRun)
+          if (pickRun)
             openOverlaps.push_back(n);
         }
         if (auto it = memOpOpenAt.find(n); it != memOpOpenAt.end()) {
@@ -7079,7 +7062,7 @@ int main(int argc, char **argv) {
     // --split-auto's pick run: each candidate (an ite-valued address) by
     // the open alias questions whose pointers contain its term; no solver
     // (sea/VC/Split.h, SplitCensus)
-    if (splitPickRun) {
+    if (pickRun) {
       census->attribute(sem, openOverlaps, splitMaxPaths);
       // --split-candidates: the array reads of the query at the solver
       // boundary (Ackermann pairs their indices), by the candidates in
@@ -7087,7 +7070,7 @@ int main(int argc, char **argv) {
       if (splitCandidatesOpt) {
         expr::Expr solverQuery = sem.solverTerm(query);
         if (!solverQuery)
-          return 1; // vc.memop-term-at-boundary
+          return Status::Error; // vc.memop-term-at-boundary
         splitReads = census->attributeReads(sem, solverQuery);
         splitArithNodes =
             census->attributeArith(sem, solverQuery, splitMaxPaths);
@@ -7247,7 +7230,7 @@ int main(int argc, char **argv) {
               .kv("candidates", splitCandidates.size())
               .kv("vc-time", sea::secondsText(splitPickSeconds));
         });
-      return 0;
+      return Answer::None;
     }
     // the layout (obj.k = <numeral>: unconditional conjuncts of the query,
     // stated at the boundary, SeaOpSem::withLayoutFacts), for pairs that are
@@ -7266,17 +7249,10 @@ int main(int argc, char **argv) {
     // the stride rule's record (--ack-stride; the plain boundary only: the
     // words path expands the nodes first and record nothing)
     expr::AccessOrigins accessOrigins;
-    // --narrow-offsets: with the premises only (A-INB implies them; a run
-    // without them, such as the out-of-object fallback, narrows nothing)
-    const bool narrowOn = narrowOffsets && inb && sem.seamRewriter();
-    // --ack-own: the same premises
+    // --ack-own: with the premises only (A-INB implies them)
     const bool ownOn = ackOwn && inb && sem.seamRewriter();
-    // --ack-arm: the exact class needs no premise; the others A-INB (inb).
-    // Not on the words path (it records no access origins)
-    const bool armOn =
-        ackArm && sem.seamRewriter() && seamWords == WordsMode::Off;
     // a pair may be dropped on A-INB + A-OWN (the model's own-broken)
-    const bool ownDropOn = ownOn || (armOn && inb);
+    const bool ownDropOn = ownOn || armGate.premiseClasses();
     // --ack-cells-plan: the same premises (A-INB, A-SEP); not on the words
     // path (it records no access origins)
     const bool cellsPlanOn = ackCellsPlan && inb && sem.seamRewriter() &&
@@ -7307,7 +7283,7 @@ int main(int argc, char **argv) {
         // at every index read; SeaM-initial-words.md rev 3, point 6)
         expr::Expr bytesQ = sem.solverTerm(before);
         if (!bytesQ)
-          return 1;
+          return Status::Error;
         expr::ExprVector defs;
         for (const expr::InitialWords::Census &c : words->census()) {
           if (!c.chosen)
@@ -7372,7 +7348,7 @@ int main(int argc, char **argv) {
           sea::diag::error("vc.words-check-failed",
                            "the word query differs from the byte query: a "
                            "bug in the initial-words encoding");
-          return 2;
+          return Status::ReplayMismatch;
         }
         if (r != sea::solver::SolverResult::UNSAT)
           sea::diag::warn("vc.words-check-unknown",
@@ -7384,14 +7360,15 @@ int main(int argc, char **argv) {
     } else {
       // the stride rule's record: the address each read had before the
       // nodes were expanded (the query only); also --narrow-offsets'
-      if ((strideOn || narrowOn || ownOn || cellsPlanOn || armOn) &&
+      if ((strideOn || narrowStep.on() || ownOn || cellsPlanOn ||
+           armGate.on()) &&
           sem.seamRewriter())
         sem.seamRewriter()->recordAccesses(&accessOrigins);
       query = sem.solverTerm(query);
       if (sem.seamRewriter())
         sem.seamRewriter()->recordAccesses(nullptr);
       if (!query)
-        return 1; // vc.memop-term-at-boundary
+        return Status::Error; // vc.memop-term-at-boundary
       lap("solver-term");
     }
     if (originsOn) {
@@ -7422,7 +7399,7 @@ int main(int argc, char **argv) {
       return true;
     };
     if (ptrSortLeft(query))
-      return 1;
+      return Status::Error;
     // cross-object decisions whose A-INB premise names no recorded access
     // (seam::Rules::checkInbPremise)
     if (sem.seamRewriter()) {
@@ -7441,165 +7418,41 @@ int main(int argc, char **argv) {
                             ex);
       }
     }
-    // --narrow-offsets (docs/design/Ackermann.md, "Narrowed offsets"): the
-    // read indices whose every select is an own read of a program load (at
-    // the load's own address, Rules::noteOwnReads) into one object of size
-    // N > 0, with that object's erased base and k (2^k >= N); the read
-    // addresses for the check. --ack-own ("The ownership drop") takes the
-    // indices whose every address is in one known object of size N > 0,
-    // also those of selects the boundary made (a memory operation's reads,
-    // store-map expansion, wide expansion: not own, or shared), in its own
-    // table; shadow reads and indices with more than kMaxAddrs addresses are
-    // in neither.
-    expr::NarrowTable narrowTable, ownTable;
+    // --ack-own ("The ownership drop"): the read indices whose every address
+    // is in one known object of size N > 0, also those of selects the
+    // boundary made (a memory operation's reads, store-map expansion, wide
+    // expansion: not own, or shared); shadow reads and indices with more
+    // than kMaxAddrs addresses are not in the table
+    expr::NarrowTable ownTable;
     uint64_t ownBoundaryIndices = 0;
-    struct NarrowSite {
-      expr::Expr key, base;
-      unsigned k;
-      std::vector<expr::Expr> addrs;
-    };
-    std::vector<NarrowSite> narrowSites;
-    struct {
-      uint64_t indices = 0, notOwn = 0, shared = 0, shadow = 0, noObject = 0,
-               size = 0, many = 0;
-    } narrowSkip;
-    // the narrowed indices whose object's base is / is not a multiple of
-    // 2^k (read from the placement's numeral, BaseRegistry::alignedTo):
-    // bvadd(base, zext(low_k)) is carry-free in the first case
-    uint64_t narrowBaseAligned = 0, narrowBaseUnaligned = 0;
-    if (narrowOn || ownOn) {
-      const auto &rules = sem.seamRewriter()->rules();
-      const expr::BaseRegistry &reg = vcgen.baseRegistry();
-      // in a deterministic order (the check's lines)
-      std::vector<const expr::AccessOrigins::Entry *> entries;
-      for (const auto &kv : accessOrigins.byIndex)
-        entries.push_back(&kv.second);
-      std::sort(entries.begin(), entries.end(),
-                [](const auto *a, const auto *b) {
-                  return a->key->getId() < b->key->getId();
-                });
-      for (const expr::AccessOrigins::Entry *e : entries) {
-        ++narrowSkip.indices;
-        if (e->many) {
-          ++narrowSkip.many;
-          continue;
+    if (narrowStep.on() || ownOn) {
+      assert(sem.seamRewriter() &&
+             "--narrow-offsets / --ack-own without --seam");
+      sea::vcrun::ReadObjects readObjects(accessOrigins, vcgen.baseRegistry(),
+                                          sem.seamRewriter()->rules());
+      // before narrowStep, which asks for fewer of the reads: the terms are
+      // made in the order of the reads with or without it
+      if (ownOn)
+        for (const auto *read : readObjects.inOrder()) {
+          if (read->many || read->shadow)
+            continue;
+          const sea::vcrun::ReadObjects::Object &o = readObjects.of(*read);
+          if (o.state != sea::vcrun::ReadObjects::Object::State::Known)
+            continue;
+          ownTable.byIndex.emplace(read->key.get(),
+                                   expr::NarrowTable::Entry{o.base, o.k});
+          ownBoundaryIndices += read->shared || read->notOwn;
         }
-        if (e->shadow) {
-          ++narrowSkip.shadow;
-          continue;
-        }
-        // --narrow-offsets: a load's own reads only (its use lemma);
-        // --ack-own also takes the selects the boundary made
-        bool narrowOk = true;
-        if (e->shared) {
-          ++narrowSkip.shared;
-          narrowOk = false;
-        } else if (e->notOwn) {
-          ++narrowSkip.notOwn;
-          narrowOk = false;
-        }
-        if (!narrowOk && !ownOn)
-          continue;
-        expr::Expr base;
-        const expr::ObjectBase *obj = nullptr;
-        NarrowSite site;
-        bool ok = !e->addrs.empty();
-        for (const expr::Expr &a : e->addrs) {
-          // the address, or each leaf of an ite of addresses (a pointer
-          // phi), is in one object
-          std::vector<expr::Expr> leaves, stack{a};
-          while (!stack.empty() && ok) {
-            expr::Expr x = stack.back();
-            stack.pop_back();
-            if (expr::isOpX<expr::ITE>(x)) {
-              stack.push_back(expr::Expr(x->arg(1)));
-              stack.push_back(expr::Expr(x->arg(2)));
-              continue;
-            }
-            leaves.push_back(x);
-            if (leaves.size() > expr::Ackermannizer::kMaxSplitLeaves)
-              ok = false;
-          }
-          for (const expr::Expr &x : leaves) {
-            if (!ok)
-              break;
-            std::optional<expr::seam::PtrView> v = rules.view(x);
-            const expr::ObjectBase *o = v ? reg.lookup(v->base) : nullptr;
-            if (!o || (base && base != v->base)) {
-              ok = false;
-              break;
-            }
-            base = v->base;
-            obj = o;
-          }
-          if (!ok)
-            break;
-          site.addrs.push_back(a);
-        }
-        if (!ok) {
-          narrowSkip.noObject += narrowOk;
-          continue;
-        }
-        if (obj->size.isZero() || obj->size.getActiveBits() > 63) {
-          narrowSkip.size += narrowOk;
-          continue;
-        }
-        unsigned k = std::max(1u, (obj->size - 1).getActiveBits()); // 2^k >= N
-        site.key = e->key;
-        site.base = rules.erase(base);
-        site.k = k;
-        if (ownOn) {
-          ownTable.byIndex.emplace(e->key.get(),
-                                   expr::NarrowTable::Entry{site.base, k});
-          ownBoundaryIndices += !narrowOk;
-        }
-        if (!narrowOn || !narrowOk)
-          continue;
-        narrowTable.byIndex.emplace(e->key.get(),
-                                    expr::NarrowTable::Entry{site.base, k});
-        ++(expr::BaseRegistry::alignedTo(*obj, k) ? narrowBaseAligned
-                                                  : narrowBaseUnaligned);
-        narrowSites.push_back(std::move(site));
-      }
+      narrowStep.build(readObjects);
     }
-    // ARM over the reads' addresses (--ack-arm, --ack-cells-plan): per read
-    // index, the join of the ARM maps of the addresses its selects had
-    // before the boundary, and whether one has a provenance no A-INB
-    // condition names (Rules::armInbGap); none for an index with more than
-    // kMaxAddrs addresses, a shadow read, or no address
-    std::optional<expr::AddrRangeAnalysis> armAnalysis;
-    if (armOn || cellsPlanOn)
-      armAnalysis.emplace(vcgen.baseRegistry());
-    auto armOfIndex = [&](const expr::AccessOrigins::Entry &e)
-        -> std::optional<expr::ArmTable::Entry> {
-      if (e.many || e.shadow || e.addrs.empty())
-        return std::nullopt;
-      const auto &rules = sem.seamRewriter()->rules();
-      std::optional<expr::ArmTable::Entry> r;
-      for (const expr::Expr &ad : e.addrs) {
-        const expr::AddrRangeMap &x = armAnalysis->alpha(ad);
-        if (!r)
-          r = expr::ArmTable::Entry{x, false};
-        else
-          r->map = r->map.join(x);
-        r->gap = r->gap || rules.armInbGap(ad, 1);
-      }
-      return r;
-    };
-    // --ack-arm's table (docs/design/Ackermann.md, "ARM separation")
-    expr::ArmTable armTable;
-    if (armOn) {
-      const expr::BaseRegistry &reg = vcgen.baseRegistry();
-      const auto &rules = sem.seamRewriter()->rules();
-      for (const auto &kv : accessOrigins.byIndex)
-        if (auto e = armOfIndex(kv.second))
-          armTable.byIndex.emplace(kv.first, std::move(*e));
-      for (const expr::ObjectBase &o : reg.objects())
-        armTable.keyOf.emplace(rules.erase(o.term).get(), o.order);
-      armTable.nonZero = [&reg](unsigned key) {
-        return key < reg.size() && !reg.objects()[key].size.isZero();
-      };
-      armTable.premises = inb;
+    // ARM over the reads' addresses, for --ack-arm and --ack-cells-plan
+    std::optional<sea::vcrun::ReadArmMaps> armMaps;
+    sea::vcrun::ArmStep armStep(armGate);
+    if (armGate.on() || cellsPlanOn) {
+      assert(sem.seamRewriter() &&
+             "--ack-arm / --ack-cells-plan without --seam");
+      armMaps.emplace(vcgen.baseRegistry(), sem.seamRewriter()->rules());
+      armStep.build(accessOrigins, *armMaps);
     }
     // uninterpreted functions (--fp-math=uf, sea.uf calls; docs/design/
     // UninterpretedFunctions.md, sections 5 and 7): every application
@@ -7624,7 +7477,7 @@ int main(int argc, char **argv) {
             "quantifier or lambda (--mem=lambda memories use them), and an "
             "application under a binder is not lowered "
             "(docs/design/UninterpretedFunctions.md, section 5)");
-        return 1;
+        return Status::Error;
       }
       query = ufAck.lower(query);
       ufLowered = ufAck.applicationTerms() > 0;
@@ -7636,7 +7489,7 @@ int main(int argc, char **argv) {
                 "' (a sea.uf symbol such as f.1.arg against f's names): "
                 "rename the declaration "
                 "(docs/design/UninterpretedFunctions.md, section 7)");
-        return 1;
+        return Status::Error;
       }
       if (ufLowered && originsOn)
         origins = origins.through(
@@ -7681,12 +7534,10 @@ int main(int argc, char **argv) {
     deciderOpt.maxLeaves = ackDeciderLeaves;
     deciderOpt.maxLeafPairs = ackDeciderLeafPairs;
     ack.setDecider(ackDecider, deciderOpt);
-    if (narrowOn)
-      ack.setNarrow(&narrowTable);
+    narrowStep.apply(ack);
     if (ownOn)
       ack.setOwn(&ownTable);
-    if (armOn)
-      ack.setArm(&armTable);
+    armStep.apply(ack);
     if (strideOn && !accessOrigins.byIndex.empty()) {
       ack.setAccessOrigins(&accessOrigins);
       std::unordered_set<expr::ENode *> size0;
@@ -7754,12 +7605,10 @@ int main(int argc, char **argv) {
       expr::Ackermannizer dry;
       dry.setValues(layoutValues);
       dry.setDecider(ackDecider, deciderOpt);
-      if (narrowOn)
-        dry.setNarrow(&narrowTable);
+      narrowStep.apply(dry);
       if (ownOn)
         dry.setOwn(&ownTable);
-      if (armOn)
-        dry.setArm(&armTable);
+      armStep.apply(dry);
       if (strideOn && !accessOrigins.byIndex.empty()) {
         dry.setAccessOrigins(&accessOrigins);
         std::unordered_set<expr::ENode *> size0;
@@ -7783,7 +7632,7 @@ int main(int argc, char **argv) {
               o.size.getActiveBits() <= 63, o.align, o.name};
       uint64_t inbGapReads = 0;
       // the join of the ARM maps of the access addresses of every select
-      // merged into the read (armOfIndex); none if one has no usable record
+      // merged into the read (ReadArmMaps); none if one has no usable record
       auto readMap = [&](size_t a,
                          size_t k) -> std::optional<expr::AddrRangeMap> {
         const auto &rd = dry.arrays()[a].reads[k];
@@ -7792,7 +7641,7 @@ int main(int argc, char **argv) {
           auto it = accessOrigins.byIndex.find(sel->arg(1));
           if (it == accessOrigins.byIndex.end())
             return std::nullopt;
-          std::optional<expr::ArmTable::Entry> e = armOfIndex(it->second);
+          std::optional<expr::ArmTable::Entry> e = armMaps->of(it->second);
           if (!e)
             return std::nullopt;
           // a provenance no A-INB condition names (Rules::armInbGap): the
@@ -7889,10 +7738,10 @@ int main(int argc, char **argv) {
           os << "pair " << p.array << " " << p.k << " " << p.l << "\n";
         return success();
       };
-      if (ufConsRun == UfCons::Off &&
+      if (!consistencyRun &&
           failed(sea::writeFileAtomic(ackDumpPairs, body, "vc.ack-dump-pairs",
                                       "--ack-dump-pairs")))
-        return 1;
+        return Status::Error;
     }
     lap("ackermannize");
     SEA_PHASE_END(ackPhase)
@@ -7942,10 +7791,10 @@ int main(int argc, char **argv) {
         const std::string trailPath =
             splitOn ? modelTrailOut + ".part" + std::to_string(splitPartId)
                     : modelTrailOut;
-        if (ufConsRun == UfCons::Off &&
+        if (!consistencyRun &&
             failed(sea::writeFileAtomic(trailPath, body, "vc.model-trail-out",
                                         "--model-trail-out")))
-          return 1;
+          return Status::Error;
       }
       lap("model-trail");
     }
@@ -8223,6 +8072,9 @@ int main(int argc, char **argv) {
     // fail only if it executes (the check is path-insensitive), so they
     // stay. --seam-out-of-object=fallback runs again without them.
     if (inb && sem.seam() && sem.inbStaticViolationCount()) {
+      const bool dropPremises =
+          seam && seamOutOfObject == OutOfObject::Fallback &&
+          sea::vcrun::nextMode(mode, RetryReason::OutOfObject);
       using expr::seam::Landing;
       const unsigned inObj = sem.outOfObjectCount(Landing::Object);
       const unsigned shr = sem.outOfObjectCount(Landing::Shared);
@@ -8235,7 +8087,7 @@ int main(int argc, char **argv) {
       const unsigned wrap = sem.outOfObjectWrapCount();
       // what the verdict rests on, by class
       std::string what;
-      if (mayRetry)
+      if (dropPremises)
         what = "running without the premises (--seam-out-of-object=fallback)";
       else {
         what = "the premises stay";
@@ -8276,8 +8128,8 @@ int main(int argc, char **argv) {
       for (const std::string &n : sem.inbViolationNotes())
         os << "seam.out-of-object-at: " << n << "\n";
       os.flush();
-      if (mayRetry)
-        return kRetryWithoutPremises;
+      if (dropPremises)
+        return RunOutcome::retry(RetryReason::OutOfObject);
     }
     // --split-check: the construction of each level, by z3 (rlimit), on the
     // solver's terms (the boundary of the query): its case conditions are
@@ -8336,7 +8188,7 @@ int main(int argc, char **argv) {
         sea::diag::error("vc.split-check-failed",
                          "a split level is not exhaustive or not exact (a "
                          "bug in the case split construction)");
-        return 5;
+        return Status::CheckFailed;
       }
       if (unknownAny)
         sea::diag::warn("vc.split-check-unknown",
@@ -8350,7 +8202,7 @@ int main(int argc, char **argv) {
     if (!vcgenOnly && !terms) {
       solver = makeSolver(/*limits=*/true);
       if (!solver)
-        return 1;
+        return Status::Error;
     }
     if (vcTypecheckPlant)
       query = expr::mk<expr::AND>(
@@ -8371,16 +8223,16 @@ int main(int argc, char **argv) {
         sea::diag::error("vc.ill-typed",
                          "the query is ill-typed (a bug in the VC): " +
                              os.str().substr(0, 400));
-        return 1;
+        return Status::Error;
       }
     }
     // no solver knows the pointer sort: every boundary erases it first;
     // checked again here (after the lowerings that rebuild the query)
     if (ptrSortLeft(query))
-      return 1;
+      return Status::Error;
     // add reports (through sea::diag) a query the backend cannot encode
     if (solver && !solver->add(query))
-      return 1;
+      return Status::Error;
     // --split-smt2: the part's query (the solver's SMT-LIB), also without a
     // solver of the verdict (--vcgen-only)
     if (!splitSmt2.empty()) {
@@ -8389,7 +8241,7 @@ int main(int argc, char **argv) {
       if (!ps) {
         printer = makeSolver();
         if (!printer || !printer->add(query))
-          return 1;
+          return Status::Error;
         ps = printer.get();
       }
       std::string path =
@@ -8402,7 +8254,7 @@ int main(int argc, char **argv) {
                 return success();
               },
               "vc.split-smt2", "--split-smt2")))
-        return 1;
+        return Status::Error;
       printStats(
           [&](sea::stats::Report &r) { r.line("split.smt2").value(path); });
     }
@@ -8477,15 +8329,7 @@ int main(int argc, char **argv) {
           r.line("vc.ack-own-boundary-indices").value(ownBoundaryIndices);
         }
       }
-      // --ack-arm: whether it ran, with the premise classes or the exact one
-      // only (and why not); its counters are vc.ackermann-arm-*
-      if (ackArm)
-        r.line("vc.ack-arm")
-            .value(seamWords != WordsMode::Off ? "off-seam-words"
-                   : !armOn                    ? "off-no-seam"
-                   : !ackOn                    ? "off-no-ackermann"
-                   : !inb                      ? "exact-only"
-                                               : "on");
+      armStep.report(r, ackOn);
       // --ack-cells-plan: whether it ran (and why not), its counters
       if (ackCellsPlan) {
         r.line("vc.cells-plan")
@@ -8504,33 +8348,7 @@ int main(int argc, char **argv) {
         if (relaxOn)
           r.line("vc.ack-relax-candidates").value(relaxQ.facts.size());
       }
-      // --narrow-offsets: whether it ran (and why not), what it narrowed
-      if (narrowOffsets) {
-        const auto &as = ack.stats();
-        r.line("vc.narrow")
-            .value(!narrowOn ? "off-no-premises"
-                   : !ackOn  ? "off-no-ackermann"
-                             : "on");
-        if (narrowOn && ackOn) {
-          r.line("vc.narrow-indices").value(narrowSkip.indices);
-          r.line("vc.narrow-eligible").value(narrowSites.size());
-          r.line("vc.narrow-base-aligned").value(narrowBaseAligned);
-          r.line("vc.narrow-base-unaligned").value(narrowBaseUnaligned);
-          r.line("vc.narrow-skip-not-own").value(narrowSkip.notOwn);
-          r.line("vc.narrow-skip-shared-boundary").value(narrowSkip.shared);
-          r.line("vc.narrow-skip-no-object").value(narrowSkip.noObject);
-          r.line("vc.narrow-skip-shadow").value(narrowSkip.shadow);
-          r.line("vc.narrow-skip-size").value(narrowSkip.size);
-          r.line("vc.narrow-skip-many").value(narrowSkip.many);
-          r.line("vc.narrow-skip-shape").value(as.narrowShape);
-          r.line("vc.narrow-reads").value(as.narrowReads);
-          r.line("vc.narrow-objects").value(as.narrowObjects);
-          r.line("vc.narrow-k-max").value(as.narrowKMax);
-          r.line("vc.narrow-pairs").value(as.narrowPairs);
-          r.line("vc.narrow-pair-bits").value(as.narrowPairBits);
-          r.line("vc.narrow-mixed").value(as.narrowMixed);
-        }
-      }
+      narrowStep.report(r, ackOn ? &ack.stats() : nullptr);
       r.line("vc.defs").value(vcDefs == VcDefs::Inline ? "inline"
                               : vcDefs == VcDefs::Nest ? "nest"
                               : vcDefs == VcDefs::Eq   ? "eq"
@@ -8602,12 +8420,7 @@ int main(int argc, char **argv) {
         vcAssumes.site(Name::ANull, "seam", count("premise.a-null"));
         vcAssumes.site(Name::ANoWrap, "seam", count("premise.a-nowrap"));
       }
-      // --narrow-offsets: every narrowed read rests on the A-INB of its
-      // access; the k-bit pairs compare two of them
-      if (narrowOn && ackOn) {
-        vcAssumes.site(Name::AInb, "narrow-reads", ack.stats().narrowReads);
-        vcAssumes.site(Name::AInb, "narrow-pairs", ack.stats().narrowPairs);
-      }
+      narrowStep.assumes(vcAssumes, ackOn ? &ack.stats() : nullptr);
       // A-SEP, also without --seam: the lowering dropped memhavocs that
       // are no-ops only if no access through another object touches their
       // object's cells
@@ -8719,7 +8532,8 @@ int main(int argc, char **argv) {
               .kv("conditions", sem.inbConditionCount());
         else {
           // note: the run's fallback note, " (...)" or empty
-          sea::stats::Line &l = r.line("seam.premises").value("off").text(note);
+          sea::stats::Line &l =
+              r.line("seam.premises").value("off").text(mode.note());
           // the lowering's drops rest on A-SEP all the same
           if (dropFreshInb)
             l.note("lowering: drop-fresh-memhavoc=" +
@@ -8859,16 +8673,18 @@ int main(int argc, char **argv) {
       // the counters: BRUNCH_STAT lines only, before the time
       audit.counters(r);
       r.line("eq-audit-time").seconds(watch.seconds());
-      raw_string_ostream os(auditReport);
+      raw_string_ostream os(runChecks.audit);
       r.printEach(os, brunchStats);
     };
     // every recorded firing (or a sample) as a validity query,
     // `premise => lhs = rhs`, on the solver of the run. Runs after the
     // counters are printed (the store-map expansion counts smap.expanded).
-    auto runSeamCheck = [&]() {
+    // False: a check has no solver (its error is printed), the run ends with
+    // an error.
+    auto runSeamCheck = [&]() -> bool {
       if (!checkOn)
-        return;
-      raw_string_ostream os(checkReport);
+        return true;
+      raw_string_ostream os(runChecks.report);
       const auto &fs = trail.kept();
       size_t n = fs.size();
       size_t m = (checkSample && checkSample < n) ? checkSample : n;
@@ -8884,6 +8700,12 @@ int main(int argc, char **argv) {
       // up to kFillExpandCheckCap bytes, where an unknown is a failure;
       // above it covered by its theorem, not checked
       uint64_t covered = 0, failed = 0;
+      // on every way out: a check that ends early keeps what it found
+      llvm::scope_exit countResults([&] {
+        runChecks.invalid += invalid;
+        runChecks.fillUnproved += failed;
+        runChecks.premiseFalse += premiseFalse;
+      });
       unsigned ms = seamCheckTimeout * 1000;
       // a fresh solver per query. Hypothesis (measured, not read in z3's
       // source): z3 decides its auto-configuration at the first push, before
@@ -8908,7 +8730,7 @@ int main(int argc, char **argv) {
                         "--seam-check-timeout is not supported for Yices: "
                         "its checks run without a time limit");
       if (!mkCheckSolver())
-        return;
+        return false;
       for (size_t k = 0; k < m; ++k) {
         const expr::RewriteTrail::Firing &f = fs[m == n ? k : k * n / m];
         const expr::RewriteTrail::Context &c = trail.context(f.ctx);
@@ -8956,7 +8778,7 @@ int main(int argc, char **argv) {
         if (!expr::isOpX<expr::TRUE>(prem)) {
           std::unique_ptr<sea::solver::Solver> cs = mkCheckSolver();
           if (!cs)
-            return;
+            return false;
           sea::Stopwatch pwatch;
           sea::solver::SolverResult pr =
               cs->add(prem) ? cs->check() : sea::solver::SolverResult::UNKNOWN;
@@ -9027,7 +8849,7 @@ int main(int argc, char **argv) {
         expr::Expr q = expr::mk<expr::AND>(prem, diff);
         std::unique_ptr<sea::solver::Solver> cs = mkCheckSolver();
         if (!cs)
-          return;
+          return false;
         sea::Stopwatch qwatch;
         sea::solver::SolverResult res =
             cs->add(q) ? cs->check() : sea::solver::SolverResult::UNKNOWN;
@@ -9098,204 +8920,35 @@ int main(int argc, char **argv) {
         os << " unknown-rlimit=" << unknownRlimit;
       os << " premise-false=" << premiseFalse;
       os << "\n";
-      checkInvalid += invalid + failed + premiseFalse;
-      checkPremiseFalse += premiseFalse;
+      return true;
     };
 
     // --narrow-offsets: each narrowed index against its representative
-    // (--seam-check or --narrow-check; no rule trail needed)
-    auto runNarrowCheck = [&]() {
-      // --narrow-offsets: for each narrowed index i = base + S (the query's,
-      // before the lowering), the premise bound: under the layout and the
-      // A-INB of each of its read addresses a (inBounds(a, 1): what the
-      // executing load's A-INB gives for the byte it reads), S <u 2^k;
-      // `layout && inb && !(S <u 2^k)` must be unsat. That then i' = base +
-      // zext(low_k(S)) = i is the LowBits lemma (its unit test; proved in
-      // seam-lean), not checked per run. It proves inb => S < 2^k, never
-      // inb itself (the discharge of A-INB is a bounds check of the program).
-      if ((!checkOn && !narrowCheck) || !narrowOn || !ackOn)
-        return;
-      raw_string_ostream os(checkReport);
-      // a fresh solver per obligation (released after it), bounded by z3's
-      // resource limit (deterministic), not by time
-      auto mkCheckSolver = [&]() -> std::unique_ptr<sea::solver::Solver> {
-        sea::solver::Limits cl;
-        cl.rlimit = narrowCheckRlimit;
-        sea::solver::SolverConfig cc = solverConfig;
+    // (--seam-check or --narrow-check; no rule trail needed). False: as
+    // runSeamCheck
+    auto runNarrowCheck = [&]() -> bool {
+      if ((!checkOn && !narrowOptions.check) || !narrowStep.on() || !ackOn)
+        return true;
+      const uint64_t rlimit = narrowOptions.checkRlimit;
+      auto makeCheckSolver = [&] {
+        sea::solver::Limits limits;
+        limits.rlimit = rlimit;
         // the solver's default configuration (no push): the obligations are
         // bit-vector arithmetic that its preprocessing settles
-        return sea::solver::makeSolver(efac, auxBackend(), cl, cc);
+        return sea::solver::makeSolver(efac, auxBackend(), limits,
+                                       solverConfig);
       };
-      uint64_t nValid = 0, nInvalid = 0, nUnknown = 0, nUnexpr = 0;
-      uint64_t nSyntactic = 0; // of nValid: the bound is a premise conjunct
-      expr::Expr layout = sem.layoutFacts();
-      std::unordered_map<expr::ENode *, expr::Expr> narrowFree;
-      // the indices the lowering narrowed (an eligible index it did not:
-      // vc.narrow-skip-shape, or an array it kept)
-      std::unordered_set<expr::ENode *> narrowedKeys;
-      for (const auto &kv : ack.narrowedSelects())
-        narrowedKeys.insert(kv.second.select->arg(1));
-      uint64_t nNarrowed = 0, nNotNarrowed = 0;
-      for (const NarrowSite &site : narrowSites) {
-        if (!narrowedKeys.count(site.key.get())) {
-          ++nNotNarrowed;
-          os << "narrow-check-not-narrowed: index="
-             << expr::RewriteTrail::text(site.key, 300) << "\n";
-          continue;
-        }
-        ++nNarrowed;
-        unsigned w = ack.lowBits().width(site.key);
-        expr::Expr rest;
-        if (!w ||
-            !expr::Ackermannizer::splitBase(site.key, site.base, w, rest)) {
-          ++nUnexpr;
-          os << "narrow-check-unexpressible: index="
-             << expr::RewriteTrail::text(site.key, 300) << " why=shape\n";
-          continue;
-        }
-        // the premise bound only: S = i - base below 2^k. That i' =
-        // base + zext(low_k(S)) equals i for such S is the LowBits lemma
-        // (low_k rebuilt = extract(k-1, 0, S)), checked by its unit test,
-        // not per run
-        expr::Expr bound =
-            expr::op::bv::bvnum(expr::mpz_class(1UL) << site.k, w, efac);
-        expr::ExprVector conj{layout};
-        std::string why;
-        bool expressible = true;
-        for (const expr::Expr &a : site.addrs) {
-          bool violated = false;
-          expr::Expr c = sem.seamRewriter()->rules().inBounds(a, 1, violated);
-          c = c ? sem.solverTerm(c, why) : c;
-          if (!c || violated) {
-            expressible = false;
-            break;
-          }
-          conj.push_back(c);
-        }
-        if (!expressible) {
-          ++nUnexpr;
-          os << "narrow-check-unexpressible: index="
-             << expr::RewriteTrail::text(site.key, 300) << " why=premise\n";
-          continue;
-        }
-        conj.push_back(expr::mk<expr::NEG>(expr::mk<expr::BULT>(rest, bound)));
-        std::unique_ptr<sea::solver::Solver> cs = mkCheckSolver();
-        if (!cs)
-          return;
-        // first with the reads as free constants: valid for every value
-        // of them is valid for the arrays' values (no array reasoning: the
-        // obligation is about the offset arithmetic); a model of that one
-        // may break the arrays' congruence, so it is checked again with
-        // the reads (sat there: invalid)
-        expr::Expr concrete = expr::mknary<expr::AND>(conj.begin(), conj.end());
-        expr::Expr ob = concrete;
-        {
-          std::unordered_map<expr::ENode *, expr::Expr> memo;
-          std::vector<expr::Expr> keep;
-          ob = expr::ackermann_detail::rewriteDag(
-              ob, memo, keep, [](expr::ENode *n) { return expr::Expr(n); },
-              [&](expr::ENode *n, SmallVectorImpl<expr::Expr> &kids) {
-                // a sum's summands in one order (by node id): the offset
-                // of the premise and of the index are then one node
-                if (expr::isOpX<expr::BADD>(n)) {
-                  std::sort(kids.begin(), kids.end(),
-                            [](const expr::Expr &a, const expr::Expr &b) {
-                              return a->getId() < b->getId();
-                            });
-                  return efac.mkNary(n->op(), kids.begin(), kids.end());
-                }
-                if (!expr::isOpX<expr::SELECT>(n))
-                  return expr::ackermann_detail::withKids(n, kids);
-                unsigned wv = ack.lowBits().width(expr::Expr(n));
-                auto it = narrowFree.find(n);
-                if (it == narrowFree.end())
-                  it = narrowFree
-                           .emplace(
-                               n, expr::op::bv::bvConst(
-                                      expr::mkTerm<std::string>(
-                                          "narrow.read." +
-                                              std::to_string(narrowFree.size()),
-                                          efac),
-                                      wv))
-                           .first;
-                return it->second;
-              });
-        }
-        // syntactic first: a premise conjunct bvule(S, c) with c < 2^k over
-        // the same (canonical) S is the bound itself (the in-bounds
-        // condition of a load at base + S, A-INB's `off <= size - units`);
-        // z3's incremental solver bit-blasts S instead of seeing it
-        // (through ites of one condition on both sides: a pointer phi's
-        // offset under the ite of its leaves' conditions)
-        expr::mpz_class kmax = (expr::mpz_class(1UL) << site.k);
-        std::function<bool(expr::ENode *, expr::ENode *)> bounds =
-            [&](expr::ENode *sv, expr::ENode *pv) -> bool {
-          if (expr::isOpX<expr::AND>(pv)) {
-            for (size_t q = 0; q < pv->arity(); ++q)
-              if (bounds(sv, pv->arg(q)))
-                return true;
-            return false;
-          }
-          if (expr::isOpX<expr::BULE>(pv) && pv->arg(0) == sv &&
-              expr::op::bv::isBvNum(expr::Expr(pv->arg(1))))
-            return expr::ackermann_detail::reducedValue(
-                       expr::Expr(pv->arg(1))) < kmax;
-          if (expr::isOpX<expr::ITE>(sv) && expr::isOpX<expr::ITE>(pv) &&
-              sv->arg(0) == pv->arg(0))
-            return bounds(sv->arg(1), pv->arg(1)) &&
-                   bounds(sv->arg(2), pv->arg(2));
-          return false;
-        };
-        bool syntactic = false;
-        if (expr::isOpX<expr::AND>(ob) && ob->arity() >= 2) {
-          expr::Expr last(ob->arg(ob->arity() - 1)); // !(S <u 2^k)
-          if (expr::isOpX<expr::NEG>(last) &&
-              expr::isOpX<expr::BULT>(last->arg(0)))
-            for (size_t q = 0; q + 1 < ob->arity() && !syntactic; ++q)
-              syntactic = bounds(last->arg(0)->arg(0), ob->arg(q));
-        }
-        if (syntactic) {
-          ++nValid;
-          ++nSyntactic;
-          continue;
-        }
-        bool added = cs->add(ob);
-        sea::solver::SolverResult res =
-            added ? cs->check() : sea::solver::SolverResult::UNKNOWN;
-        // no timeout is set: a canceled check ran out of the rlimit
-        bool rlimitHit = added && res == sea::solver::SolverResult::UNKNOWN &&
-                         hitRlimit(*cs, narrowCheckRlimit, 0, 0);
-        if (res == sea::solver::SolverResult::SAT) {
-          std::unique_ptr<sea::solver::Solver> cc = mkCheckSolver();
-          if (!cc)
-            return;
-          bool cadded = cc->add(concrete);
-          res = cadded ? cc->check() : sea::solver::SolverResult::UNKNOWN;
-          rlimitHit = cadded && res == sea::solver::SolverResult::UNKNOWN &&
-                      hitRlimit(*cc, narrowCheckRlimit, 0, 0);
-        }
-        if (res == sea::solver::SolverResult::UNSAT) {
-          ++nValid;
-        } else if (res == sea::solver::SolverResult::SAT) {
-          ++nInvalid;
-          os << "narrow-check-invalid: index="
-             << expr::RewriteTrail::text(site.key, 300) << " k=" << site.k
-             << "\n";
-        } else {
-          ++nUnknown;
-          os << "narrow-check-unknown: index="
-             << expr::RewriteTrail::text(site.key, 300)
-             << (rlimitHit ? " reason=rlimit" : "") << "\n";
-        }
-      }
-      os << "narrow-check: indices=" << nNarrowed
-         << " checked=" << (nValid + nInvalid + nUnknown) << " valid=" << nValid
-         << " invalid=" << nInvalid << " unknown=" << nUnknown
-         << " unexpressible=" << nUnexpr << " not-narrowed=" << nNotNarrowed
-         << " syntactic=" << nSyntactic << "\n";
-      checkInvalid += nInvalid;
-      if (narrowCheck)
-        narrowUnproven += nUnknown + nUnexpr;
+      // no timeout is set: a canceled check ran out of the rlimit
+      auto limitHit = [&](sea::solver::Solver &s) {
+        return hitRlimit(s, rlimit, 0, 0);
+      };
+      raw_string_ostream os(runChecks.report);
+      sea::vcrun::NarrowCheck check = sea::vcrun::checkNarrowed(
+          narrowStep.sites(), ack, sem, makeCheckSolver, limitHit, os);
+      runChecks.invalid += check.invalid;
+      if (narrowOptions.check)
+        runChecks.narrowUnproven += check.unknown + check.unexpressible;
+      return check.complete;
     };
     if (terms) {
       // the query of the solver, in the arena term format
@@ -9326,7 +8979,7 @@ int main(int argc, char **argv) {
                   "--smt2 prints such a query)");
         else
           sea::diag::error("vc." + terr.kind, terr.msg);
-        return 1;
+        return Status::Error;
       }
       ts.flush();
       if (gOut->jsonl()) {
@@ -9354,10 +9007,10 @@ int main(int argc, char **argv) {
         r.print(statOut(), false);
       }
       printSeamStats(statOut());
-      runSeamCheck();
-      runNarrowCheck();
+      if (!runSeamCheck() || !runNarrowCheck())
+        return Status::Error;
       runEqAudit();
-      return 0;
+      return Answer::None;
     }
     if (smt2) {
       // the block ids of each guard (kBlockIdsAttr), as SMT-LIB comments:
@@ -9401,10 +9054,10 @@ int main(int argc, char **argv) {
         r.print(statOut(), false);
       }
       printSeamStats(statOut());
-      runSeamCheck();
-      runNarrowCheck();
+      if (!runSeamCheck() || !runNarrowCheck())
+        return Status::Error;
       runEqAudit();
-      return 0;
+      return Answer::None;
     }
 
     auto emitResult = [&](StringRef v) {
@@ -9417,9 +9070,11 @@ int main(int argc, char **argv) {
         });
         return;
       }
-      // a failed --seam-check / unproven --narrow-check (run before the
-      // solve) makes the status 5 / 7: no verdict
-      if ((v == "sat" || v == "unsat") && (checkInvalid || narrowUnproven))
+      // a failed --seam-check / unproven --narrow-check of this run (they ran
+      // before the solve), or a failure that counts of the runs before it,
+      // makes the status 5 / 7: no verdict
+      if ((v == "sat" || v == "unsat") &&
+          (runChecks.forbidVerdict() || checks.forbidVerdict()))
         v = "unknown";
       // --unroll-check-cuts: an unsat is settled by the cut check, at the
       // end of the run
@@ -9488,15 +9143,16 @@ int main(int argc, char **argv) {
       // its checks are its own z3 instance with their own timeout, on terms
       // of the VC only
       runEqAudit();
-      runNarrowCheck();
+      if (!runNarrowCheck())
+        return Status::Error;
       if (checkOn)
         sea::diag::warn("vc.vcgen-only-check-skipped",
                         "--seam-check does not run: --vcgen-only skips it");
       emitResult("none");
-      return 0;
+      return Answer::None;
     }
-    runSeamCheck();
-    runNarrowCheck();
+    if (!runSeamCheck() || !runNarrowCheck())
+      return Status::Error;
     runEqAudit();
     if (reach) {
       // the reach queries (lib/VC/Reach.cpp); the solver above holds the
@@ -9509,6 +9165,8 @@ int main(int argc, char **argv) {
         rl.timeoutMs = solveTimeout * 1000;
         sea::solver::setLimits(s, rl, solverConfig);
       };
+      // a retry a model asked for (withModel returned kReachRerun)
+      std::optional<RetryReason> reachRetry;
       sea::ReachHooks hooks;
       bool first = true;
       hooks.makeSolver = [&]() -> std::unique_ptr<sea::solver::Solver> {
@@ -9542,7 +9200,8 @@ int main(int argc, char **argv) {
                             "the model breaks a GEP promise the stride rule "
                             "relied on (a wrapping offset: UB in LLVM); "
                             "running again without --ack-stride");
-            return kRetryWithoutStride;
+            reachRetry = RetryReason::StridePromise;
+            return sea::kReachRerun;
           }
         }
         expr::ReadCellsModel cells(*inner, query);
@@ -9652,13 +9311,17 @@ int main(int argc, char **argv) {
         gMemWatch->disarm();
       SEA_PHASE_END(reachPhase).kv("targets", reachTargets.size());
       printArenaStats();
+      // before the cut check: an abandoned run answers nothing, and the cut
+      // answer (and the loops file) is written once, by the last run
+      if (reachRetry)
+        return RunOutcome::retry(*reachRetry);
       // --unroll-check-cuts: the cuts are targets of this run (Unroll.md,
       // "Composition with a job")
       if (unrollCheckCuts)
         rc = writeReachedCuts(sea::cutcheck::reachAnswer(
             cutList, sea::reachTargetOps(reachTargets), reachVerdicts, rc,
             &cutAnswer, *gOut, reachUfModel));
-      return rc;
+      return sea::vcrun::statusOf(rc);
     }
     Phase solvePhase("solve");
     sea::Stopwatch solveClock;
@@ -9778,7 +9441,7 @@ int main(int argc, char **argv) {
           },
           expired);
       if (addFailed)
-        return 1;
+        return Status::Error;
       using Stop = expr::AckRelaxOutcome::Stop;
       // after the last round: the whole query, on the solver that has it
       // (incremental: the rounds' solver, given the candidates left)
@@ -9804,7 +9467,7 @@ int main(int argc, char **argv) {
         if (incremental && last) {
           for (size_t i = 0; i < asserted.size(); ++i)
             if (!asserted[i] && !last->add(relaxQ.facts[i]))
-              return 1;
+              return Status::Error;
           solver = std::move(last);
         }
         last.reset();
@@ -9812,7 +9475,7 @@ int main(int argc, char **argv) {
           // the whole query, with what is left of the budget
           solver = makeSolver(/*limits=*/true, leftMs());
           if (!solver || !solver->add(query))
-            return 1;
+            return Status::Error;
         }
         fallback.emplace();
         fallback->kept = relaxQ.facts.size();
@@ -9882,7 +9545,7 @@ int main(int argc, char **argv) {
               .brunch(sea::stats::Brunch::Value);
         r.print(vout(), brunchStats);
       }
-      if (!ackRelaxSmt2.empty() && ufConsRun == UfCons::Off &&
+      if (!ackRelaxSmt2.empty() && !consistencyRun &&
           failed(sea::writeFileAtomic(
               ackRelaxSmt2,
               [&](llvm::raw_ostream &os) {
@@ -9890,14 +9553,14 @@ int main(int argc, char **argv) {
                 return success();
               },
               "vc.ack-relax-smt2", "--ack-relax-smt2")))
-        return 1;
+        return Status::Error;
     } else {
       res = solver->check();
     }
     // an error the backend reported (diag::error): no verdict, the run
     // stops
     if (res == sea::solver::SolverResult::ERROR)
-      return 1;
+      return Status::Error;
     // read once: the log, solve-time and the split line show one value
     const double solveSec = solveClock.seconds();
     SEA_LOG(logSolve, sea::log::Flow)
@@ -9954,10 +9617,10 @@ int main(int argc, char **argv) {
     }
     printArenaStats();
     // a consistency run's answer, no replay
-    if (ufConsRun != UfCons::Off)
-      return res == sea::solver::SolverResult::SAT     ? 0
-             : res == sea::solver::SolverResult::UNSAT ? kUfConsUnsat
-                                                       : 3;
+    if (consistencyRun)
+      return res == sea::solver::SolverResult::SAT     ? Answer::Sat
+             : res == sea::solver::SolverResult::UNSAT ? Answer::Unsat
+                                                       : Answer::Unknown;
     if (res == sea::solver::SolverResult::UNSAT) {
       // axiom instances in the query: the verdict waits for the
       // consistency query (one query, not a split part, a --reach run or
@@ -9966,8 +9629,9 @@ int main(int argc, char **argv) {
       const char *skipped = !withInstances || !ufAxiomsConsistency ? nullptr
                             : splitOn                              ? "split"
                             : unrollCheckCuts ? "unroll-check-cuts"
-                            : checkOn || narrowCheck || auditOn ? "check-mode"
-                                                                : nullptr;
+                            : checkOn || narrowOptions.check || auditOn
+                                ? "check-mode"
+                                : nullptr;
       const bool consistencyDue =
           withInstances && ufAxiomsConsistency && !skipped;
       if (skipped)
@@ -9978,7 +9642,8 @@ int main(int argc, char **argv) {
       if (sem.ptrIntChecking() && sem.companionChecked())
         r.line("seam.ptrint").value("holds");
       r.print(vout(), brunchStats);
-      return consistencyDue ? kCheckAxiomConsistency : 0;
+      return consistencyDue ? RunOutcome::consistencyDue()
+                            : RunOutcome(Answer::Unsat);
     }
     if (res != sea::solver::SolverResult::SAT) {
       emitResult("unknown");
@@ -10065,7 +9730,7 @@ int main(int argc, char **argv) {
                         "the solver returned unknown" +
                             (why.empty() ? std::string() : " (" + why + ")"));
       }
-      return 3;
+      return Answer::Unknown;
     }
     // the stride rule: a model that puts two reads whose constraint it
     // dropped at one index breaks a GEP promise (or a wide access's
@@ -10104,7 +9769,7 @@ int main(int argc, char **argv) {
                       "sat under A-PTRINT (--ptr-companion=assume): the "
                       "counterexample may rest on the premise; running "
                       "again with --ptr-companion=exact");
-      return kRetryExactCompanion;
+      return RunOutcome::retry(RetryReason::SatUnderPtrInt);
     }
     if (sem.ptrIntChecking() && sem.companionChecked())
       printStats([](sea::stats::Report &r) {
@@ -10115,10 +9780,12 @@ int main(int argc, char **argv) {
     // status and its error say why: 1 replay-impossible or an error, 2 a
     // mismatch, 4 a premise, 6 the lowering); a --mem-limit hit in the
     // replay prints its own `result: unknown`
-    auto settleSat = [&](int rc) -> int {
-      emitResult(rc == 0 ? "sat" : "unknown");
+    auto settleSat = [&](Status status) -> RunOutcome {
+      emitResult(status == Status::Ok ? "sat" : "unknown");
       gOut->flush();
-      return rc;
+      if (status == Status::Ok)
+        return Answer::Sat;
+      return status;
     };
 
     auto solverModel = solver->get_model();
@@ -10536,7 +10203,7 @@ int main(int argc, char **argv) {
                 "that keeps the promises, remove the promise of that GEP from "
                 "the input, or strip all GEP promises, and check again",
             gep->getLoc());
-        return settleSat(4);
+        return settleSat(Status::PremiseBroken);
       }
       // no GEP promise broken in the run: a premise of the rule's K or
       // size-0 firings (A-INB, checked below), else the replay errors below
@@ -10585,7 +10252,7 @@ int main(int argc, char **argv) {
                 "breaks; inconclusive (a memory-safety check of the program "
                 "discharges A-INB; without --narrow-offsets the VC does not "
                 "use it)");
-        return settleSat(4);
+        return settleSat(Status::PremiseBroken);
       }
     }
     if (replayFailed && inb && abstractProgram) {
@@ -10645,7 +10312,7 @@ int main(int argc, char **argv) {
                 "them; --seam-premises=0 drops them from the VC only, not "
                 "from the lowering's dropped memhavocs, assume.a-sep)",
             abs.at ? std::optional<Location>(abs.at->getLoc()) : std::nullopt);
-        return settleSat(4);
+        return settleSat(Status::PremiseBroken);
       }
       vout() << "seam.inb-violation: undetermined ("
              << sea::stringifyRunStatus(abs.status)
@@ -10673,7 +10340,7 @@ int main(int argc, char **argv) {
                    : replay.run.message),
           replay.run.at ? std::optional<Location>(replay.run.at->getLoc())
                         : std::nullopt);
-      return settleSat(1);
+      return settleSat(Status::Error);
     }
     // with initial words, a trusted `align` that does not hold makes the
     // annotated fast path read a word the bytes do not form: the word query
@@ -10726,7 +10393,7 @@ int main(int argc, char **argv) {
                              "of an earlier memory version whose cell was "
                              "clobbered" +
                              strideNote);
-      return settleSat(2);
+      return settleSat(Status::ReplayMismatch);
     }
     if (ptrIntCheck && !claimSeen) {
       sea::diag::error("vc.replay-no-failure",
@@ -10735,7 +10402,7 @@ int main(int argc, char **argv) {
                        "(status: " +
                            sea::stringifyRunStatus(replay.run.status) +
                            "): a VC or interpreter bug" + strideNote);
-      return settleSat(2);
+      return settleSat(Status::ReplayMismatch);
     }
     if (!ptrIntCheck && replay.run.status != sea::RunStatus::AssertFailed) {
       sea::diag::error("vc.replay-no-failure",
@@ -10743,14 +10410,14 @@ int main(int argc, char **argv) {
                        "assertion (status: " +
                            sea::stringifyRunStatus(replay.run.status) +
                            "): a VC or interpreter bug" + strideNote);
-      return settleSat(2);
+      return settleSat(Status::ReplayMismatch);
     }
     if (ackModel && ackModel->inconsistent() && !ownExcused)
-      return settleSat(2);
+      return settleSat(Status::ReplayMismatch);
     if (ackRedModel && ackRedModel->inconsistent())
-      return settleSat(2);
+      return settleSat(Status::ReplayMismatch);
     if (ufModel && ufModel->inconsistent())
-      return settleSat(2);
+      return settleSat(Status::ReplayMismatch);
     // sea.uf calls (docs/design/UninterpretedFunctions.md, section 7):
     // functions known by their signature, so the answer is the one for
     // the model's function: run A's values of each (one `fnval:` line per
@@ -10834,7 +10501,7 @@ int main(int argc, char **argv) {
                              "on this axiom)",
                          runB.run.at->getLoc());
         gResultReason = "uf-axiom-violated";
-        return settleSat(4);
+        return settleSat(Status::PremiseBroken);
       }
       const bool confirmed =
           !ptrIntCheck && runB.run.status == sea::RunStatus::AssertFailed;
@@ -10845,7 +10512,7 @@ int main(int argc, char **argv) {
                                : StringAttr()) {
           reportPremiseFailed(premise.getValue(), *runB.run.assertOp, runB.run,
                               replayModel, sem, ctx);
-          return settleSat(4);
+          return settleSat(Status::PremiseBroken);
         }
       if (confirmed) {
         // run B's values of bounded ops other than the reference (within
@@ -10880,7 +10547,7 @@ int main(int argc, char **argv) {
         if (originalModule)
           return settleSat(
               replayOnOriginal(replayModel, sem, ctx, runB.run, ptrIntCheck));
-        return settleSat(0);
+        return settleSat(Status::Ok);
       }
       for (size_t i = 0; i < diffs.size(); ++i) {
         const sea::UfRead &u = *diffs[i];
@@ -10940,7 +10607,7 @@ int main(int argc, char **argv) {
           "--help-page=uf");
       gResultReason = "uf-unconfirmed";
       gUfModelAnswer = true;
-      return settleSat(10);
+      return settleSat(Status::Unconfirmed);
     }
     // a premise assert failed (kPremiseAttr; --symbolic-size=assert): the run
     // breaks a premise the answer would otherwise rest on, not the
@@ -10949,19 +10616,26 @@ int main(int argc, char **argv) {
       if (auto premise = pa->getAttrOfType<StringAttr>(sea::kPremiseAttr)) {
         reportPremiseFailed(premise.getValue(), *pa, replay.run, replayModel,
                             sem, ctx);
-        return settleSat(4);
+        return settleSat(Status::PremiseBroken);
       }
     if (originalModule)
       return settleSat(
           replayOnOriginal(replayModel, sem, ctx, replay.run, ptrIntCheck));
-    return settleSat(0);
+    return settleSat(Status::Ok);
   };
-  // one VC and solver run with its fallbacks (a part of a split, or the
-  // whole query)
-  // the opt-in fallback: a static out-of-object access reruns without the
-  // premises
-  const bool mayDropPremises =
-      seam && seamPremises && seamOutOfObject == OutOfObject::Fallback;
+  auto runVc = [&](const RunMode &mode) -> RunOutcome {
+    sea::vcrun::CheckResults runChecks;
+    RunOutcome outcome = encodeAndSolve(mode, runChecks);
+    outcome.checks = std::move(runChecks);
+    return outcome;
+  };
+  // a retry no mode follows (nextMode): a bug, reported, never an answer
+  auto unhandledRetry = [](RetryReason why) -> Status {
+    sea::diag::error("vc.retry-unhandled",
+                     "a run asks for a retry its mode does not allow (" +
+                         sea::vcrun::text(why) + "): a bug in sea-vc");
+    return Status::Error;
+  };
   // the consistency query of the axiom instances after an unsat
   // (UninterpretedFunctions.md, 9.6): the query's side conditions without
   // the negated property. Sat: consistent. Unsat: once more without the
@@ -10973,30 +10647,37 @@ int main(int argc, char **argv) {
   // program's facts alone are unsat (vacuous). Neither changes the unsat:
   // a vacuity finding, warned about, as a lemma whose ensures is
   // unreachable. The runs print nothing of their own; they take the
-  // premises of the run whose unsat they check (the out-of-object
-  // fallback runs without).
-  auto checkAxiomConsistency = [&](bool premises) -> int {
+  // mode of the run whose unsat they check (its premises, stride rule and
+  // companion) and make no retry. Their self-checks count, but there are none
+  // today: with --seam-check, --narrow-check or --eq-audit the consistency
+  // query is skipped (reason=check-mode).
+  auto checkAxiomConsistency = [&](const RunMode &checked) -> Status {
+    auto run = [&](RunKind kind) -> RunOutcome {
+      RunOutcome o = runVc(checked.as(kind));
+      checks.add(o.checks);
+      if (std::optional<RetryReason> why = o.retryReason())
+        return unhandledRetry(*why);
+      return o;
+    };
     sea::Stopwatch clock;
     sea::out::Emitter quiet(llvm::nulls(), gOut->format());
     sea::out::Emitter *saved = gOut;
     gOut->flush();
     gOut = &quiet;
-    ufConsRun = UfCons::With;
-    int with = runVc(premises, false, "");
-    int without = -1;
-    if (with == kUfConsUnsat) {
-      ufConsRun = UfCons::Without;
-      without = runVc(premises, false, "");
-    }
-    ufConsRun = UfCons::Off;
+    RunOutcome with = run(RunKind::ConsWith);
+    std::optional<RunOutcome> without;
+    if (with.is(Answer::Unsat))
+      without = run(RunKind::ConsWithout);
+    const bool error =
+        with.is(Status::Error) || (without && without->is(Status::Error));
     quiet.flush();
     gOut = saved;
-    const char *answer =
-        with == 0                              ? "consistent"
-        : with == kUfConsUnsat && without == 0 ? "vacuous-with-axioms"
-        : with == kUfConsUnsat && without == kUfConsUnsat ? "vacuous"
-        : with == 1 || without == 1                       ? "error"
-                                                          : "unknown";
+    const char *answer = with.is(Answer::Sat) ? "consistent"
+                         : without && without->is(Answer::Sat)
+                             ? "vacuous-with-axioms"
+                         : without && without->is(Answer::Unsat) ? "vacuous"
+                         : error                                 ? "error"
+                                                                 : "unknown";
     {
       sea::out::Record rec("uf-axioms-consistency");
       rec.str("value", answer)
@@ -11005,8 +10686,8 @@ int main(int argc, char **argv) {
                  " time=" + llvm::formatv("{0:f3}", clock.seconds()).str();
       gOut->emit(rec);
     }
-    if (with == 1 || without == 1)
-      return 1;
+    if (error)
+      return Status::Error;
     if (StringRef(answer) == "vacuous-with-axioms") {
       gOut->flush();
       sea::diag::warn(
@@ -11022,32 +10703,35 @@ int main(int argc, char **argv) {
                       "the consistency query of the axiom instances is "
                       "unknown: the unsat answer stands, not checked for "
                       "vacuity under the axioms");
-    emitResultRecord(checkInvalid || narrowUnproven ? "unknown" : "unsat");
-    return 0;
+    emitResultRecord(checks.forbidVerdict() ? "unknown" : "unsat");
+    return Status::Ok;
   };
-  auto runOnce = [&]() -> int {
-    int rc = runVc(seamPremises, mayDropPremises, "");
-    if (rc == kRetryExactCompanion) {
-      companionMode = CompanionMode::Exact;
-      rc = runVc(seamPremises, mayDropPremises,
-                 " (fallback: sat under A-PTRINT)");
-    }
-    if (rc == kRetryWithoutStride) {
-      strideOn = false;
-      rc = runVc(seamPremises, mayDropPremises,
-                 " (fallback: the model breaks a GEP promise)");
-      if (rc == kRetryExactCompanion) {
-        companionMode = CompanionMode::Exact;
-        rc = runVc(seamPremises, mayDropPremises,
-                   " (fallback: sat under A-PTRINT)");
-      }
-    }
-    // the opt-in fallback (--seam-out-of-object=fallback) keeps the stride
-    // rule: its firings that rest on a premise (K, size-0 bases) are off
-    // without the premises.
-    if (rc == kRetryWithoutPremises) {
-      // the lowering's drops still rest on A-SEP
-      if (dropFreshInb)
+  // a mode's run with its retries (a part of a split, or the whole query):
+  // the status it ends with. A retry changes the mode of this chain only;
+  // the next part starts from its own. The results of the self-checks go to
+  // `checks`: all of the run that ends the chain (an answer, an error, a
+  // retry no mode follows), only the invalid ones of a run before it.
+  auto runToEnd = [&](RunMode mode) -> Status {
+    for (;;) {
+      RunOutcome outcome = runVc(mode);
+      std::optional<RetryReason> why = outcome.retryReason();
+      std::optional<RunMode> next =
+          why ? sea::vcrun::nextMode(mode, *why) : std::nullopt;
+      if (next)
+        checks.addRetried(outcome.checks, sea::vcrun::text(*why));
+      else
+        checks.add(outcome.checks);
+      if (outcome.isConsistencyDue())
+        return checkAxiomConsistency(mode);
+      if (!why)
+        return outcome.status();
+      if (!next)
+        return unhandledRetry(*why);
+      // the opt-in fallback (--seam-out-of-object=fallback): the lowering's
+      // drops still rest on A-SEP. The stride rule stays on: its firings
+      // that rest on a premise (K, size-0 bases) are off without the
+      // premises.
+      if (*why == RetryReason::OutOfObject && dropFreshInb)
         sea::diag::warn("vc.seam-fallback-conditional",
                         Twine("the run without the premises still rests on "
                               "A-SEP: the lowering dropped ") +
@@ -11055,23 +10739,20 @@ int main(int argc, char **argv) {
                             " memhavoc(s) that are no-ops only under A-SEP "
                             "(assume.a-sep), and an access of this program "
                             "leaves its object");
-      rc = runVc(false, false, " (fallback: an access leaves its object)");
-      if (rc == kCheckAxiomConsistency)
-        return checkAxiomConsistency(false);
+      mode = std::move(*next);
     }
-    if (rc == kCheckAxiomConsistency)
-      rc = checkAxiomConsistency(seamPremises);
-    return rc;
   };
-  int rc = 0;
+  RunMode startMode;
+  startMode.premises = seamPremises;
+  startMode.stride = ackStride;
+  startMode.companion = ptrCompanion;
+  Status status = Status::Ok;
   if (splitCandidatesOpt) {
     // --split-candidates: the pick run of --split-auto, listed; no split,
     // no solver
-    rc = [&]() -> int {
-      splitPickRun = true;
-      int prc = runVc(seamPremises, false, "");
-      splitPickRun = false;
-      if (prc)
+    status = [&]() -> Status {
+      Status prc = runToEnd(startMode.as(RunKind::SplitPick));
+      if (prc != Status::Ok)
         return prc;
       // no open question: the address candidates by the read indices that
       // hold them (--split-auto's order has nothing to rank by)
@@ -11228,18 +10909,16 @@ int main(int argc, char **argv) {
       }
       emitResultRecord("none");
       gOut->flush();
-      return 0;
+      return Status::Ok;
     }();
   } else if (!splitOn) {
-    rc = runOnce();
+    status = runToEnd(startMode);
   } else {
-    rc = [&]() -> int {
+    status = [&]() -> Status {
       // --split-auto: the pick run, then the leaves of the top candidate
       if (splitAuto) {
-        splitPickRun = true;
-        int prc = runVc(seamPremises, false, "");
-        splitPickRun = false;
-        if (prc)
+        Status prc = runToEnd(startMode.as(RunKind::SplitPick));
+        if (prc != Status::Ok)
           return prc;
         unsigned shown = 0;
         for (const SplitCandidate &c : splitCandidates) {
@@ -11300,20 +10979,16 @@ int main(int argc, char **argv) {
           gOut->emit(rec);
           gOut->flush();
         }
-        // a fallback in one part (stride, companion) does not carry over
-        const bool strideSaved = strideOn;
-        const CompanionMode companionSaved = companionMode;
-        int prc = runOnce();
-        strideOn = strideSaved;
-        companionMode = companionSaved;
-        if (prc != 0 && prc != 3)
+        // from the start mode: a fallback in one part does not carry over
+        Status prc = runToEnd(startMode);
+        if (prc != Status::Ok && prc != Status::Unknown)
           return prc; // an error or a bug: stop
         const auto &lv = splitPart.levels;
         if (lv.size() < splitPrefix.size()) {
           sea::diag::error("vc.split-unstable",
                            "a part met fewer split levels than its planned "
                            "choices (the encoding is not deterministic)");
-          return 1;
+          return Status::Error;
         }
         // siblings below the prefix, deepest last (run first)
         for (size_t i = splitPrefix.size(); i < lv.size(); ++i)
@@ -11387,7 +11062,7 @@ int main(int argc, char **argv) {
                   " parts (--split-max-parts); " + Twine(splitPartId) +
                   " run, " + Twine(unsigned(todo.size())) +
                   " known left: no verdict");
-          return 1;
+          return Status::Error;
         }
       }
       const char *verdict = nSat       ? "sat"
@@ -11430,39 +11105,41 @@ int main(int argc, char **argv) {
         });
       }
       // as emitResult: the checks' failure statuses (5 / 7) give no verdict
-      emitResultRecord(checkInvalid || narrowUnproven ? "unknown" : verdict);
+      emitResultRecord(checks.forbidVerdict() ? "unknown" : verdict);
       gOut->flush();
-      return nSat || nUnknown == 0 ? 0 : 3;
+      return nSat || nUnknown == 0 ? Status::Ok : Status::Unknown;
     }();
   }
+  int rc = int(status);
   if (auditOn) {
-    statOut() << auditReport;
+    statOut() << checks.audit;
     gOut->flush();
   }
-  if (checkOn || narrowCheck) {
-    statOut() << checkReport;
+  if (checkOn || narrowOptions.check) {
+    statOut() << checks.report;
     gOut->flush();
-    if (checkInvalid > checkPremiseFalse && rc != 1)
+    const uint64_t notValid = checks.invalid + checks.fillUnproved;
+    if (notValid && rc != 1)
       sea::diag::error("seam.check-invalid",
-                       Twine(checkInvalid - checkPremiseFalse) +
+                       Twine(notValid) +
                            " rule firing(s) or narrowed read indices are "
                            "not valid under their premises, or fill "
                            "expansions within the check cap not proved: a "
                            "rewriting bug (seam-check-invalid / "
                            "seam-check-failed / narrow-check-invalid lines)");
-    if (checkPremiseFalse && rc != 1)
+    if (checks.premiseFalse && rc != 1)
       sea::diag::error("seam.check-premise-false",
-                       Twine(checkPremiseFalse) +
+                       Twine(checks.premiseFalse) +
                            " rule firing(s) whose premise is false on every "
                            "execution: a provenance the rules got wrong, an "
                            "access out of its object, or a firing on a dead "
                            "path; do not trust the verdict "
                            "(seam-check-premise-false lines)");
-    if (checkInvalid && rc != 1)
+    if (checks.failed() && rc != 1)
       rc = 5;
-    if (narrowUnproven && (rc == 0 || rc == 3)) {
+    if (checks.narrowUnproven && (rc == 0 || rc == 3)) {
       sea::diag::error("vc.narrow-check-unproven",
-                       Twine(narrowUnproven) +
+                       Twine(checks.narrowUnproven) +
                            " narrowed read index(es) whose --narrow-check "
                            "obligation is not proven (narrow-check-unknown / "
                            "-unexpressible lines): the narrowing of the "

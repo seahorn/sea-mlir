@@ -32,6 +32,16 @@ import time
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exit_status  # noqa: E402
+from run_group import (  # noqa: E402
+    KILL_GRACE,
+    LIVE_GROUPS,
+    LIVE_LOCK,
+    forward_signals,
+    kill_group,
+)
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.abspath(
     os.path.expanduser(
@@ -69,7 +79,9 @@ OUTPUT of run: stats.csv (job config rep wall cpu status verdict + every BRUNCH_
   check-invalid (rc 5: --seam-check / --narrow-check found an invalid rewrite), premise-false (rc 5 with
   only seam-check premise-false firings: invalid=0 failed=0 premise-false>0, no narrow-check invalid; a
   firing whose premise is false on every execution; do not trust the verdict), check-unproven (rc 7:
-  --narrow-check left a narrowed read index unproven).
+  --narrow-check left a narrowed read index unproven),
+  undocumented-status (an exit status outside docs/agents/sea-vc/status.md, utils/exit_status.py, whatever was
+  printed; not a timeout, a signal or a memout).
   budget: --max-nodes / --max-rss exceeded (`result: unknown`, `budget: hit`); gated like unknown / memout:
   a failure of a sat / unsat job (unsolved), allowed on unknown-ok.
   Classified by what sea-vc printed: the verdict is its one `result:` line of stdout, the settled answer (text
@@ -112,6 +124,7 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
     lowering-mismatch (rc 6), original-memory-error (rc 4 under --replay-original) on a gated job,
     replay-impossible (a sat whose model cannot be replayed) unless the job has `replay: impossible`,
     error / inb-violation / premise-failed / promise-broken on a gated job (unknown-ok too; memout there is allowed), sat vs unsat between two configs (DISAGREE-SAT-UNSAT),
+    undocumented-status on any job (every tier, unknown-ok too; the FAIL line has `rc=` and `log=`),
     and (`FAIL: counter ...`, counted apart as counter-failures) a solved job of config `default` whose
     counter breaks its bound or is missing from the output (--no-counters: skip). --tag T: only jobs tagged T
     (`canary`: the small cross-family set, `just bench-canary`).
@@ -153,7 +166,9 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
     A sat that cannot be replayed prints `replay-impossible:`; establish never writes `replay` (curation).
     A premise signal on an undeclared job prints `premise-hint:`; establish never writes `premise-class`. A
     declared job's explained sat (rc 2 / 4, as in gate) is recorded as sat; unsat on a class B job prints
-    PREMISE-B-UNSAT and leaves `expected` as is; a clean sat on a class C job prints PREMISE-C-MISCLASSIFIED.
+    PREMISE-B-UNSAT and leaves the job's fields as they are, like a job that did not run; an undocumented-status
+    run prints UNDOCUMENTED-STATUS, leaves the job's fields as they are (no new `established-by`; the family then
+    counts as a subset) and makes establish exit 1; a clean sat on a class C job prints PREMISE-C-MISCLASSIFIED.
 """
 
 
@@ -434,69 +449,6 @@ def parse_stats(text, stats):
                 stats[f[1]] = f[2].strip()
 
 
-# The process groups of the running sea-vc runs. Each run is a session of
-# its own, so that the wall-clock watchdog kills the check jobs' child
-# sea-vc processes (--check-inb, --split-asserts, --unroll-check-cuts) with
-# their parent; bench.py forwards SIGINT / SIGTERM / SIGHUP to them, as the
-# terminal did when they were in bench.py's process group. A pid is in the
-# set from its start until it is reaped (waitid WNOWAIT first), so no signal
-# reaches a reused pid (macOS, without waitid: a small window). Reentrant:
-# the signal handlers take it in the main thread, a second signal inside
-# the first one's handler too.
-LIVE_GROUPS = set()
-LIVE_LOCK = threading.RLock()
-# seconds between the watchdog's SIGTERM and its SIGKILL of a run's group
-KILL_GRACE = 5
-
-
-def kill_group(pid, sig):
-    """Sends `sig` to the process group of the run `pid` while it is live."""
-    with LIVE_LOCK:
-        if pid not in LIVE_GROUPS:
-            return False
-        try:
-            os.killpg(pid, sig)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            # macOS: EPERM once only zombies are left in the group (an exited,
-            # unreaped leader); Linux signals them. The group is gone either way.
-            if sys.platform != "darwin":
-                raise
-        return True
-
-
-def forward_signals():
-    """SIGINT / SIGTERM / SIGHUP go to every running sea-vc group, then to the
-    handler before (KeyboardInterrupt, or the default action); a signal the
-    caller ignores (nohup) stays ignored."""
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        prev = signal.getsignal(sig)
-        if prev is signal.SIG_IGN or prev is None:
-            continue
-
-        def handler(signum, frame, prev=prev):
-            with LIVE_LOCK:
-                pids = list(LIVE_GROUPS)
-            for pid in pids:
-                try:
-                    os.killpg(pid, signum)
-                except ProcessLookupError:
-                    pass
-                except PermissionError:
-                    # macOS: EPERM once only zombies are left in the group (an exited,
-                    # unreaped leader); Linux signals them. The group is gone either way.
-                    if sys.platform != "darwin":
-                        raise
-            if callable(prev):
-                prev(signum, frame)
-            else:
-                signal.signal(signum, signal.SIG_DFL)
-                os.kill(os.getpid(), signum)
-
-        signal.signal(sig, handler)
-
-
 def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
     args = [vc, mlir] + cfg.get("args", [])
     if cfg.get("solver"):
@@ -654,6 +606,8 @@ def run_one(vc, mlir, cfg, cfgname, job, rep, outdir, timeout, mem):
         printed is None and rc in (16, -signal.SIGABRT, -signal.SIGSEGV)
     ):  # 16: Yices' own out-of-memory exit; an abort / segv under RLIMIT_AS
         verdict = "memout"
+    elif exit_status.undocumented("sea-vc", rc):
+        verdict = "undocumented-status"
     else:
         verdict = "error"
     row = {
@@ -1483,6 +1437,8 @@ def cmd_gate(a):
             expected_mm.append(
                 f"{key} verdict={v} (manifest established: replay-mismatch)"
             )
+        elif v == "undocumented-status":
+            fails.append(f"{v} {key} rc={r['status']} expected={exp} log={r['log']}")
         elif v in ("replay-mismatch", "lowering-mismatch"):
             fails.append(f"{v} {key} expected={exp}")
         elif pc == "C" and v == "sat" and not sig:
@@ -1769,6 +1725,7 @@ def cmd_establish(a):
         if not rs:
             write_manifest(os.path.join(d, "manifest.yaml"), m)
             continue
+        kept = set()  # jobs whose run is not recorded: no provenance either
         for j, r in rs.items():
             v = m["jobs"][j]
             if a.record_counters and r["verdict"] in SOLVED:
@@ -1790,6 +1747,13 @@ def cmd_establish(a):
             if sig and not v.get("premise-class"):
                 # deliberate: establish never writes `premise-class` (curation)
                 print(f"premise-hint: {sn}/{fam}/{j} {premise_hint(r, sig)}")
+            if r["verdict"] == "undocumented-status":
+                # a bug of sea-vc, not an observation: never recorded
+                print(
+                    f"UNDOCUMENTED-STATUS: {sn}/{fam}/{j} rc={r['status']} log={r['log']} (expected left as is)"
+                )
+                kept.add(j)
+                continue
             if a.counters_only:
                 continue
             verdict = r["verdict"]
@@ -1804,6 +1768,7 @@ def cmd_establish(a):
                 print(
                     f"PREMISE-B-UNSAT: {sn}/{fam}/{j} (premise-class B requires a sat; expected left as is)"
                 )
+                kept.add(j)
                 continue
             if verdict in SOLVED:
                 v["expected"] = verdict
@@ -1820,11 +1785,11 @@ def cmd_establish(a):
                     f"HARNESS-DISAGREE: {sn}/{fam}/{j} verdict={r['verdict']} harness-expected={he}"
                 )
         if not a.counters_only:
-            if set(rs) >= set(
-                m["jobs"]
-            ):  # every job of the family has a result: the family block
+            recorded = set(rs) - kept
+            if recorded >= set(m["jobs"]):
+                # every job of the family has a recorded result: the family block
                 m["established"] = dict(est, config=gate_config("default", m))
-                for j in rs:
+                for j in recorded:
                     m["jobs"][j].pop("established-by", None)
             else:  # a subset: the family block and its note stay, the jobs carry the run
                 by_run = {
@@ -1834,7 +1799,7 @@ def cmd_establish(a):
                 }
                 if est["sea-mlir"]["dirty"]:
                     by_run["dirty"] = True
-                for j in rs:
+                for j in recorded:
                     m["jobs"][j]["established-by"] = dict(by_run)
         write_manifest(os.path.join(d, "manifest.yaml"), m)
         print(f"manifest: {d}/manifest.yaml")
@@ -1842,6 +1807,7 @@ def cmd_establish(a):
     for r in rows:
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
     print("verdicts: " + " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    return 1 if counts.get("undocumented-status") else 0
 
 
 def nonneg_float(text):

@@ -1,0 +1,11 @@
+// The Ackermann options of sea-vc (tools/sea-vc/AckOptions.h): the check of
+// --ack-arm, and its gate: the reason, for every combination of its inputs,
+// and in the run after a fallback.
+RUN: sea-ack-options-test | FileCheck %s
+CHECK: check: ok
+CHECK: gate: ok
+CHECK: retry: ok
+CHECK: failures: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

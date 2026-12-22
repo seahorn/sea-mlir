@@ -353,6 +353,7 @@ The lines of this area; what each means is in [Output formats and exit codes](..
 - [`seam-check-failed`](../../reference/output-formats.md#lines-of-seam)
 - [`seam-check-cost`](../../reference/output-formats.md#lines-of-seam)
 - [`narrow-check`](../../reference/output-formats.md#lines-of-seam)
+- [`check-retried-run`](../../reference/output-formats.md#lines-of-seam)
 - [`seam.<counter>`](../../reference/output-formats.md#lines-of-seam)
 
 ## Options

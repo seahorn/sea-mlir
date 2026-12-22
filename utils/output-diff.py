@@ -21,9 +21,14 @@ import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exit_status  # noqa: E402
+import run_group  # noqa: E402
 
 AGENT = """\
 output-diff: compare what two builds of sea-vc / sea-run print, over a
@@ -70,7 +75,10 @@ PROGRAMS: an input whose text holds `sea.program` twice or more is listed
 MATRIX: one entry per line, `NAME TOOL [FLAGS]: ARGS` (# comments);
   TOOL sea-vc | sea-run; FLAGS: heavy (skipped by --quick on bench inputs), text / jsonl
   (only that format). --vc-common / --run-common are appended to every
-  entry of that tool (default sea-vc: --log=vc.phase,lower.pass,vc.solve).
+  entry of that tool (default sea-vc: --log=vc.phase,lower.pass,vc.solve
+  --mlir-disable-threading: one thread lowers the programs of a module, so
+  the order of log lines and diagnostics is fixed. A difference in the order
+  that only the parallel lowering shows is not seen).
   Before any job, every --flag of the matrix must be an option of both
   binaries (--help-hidden), else status 2: a flag one side does not know
   would make both sides fail alike and compare identical.
@@ -87,7 +95,9 @@ MASKS (both sides): a number keeps its shape: sign and number of fraction
   file, line and column kept);
   JSON-object lines (jsonl stdout, jsonl log events on stderr): every
   string field masked as text, a decimal field whose name contains `time`
-  (timeout stays), an integer field whose name ends in -mb / _mb, and the
+  (timeout stays), a string field whose name ends in `time` and that holds
+  a decimal only ("time":"0.012", the part records of --check-inb and
+  --split-asserts; it stays a string), an integer field whose name ends in -mb / _mb, and the
   value of a stat record whose key does. Types are kept (3 and "3" differ);
   a line with a duplicate key is compared as text; spacing between tokens of
   a record is masked. --smt2 jobs: the query on stdout unmasked, the stat
@@ -100,11 +110,19 @@ OUTPUT (stdout):
   <job> <entry> <format> identical [rc=<n>]
   <job> <entry> <format> DIFF [stdout] [stderr] [rc=<old>/<new>]
       [keys=+k,-k] [brunch=+k,-k]  then indented first differing lines
+  <job> <entry> <format> UNDOCUMENTED undocumented-status=old:<n>,new:<n>
+      both sides agree, on an exit status the tool does not document
+      (utils/exit_status.py; docs/agents/<tool>/status.md): a failure
+  <job> <entry> <format> SIGNAL signal=old:<SIGNAME>,new:<SIGNAME>
+      both sides agree, and a signal ended both (a crash): a failure.
+      A DIFF or timeout line has the same undocumented-status= and signal=
+      fields, with the sides concerned
   <job> <entry> <format> timeout side=old (new not run)|new | error why=..
   entry: <name> tool=<t> jobs=<n> identical=<n> diff=<n> rc-nonzero=<n>
       secs=<run time of both sides>
   total: jobs=<n> identical=<n> diff=<n> keys-diff=<n> brunch-diff=<n>
-      timeout=<n> error=<n>
+      timeout=<n> error=<n> undocumented=<jobs with such a status on a side>
+      signal=<jobs with a side ended by a signal>
   quick-excluded: <input> entries=<e>,...   [--quick: a QUICK_SLOW program]
   skipped: <entry>=<n>,... (--quick: jobs left out: heavy entries on bench
       inputs, QUICK_SLOW programs)   [only with --quick]
@@ -117,7 +135,8 @@ OUTPUT (stdout):
       sides: it checked nothing)
   rc-nonzero counts jobs that failed alike on both sides (partial failures
   are allowed and reported).
-STATUS: 0 pass (every job identical); 1 some job DIFF; 2 a timeout, an
+STATUS: 0 pass (every job identical); 1 some job DIFF, or with an
+  undocumented exit status or a side ended by a signal; 2 a timeout, an
   error, a bad matrix, a missing input or an all-failed entry (checked in
   this order).
 --keep DIR writes both sides' stdout / stderr of every non-identical job.
@@ -174,6 +193,14 @@ smt2 sea-vc text:{V} --seam --smt2
 run sea-run: --missing=zero
 fuzz sea-run: --fuzz=200 --seed=1
 """
+
+# Appended to every sea-vc entry. --mlir-disable-threading: the lowering runs
+# on the programs of a module in parallel, so the order of its log lines and
+# error diagnostics, and the first location of a warning printed once, change
+# from run to run, and a build differs from itself. One thread fixes the
+# order; it also hides order differences of the parallel lowering, which this
+# gate therefore does not see.
+VC_COMMON = "--log=vc.phase,lower.pass,vc.solve --mlir-disable-threading"
 
 # Masks keep the shape of a number: sign, and the number of fraction digits
 # (0.061 -> T.3, -0.1 -> -T.1, an integer -> T), so a time printed as an
@@ -280,7 +307,11 @@ def _object(pairs):
 
 
 def _num_mask(v, name):
-    """The mask of number v of field `name` (a Num), or None."""
+    """The mask of the time or memory size v of field `name`, or None: a Num
+    for a number, a string for a time written as one ("time":"0.012")."""
+    if isinstance(v, str) and name.endswith("time"):
+        m = DECIMAL.fullmatch(v)
+        return f"{m.group(1)}T.{len(m.group(2))}" if m else None
     if not isinstance(v, Num):
         return None
     if not v.integer and _timeish(name):
@@ -676,22 +707,48 @@ def programs_of(path, sides, timeout):
 
 # --------------------------------------------------------------------- jobs
 def run_side(bindir, tool, path, args, timeout):
-    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout."""
+    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout. The run is a
+    session of its own, so that a timeout also ends the child sea-vc
+    processes of --split-asserts, --check-inb and --unroll-check-cuts."""
     t = time.monotonic()
     try:
-        p = subprocess.run(
-            [os.path.join(bindir, tool), path] + args,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-        )
-    except subprocess.TimeoutExpired:
-        return None, "", "", time.monotonic() - t
+        with run_group.LIVE_LOCK:
+            p = subprocess.Popen(
+                [os.path.join(bindir, tool), path] + args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+            run_group.LIVE_GROUPS.add(p.pid)
     except OSError as e:
         return "error", "", str(e), time.monotonic() - t
-    return p.returncode, p.stdout, p.stderr, time.monotonic() - t
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, out, err, time.monotonic() - t
+    except subprocess.TimeoutExpired:
+        # SIGTERM first: sea-vc's handler removes its job directories
+        run_group.kill_group(p.pid, signal.SIGTERM)
+        try:
+            p.communicate(timeout=run_group.KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            pass
+        run_group.kill_group(p.pid, signal.SIGKILL)
+        p.communicate()
+        return None, "", "", time.monotonic() - t
+    finally:
+        with run_group.LIVE_LOCK:
+            run_group.LIVE_GROUPS.discard(p.pid)
+
+
+def signal_name(rc):
+    """The signal of a return code rc < 0: SIGSEGV for -11."""
+    try:
+        return signal.Signals(-rc).name
+    except ValueError:  # a real-time signal has no name
+        return f"SIG{-rc}"
 
 
 def one(task, a):
@@ -716,9 +773,17 @@ def one(task, a):
             "why=" + (err_o if rc_o == "error" else err_n).replace(" ", "_")
         ]
         return r
+    # an end that is a failure even when both sides agree on it
+    ended = [(s, rc) for s, rc in (("old", rc_o), ("new", rc_n)) if type(rc) is int]
+    undoc = [f"{s}:{rc}" for s, rc in ended if exit_status.undocumented(entry.tool, rc)]
+    sigs = [f"{s}:{signal_name(rc)}" for s, rc in ended if rc < 0]
+    r["undocumented"], r["signal"] = bool(undoc), bool(sigs)
+    odd = ["undocumented-status=" + ",".join(undoc)] if undoc else []
+    odd += ["signal=" + ",".join(sigs)] if sigs else []
     if rc_o is None or rc_n is None:
         r["cls"] = "timeout"
         r["details"] = ["side=old (new not run)" if rc_o is None else "side=new"]
+        r["details"] += odd
         return r
     if PICK_ONE in out_o + err_o and PICK_ONE in out_n + err_n:
         # both sides refuse alike: nothing was compared (one side alone: a
@@ -736,12 +801,13 @@ def one(task, a):
     kd, bd = key_diff(ko, kn), key_diff(bo, bn)
     r["keys_diff"], r["brunch_diff"] = bool(kd), bool(bd)
     r["rc"] = rc_o
-    if no == nn and eo == en and rc_o == rc_n and not kd and not bd:
+    same = no == nn and eo == en and rc_o == rc_n and not kd and not bd
+    if same and not odd:
         r["cls"] = "identical"
         if rc_o:
             r["details"] = [f"rc={rc_o}"]
         return r
-    r["cls"] = "DIFF"
+    r["cls"] = "DIFF" if not same else "SIGNAL" if sigs else "UNDOCUMENTED"
     d = r["details"]
     if no != nn:
         d.append("stdout")
@@ -753,6 +819,7 @@ def one(task, a):
         d.append("keys=" + ",".join(kd))
     if bd:
         d.append("brunch=" + ",".join(bd))
+    d += odd
     if no != nn:
         r["lines"] += ["stdout " + x for x in first_diff(no, nn)]
     if eo != en:
@@ -892,6 +959,33 @@ def self_test():
         normalize(j1, "", False, None) != normalize(j3, "", False, None),
         True,
     )
+    # the job records of --check-inb / --split-asserts: times as strings
+    p1 = (
+        '{"kind":"check-inb.part","part":0,"result":"unsat","status":0,"time":"0.012",'
+        '"solve_time":"0.001","text":"check-inb.part: 0 result=unsat status=0 '
+        'time=0.012 solve-time=0.001"}\n'
+        '{"kind":"split-asserts.parts","total":2,"unsat":2,"median_time":"0.012",'
+        '"max_time":"0.012","solve_time":"0.001","time":"0.012",'
+        '"text":"split-asserts.parts: total=2 unsat=2 median-time=0.012"}\n'
+    )
+
+    def part(a, b):
+        assert a in p1
+        return normalize(p1, "", False, None) == normalize(
+            p1.replace(a, b), "", False, None
+        )
+
+    check("string time", part("0.012", "1.345"), True)
+    check("string solve_time", part("0.001", "0.020"), True)
+    # field by field: the text is left as it is, so only the field differs
+    check("string verdict kept", part('"result":"unsat"', '"result":"sat"'), False)
+    check("string status kept", part('"status":0', '"status":3'), False)
+    check("string count kept", part('"unsat":2', '"unsat":1'), False)
+    check("string time digits", part('"time":"0.012"', '"time":"0.01"'), False)
+    check("string time not a number", part('"time":"0.012"', '"time":"-"'), False)
+    check("string time vs number", part('"time":"0.012"', '"time":0.012'), False)
+    other = {"at": "0.5", "timeout": "2.5"}
+    check("decimal string of another name kept", mask_json(other), other)
     # jsonl log events on stderr
     e1 = '{"log":"vc.phase","time":0.002,"rss-mb":14,"ops":8,"text":"log: time=0.002"}'
     e2 = e1.replace("0.002", "0.004").replace("14", "15")
@@ -1028,7 +1122,7 @@ def main():
         help="also run the jobs of NONTERMINATING (up to 96 GB each, never end)",
     )
     ap.add_argument("--formats", default="text,jsonl")
-    ap.add_argument("--vc-common", default="--log=vc.phase,lower.pass,vc.solve")
+    ap.add_argument("--vc-common", default=VC_COMMON)
     ap.add_argument("--run-common", default="")
     ap.add_argument("--par", type=int, default=2, help="jobs at once (default: 2)")
     ap.add_argument(
@@ -1205,6 +1299,8 @@ def main():
             else:
                 runs = [(f"{j[0]}@{n}", j[1], n) for n in multi[j[0]]]
             tasks += [(r, e, f) for r in runs for f in e.formats(formats)]
+    # the runs are not in this process group: Ctrl-C has to be passed on
+    run_group.forward_signals()
     t0 = time.monotonic()
     per = {e.name: collections.Counter() for e in matrix}
     with cf.ThreadPoolExecutor(a.par) as ex:
@@ -1219,6 +1315,9 @@ def main():
             c["rc-nonzero"] += r["cls"] == "identical" and bool(r.get("rc"))
             tot["keys-diff"] += bool(r.get("keys_diff"))
             tot["brunch-diff"] += bool(r.get("brunch_diff"))
+            for k in ("undocumented", "signal"):
+                c[k] += bool(r.get(k))
+                tot[k] += bool(r.get(k))
             if r["cls"] == "identical" and a.quiet:
                 continue
             print(" ".join([r["job"], e.name, r["fmt"], r["cls"]] + r["details"]))
@@ -1230,7 +1329,11 @@ def main():
         c = per[e.name]
         if c["jobs"] and c["rc-nonzero"] == c["jobs"]:
             allfailed.append(e.name)
-        extra = "".join(f" {k}={c[k]}" for k in ("timeout", "error") if c[k])
+        extra = "".join(
+            f" {k}={c[k]}"
+            for k in ("timeout", "error", "undocumented", "signal")
+            if c[k]
+        )
         print(
             f"entry: {e.name} tool={e.tool} jobs={c['jobs']} identical={c['identical']} "
             f"diff={c['DIFF']} rc-nonzero={c['rc-nonzero']}{extra} "
@@ -1241,7 +1344,8 @@ def main():
     print(
         f"total: jobs={tot['jobs']} identical={tot['identical']} diff={tot['DIFF']} "
         f"keys-diff={tot['keys-diff']} brunch-diff={tot['brunch-diff']} "
-        f"timeout={tot['timeout']} error={tot['error']}"
+        f"timeout={tot['timeout']} error={tot['error']} "
+        f"undocumented={tot['undocumented']} signal={tot['signal']}"
     )
     if a.quick:
         for j, names in excluded.items():
@@ -1251,7 +1355,7 @@ def main():
         print(f"nonterminating-skipped: {j} entries={','.join(names)}")
     print(f"skipped-nonterminating: {sum(len(v) for v in nonterm.values())}")
     print(f"wall: {time.monotonic() - t0:.0f}")
-    if tot["DIFF"]:
+    if tot["DIFF"] or tot["undocumented"] or tot["signal"]:
         status, rc = "fail", 1
     elif tot["timeout"] or tot["error"] or allfailed:
         status, rc = "incomplete", 2

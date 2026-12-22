@@ -12,8 +12,8 @@
 // RUN: FileCheck %s --check-prefix=ONE < %t.one
 // RUN: bash -c 'sea-vc --lower --seam --unroll=3 --unroll-check-cuts --program=relay %s > %t.relay 2>&1; test $? -eq 9'
 // RUN: FileCheck %s --check-prefix=RELAY < %t.relay
-// RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=two_loops --x-cut-query-from-round=1 --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--mem-limit-plant=1 %s > %t.late 2>&1; test $? -eq 9'
-// RUN: FileCheck %s --check-prefix=LATE < %t.late
+// RUN: %if !asan %{ bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=two_loops --x-cut-query-from-round=1 --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--mem-limit-plant=1 %s > %t.late 2>&1; test $? -eq 9' %}
+// RUN: %if !asan %{ FileCheck %s --check-prefix=LATE < %t.late %}
 // RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=two_loops --x-cut-query-from-round=1 --x-cut-query-arg=--vc-typecheck --x-cut-query-arg=--vc-typecheck-plant %s > %t.lateerr 2>&1; test $? -eq 1'
 // RUN: FileCheck %s --check-prefix=LATEERR < %t.lateerr
 

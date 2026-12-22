@@ -183,6 +183,10 @@ mlir::FailureOr<ReachRuns> runReachRuns(ProgramOp program,
                                         const ReachOptions &options,
                                         std::string &error);
 
+/// What ReachHooks::withModel returns when sea-vc runs again with another
+/// encoding: runReach returns it and prints no record of this run.
+inline constexpr int kReachRerun = -1;
+
 /// What the driver needs from sea-vc, which owns the solver configuration
 /// and the lowerings of the query.
 struct ReachHooks {
@@ -190,7 +194,7 @@ struct ReachHooks {
   std::function<std::unique_ptr<solver::Solver>()> makeSolver;
   /// After a sat answer of `s`: calls `use` with the model the replay reads
   /// (the solver's, read back through the lowerings of the query). Returns
-  /// 0, or a nonzero code that ends the run (sea-vc's retries, errors).
+  /// 0, kReachRerun, or the exit status of an error, which ends the run.
   std::function<int(solver::Solver &s,
                     llvm::function_ref<void(solver::Model &)> use)>
       withModel;
@@ -205,7 +209,7 @@ struct ReachHooks {
 /// every reachable one replayed to its top; 3 some target unknown; 4 a
 /// replay stopped at a memory-safety error before its target (the answer
 /// rests on A-INB); 2 a replay that disagrees with the model (a bug); 1 an
-/// error; or a code of ReachHooks::withModel.
+/// error; or what ReachHooks::withModel returned, if not 0.
 ///
 /// `runs` (optional): the targets concrete runs decided (runReachRuns) are
 /// reported reachable via=run without a query, and a `reach.runs` line

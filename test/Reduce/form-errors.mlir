@@ -18,7 +18,7 @@
 // RUN: %{rt} --mode verdict-differs --a= --b=--seam %S/Inputs/two-asserts.mlir
 // RUN: %{rt} --mode slow --metric time --a=--timeout=0 --b=--timeout=0 --a-over 0 --b-under 0 %S/Inputs/critical-edge.mlir
 // RUN: %{rt} --mode crash --config= --match "result: sat|error" --signal any %S/Inputs/two-asserts.mlir
-// RUN: %{rt} --mode crash --config= --match "result" %S/Inputs/critical-edge.mlir
+// RUN: %{rt} --mode crash --config= --match "^result: " %S/Inputs/critical-edge.mlir
 // The diagnostic itself, when it is what crash mode asks for, counts:
 // RUN: not %{rt} --mode crash --config= --match "BMC form" %S/Inputs/critical-edge.mlir
 // RUN: FileCheck %s --input-file=%t.log

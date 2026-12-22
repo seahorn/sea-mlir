@@ -1,0 +1,16 @@
+A check of the encoding whose solver cannot be made is an error (exit status
+1), never "nothing to report": the solver's error, no summary line, no result.
+(A run that solves the query fails on the same error before.)
+REQUIRES: yices
+RUN: not sea-vc %S/unsat.mlir --lower --seam --narrow-offsets --narrow-check --vcgen-only --solver=yices --yices-param=foo=1 > %t.narrow 2>&1
+RUN: FileCheck %s < %t.narrow
+RUN: not sea-vc %S/unsat.mlir --lower --seam --seam-check --terms --solver=yices --yices-param=foo=1 > %t.seam 2>&1
+RUN: FileCheck %s < %t.seam
+CHECK-NOT: {{^(narrow|seam)-check: }}
+CHECK-NOT: {{^}}result:
+CHECK: [vc.yices-param]
+CHECK-NOT: {{^(narrow|seam)-check: }}
+CHECK-NOT: {{^}}result:
+
+# SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
