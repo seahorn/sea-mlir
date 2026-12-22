@@ -18,6 +18,7 @@
 #include "NarrowCheck.h"
 #include "NarrowStep.h"
 #include "OptionRules.h"
+#include "OwnStep.h"
 #include "RunMode.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
@@ -7296,31 +7297,15 @@ int main(int argc, char **argv) {
                             ex);
       }
     }
-    // --ack-own ("The ownership drop"): the read indices whose every address
-    // is in one known object of size N > 0, also those of selects the
-    // boundary made (a memory operation's reads, store-map expansion, wide
-    // expansion: not own, or shared); shadow reads and indices with more
-    // than kMaxAddrs addresses are not in the table
-    expr::NarrowTable ownTable;
-    uint64_t ownBoundaryIndices = 0;
-    if (on(plan.narrow) || on(plan.own)) {
+    sea::vcrun::OwnStep ownStep(plan.own);
+    if (on(plan.own) || on(plan.narrow)) {
       assert(sem.seamRewriter() &&
              "--narrow-offsets / --ack-own without --seam");
       sea::vcrun::ReadObjects readObjects(accessOrigins, vcgen.baseRegistry(),
                                           sem.seamRewriter()->rules());
-      // before narrowStep, which asks for fewer of the reads: the terms are
-      // made in the order of the reads with or without it
-      if (on(plan.own))
-        for (const auto *read : readObjects.inOrder()) {
-          if (read->many || read->shadow)
-            continue;
-          const sea::vcrun::ReadObjects::Object &o = readObjects.of(*read);
-          if (o.state != sea::vcrun::ReadObjects::Object::State::Known)
-            continue;
-          ownTable.byIndex.emplace(read->key.get(),
-                                   expr::NarrowTable::Entry{o.base, o.k});
-          ownBoundaryIndices += read->shared || read->notOwn;
-        }
+      // ownStep first, it asks for more of the reads: the terms are made in
+      // the order of the reads with or without narrowStep
+      ownStep.build(readObjects);
       narrowStep.build(readObjects);
     }
     // ARM over the reads' addresses, for --ack-arm and --ack-cells-plan
@@ -7413,8 +7398,7 @@ int main(int argc, char **argv) {
     deciderOpt.maxLeafPairs = ackOpts->deciderLeafPairs;
     ack.setDecider(ackOpts->decider, deciderOpt);
     narrowStep.apply(ack);
-    if (on(plan.own))
-      ack.setOwn(&ownTable);
+    ownStep.apply(ack);
     armStep.apply(ack);
     if (strideOn && !accessOrigins.byIndex.empty()) {
       ack.setAccessOrigins(&accessOrigins);
@@ -7487,8 +7471,7 @@ int main(int argc, char **argv) {
       dry.setValues(layoutValues);
       dry.setDecider(ackOpts->decider, deciderOpt);
       narrowStep.apply(dry);
-      if (on(plan.own))
-        dry.setOwn(&ownTable);
+      ownStep.apply(dry);
       armStep.apply(dry);
       if (strideOn && !accessOrigins.byIndex.empty()) {
         dry.setAccessOrigins(&accessOrigins);
@@ -8195,18 +8178,7 @@ int main(int argc, char **argv) {
         else
           l.value("off-ackermann");
       }
-      // --ack-own: whether it ran (and why not); its counters are
-      // vc.ackermann-own-*
-      if (asked(plan.own)) {
-        r.line("vc.ack-own").value(text(settled(plan.own, ackLowered)));
-        // the read indices in one known object, and of them those of
-        // selects the boundary made (they rest on the A-INB of the memory
-        // operation or expansion that made them)
-        if (ran(plan.own, ackLowered)) {
-          r.line("vc.ack-own-indices").value(ownTable.byIndex.size());
-          r.line("vc.ack-own-boundary-indices").value(ownBoundaryIndices);
-        }
-      }
+      ownStep.report(r, ackLowered);
       armStep.report(r, ackLowered);
       // --ack-cells-plan: whether it ran (and why not), its counters
       if (asked(plan.cells)) {

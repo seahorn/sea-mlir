@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-//===- NarrowStepTest.cpp - --narrow-offsets as a step of a run -----------===//
+//===- NarrowStepTest.cpp - --narrow-offsets and --ack-own as steps -------===//
 //
-// tools/sea-vc/NarrowStep.h:
+// tools/sea-vc/NarrowStep.h and OwnStep.h, which share ReadObjects.h:
 //  counters  every read index is counted once: chosen, or by the reason
 //            written here; a new step starts from zero
+//  own       the indices --ack-own takes, and what it reports
 //  report    nothing when not asked, the status alone when off, no
 //            assumption unless reads were narrowed
 // Prints `failures: N`.
@@ -15,6 +16,7 @@
 // boost hash templates are only forward-declared by Expr.hh; define them here
 // (a Release build does not export the instantiations from libSeaExpr).
 #include "NarrowStep.h"
+#include "OwnStep.h"
 #include "sea/Expr/Expr.hh"
 #include <boost/functional/hash.hpp>
 
@@ -81,31 +83,36 @@ struct Program {
     reads.add(index, addr);
     return reads.byIndex.at(index.get());
   }
+  /// Eleven reads, at least one for each way a step can judge it.
+  void oneOfEach() {
+    Expr aligned = object("aligned", 0x1000, 0x100);
+    Expr unaligned = object("unaligned", 0x2004, 0x100);
+    Expr empty = object("empty", 0x3000, 0);
+    Expr cond = op::bind::boolConst(mkTerm<std::string>("c", efac));
+    read(aligned);
+    read(unaligned);
+    read(mk<ITE>(cond, unaligned, unaligned));
+    read(empty);                             // size
+    read(constant("unknown"));               // no-object
+    read(mk<ITE>(cond, aligned, unaligned)); // no-object: two of them
+    read(aligned).shadow = true;             // shadow
+    read(aligned).many = true;               // many
+    read(aligned).notOwn = true;             // not-own
+    {
+      AccessOrigins::Entry &e = read(aligned); // shared, which is also notOwn
+      e.shared = e.notOwn = true;
+    }
+    {
+      AccessOrigins::Entry &e = read(aligned); // many, whatever else holds
+      e.many = e.shadow = e.shared = e.notOwn = true;
+    }
+  }
 };
 
 static void testCounters() {
   const unsigned before = failures;
   Program p;
-  Expr aligned = p.object("aligned", 0x1000, 0x100);
-  Expr unaligned = p.object("unaligned", 0x2004, 0x100);
-  Expr empty = p.object("empty", 0x3000, 0);
-  Expr cond = op::bind::boolConst(mkTerm<std::string>("c", p.efac));
-  p.read(aligned);
-  p.read(unaligned);
-  p.read(mk<ITE>(cond, unaligned, unaligned));
-  p.read(empty);                             // size
-  p.read(p.constant("unknown"));             // no-object
-  p.read(mk<ITE>(cond, aligned, unaligned)); // no-object: two of them
-  p.read(aligned).shadow = true;             // shadow
-  p.read(aligned).notOwn = true;             // not-own
-  {
-    AccessOrigins::Entry &e = p.read(aligned); // shared, which is also notOwn
-    e.shared = e.notOwn = true;
-  }
-  {
-    AccessOrigins::Entry &e = p.read(aligned); // many, whatever else holds
-    e.many = e.shadow = e.shared = e.notOwn = true;
-  }
+  p.oneOfEach();
   // a second step over the same reads counts what the first did
   for (int run = 0; run < 2; ++run) {
     NarrowStep step(Reason::On);
@@ -114,11 +121,11 @@ static void testCounters() {
     const Ackermannizer::Stats lowered;
     const std::string text = printed(step, &lowered);
     for (const char *line :
-         {"vc.narrow: on", "vc.narrow-indices: 10", "vc.narrow-eligible: 3",
+         {"vc.narrow: on", "vc.narrow-indices: 11", "vc.narrow-eligible: 3",
           "vc.narrow-base-aligned: 1", "vc.narrow-base-unaligned: 2",
           "vc.narrow-skip-not-own: 1", "vc.narrow-skip-shared-boundary: 1",
           "vc.narrow-skip-no-object: 2", "vc.narrow-skip-shadow: 1",
-          "vc.narrow-skip-size: 1", "vc.narrow-skip-many: 1"})
+          "vc.narrow-skip-size: 1", "vc.narrow-skip-many: 2"})
       expectLine(text, line);
     expect(step.sites().size() == 3, "the chosen indices");
     for (const NarrowStep::Site &site : step.sites())
@@ -129,6 +136,38 @@ static void testCounters() {
   off.build(objects);
   expect(off.sites().empty(), "an index chosen with the step off");
   section("counters", before);
+}
+
+/// --ack-own takes every index in one known object, also those of selects the
+/// boundary made (not own, or shared).
+static void testOwn() {
+  const unsigned before = failures;
+  Program p;
+  p.oneOfEach();
+  auto printedOwn = [&](Reason planned, Lowered lowered) {
+    OwnStep step(planned);
+    ReadObjects objects(p.reads, p.bases, p.rules);
+    step.build(objects);
+    sea::stats::Report r;
+    step.report(r, lowered);
+    std::string text;
+    llvm::raw_string_ostream os(text);
+    r.print(os, /*brunch=*/false);
+    return text;
+  };
+  const Ackermannizer::Stats lowered;
+  expect(printedOwn(Reason::On, &lowered) ==
+             "vc.ack-own: on\nvc.ack-own-indices: 5\n"
+             "vc.ack-own-boundary-indices: 2\n",
+         "the indices in one known object");
+  expect(printedOwn(Reason::On, nullptr) == "vc.ack-own: off-no-ackermann\n",
+         "without the lowering");
+  expect(printedOwn(Reason::NoPremises, &lowered) ==
+             "vc.ack-own: off-no-premises\n",
+         "without the premises");
+  expect(printedOwn(Reason::NotAsked, &lowered).empty(),
+         "a line, but not asked");
+  section("own", before);
 }
 
 static void testReport() {
@@ -152,6 +191,7 @@ static void testReport() {
 
 int main() {
   testCounters();
+  testOwn();
   testReport();
   llvm::outs() << "failures: " << failures << "\n";
   return failures != 0;

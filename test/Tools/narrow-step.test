@@ -1,8 +1,10 @@
-// --narrow-offsets as a step of a sea-vc run (tools/sea-vc/NarrowStep.h):
-// every read index is counted once, for one reason, and from zero in a new
-// step; and what the step reports and assumes.
+// --narrow-offsets and --ack-own as steps of a sea-vc run
+// (tools/sea-vc/NarrowStep.h, OwnStep.h): every read index is counted once, for
+// one reason, and from zero in a new step; the indices --ack-own takes; and
+// what the steps report and assume.
 RUN: sea-narrow-step-test | FileCheck %s
 CHECK: counters: ok
+CHECK: own: ok
 CHECK: report: ok
 CHECK: failures: 0
 
