@@ -17,10 +17,10 @@
 // RUN: %python %sea_src_root/utils/jsonl-check.py --text %t.seam.txt --jsonl %t.seam.jsonl
 // RUN: bash -c 'sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=seam_mem --x-cut-query-arg=--seam-check --x-cut-query-arg=--seam-plant-bug=row.store-hit %s > %t.five 2>&1; test $? -eq 5'
 // RUN: FileCheck %s --check-prefix=FIVE < %t.five
-// RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--mem-limit-plant=1 %s > %t.unknown 2>&1; test $? -eq 3'
-// RUN: FileCheck %s --check-prefix=UNKNOWN < %t.unknown
-// RUN: bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--x-mem-limit-plant-replay %s > %t.noreplay 2>&1; test $? -eq 3'
-// RUN: FileCheck %s --check-prefix=NOREPLAY < %t.noreplay
+// RUN: %if !asan %{ bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--mem-limit-plant=1 %s > %t.unknown 2>&1; test $? -eq 3' %}
+// RUN: %if !asan %{ FileCheck %s --check-prefix=UNKNOWN < %t.unknown %}
+// RUN: %if !asan %{ bash -c 'sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--mem-limit=8 --x-cut-query-arg=--x-mem-limit-plant-replay %s > %t.noreplay 2>&1; test $? -eq 3' %}
+// RUN: %if !asan %{ FileCheck %s --check-prefix=NOREPLAY < %t.noreplay %}
 // RUN: not sea-vc --lower --unroll=3 --unroll-check-cuts --program=partly --x-cut-query-arg=--vc-typecheck --x-cut-query-arg=--vc-typecheck-plant %s 2>&1 | FileCheck %s --check-prefix=ERROR
 // RUN: sea-vc --lower --unroll=3 --unroll-check-cuts --program=box %s 2>&1 | FileCheck %s --check-prefix=BOX3
 // RUN: bash -c 'sea-vc --lower --unroll=2 --unroll-check-cuts --program=box %s > %t.box2 2>&1; test $? -eq 9'

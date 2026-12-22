@@ -101,11 +101,15 @@ ninja -C build-asan check-sea
   `lib/Reduce/SeaReductionTree.cpp`).
 - LeakSanitizer is on (the ASan default) and `check-sea` reports no leaks.
   Paths that leave through `_exit` (`sea-vc`'s limit handlers) are not
-  checked.
+  checked. The report files (`log_path`, below) hold small leaks of
+  `sea-nary-marshal-test refuse z3` and `refuse yices`: the marshaller
+  refuses an argument count with `exit(1)` while its callers hold
+  expressions.
 - The features `asan` and `ubsan` are set. A test that sets `RLIMIT_AS`
   (`sea-vc --mem-limit`, and the memory caps of `bench.py` and
   `reduce-test.py`) is `UNSUPPORTED: asan`, because ASan reserves
-  terabytes of address space at startup.
+  terabytes of address space at startup; when only some of its RUN lines
+  do, those are under `%if !asan`.
 - A test that expects a tool to fail (`not sea-vc ...`) also passes when
   the sanitizer stops the tool. Write the reports to files and read
   them: `UBSAN_OPTIONS=log_path=<dir>/san` (in a combined build it

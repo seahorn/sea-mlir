@@ -25,7 +25,7 @@ REACH: {{^}}reach: {{.*}} reachable op=sea.assert
 REACH: {{^}}reach.summary: targets=1 reachable=1
 
 # verify
-RUN: sea-vc sat.mlir --lower --timeout=600 --mem-limit=16 | FileCheck %s --check-prefix=SAT
+RUN: %if !asan %{ sea-vc sat.mlir --lower --timeout=600 --mem-limit=16 | FileCheck %s --check-prefix=SAT %}
 
 # replay: the model's inputs run again in sea-run
 RUN: sea-vc sat.mlir --lower > out.txt
