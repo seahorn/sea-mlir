@@ -66,6 +66,9 @@
 - `utils/output-diff.py` masks the times that the jsonl part records of
   `--check-inb` and `--split-asserts` write as strings; two builds with the
   same output differed in them.
+- Fix: a timeout of `utils/output-diff.py` ends the child processes of the
+  run too. It killed only `sea-vc`, and the parts of `--split-asserts`,
+  `--check-inb` and `--unroll-check-cuts` ran on until they were done.
 - `utils/bench.py establish` writes no provenance on a job whose run it does
   not record (an unsat of a `premise-class: B` job, an undocumented exit
   status).

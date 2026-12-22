@@ -28,6 +28,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import exit_status  # noqa: E402
+import run_group  # noqa: E402
 
 AGENT = """\
 output-diff: compare what two builds of sea-vc / sea-run print, over a
@@ -706,22 +707,40 @@ def programs_of(path, sides, timeout):
 
 # --------------------------------------------------------------------- jobs
 def run_side(bindir, tool, path, args, timeout):
-    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout."""
+    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout. The run is a
+    session of its own, so that a timeout also ends the child sea-vc
+    processes of --split-asserts, --check-inb and --unroll-check-cuts."""
     t = time.monotonic()
     try:
-        p = subprocess.run(
-            [os.path.join(bindir, tool), path] + args,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-        )
-    except subprocess.TimeoutExpired:
-        return None, "", "", time.monotonic() - t
+        with run_group.LIVE_LOCK:
+            p = subprocess.Popen(
+                [os.path.join(bindir, tool), path] + args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+            run_group.LIVE_GROUPS.add(p.pid)
     except OSError as e:
         return "error", "", str(e), time.monotonic() - t
-    return p.returncode, p.stdout, p.stderr, time.monotonic() - t
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, out, err, time.monotonic() - t
+    except subprocess.TimeoutExpired:
+        # SIGTERM first: sea-vc's handler removes its job directories
+        run_group.kill_group(p.pid, signal.SIGTERM)
+        try:
+            p.communicate(timeout=run_group.KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            pass
+        run_group.kill_group(p.pid, signal.SIGKILL)
+        p.communicate()
+        return None, "", "", time.monotonic() - t
+    finally:
+        with run_group.LIVE_LOCK:
+            run_group.LIVE_GROUPS.discard(p.pid)
 
 
 def signal_name(rc):
@@ -1280,6 +1299,8 @@ def main():
             else:
                 runs = [(f"{j[0]}@{n}", j[1], n) for n in multi[j[0]]]
             tasks += [(r, e, f) for r in runs for f in e.formats(formats)]
+    # the runs are not in this process group: Ctrl-C has to be passed on
+    run_group.forward_signals()
     t0 = time.monotonic()
     per = {e.name: collections.Counter() for e in matrix}
     with cf.ThreadPoolExecutor(a.par) as ex:
