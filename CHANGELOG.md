@@ -2,8 +2,24 @@
 
 ## Unreleased
 
+### Changes that affect parsers of the output
+
+- `sea-vc`: the note of `seam.premises: off (fallback: ...)` names every
+  retry before the run, in order, separated by `; `, not only the last
+  (`(fallback: an access leaves its object; sat under A-PTRINT)`). A run
+  after one retry prints what it did before.
+
 ### Changes
 
+- Fix: `sea-vc` makes the retries that follow a
+  `--seam-out-of-object=fallback` run. With `--ptr-companion=assume`, a
+  `sat` of the run without the premises ended in `result: unknown` and
+  exit status 253 (also as a part of a split) instead of running again
+  with the exact companion; with `--reach`, a model that breaks a GEP
+  promise ended the job with 254 instead of running again without the
+  stride rule. No verdict was wrong. The runs of `sea-vc` and their
+  retries are now one table (`tools/sea-vc/RunMode.h`), and a retry can
+  no longer end as an exit status.
 - `utils/output-diff.py`, `utils/fuzz-vc.py` and `utils/bench.py` report an
   exit status that the tool does not document as a failure (`sea-vc`;
   `sea-run` in the first two). output-diff did not name one that both
