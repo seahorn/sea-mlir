@@ -8,17 +8,17 @@
 //  rules    for every combination of what the rules read, the violated rules
 //           are those written here, in the order of the reports
 //  reports  the error of each rule, and the place sea-vc reports it at
-// and ArmStep.h:
-//  gate     the reason for every combination of its inputs, and what it lets
-//           run
-//  retry    the run after an out-of-object fallback
+// and AckPlan.h:
+//  plan     the reason of each feature, for every combination of the features
+//           given and of the run, lowered or not, and what follows from it
+//  retry    the plan of the run after each retry
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
 
 // boost hash templates are only forward-declared by Expr.hh; define them here
 // (a Release build does not export the instantiations from libSeaExpr).
-#include "ArmStep.h"
+#include "AckPlan.h"
 #include "OptionRules.h"
 #include "sea/Expr/Expr.hh"
 #include <boost/functional/hash.hpp>
@@ -70,8 +70,8 @@ static void give(cl::Option &option, llvm::StringRef value) {
 static GivenOptions nothing() {
   for (cl::Option *o : std::initializer_list<cl::Option *>{
            &seam, &ack.own, &ack.arm, &ack.cellsPlan, &ack.relax,
-           &ack.relaxRounds, &ack.relaxMode, &ack.relaxSmt2, &narrow.offsets,
-           &narrow.check})
+           &ack.relaxRounds, &ack.relaxMode, &ack.relaxSmt2, &ack.stride,
+           &narrow.offsets, &narrow.check})
     o->reset();
   return {ack, narrow, seam};
 }
@@ -230,64 +230,131 @@ static void testReports() {
   section("reports", before);
 }
 
-static ArmGate gateOf(bool arm, bool seamWords, const RunMode &mode) {
+/// The features with a reason: --ack-own, --ack-arm, --ack-cells-plan,
+/// --narrow-offsets, --ack-stride, --ack-relax.
+enum { Own, Arm, Cells, Narrow, Stride, Relax, Features };
+
+/// The plan of a run in \p mode with the features of the bits \p set given.
+static AckPlan planOf(unsigned set, bool seamWords, const RunMode &mode) {
   GivenOptions given = nothing();
   seam = true;
-  ack.arm = arm;
+  ack.own = bool(set >> Own & 1);
+  ack.arm = bool(set >> Arm & 1);
+  ack.cellsPlan = bool(set >> Cells & 1);
+  narrow.offsets = bool(set >> Narrow & 1);
+  ack.stride = bool(set >> Stride & 1);
+  if (set >> Relax & 1)
+    give(ack.relax, "all");
   given.seamWords = seamWords;
-  return ArmGate(OptionCheck(given).ack(), seamWords, mode);
+  const OptionCheck check(given);
+  return AckPlan(check.ack(), check.narrow(), seamWords, mode);
 }
 
-static void testGate() {
-  using Reason = ArmGate::Reason;
+static Reason reasonOf(const AckPlan &p, unsigned feature) {
+  const Reason all[] = {p.own, p.arm, p.cells, p.narrow, p.stride, p.relax};
+  return all[feature];
+}
+
+static void testPlan() {
   const unsigned before = failures;
+  // the mode of the run, and the status of each feature when it is given,
+  // for a query that is lowered
   struct Case {
-    bool arm, seamWords, premises;
-    Reason reason;
-    bool on, premiseClasses;
-    llvm::StringRef status;
+    bool seamWords, premises, stride;
+    const char *status[Features];
   };
+  const char *const on_ = "on", *const words = "off-seam-words",
+                    *const premises = "off-no-premises",
+                    *const exact = "exact-only", *const fallback = "fallback";
   const Case cases[] = {
-      {false, false, false, Reason::NotAsked, false, false, ""},
-      {false, false, true, Reason::NotAsked, false, false, ""},
-      {false, true, false, Reason::NotAsked, false, false, ""},
-      {false, true, true, Reason::NotAsked, false, false, ""},
-      {true, true, false, Reason::SeamWords, false, false, "off-seam-words"},
-      {true, true, true, Reason::SeamWords, false, false, "off-seam-words"},
-      {true, false, false, Reason::NoPremises, true, false, "exact-only"},
-      {true, false, true, Reason::On, true, true, "on"},
+      // own, arm, cells, narrow, stride, relax
+      {false, true, true, {on_, on_, on_, on_, on_, on_}},
+      {false, true, false, {on_, on_, on_, on_, fallback, on_}},
+      {false, false, true, {premises, exact, premises, premises, on_, on_}},
+      {false,
+       false,
+       false,
+       {premises, exact, premises, premises, fallback, on_}},
+      // --narrow-offsets is refused with --seam-words
+      {true, true, true, {on_, words, words, nullptr, on_, on_}},
+      {true, true, false, {on_, words, words, nullptr, fallback, on_}},
+      {true, false, true, {premises, words, words, nullptr, on_, on_}},
+      {true, false, false, {premises, words, words, nullptr, fallback, on_}},
   };
+  const expr::Ackermannizer::Stats counters;
   std::set<Reason> reached;
-  for (const Case &c : cases) {
-    RunMode mode;
-    mode.premises = c.premises;
-    const ArmGate gate = gateOf(c.arm, c.seamWords, mode);
-    reached.insert(gate.reason());
-    const std::string at = "case " + std::to_string(&c - cases);
-    expect(gate.reason() == c.reason, "reason: " + at);
-    expect(gate.asked() == c.arm, "asked: " + at);
-    expect(gate.on() == c.on, "on: " + at);
-    expect(gate.premiseClasses() == c.premiseClasses, "classes: " + at);
-    expect(gate.status() == c.status, "status: " + at);
-  }
-  expect(reached.size() == 4, "a reason no case reaches");
-  section("gate", before);
+  for (const Case &c : cases)
+    for (unsigned set = 0; set < 1u << Features; ++set) {
+      if (c.seamWords && (set >> Narrow & 1))
+        continue;
+      RunMode mode;
+      mode.premises = c.premises;
+      mode.stride = c.stride;
+      const AckPlan plan = planOf(set, c.seamWords, mode);
+      const std::string at = "case " + std::to_string(&c - cases) + " set " +
+                             std::to_string(set) + " feature ";
+      bool addresses = false;
+      for (unsigned f = 0; f < Features; ++f) {
+        const bool given = set >> f & 1;
+        const llvm::StringRef status = given ? c.status[f] : "";
+        const bool runs = status == "on" || status == "exact-only";
+        const Reason planned = reasonOf(plan, f);
+        const std::string feature = at + std::to_string(f);
+        expect(asked(planned) == given, "asked: " + feature);
+        expect(on(planned) == runs, "on: " + feature);
+        expectEqual(text(settled(planned, &counters)), status, feature);
+        expectEqual(text(settled(planned, nullptr)),
+                    runs ? "off-no-ackermann" : status, feature + " unlowered");
+        expect(ran(planned, &counters) == runs, "ran: " + feature);
+        expect(!ran(planned, nullptr), "ran unlowered: " + feature);
+        reached.insert(settled(planned, &counters));
+        reached.insert(settled(planned, nullptr));
+        addresses |= runs && f != Relax;
+      }
+      expect(plan.tracksOwnReads() == ((set & ~(1u << Relax)) != 0),
+             "tracksOwnReads: " + at);
+      expect(plan.recordsAddresses() == addresses, "recordsAddresses: " + at);
+      expect(plan.dropsOnOwnership() ==
+                 (c.premises &&
+                  ((set >> Own & 1) || ((set >> Arm & 1) && !c.seamWords))),
+             "dropsOnOwnership: " + at);
+    }
+  expect(reached.size() == 7, "a reason no case reaches");
+  section("plan", before);
 }
 
-/// The retry without the premises makes a new gate: ARM keeps the exact class.
+/// Each retry gives up what its reason names, and nothing else.
 static void testRetry() {
   const unsigned before = failures;
-  std::optional<RunMode> next = nextMode(RunMode(), RetryReason::OutOfObject);
-  expect(next &&
-             gateOf(true, false, *next).reason() == ArmGate::Reason::NoPremises,
-         "the run after an out-of-object fallback");
+  RunMode first;
+  first.stride = true;
+  first.companion = CompanionMode::Assume;
+  for (RetryReason why : {RetryReason::OutOfObject, RetryReason::StridePromise,
+                          RetryReason::SatUnderPtrInt}) {
+    std::optional<RunMode> next = nextMode(first, why);
+    if (!next) {
+      expect(false, "no run follows");
+      continue;
+    }
+    const AckPlan plan = planOf((1u << Features) - 1, false, *next);
+    const bool premises = why != RetryReason::OutOfObject;
+    const Reason whole = premises ? Reason::On : Reason::NoPremises;
+    expect(plan.own == whole && plan.cells == whole && plan.narrow == whole,
+           "what rests on A-INB");
+    expect(plan.arm == (premises ? Reason::On : Reason::ExactOnly), "ARM");
+    expect(plan.stride == (why == RetryReason::StridePromise
+                               ? Reason::StrideRetry
+                               : Reason::On),
+           "the stride rule");
+    expect(plan.relax == Reason::On, "--ack-relax");
+  }
   section("retry", before);
 }
 
 int main() {
   testRules();
   testReports();
-  testGate();
+  testPlan();
   testRetry();
   llvm::outs() << "failures: " << failures << "\n";
   return failures != 0;

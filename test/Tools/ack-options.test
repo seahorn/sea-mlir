@@ -1,11 +1,12 @@
 // The Ackermann and narrowing options of sea-vc: the table of the rules
 // between them (tools/sea-vc/OptionRules.h), over every combination of what it
 // reads, with the error of each rule and the place it is reported at; and the
-// gate of --ack-arm.
+// plan of a run (AckPlan.h): whether each feature runs and why not, for every
+// combination of its inputs and after each retry.
 RUN: sea-ack-options-test | FileCheck %s
 CHECK: rules: ok
 CHECK: reports: ok
-CHECK: gate: ok
+CHECK: plan: ok
 CHECK: retry: ok
 CHECK: failures: 0
 

@@ -20,8 +20,7 @@
 #ifndef SEA_VC_TOOL_ARMSTEP_H
 #define SEA_VC_TOOL_ARMSTEP_H
 
-#include "OptionRules.h"
-#include "RunMode.h"
+#include "AckPlan.h"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/AddrRangeMap.hh"
 #include "sea/Expr/BaseRegistry.hh"
@@ -65,62 +64,18 @@ private:
   expr::AddrRangeAnalysis analysis;
 };
 
-/// Whether --ack-arm runs, which classes of pairs it may drop (ArmApart,
-/// Ackermann.hh), and why not all. --seam is no reason here:
-/// optionRules refuse --ack-arm without it.
-class ArmGate {
-public:
-  enum class Reason {
-    NotAsked,   // no --ack-arm
-    SeamWords,  // off: the words path records no access origins
-    NoPremises, // the exact class only: the others rest on A-INB
-    On,         // every class
-  };
-
-  ArmGate(const Checked<AckOptions> &options, bool seamWords,
-          const RunMode &mode)
-      : why(!options->arm    ? Reason::NotAsked
-            : seamWords      ? Reason::SeamWords
-            : !mode.premises ? Reason::NoPremises
-                             : Reason::On) {}
-
-  Reason reason() const { return why; }
-  /// --ack-arm is given, whether or not it runs.
-  bool asked() const { return why != Reason::NotAsked; }
-  /// ARM drops pairs: those of the exact class at least.
-  bool on() const { return why == Reason::NoPremises || why == Reason::On; }
-  /// It also drops those that rest on A-INB and A-OWN.
-  bool premiseClasses() const { return why == Reason::On; }
-
-  /// The value of `vc.ack-arm`; empty when the option is not given.
-  llvm::StringRef status() const {
-    switch (why) {
-    case Reason::NotAsked:
-      return "";
-    case Reason::SeamWords:
-      return "off-seam-words";
-    case Reason::NoPremises:
-      return "exact-only";
-    case Reason::On:
-      return "on";
-    }
-    llvm_unreachable("a reason of ArmGate");
-  }
-
-private:
-  Reason why;
-};
-
 class ArmStep {
 public:
-  explicit ArmStep(ArmGate gate) : gate(gate) {}
+  /// \p planned: AckPlan::arm.
+  explicit ArmStep(Reason planned) : planned(planned) {}
   // the Ackermannizers hold a pointer to the table
   ArmStep(const ArmStep &) = delete;
   ArmStep &operator=(const ArmStep &) = delete;
 
-  /// Fills the table from the reads of the query; nothing with the gate off.
+  /// Fills the table from the reads of the query; nothing with the step
+  /// off.
   void build(const expr::AccessOrigins &reads, ReadArmMaps &maps) {
-    if (!gate.on())
+    if (!on(planned))
       return;
     for (const auto &[index, read] : reads.byIndex)
       if (auto e = maps.of(read))
@@ -130,26 +85,23 @@ public:
     table.nonZero = [&bases = maps.bases](unsigned key) {
       return key < bases.size() && !bases.objects()[key].size.isZero();
     };
-    table.premises = gate.premiseClasses();
+    table.premises = planned == Reason::On;
   }
 
   /// Makes \p ack drop the pairs ARM separates. The step outlives \p ack.
   void apply(expr::Ackermannizer &ack) const {
-    if (gate.on())
+    if (on(planned))
       ack.setArm(&table);
   }
 
-  /// `vc.ack-arm`: whether ARM ran, and why not. \p ackOn: the query was
-  /// lowered, which --ackermannize=auto decides after the gate is made.
-  void report(stats::Report &r, bool ackOn) const {
-    if (!gate.asked())
-      return;
-    r.line("vc.ack-arm")
-        .value(gate.on() && !ackOn ? "off-no-ackermann" : gate.status());
+  /// `vc.ack-arm`: whether ARM ran, and why not.
+  void report(stats::Report &r, Lowered lowered) const {
+    if (asked(planned))
+      r.line("vc.ack-arm").value(text(settled(planned, lowered)));
   }
 
 private:
-  const ArmGate gate;
+  const Reason planned;
   expr::ArmTable table;
 };
 

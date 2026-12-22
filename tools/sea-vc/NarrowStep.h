@@ -21,8 +21,7 @@
 #ifndef SEA_VC_TOOL_NARROWSTEP_H
 #define SEA_VC_TOOL_NARROWSTEP_H
 
-#include "OptionRules.h"
-#include "RunMode.h"
+#include "AckPlan.h"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/BaseRegistry.hh"
 #include "sea/Expr/SeaMRules.hh"
@@ -136,28 +135,18 @@ public:
     unsigned k;
     std::vector<expr::Expr> addrs;
   };
-  /// The counters of a lowering; null: the query was not lowered, which
-  /// --ackermannize=auto decides after the step is made.
-  using Lowered = const expr::Ackermannizer::Stats *;
 
-  /// With the premises only (A-INB implies them): a run without them, such
-  /// as the one after an out-of-object fallback, narrows nothing. --seam is
-  /// no condition here: optionRules refuse --narrow-offsets without it.
-  NarrowStep(const Checked<NarrowOptions> &options, const RunMode &mode)
-      : isAsked(options->offsets), isOn(options->offsets && mode.premises) {}
+  /// \p planned: AckPlan::narrow.
+  explicit NarrowStep(Reason planned) : planned(planned) {}
   // the Ackermannizers hold a pointer to the table
   NarrowStep(const NarrowStep &) = delete;
   NarrowStep &operator=(const NarrowStep &) = delete;
-
-  /// --narrow-offsets is given, whether or not it runs.
-  bool asked() const { return isAsked; }
-  bool on() const { return isOn; }
 
   /// Chooses the indices whose every select is an own read of a program load
   /// (Rules::noteOwnReads) into one object of known size; nothing with the
   /// step off.
   void build(ReadObjects &objects) {
-    if (!isOn)
+    if (!on(planned))
       return;
     for (const ReadObjects::Read *read : objects.inOrder()) {
       ++count.indices;
@@ -195,19 +184,16 @@ public:
 
   /// Makes \p ack narrow the chosen reads. The step outlives \p ack.
   void apply(expr::Ackermannizer &ack) const {
-    if (isOn)
+    if (on(planned))
       ack.setNarrow(&table);
   }
 
   /// `vc.narrow`: whether it ran, and why not; then what it narrowed.
   void report(stats::Report &r, Lowered lowered) const {
-    if (!isAsked)
+    if (!asked(planned))
       return;
-    r.line("vc.narrow")
-        .value(!isOn      ? "off-no-premises"
-               : !lowered ? "off-no-ackermann"
-                          : "on");
-    if (!isOn || !lowered)
+    r.line("vc.narrow").value(text(settled(planned, lowered)));
+    if (!ran(planned, lowered))
       return;
     r.line("vc.narrow-indices").value(count.indices);
     r.line("vc.narrow-eligible").value(chosen.size());
@@ -231,7 +217,7 @@ public:
   /// Every narrowed read rests on the A-INB of its access; the k-bit pairs
   /// compare two of them.
   void assumes(assume::Ledger &ledger, Lowered lowered) const {
-    if (!isOn || !lowered)
+    if (!ran(planned, lowered))
       return;
     ledger.site(assume::Name::AInb, "narrow-reads", lowered->narrowReads);
     ledger.site(assume::Name::AInb, "narrow-pairs", lowered->narrowPairs);
@@ -252,7 +238,7 @@ private:
     uint64_t baseAligned = 0, baseUnaligned = 0;
   };
 
-  const bool isAsked, isOn;
+  const Reason planned;
   expr::NarrowTable table;
   std::vector<Site> chosen;
   Counters count;

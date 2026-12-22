@@ -4,8 +4,6 @@
 //===- NarrowStepTest.cpp - --narrow-offsets as a step of a run -----------===//
 //
 // tools/sea-vc/NarrowStep.h:
-//  gate      the step runs iff it is asked for and the run has the premises;
-//            not after an out-of-object fallback
 //  counters  every read index is counted once: chosen, or by the reason
 //            written here; a new step starts from zero
 //  report    nothing when not asked, the status alone when off, no
@@ -27,12 +25,6 @@
 
 using namespace sea::vcrun;
 using namespace expr;
-namespace cl = llvm::cl;
-
-static cl::OptionCategory category("seam: test");
-static cl::opt<bool> withSeam("seam", cl::init(true));
-static AckOptions ack{category};
-static NarrowOptions options{category};
 
 static unsigned failures = 0;
 
@@ -47,46 +39,8 @@ static void section(const char *name, unsigned before) {
   llvm::outs() << name << ": " << (failures == before ? "ok" : "FAIL") << "\n";
 }
 
-/// The options with --narrow-offsets or without, checked.
-static Checked<NarrowOptions> given(bool offsets) {
-  options.offsets = offsets;
-  return OptionCheck({ack, options, withSeam}).narrow();
-}
-
-static RunMode withPremises(bool premises) {
-  RunMode mode;
-  mode.premises = premises;
-  return mode;
-}
-
-static void testGate() {
-  const unsigned before = failures;
-  for (bool offsets : {false, true})
-    for (bool premises : {false, true}) {
-      const NarrowStep step(given(offsets), withPremises(premises));
-      const std::string at = "offsets=" + std::to_string(offsets) +
-                             " premises=" + std::to_string(premises);
-      expect(step.asked() == offsets, "asked: " + at);
-      expect(step.on() == (offsets && premises), "on: " + at);
-    }
-  for (RetryReason why : {RetryReason::OutOfObject, RetryReason::StridePromise,
-                          RetryReason::SatUnderPtrInt}) {
-    RunMode first;
-    first.stride = true;
-    first.companion = CompanionMode::Assume;
-    std::optional<RunMode> next = nextMode(first, why);
-    expect(next.has_value(), "no run follows");
-    if (next)
-      expect(NarrowStep(given(true), *next).on() ==
-                 (why != RetryReason::OutOfObject),
-             "the run after a retry");
-  }
-  section("gate", before);
-}
-
 /// The printed form of what \p step reports and assumes.
-static std::string printed(const NarrowStep &step,
-                           NarrowStep::Lowered lowered) {
+static std::string printed(const NarrowStep &step, Lowered lowered) {
   sea::stats::Report r;
   step.report(r, lowered);
   sea::assume::Ledger ledger;
@@ -154,7 +108,7 @@ static void testCounters() {
   }
   // a second step over the same reads counts what the first did
   for (int run = 0; run < 2; ++run) {
-    NarrowStep step(given(true), RunMode());
+    NarrowStep step(Reason::On);
     ReadObjects objects(p.reads, p.bases, p.rules);
     step.build(objects);
     const Ackermannizer::Stats lowered;
@@ -170,7 +124,7 @@ static void testCounters() {
     for (const NarrowStep::Site &site : step.sites())
       expect(site.k == 8 && site.addrs.size() == 1, "an object of 2^8 units");
   }
-  NarrowStep off(given(true), withPremises(false));
+  NarrowStep off(Reason::NoPremises);
   ReadObjects objects(p.reads, p.bases, p.rules);
   off.build(objects);
   expect(off.sites().empty(), "an index chosen with the step off");
@@ -182,22 +136,21 @@ static void testReport() {
   Ackermannizer::Stats lowered;
   lowered.narrowReads = 5;
   lowered.narrowPairs = 7;
-  expect(printed(NarrowStep(given(false), RunMode()), &lowered).empty(),
+  expect(printed(NarrowStep(Reason::NotAsked), &lowered).empty(),
          "a line, but not asked");
-  expect(printed(NarrowStep(given(true), withPremises(false)), &lowered) ==
+  expect(printed(NarrowStep(Reason::NoPremises), &lowered) ==
              "vc.narrow: off-no-premises\n",
          "without the premises");
-  expect(printed(NarrowStep(given(true), RunMode()), nullptr) ==
+  expect(printed(NarrowStep(Reason::On), nullptr) ==
              "vc.narrow: off-no-ackermann\n",
          "without the lowering");
-  const std::string on = printed(NarrowStep(given(true), RunMode()), &lowered);
+  const std::string on = printed(NarrowStep(Reason::On), &lowered);
   expectLine(on, "vc.narrow-reads: 5");
   expectLine(on, "assume.a-inb: narrow-reads=5 narrow-pairs=7");
   section("report", before);
 }
 
 int main() {
-  testGate();
   testCounters();
   testReport();
   llvm::outs() << "failures: " << failures << "\n";

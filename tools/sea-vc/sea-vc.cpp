@@ -8,6 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "AckPlan.h"
 #include "AgentGuideText.h"
 #include "ArithStats.h"
 #include "ArmStep.h"
@@ -6156,9 +6157,9 @@ int main(int argc, char **argv) {
   auto encodeAndSolve = [&](const RunMode &mode,
                             sea::vcrun::CheckResults &runChecks) -> RunOutcome {
     const bool inb = mode.premises;
-    const bool strideOn = mode.stride;
-    const sea::vcrun::ArmGate armGate(ackOpts, seamWords != WordsMode::Off,
-                                      mode);
+    const sea::vcrun::AckPlan plan(ackOpts, narrowOpts,
+                                   seamWords != WordsMode::Off, mode);
+    const bool strideOn = on(plan.stride);
     const bool pickRun = mode.kind == RunKind::SplitPick;
     const bool consistencyRun =
         mode.kind == RunKind::ConsWith || mode.kind == RunKind::ConsWithout;
@@ -6180,7 +6181,7 @@ int main(int argc, char **argv) {
     };
     expr::ExprFactory efac;
     // after efac: it holds terms
-    sea::vcrun::NarrowStep narrowStep(narrowOpts, mode);
+    sea::vcrun::NarrowStep narrowStep(plan.narrow);
     sea::ValueNames names(program);
     expr::SeaMOptions seamOpts;
     seamOpts.assumePremises = inb;
@@ -6192,13 +6193,7 @@ int main(int argc, char **argv) {
     seamOpts.shadowKeyAligned = seamShadowKeyAligned;
     seamOpts.shadowKeyCopy = seamShadowKeyCopy;
     seamOpts.checkInbPremise = seamCheckInbPremise;
-    // own reads with their loads' execution conditions: also for the
-    // stride rule's model check (AckermannModel::strideBroken); --ack-arm
-    // asks for them on the words path too, where it is off: no effect on the
-    // query, but on the counts of nodes and cache hits
-    seamOpts.trackOwnReads = narrowStep.asked() || ackOpts->own ||
-                             ackOpts->stride || ackOpts->cellsPlan ||
-                             armGate.asked();
+    seamOpts.trackOwnReads = plan.tracksOwnReads();
     seamOpts.layoutDecide = seamLayout;
     seamOpts.pruneSize0 = seamPruneSize0;
     seamOpts.wideAccess = seamWide;
@@ -7142,14 +7137,6 @@ int main(int argc, char **argv) {
     // the stride rule's record (--ack-stride; the plain boundary only: the
     // words path expands the nodes first and record nothing)
     expr::AccessOrigins accessOrigins;
-    // --ack-own: with the premises only (A-INB implies them)
-    const bool ownOn = ackOpts->own && inb && sem.seamRewriter();
-    // a pair may be dropped on A-INB + A-OWN (the model's own-broken)
-    const bool ownDropOn = ownOn || armGate.premiseClasses();
-    // --ack-cells-plan: the same premises (A-INB, A-SEP); not on the words
-    // path (it records no access origins)
-    const bool cellsPlanOn = ackOpts->cellsPlan && inb && sem.seamRewriter() &&
-                             seamWords == WordsMode::Off;
     if (seamWords != WordsMode::Off)
       words = std::make_unique<expr::InitialWords>(
           8,
@@ -7253,9 +7240,7 @@ int main(int argc, char **argv) {
     } else {
       // the stride rule's record: the address each read had before the
       // nodes were expanded (the query only); also --narrow-offsets'
-      if ((strideOn || narrowStep.on() || ownOn || cellsPlanOn ||
-           armGate.on()) &&
-          sem.seamRewriter())
+      if (plan.recordsAddresses() && sem.seamRewriter())
         sem.seamRewriter()->recordAccesses(&accessOrigins);
       query = sem.solverTerm(query);
       if (sem.seamRewriter())
@@ -7318,14 +7303,14 @@ int main(int argc, char **argv) {
     // than kMaxAddrs addresses are not in the table
     expr::NarrowTable ownTable;
     uint64_t ownBoundaryIndices = 0;
-    if (narrowStep.on() || ownOn) {
+    if (on(plan.narrow) || on(plan.own)) {
       assert(sem.seamRewriter() &&
              "--narrow-offsets / --ack-own without --seam");
       sea::vcrun::ReadObjects readObjects(accessOrigins, vcgen.baseRegistry(),
                                           sem.seamRewriter()->rules());
       // before narrowStep, which asks for fewer of the reads: the terms are
       // made in the order of the reads with or without it
-      if (ownOn)
+      if (on(plan.own))
         for (const auto *read : readObjects.inOrder()) {
           if (read->many || read->shadow)
             continue;
@@ -7340,8 +7325,8 @@ int main(int argc, char **argv) {
     }
     // ARM over the reads' addresses, for --ack-arm and --ack-cells-plan
     std::optional<sea::vcrun::ReadArmMaps> armMaps;
-    sea::vcrun::ArmStep armStep(armGate);
-    if (armGate.on() || cellsPlanOn) {
+    sea::vcrun::ArmStep armStep(plan.arm);
+    if (on(plan.arm) || on(plan.cells)) {
       assert(sem.seamRewriter() &&
              "--ack-arm / --ack-cells-plan without --seam");
       armMaps.emplace(vcgen.baseRegistry(), sem.seamRewriter()->rules());
@@ -7428,7 +7413,7 @@ int main(int argc, char **argv) {
     deciderOpt.maxLeafPairs = ackOpts->deciderLeafPairs;
     ack.setDecider(ackOpts->decider, deciderOpt);
     narrowStep.apply(ack);
-    if (ownOn)
+    if (on(plan.own))
       ack.setOwn(&ownTable);
     armStep.apply(ack);
     if (strideOn && !accessOrigins.byIndex.empty()) {
@@ -7446,6 +7431,8 @@ int main(int argc, char **argv) {
     const bool ackOn = (ackOpts->lower == sea::vcrun::AckMode::On ||
                         (ackOpts->lower == sea::vcrun::AckMode::Auto &&
                          !ack.hasStore() && backend != Backend::Bitwuzla));
+    // of this run, for the reports: its counters, or null
+    const sea::vcrun::Lowered ackLowered = ackOn ? &ack.stats() : nullptr;
     // --eq-audit: the constrained pairs (of the lowering itself, or of a
     // lowering made only for the audit when this run does not lower)
     std::unique_ptr<expr::Ackermannizer> auditAck;
@@ -7466,7 +7453,7 @@ int main(int argc, char **argv) {
       ack.keepImages(true);
     // --ack-relax: the constraints are candidates, the rounds rebuild the
     // query from the body and the kept ones
-    const bool relaxOn = ackOpts->relaxGiven() && ackOn;
+    const bool relaxOn = ran(plan.relax, ackLowered);
     if (ackOpts->relaxGiven() && !relaxOn && !ackOpts->relaxSmt2.empty())
       sea::diag::warn("vc.ack-relax-off",
                       "--ack-relax-smt2: no file written (the query is not "
@@ -7486,7 +7473,8 @@ int main(int argc, char **argv) {
     // the origins of the lowering's input (the reads' selects)
     sea::ExprOrigins preAckOrigins;
     // --ack-cells-plan: the lowering's input, for the plan's own lowering
-    expr::Expr preLowerQuery = cellsPlanOn && ackOn ? query : expr::Expr();
+    expr::Expr preLowerQuery =
+        ran(plan.cells, ackLowered) ? query : expr::Expr();
     if (lowered)
       query = ack.lower(query);
     // --ack-cells-plan: a lowering configured as the real one, recording
@@ -7494,12 +7482,12 @@ int main(int argc, char **argv) {
     // real one (the query is built first and stays as it is) and discarded;
     // the reads' objects from ARM over their access addresses
     std::optional<expr::CellsPlan> cellsPlan;
-    if (cellsPlanOn && ackOn && !ufOn) {
+    if (ran(plan.cells, ackLowered)) {
       expr::Ackermannizer dry;
       dry.setValues(layoutValues);
       dry.setDecider(ackOpts->decider, deciderOpt);
       narrowStep.apply(dry);
-      if (ownOn)
+      if (on(plan.own))
         dry.setOwn(&ownTable);
       armStep.apply(dry);
       if (strideOn && !accessOrigins.byIndex.empty()) {
@@ -8209,27 +8197,20 @@ int main(int argc, char **argv) {
       }
       // --ack-own: whether it ran (and why not); its counters are
       // vc.ackermann-own-*
-      if (ackOpts->own) {
-        r.line("vc.ack-own")
-            .value(!ownOn   ? "off-no-premises"
-                   : !ackOn ? "off-no-ackermann"
-                            : "on");
+      if (asked(plan.own)) {
+        r.line("vc.ack-own").value(text(settled(plan.own, ackLowered)));
         // the read indices in one known object, and of them those of
         // selects the boundary made (they rest on the A-INB of the memory
         // operation or expansion that made them)
-        if (ownOn && ackOn) {
+        if (ran(plan.own, ackLowered)) {
           r.line("vc.ack-own-indices").value(ownTable.byIndex.size());
           r.line("vc.ack-own-boundary-indices").value(ownBoundaryIndices);
         }
       }
-      armStep.report(r, ackOn);
+      armStep.report(r, ackLowered);
       // --ack-cells-plan: whether it ran (and why not), its counters
-      if (ackOpts->cellsPlan) {
-        r.line("vc.cells-plan")
-            .value(seamWords != WordsMode::Off ? "off-seam-words"
-                   : !cellsPlanOn              ? "off-no-premises"
-                   : !ackOn                    ? "off-no-ackermann"
-                                               : "on");
+      if (asked(plan.cells)) {
+        r.line("vc.cells-plan").value(text(settled(plan.cells, ackLowered)));
         if (cellsPlan)
           cellsPlan->report(r, "vc.cells-plan-");
       }
@@ -8241,7 +8222,7 @@ int main(int argc, char **argv) {
         if (relaxOn)
           r.line("vc.ack-relax-candidates").value(relaxQ.facts.size());
       }
-      narrowStep.report(r, ackOn ? &ack.stats() : nullptr);
+      narrowStep.report(r, ackLowered);
       r.line("vc.defs").value(vcDefs == VcDefs::Inline ? "inline"
                               : vcDefs == VcDefs::Nest ? "nest"
                               : vcDefs == VcDefs::Eq   ? "eq"
@@ -8313,7 +8294,7 @@ int main(int argc, char **argv) {
         vcAssumes.site(Name::ANull, "seam", count("premise.a-null"));
         vcAssumes.site(Name::ANoWrap, "seam", count("premise.a-nowrap"));
       }
-      narrowStep.assumes(vcAssumes, ackOn ? &ack.stats() : nullptr);
+      narrowStep.assumes(vcAssumes, ackLowered);
       // A-SEP, also without --seam: the lowering dropped memhavocs that
       // are no-ops only if no access through another object touches their
       // object's cells
@@ -8820,7 +8801,7 @@ int main(int argc, char **argv) {
     // (--seam-check or --narrow-check; no rule trail needed). False: as
     // runSeamCheck
     auto runNarrowCheck = [&]() -> bool {
-      if ((!checkOn && !narrowOpts->check) || !narrowStep.on() || !ackOn)
+      if ((!checkOn && !narrowOpts->check) || !ran(plan.narrow, ackLowered))
         return true;
       const uint64_t rlimit = narrowOpts->checkRlimit;
       auto makeCheckSolver = [&] {
@@ -9775,7 +9756,7 @@ int main(int argc, char **argv) {
              << " inconsistent=" << ackModel->inconsistent();
       if (strideOn)
         vout() << " stride-broken=" << ackModel->strideBroken();
-      if (ownDropOn)
+      if (plan.dropsOnOwnership())
         vout() << " own-broken=" << ackModel->ownBroken()
                << " own-excused=" << ownExcused;
       vout() << "\n";
