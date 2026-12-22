@@ -17,7 +17,8 @@
   from itself in the order of log lines and diagnostics. Order differences
   of the parallel lowering are not checked.
 - `utils/bench.py establish` writes no provenance on a job whose run it does
-  not record (an unsat of a `premise-class: B` job).
+  not record (an unsat of a `premise-class: B` job, an undocumented exit
+  status).
 
 ## 0.14.0
 
