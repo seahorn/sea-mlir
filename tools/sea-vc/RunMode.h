@@ -16,6 +16,8 @@
 #ifndef SEA_VC_TOOL_RUNMODE_H
 #define SEA_VC_TOOL_RUNMODE_H
 
+#include "CheckResults.h"
+
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
@@ -151,9 +153,12 @@ inline std::optional<RunMode> nextMode(const RunMode &mode, RetryReason why) {
 /// The answer of a run's query; None: no query was solved, or many (--reach).
 enum class Answer { None, Sat, Unsat, Unknown };
 
-/// How a run ended.
+/// How a run ended, and what its self-checks found.
 class RunOutcome {
 public:
+  /// Of this run alone; which of them count: CheckResults.h.
+  CheckResults checks;
+
   /// An answer; Sat only once the replay confirms it.
   RunOutcome(Answer a)
       : kind(Kind::Verdict), answer(a),

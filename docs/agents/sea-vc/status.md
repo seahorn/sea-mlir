@@ -30,6 +30,18 @@ tools are in [Output formats](../../reference/output-formats.md#exit-codes).
 5 takes precedence over 0, 2, 3 and 4, not over 1. 7 takes precedence
 over 0 and 3. With `--ack-stride`, 4 takes precedence over 2.
 
+<a id="after-a-retry"></a>
+
+## After a retry
+
+sea-vc runs again in a weaker mode after a `sat` under
+`--ptr-companion=assume`, for a `--reach` model that breaks a GEP promise,
+and under `--seam-out-of-object=fallback`. The checks of `--seam-check` and
+`--narrow-check` count for the run that answers: a firing or index that a
+retried run left unknown, unexpressible, not proven or premise-false gives
+no status. An invalid one gives 5 whichever run found it: it is a bug. The
+parts of a split add up.
+
 <a id="with-reach"></a>
 
 ## With --reach

@@ -4778,15 +4778,10 @@ int main(int argc, char **argv) {
     trail.setTrace(std::vector<std::string>(seamTrace.begin(), seamTrace.end()),
                    &errs());
   trail.setKeep(checkOn || auditOn);
-  // the report of --seam-check (printed after the verdict) and its verdict
-  std::string checkReport;
-  std::string auditReport;
-  uint64_t checkInvalid = 0;
-  // of checkInvalid: premise-false firings (--seam-check)
-  uint64_t checkPremiseFalse = 0;
-  // --narrow-check: narrowed indices whose obligation is not proven valid
-  // (unknown, unexpressible)
-  uint64_t narrowUnproven = 0;
+  // the self-checks of the runs so far, as far as they count for the answer
+  // (CheckResults.h says which do); printed after the verdict. runToEnd and
+  // checkAxiomConsistency add to it, no run does
+  sea::vcrun::CheckResults checks;
   if (!program)
     return fail(programName.empty() ? "no sea.program in input"
                                     : "no program named '" + programName + "'");
@@ -6264,9 +6259,10 @@ int main(int argc, char **argv) {
     return Status::OriginalMismatch;
   };
   unsigned vcRuns = 0; // vc.phase run=
-  // one encoding and solver run in a mode (RunMode.h); runToEnd below makes
-  // its retries
-  auto runVc = [&](const RunMode &mode) -> RunOutcome {
+  // one encoding and solver run in a mode (RunMode.h), its self-checks'
+  // results in runChecks; called by runVc below only
+  auto encodeAndSolve = [&](const RunMode &mode,
+                            sea::vcrun::CheckResults &runChecks) -> RunOutcome {
     const bool inb = mode.premises;
     const bool strideOn = mode.stride;
     const sea::vcrun::ArmGate armGate(ackOptions, seamWords != WordsMode::Off,
@@ -8677,7 +8673,7 @@ int main(int argc, char **argv) {
       // the counters: BRUNCH_STAT lines only, before the time
       audit.counters(r);
       r.line("eq-audit-time").seconds(watch.seconds());
-      raw_string_ostream os(auditReport);
+      raw_string_ostream os(runChecks.audit);
       r.printEach(os, brunchStats);
     };
     // every recorded firing (or a sample) as a validity query,
@@ -8686,7 +8682,7 @@ int main(int argc, char **argv) {
     auto runSeamCheck = [&]() {
       if (!checkOn)
         return;
-      raw_string_ostream os(checkReport);
+      raw_string_ostream os(runChecks.report);
       const auto &fs = trail.kept();
       size_t n = fs.size();
       size_t m = (checkSample && checkSample < n) ? checkSample : n;
@@ -8916,8 +8912,9 @@ int main(int argc, char **argv) {
         os << " unknown-rlimit=" << unknownRlimit;
       os << " premise-false=" << premiseFalse;
       os << "\n";
-      checkInvalid += invalid + failed + premiseFalse;
-      checkPremiseFalse += premiseFalse;
+      runChecks.invalid += invalid;
+      runChecks.fillUnproved += failed;
+      runChecks.premiseFalse += premiseFalse;
     };
 
     // --narrow-offsets: each narrowed index against its representative
@@ -8938,12 +8935,12 @@ int main(int argc, char **argv) {
       auto limitHit = [&](sea::solver::Solver &s) {
         return hitRlimit(s, rlimit, 0, 0);
       };
-      raw_string_ostream os(checkReport);
+      raw_string_ostream os(runChecks.report);
       sea::vcrun::NarrowCheck check = sea::vcrun::checkNarrowed(
           narrowStep.sites(), ack, sem, makeCheckSolver, limitHit, os);
-      checkInvalid += check.invalid;
+      runChecks.invalid += check.invalid;
       if (narrowOptions.check)
-        narrowUnproven += check.unknown + check.unexpressible;
+        runChecks.narrowUnproven += check.unknown + check.unexpressible;
     };
     if (terms) {
       // the query of the solver, in the arena term format
@@ -9065,9 +9062,11 @@ int main(int argc, char **argv) {
         });
         return;
       }
-      // a failed --seam-check / unproven --narrow-check (run before the
-      // solve) makes the status 5 / 7: no verdict
-      if ((v == "sat" || v == "unsat") && (checkInvalid || narrowUnproven))
+      // a failed --seam-check / unproven --narrow-check of this run (they ran
+      // before the solve), or a failure that counts of the runs before it,
+      // makes the status 5 / 7: no verdict
+      if ((v == "sat" || v == "unsat") &&
+          (runChecks.forbidVerdict() || checks.forbidVerdict()))
         v = "unknown";
       // --unroll-check-cuts: an unsat is settled by the cut check, at the
       // end of the run
@@ -10615,6 +10614,12 @@ int main(int argc, char **argv) {
           replayOnOriginal(replayModel, sem, ctx, replay.run, ptrIntCheck));
     return settleSat(Status::Ok);
   };
+  auto runVc = [&](const RunMode &mode) -> RunOutcome {
+    sea::vcrun::CheckResults runChecks;
+    RunOutcome outcome = encodeAndSolve(mode, runChecks);
+    outcome.checks = std::move(runChecks);
+    return outcome;
+  };
   // a retry no mode follows (nextMode): a bug, reported, never an answer
   auto unhandledRetry = [](RetryReason why) -> Status {
     sea::diag::error("vc.retry-unhandled",
@@ -10634,10 +10639,13 @@ int main(int argc, char **argv) {
   // a vacuity finding, warned about, as a lemma whose ensures is
   // unreachable. The runs print nothing of their own; they take the
   // mode of the run whose unsat they check (its premises, stride rule and
-  // companion) and make no retry.
+  // companion) and make no retry. Their self-checks count, but there are none
+  // today: with --seam-check, --narrow-check or --eq-audit the consistency
+  // query is skipped (reason=check-mode).
   auto checkAxiomConsistency = [&](const RunMode &checked) -> Status {
     auto run = [&](RunKind kind) -> RunOutcome {
       RunOutcome o = runVc(checked.as(kind));
+      checks.add(o.checks);
       if (std::optional<RetryReason> why = o.retryReason())
         return unhandledRetry(*why);
       return o;
@@ -10686,21 +10694,28 @@ int main(int argc, char **argv) {
                       "the consistency query of the axiom instances is "
                       "unknown: the unsat answer stands, not checked for "
                       "vacuity under the axioms");
-    emitResultRecord(checkInvalid || narrowUnproven ? "unknown" : "unsat");
+    emitResultRecord(checks.forbidVerdict() ? "unknown" : "unsat");
     return Status::Ok;
   };
   // a mode's run with its retries (a part of a split, or the whole query):
   // the status it ends with. A retry changes the mode of this chain only;
-  // the next part starts from its own.
+  // the next part starts from its own. The results of the self-checks go to
+  // `checks`: all of the run that ends the chain (an answer, an error, a
+  // retry no mode follows), only the invalid ones of a run before it.
   auto runToEnd = [&](RunMode mode) -> Status {
     for (;;) {
       RunOutcome outcome = runVc(mode);
+      std::optional<RetryReason> why = outcome.retryReason();
+      std::optional<RunMode> next =
+          why ? sea::vcrun::nextMode(mode, *why) : std::nullopt;
+      if (next)
+        checks.addRetried(outcome.checks, sea::vcrun::text(*why));
+      else
+        checks.add(outcome.checks);
       if (outcome.isConsistencyDue())
         return checkAxiomConsistency(mode);
-      std::optional<RetryReason> why = outcome.retryReason();
       if (!why)
         return outcome.status();
-      std::optional<RunMode> next = sea::vcrun::nextMode(mode, *why);
       if (!next)
         return unhandledRetry(*why);
       // the opt-in fallback (--seam-out-of-object=fallback): the lowering's
@@ -11081,40 +11096,41 @@ int main(int argc, char **argv) {
         });
       }
       // as emitResult: the checks' failure statuses (5 / 7) give no verdict
-      emitResultRecord(checkInvalid || narrowUnproven ? "unknown" : verdict);
+      emitResultRecord(checks.forbidVerdict() ? "unknown" : verdict);
       gOut->flush();
       return nSat || nUnknown == 0 ? Status::Ok : Status::Unknown;
     }();
   }
   int rc = int(status);
   if (auditOn) {
-    statOut() << auditReport;
+    statOut() << checks.audit;
     gOut->flush();
   }
   if (checkOn || narrowOptions.check) {
-    statOut() << checkReport;
+    statOut() << checks.report;
     gOut->flush();
-    if (checkInvalid > checkPremiseFalse && rc != 1)
+    const uint64_t notValid = checks.invalid + checks.fillUnproved;
+    if (notValid && rc != 1)
       sea::diag::error("seam.check-invalid",
-                       Twine(checkInvalid - checkPremiseFalse) +
+                       Twine(notValid) +
                            " rule firing(s) or narrowed read indices are "
                            "not valid under their premises, or fill "
                            "expansions within the check cap not proved: a "
                            "rewriting bug (seam-check-invalid / "
                            "seam-check-failed / narrow-check-invalid lines)");
-    if (checkPremiseFalse && rc != 1)
+    if (checks.premiseFalse && rc != 1)
       sea::diag::error("seam.check-premise-false",
-                       Twine(checkPremiseFalse) +
+                       Twine(checks.premiseFalse) +
                            " rule firing(s) whose premise is false on every "
                            "execution: a provenance the rules got wrong, an "
                            "access out of its object, or a firing on a dead "
                            "path; do not trust the verdict "
                            "(seam-check-premise-false lines)");
-    if (checkInvalid && rc != 1)
+    if (checks.failed() && rc != 1)
       rc = 5;
-    if (narrowUnproven && (rc == 0 || rc == 3)) {
+    if (checks.narrowUnproven && (rc == 0 || rc == 3)) {
       sea::diag::error("vc.narrow-check-unproven",
-                       Twine(narrowUnproven) +
+                       Twine(checks.narrowUnproven) +
                            " narrowed read index(es) whose --narrow-check "
                            "obligation is not proven (narrow-check-unknown / "
                            "-unexpressible lines): the narrowing of the "

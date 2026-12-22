@@ -143,7 +143,8 @@ struct Job {
 /// `seam.ptrint*`, `seam.inb-violation*`), a failed premise assert
 /// (`premise.failed`) and a constant goal (`vc.goal-constant`: the lowering
 /// erased every cut); the lines that explain a failure status of the
-/// job (`seam-check*`: 5, `narrow-check*`: 7, `budget*`: 8); and under
+/// job (`seam-check*`: 5, `narrow-check*`: 7, `check-retried-run` around
+/// those of a run the job retried, `budget*`: 8); and under
 /// --fp-math=uf the two runs' answer (`uf-cex*`, `uf.value`, `vc.uf-model`:
 /// a cut reached only with the model's tables), and the values of
 /// sea.uf functions the cut's run took (`fnval`). The key is the
@@ -156,7 +157,7 @@ inline bool isLedgerKey(llvm::StringRef key) {
          key.starts_with("seam.ptrint") ||
          key.starts_with("seam.inb-violation") || key == "premise.failed" ||
          key.starts_with("seam-check") || key.starts_with("narrow-check") ||
-         key.starts_with("budget");
+         key == "check-retried-run" || key.starts_with("budget");
 }
 
 /// The prefix of the job's ledger lines on the run's output.

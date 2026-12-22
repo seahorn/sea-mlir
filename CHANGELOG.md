@@ -8,9 +8,22 @@
   retry before the run, in order, separated by `; `, not only the last
   (`(fallback: an access leaves its object; sat under A-PTRINT)`). A run
   after one retry prints what it did before.
+- `sea-vc`: after a retry, the `seam-check*`, `narrow-check*` and `eq-audit*`
+  lines are those of the run that answers. The `seam-check*` and
+  `narrow-check*` lines of a retried run are printed only when it has an
+  invalid check, between `check-retried-run: begin (<reason>)` and
+  `check-retried-run: end`.
 
 ### Changes
 
+- Fix: `sea-vc` no longer counts the unproven checks of a run it retries. With
+  `--ptr-companion=assume` and `--narrow-check`, a confirmed counterexample
+  ended in `result: unknown` and exit status 7 when a narrowed index of the
+  first run was not proven, although the run with the exact companion, which
+  answers, had proved all of its own; an index both runs left open was counted
+  twice. The same for the premise-false firings and unproved fill expansions of
+  `--seam-check` (exit status 5). An invalid check still counts, whichever run
+  found it. No `sat` or `unsat` was wrong.
 - Fix: `sea-vc` makes the retries that follow a
   `--seam-out-of-object=fallback` run. With `--ptr-companion=assume`, a
   `sat` of the run without the premises ended in `result: unknown` and

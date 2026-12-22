@@ -1,0 +1,8 @@
+// The self-checks of sea-vc's runs (tools/sea-vc/CheckResults.h): which
+// results count after a retry and over the parts of a split.
+RUN: sea-check-results-test | FileCheck %s
+CHECK: merge: ok
+CHECK: failures: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
