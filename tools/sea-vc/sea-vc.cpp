@@ -8679,9 +8679,11 @@ int main(int argc, char **argv) {
     // every recorded firing (or a sample) as a validity query,
     // `premise => lhs = rhs`, on the solver of the run. Runs after the
     // counters are printed (the store-map expansion counts smap.expanded).
-    auto runSeamCheck = [&]() {
+    // False: a check has no solver (its error is printed), the run ends with
+    // an error.
+    auto runSeamCheck = [&]() -> bool {
       if (!checkOn)
-        return;
+        return true;
       raw_string_ostream os(runChecks.report);
       const auto &fs = trail.kept();
       size_t n = fs.size();
@@ -8722,7 +8724,7 @@ int main(int argc, char **argv) {
                         "--seam-check-timeout is not supported for Yices: "
                         "its checks run without a time limit");
       if (!mkCheckSolver())
-        return;
+        return false;
       for (size_t k = 0; k < m; ++k) {
         const expr::RewriteTrail::Firing &f = fs[m == n ? k : k * n / m];
         const expr::RewriteTrail::Context &c = trail.context(f.ctx);
@@ -8770,7 +8772,7 @@ int main(int argc, char **argv) {
         if (!expr::isOpX<expr::TRUE>(prem)) {
           std::unique_ptr<sea::solver::Solver> cs = mkCheckSolver();
           if (!cs)
-            return;
+            return false;
           sea::Stopwatch pwatch;
           sea::solver::SolverResult pr =
               cs->add(prem) ? cs->check() : sea::solver::SolverResult::UNKNOWN;
@@ -8841,7 +8843,7 @@ int main(int argc, char **argv) {
         expr::Expr q = expr::mk<expr::AND>(prem, diff);
         std::unique_ptr<sea::solver::Solver> cs = mkCheckSolver();
         if (!cs)
-          return;
+          return false;
         sea::Stopwatch qwatch;
         sea::solver::SolverResult res =
             cs->add(q) ? cs->check() : sea::solver::SolverResult::UNKNOWN;
@@ -8915,13 +8917,15 @@ int main(int argc, char **argv) {
       runChecks.invalid += invalid;
       runChecks.fillUnproved += failed;
       runChecks.premiseFalse += premiseFalse;
+      return true;
     };
 
     // --narrow-offsets: each narrowed index against its representative
-    // (--seam-check or --narrow-check; no rule trail needed)
-    auto runNarrowCheck = [&]() {
+    // (--seam-check or --narrow-check; no rule trail needed). False: as
+    // runSeamCheck
+    auto runNarrowCheck = [&]() -> bool {
       if ((!checkOn && !narrowOptions.check) || !narrowStep.on() || !ackOn)
-        return;
+        return true;
       const uint64_t rlimit = narrowOptions.checkRlimit;
       auto makeCheckSolver = [&] {
         sea::solver::Limits limits;
@@ -8941,6 +8945,7 @@ int main(int argc, char **argv) {
       runChecks.invalid += check.invalid;
       if (narrowOptions.check)
         runChecks.narrowUnproven += check.unknown + check.unexpressible;
+      return check.complete;
     };
     if (terms) {
       // the query of the solver, in the arena term format
@@ -8999,8 +9004,8 @@ int main(int argc, char **argv) {
         r.print(statOut(), false);
       }
       printSeamStats(statOut());
-      runSeamCheck();
-      runNarrowCheck();
+      if (!runSeamCheck() || !runNarrowCheck())
+        return Status::Error;
       runEqAudit();
       return Answer::None;
     }
@@ -9046,8 +9051,8 @@ int main(int argc, char **argv) {
         r.print(statOut(), false);
       }
       printSeamStats(statOut());
-      runSeamCheck();
-      runNarrowCheck();
+      if (!runSeamCheck() || !runNarrowCheck())
+        return Status::Error;
       runEqAudit();
       return Answer::None;
     }
@@ -9135,15 +9140,16 @@ int main(int argc, char **argv) {
       // its checks are its own z3 instance with their own timeout, on terms
       // of the VC only
       runEqAudit();
-      runNarrowCheck();
+      if (!runNarrowCheck())
+        return Status::Error;
       if (checkOn)
         sea::diag::warn("vc.vcgen-only-check-skipped",
                         "--seam-check does not run: --vcgen-only skips it");
       emitResult("none");
       return Answer::None;
     }
-    runSeamCheck();
-    runNarrowCheck();
+    if (!runSeamCheck() || !runNarrowCheck())
+      return Status::Error;
     runEqAudit();
     if (reach) {
       // the reach queries (lib/VC/Reach.cpp); the solver above holds the

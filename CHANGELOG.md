@@ -24,6 +24,10 @@
   twice. The same for the premise-false firings and unproved fill expansions of
   `--seam-check` (exit status 5). An invalid check still counts, whichever run
   found it. No `sat` or `unsat` was wrong.
+- Fix: `sea-vc` ends with exit status 1 when `--narrow-check` or
+  `--seam-check` cannot make its solver (such as a `--yices-param` that Yices
+  rejects). With `--vcgen-only` (`--narrow-check`) or `--terms`, it printed the
+  error, checked nothing more and ended with 0.
 - Fix: `sea-vc` makes the retries that follow a
   `--seam-out-of-object=fallback` run. With `--ptr-companion=assume`, a
   `sat` of the run without the premises ended in `result: unknown` and

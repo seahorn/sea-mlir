@@ -42,13 +42,16 @@ struct NarrowCheck {
   uint64_t narrowed = 0, notNarrowed = 0;
   uint64_t valid = 0, invalid = 0, unknown = 0, unexpressible = 0;
   uint64_t syntactic = 0; ///< of valid: the bound is a premise conjunct
+  /// false: a solver could not be made, so indices are left unchecked. The
+  /// counts are of those before; the caller ends the run with an error.
+  bool complete = true;
 };
 
 /// Checks the indices of \p sites that \p ack narrowed and writes the
 /// narrow-check* lines to \p os. \p makeSolver: a fresh solver for one
 /// obligation, bounded by z3's resource limit (deterministic), not by time;
-/// null (after its error) ends the check without counts. \p limitHit: whether
-/// an unknown is that limit.
+/// null (after its error) ends the check there, not complete. \p limitHit:
+/// whether an unknown is that limit.
 inline NarrowCheck
 checkNarrowed(const std::vector<NarrowStep::Site> &sites,
               expr::Ackermannizer &ack, SeaOpSem &sem,
@@ -106,8 +109,10 @@ checkNarrowed(const std::vector<NarrowStep::Site> &sites,
     }
     conj.push_back(expr::mk<expr::NEG>(expr::mk<expr::BULT>(rest, bound)));
     std::unique_ptr<solver::Solver> cs = makeSolver();
-    if (!cs)
-      return NarrowCheck();
+    if (!cs) {
+      r.complete = false;
+      return r;
+    }
     // first with the reads as free constants: valid for every value
     // of them is valid for the arrays' values (no array reasoning: the
     // obligation is about the offset arithmetic); a model of that one
@@ -190,8 +195,11 @@ checkNarrowed(const std::vector<NarrowStep::Site> &sites,
         added && res == solver::SolverResult::UNKNOWN && limitHit(*cs);
     if (res == solver::SolverResult::SAT) {
       std::unique_ptr<solver::Solver> cc = makeSolver();
-      if (!cc)
-        return NarrowCheck();
+      if (!cc) {
+        // the obligation has a model with free reads: not known valid
+        r.complete = false;
+        return r;
+      }
       bool cadded = cc->add(concrete);
       res = cadded ? cc->check() : solver::SolverResult::UNKNOWN;
       rlimitHit =

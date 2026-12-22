@@ -1,7 +1,11 @@
-// The self-checks of sea-vc's runs (tools/sea-vc/CheckResults.h): which
-// results count after a retry and over the parts of a split.
+// The self-checks of sea-vc's runs (tools/sea-vc/CheckResults.h,
+// NarrowCheck.h): which results count after a retry and over the parts of a
+// split; the check of narrowed indices at right and wrong widths, and without
+// a solver.
 RUN: sea-check-results-test | FileCheck %s
 CHECK: merge: ok
+CHECK: narrow: ok
+CHECK: no-solver: ok
 CHECK: failures: 0
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
