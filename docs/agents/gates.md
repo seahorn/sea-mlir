@@ -141,7 +141,9 @@ agree, that every `sat` replays with every value equal to the model's, and
 that every `unsat` survives random interpreter runs. `fuzz-seam` compares
 SeaM with the plain encoding. Its `addr-forms` mode checks completeness:
 the SeaM counters must not depend on how an address is written. A failure
-is a bug; reduce it ([Minimizing a problem](minimizing.md)).
+is a bug; reduce it ([Minimizing a problem](minimizing.md)). In `fuzz-vc`
+a run of `sea-vc` or `sea-run` that ends in an exit status the tool does
+not document is a failure too (`undocumented exit status <n> of <tool>`).
 
 ## Floating point
 
@@ -557,8 +559,18 @@ both sides' output.
 Each `entry:` line counts `rc-nonzero`, the jobs that failed alike on both
 sides. Partial failures are allowed and reported; an entry whose every job
 failed alike checks nothing, so an `entry: <name> all-failed` line follows
-and the status is `incomplete`. The exit status is 1
-when a job is a `DIFF`, 2 on an all-failed entry, a timeout (`--timeout`, per run; NEW is not
+and the status is `incomplete`.
+
+An exit status that the tool does not document
+([sea-vc](sea-vc/status.md), [sea-run](sea-run/status.md); the sets are in
+`utils/exit_status.py`) is a failure even when both sides agree: the job is
+`UNDOCUMENTED undocumented-status=old:<n>,new:<n>` instead of `identical`.
+A `DIFF` or `timeout` line has the same field when a side ended in one, and
+the `total:` line counts these jobs (`undocumented=`). A kill by a signal is
+not an exit status and is compared as before.
+
+The exit status is 1
+when a job is a `DIFF` or has an undocumented exit status, 2 on an all-failed entry, a timeout (`--timeout`, per run; NEW is not
 run after an OLD timeout), a run that
 could not start or a matrix flag a build refuses, and 0 when every job is
 identical. `--self-test` checks the masks and key lists without a build.

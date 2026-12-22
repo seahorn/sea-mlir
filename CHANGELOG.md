@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+
+- `utils/output-diff.py`, `utils/fuzz-vc.py` and `utils/bench.py` report an
+  exit status that the tool does not document as a failure (`sea-vc`;
+  `sea-run` in the first two). output-diff did not name one that both
+  builds share (now a job `UNDOCUMENTED`, and `undocumented=` on the
+  `total:` line); bench.py has the verdict `undocumented-status`, which
+  fails the gate on every tier and which `establish` does not record.
+
 ## 0.14.0
 
 A minor release with the pins of 0.13.1 (docs/Release.md, "Version numbers

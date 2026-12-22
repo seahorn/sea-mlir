@@ -366,7 +366,9 @@ static libraries, `lib/cmake/sea-mlir` (`cmake/SeaDevPackage.cmake`,
   `utils/output-diff.py` — the gate of a refactoring that must not change
   output: two builds of sea-vc / sea-run over a corpus x argument matrix,
   text and jsonl, timings masked, stat and BRUNCH_STAT keys compared,
-  one job per program of a module of several;
+  one job per program of a module of several; an exit status the tool
+  does not document fails, also when both sides agree (the sets:
+  `utils/exit_status.py`, shared with fuzz-vc.py and bench.py);
   `utils/bench.py` (`--agent`) — benchmarks: corpora, runs, and the suites
   in separate repositories (`just bench-connect`, `just bench-gate`,
   `docs/Benchmarks.md`); `utils/release-check.sh` (`just release-check`)

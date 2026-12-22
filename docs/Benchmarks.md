@@ -272,6 +272,10 @@ host, and use `--par` and `--mem` to control concurrency and per-job memory
 
 The gate fails (exit 1) on
 
+- an exit status of sea-vc that [Exit status codes](agents/sea-vc/status.md)
+  does not list (verdict `undocumented-status`), on every job and tier,
+  whatever the run printed; a timeout, a signal and a memout keep their
+  verdicts;
 - a verdict other than `expected` for a sat / unsat job (a flip is `WRONG`,
   a timeout / unknown / error is `unsolved`); a class C job passes unsat
   and a sat with a premise signal and fails a clean sat (`misclassified`),
@@ -335,7 +339,9 @@ full and hard are run at the refresh of a suite, not by attest.
 `bench.py establish <suite|family>...` runs the default configuration and
 writes `expected`, `tier`, `time` and `established` into the manifests:
 sat / unsat become the expected verdict, a timeout, unknown, memout, budget or error
-becomes `unknown-ok` with tier `hard`. `--resume <results dir>` reuses the
+becomes `unknown-ok` with tier `hard`. A run with an undocumented exit status
+is not recorded: it prints `UNDOCUMENTED-STATUS:`, the job's fields stay, and
+establish exits 1. `--resume <results dir>` reuses the
 finished runs of an interrupted establish. With `--no-run` it only writes the manifests from
 those runs; jobs without a run get `expected: pending` (no tier: not gated). It prints `HARNESS-DISAGREE:` when a
 verdict differs from the harness author's `harness-expected`. Review the

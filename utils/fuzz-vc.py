@@ -34,6 +34,9 @@ exit) and checks, for each:
      folds lose their location: they are compared on the lowering without
      sccp (fold=false), and through their uses on the full one.
 
+An exit status sea-vc or sea-run does not document (utils/exit_status.py)
+is a failure, whatever the run printed.
+
 ORACLE (see test/README.md): changing what it accepts needs sign-off.
 """
 
@@ -44,6 +47,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exit_status  # noqa: E402
 
 WIDTHS = [1, 3, 8, 16]
 BINOPS = [
@@ -469,8 +475,20 @@ class Gen:
         return "\n".join(self.lines) + "\n"
 
 
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
+# runs that ended in an exit status the tool does not document (main reports
+# them as the failure of the current program)
+ODD_STATUS = []
+
+
+def run(cmd, tool=None):
+    """One run; tool (sea-vc, sea-run): check that its status is documented."""
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if tool and exit_status.undocumented(tool, p.returncode):
+        ODD_STATUS.append(
+            f"undocumented exit status {p.returncode} of {tool}: "
+            f"{' '.join(cmd)}\n{p.stdout}{p.stderr}"
+        )
+    return p
 
 
 def field(out, key):
@@ -543,10 +561,11 @@ def diff_lowering(args, path, tmp, runs):
             return f"lowering (fold={fold}) failed\n{r.stderr}"
         for seed in range(runs):
             cmd = ["--missing=random", f"--seed={seed}", "--trace"]
-            a = run([args.sea_run, path] + cmd)
+            a = run([args.sea_run, path] + cmd, "sea-run")
             given = inputs_of(a.stdout)
             b = run(
-                [args.sea_run, lowered] + cmd + ([f"--input={given}"] if given else [])
+                [args.sea_run, lowered] + cmd + ([f"--input={given}"] if given else []),
+                "sea-run",
             )
             if field(a.stdout, "status") != field(b.stdout, "status"):
                 return (
@@ -594,7 +613,8 @@ def diff_wrap_flags(args, path, runs, final_assert_line):
         return f"sea-wrap-flags failed\n{r.stderr}"
     for seed in range(runs):
         cmd = ["--missing=random", f"--seed={seed}"]
-        a, b = run([args.sea_run, path] + cmd), run([args.sea_run, checked] + cmd)
+        a = run([args.sea_run, path] + cmd, "sea-run")
+        b = run([args.sea_run, checked] + cmd, "sea-run")
         broken = "interp.wrap-promise" in a.stdout + a.stderr
         at = field(b.stdout, "at") or ""
         failed = (
@@ -684,6 +704,7 @@ def main():
                 f.write(text)
             verdicts = {}
             problem = None
+            ODD_STATUS.clear()
             variants = [("", [])]
             if args.seam:
                 variants += [
@@ -705,7 +726,8 @@ def main():
                 r = run(
                     [args.sea_vc, path, f"--solver={solver}", "--lower"]
                     + ["--replay-original"]
-                    + vflags
+                    + vflags,
+                    "sea-vc",
                 )
                 res = field(r.stdout, "result")
                 verdicts[solver + vname] = res
@@ -748,7 +770,8 @@ def main():
                 inputs = cex_inputs(r_z3.stdout)
                 o = run(
                     [args.sea_run, path, "--missing=zero"]
-                    + ([f"--input={','.join(inputs)}"] if inputs else [])
+                    + ([f"--input={','.join(inputs)}"] if inputs else []),
+                    "sea-run",
                 )
                 if field(o.stdout, "status") != "assert-failed":
                     problem = (
@@ -763,7 +786,8 @@ def main():
                 inputs = cex_inputs(rs.stdout)
                 o = run(
                     [args.sea_run, path, "--missing=zero"]
-                    + ([f"--input={','.join(inputs)}"] if inputs else [])
+                    + ([f"--input={','.join(inputs)}"] if inputs else []),
+                    "sea-run",
                 )
                 if field(o.stdout, "status") != "assert-failed":
                     problem = (
@@ -784,13 +808,18 @@ def main():
                     )
             if not problem and verdicts["z3"] == "unsat":
                 for seed in range(args.runs):
-                    r = run([args.sea_run, path, "--missing=random", f"--seed={seed}"])
+                    r = run(
+                        [args.sea_run, path, "--missing=random", f"--seed={seed}"],
+                        "sea-run",
+                    )
                     if field(r.stdout, "status") == "assert-failed":
                         problem = (
                             "unsat, but the interpreter fails the "
                             f"assertion with --missing=random --seed={seed}"
                         )
                         break
+            if ODD_STATUS:
+                problem = ODD_STATUS[0]
             if problem:
                 failures.append((i, problem, text))
                 if args.keep:

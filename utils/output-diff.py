@@ -25,6 +25,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exit_status  # noqa: E402
+
 AGENT = """\
 output-diff: compare what two builds of sea-vc / sea-run print, over a
 corpus x an argument matrix x the output formats (text, jsonl).
@@ -100,11 +103,16 @@ OUTPUT (stdout):
   <job> <entry> <format> identical [rc=<n>]
   <job> <entry> <format> DIFF [stdout] [stderr] [rc=<old>/<new>]
       [keys=+k,-k] [brunch=+k,-k]  then indented first differing lines
+  <job> <entry> <format> UNDOCUMENTED undocumented-status=old:<n>,new:<n>
+      both sides agree, on an exit status the tool does not document
+      (utils/exit_status.py; docs/agents/<tool>/status.md): a failure. A DIFF
+      or timeout line has the same undocumented-status= field, with the sides
+      concerned. A kill by a signal (rc < 0) is not an exit status.
   <job> <entry> <format> timeout side=old (new not run)|new | error why=..
   entry: <name> tool=<t> jobs=<n> identical=<n> diff=<n> rc-nonzero=<n>
       secs=<run time of both sides>
   total: jobs=<n> identical=<n> diff=<n> keys-diff=<n> brunch-diff=<n>
-      timeout=<n> error=<n>
+      timeout=<n> error=<n> undocumented=<jobs with such a status on a side>
   quick-excluded: <input> entries=<e>,...   [--quick: a QUICK_SLOW program]
   skipped: <entry>=<n>,... (--quick: jobs left out: heavy entries on bench
       inputs, QUICK_SLOW programs)   [only with --quick]
@@ -117,7 +125,8 @@ OUTPUT (stdout):
       sides: it checked nothing)
   rc-nonzero counts jobs that failed alike on both sides (partial failures
   are allowed and reported).
-STATUS: 0 pass (every job identical); 1 some job DIFF; 2 a timeout, an
+STATUS: 0 pass (every job identical); 1 some job DIFF or with an
+  undocumented exit status; 2 a timeout, an
   error, a bad matrix, a missing input or an all-failed entry (checked in
   this order).
 --keep DIR writes both sides' stdout / stderr of every non-identical job.
@@ -716,9 +725,17 @@ def one(task, a):
             "why=" + (err_o if rc_o == "error" else err_n).replace(" ", "_")
         ]
         return r
+    odd = [
+        f"{side}:{rc}"
+        for side, rc in (("old", rc_o), ("new", rc_n))
+        if isinstance(rc, int) and exit_status.undocumented(entry.tool, rc)
+    ]
+    odd = ["undocumented-status=" + ",".join(odd)] if odd else []
+    r["undocumented"] = bool(odd)
     if rc_o is None or rc_n is None:
         r["cls"] = "timeout"
         r["details"] = ["side=old (new not run)" if rc_o is None else "side=new"]
+        r["details"] += odd
         return r
     if PICK_ONE in out_o + err_o and PICK_ONE in out_n + err_n:
         # both sides refuse alike: nothing was compared (one side alone: a
@@ -736,12 +753,13 @@ def one(task, a):
     kd, bd = key_diff(ko, kn), key_diff(bo, bn)
     r["keys_diff"], r["brunch_diff"] = bool(kd), bool(bd)
     r["rc"] = rc_o
-    if no == nn and eo == en and rc_o == rc_n and not kd and not bd:
+    same = no == nn and eo == en and rc_o == rc_n and not kd and not bd
+    if same and not odd:
         r["cls"] = "identical"
         if rc_o:
             r["details"] = [f"rc={rc_o}"]
         return r
-    r["cls"] = "DIFF"
+    r["cls"] = "UNDOCUMENTED" if same else "DIFF"
     d = r["details"]
     if no != nn:
         d.append("stdout")
@@ -753,6 +771,7 @@ def one(task, a):
         d.append("keys=" + ",".join(kd))
     if bd:
         d.append("brunch=" + ",".join(bd))
+    d += odd
     if no != nn:
         r["lines"] += ["stdout " + x for x in first_diff(no, nn)]
     if eo != en:
@@ -1219,6 +1238,8 @@ def main():
             c["rc-nonzero"] += r["cls"] == "identical" and bool(r.get("rc"))
             tot["keys-diff"] += bool(r.get("keys_diff"))
             tot["brunch-diff"] += bool(r.get("brunch_diff"))
+            c["undocumented"] += bool(r.get("undocumented"))
+            tot["undocumented"] += bool(r.get("undocumented"))
             if r["cls"] == "identical" and a.quiet:
                 continue
             print(" ".join([r["job"], e.name, r["fmt"], r["cls"]] + r["details"]))
@@ -1230,7 +1251,9 @@ def main():
         c = per[e.name]
         if c["jobs"] and c["rc-nonzero"] == c["jobs"]:
             allfailed.append(e.name)
-        extra = "".join(f" {k}={c[k]}" for k in ("timeout", "error") if c[k])
+        extra = "".join(
+            f" {k}={c[k]}" for k in ("timeout", "error", "undocumented") if c[k]
+        )
         print(
             f"entry: {e.name} tool={e.tool} jobs={c['jobs']} identical={c['identical']} "
             f"diff={c['DIFF']} rc-nonzero={c['rc-nonzero']}{extra} "
@@ -1241,7 +1264,8 @@ def main():
     print(
         f"total: jobs={tot['jobs']} identical={tot['identical']} diff={tot['DIFF']} "
         f"keys-diff={tot['keys-diff']} brunch-diff={tot['brunch-diff']} "
-        f"timeout={tot['timeout']} error={tot['error']}"
+        f"timeout={tot['timeout']} error={tot['error']} "
+        f"undocumented={tot['undocumented']}"
     )
     if a.quick:
         for j, names in excluded.items():
@@ -1251,7 +1275,7 @@ def main():
         print(f"nonterminating-skipped: {j} entries={','.join(names)}")
     print(f"skipped-nonterminating: {sum(len(v) for v in nonterm.values())}")
     print(f"wall: {time.monotonic() - t0:.0f}")
-    if tot["DIFF"]:
+    if tot["DIFF"] or tot["undocumented"]:
         status, rc = "fail", 1
     elif tot["timeout"] or tot["error"] or allfailed:
         status, rc = "incomplete", 2
