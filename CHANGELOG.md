@@ -24,7 +24,8 @@
 - `sea-vc`: `--ack-own` with `--seam-words` prints `vc.ack-own:
   off-seam-words`, as `--ack-arm` does (see the fix below), and no
   `vc.ackermann-own-*`, `vc.ack-own-indices`, `vc.ack-own-boundary-indices`,
-  `own-broken=` or `own-excused=`.
+  `own-broken=` or `own-excused=`. It printed `on`, or `off-no-premises`
+  without the premises.
 
 ### Changes
 
