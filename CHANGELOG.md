@@ -68,7 +68,8 @@
   same output differed in them.
 - Fix: a timeout of `utils/output-diff.py` ends the child processes of the
   run too. It killed only `sea-vc`, and the parts of `--split-asserts`,
-  `--check-inb` and `--unroll-check-cuts` ran on until they were done.
+  `--check-inb` and `--unroll-check-cuts` ran on until they were done. The
+  same for a run that crashes and leaves its parts.
 - `utils/bench.py establish` writes no provenance on a job whose run it does
   not record (an unsat of a `premise-class: B` job, an undocumented exit
   status).

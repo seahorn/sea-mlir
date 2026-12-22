@@ -155,11 +155,17 @@ BTLINE: status: fail
 RUN: %{od} --agent | FileCheck %s --check-prefix=AGENT
 AGENT: STATUS:
 
-// A timeout ends the child processes of the run too.
-RUN: mkdir %t/hang && sed 's|@BIN@|%sea_bin|' %t/wrap-hang.sh > %t/hang/sea-vc && chmod +x %t/hang/sea-vc
-RUN: not %{od} --old %t/hang --new %t/hang %sea_src_root/test/VC/abs.mlir --matrix %t/hang.matrix --timeout 1 | FileCheck %s --check-prefix=HANG
+// The child processes of a run end with it: on a timeout, and when the run
+// ends without them.
+RUN: mkdir %t/hang %t/orphan
+RUN: sed 's|@BIN@|%sea_bin|' %t/wrap-hang.sh > %t/hang/sea-vc && chmod +x %t/hang/sea-vc
+RUN: sed 's|@BIN@|%sea_bin|' %t/wrap-orphan.sh > %t/orphan/sea-vc && chmod +x %t/orphan/sea-vc
+RUN: not %{od} --old %t/hang --new %t/hang %sea_src_root/test/VC/abs.mlir --matrix %t/hang.matrix --timeout 3 | FileCheck %s --check-prefix=HANG
 HANG: timeout side=old (new not run)
-RUN: %python -c "import os, sys; pids = open(sys.argv[1]).read().split(); live = [p for p in pids if os.path.exists('/proc/' + p)] if sys.platform == 'linux' else []; sys.exit(not pids or bool(live))" %t/hang/child.pids
+RUN: %python %t/ended.py %t/hang/child.pids
+RUN: %{od} --old %t/orphan --new %t/orphan %sea_src_root/test/VC/abs.mlir --matrix %t/hang.matrix | FileCheck %s --check-prefix=ORPHAN
+ORPHAN: status: pass
+RUN: %python %t/ended.py %t/orphan/child.pids
 
 //--- matrix
 seam sea-vc: --lower --seam --seam-stats --brunch-stats
@@ -244,6 +250,31 @@ esac
 (trap '' TERM; exec sleep 300) &
 echo $! >> "$(dirname "$0")/child.pids"
 wait
+//--- wrap-orphan.sh
+#!/bin/sh
+# a run that ends and leaves a child process, as a crash in a split does
+case " $* " in
+*--help-hidden*) exec "@BIN@/sea-vc" "$@" ;;
+esac
+sleep 300 > /dev/null 2>&1 &
+echo $! >> "$(dirname "$0")/child.pids"
+//--- ended.py
+# Fails when a process of the file is running (Linux only). A zombie has
+# ended: whoever adopts it may never reap it.
+import sys
+
+
+def running(pid):
+    try:
+        stat = open(f"/proc/{pid}/stat").read()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] not in "ZX"
+
+
+pids = open(sys.argv[1]).read().split()
+left = [p for p in pids if sys.platform == "linux" and running(p)]
+sys.exit(f"pids: {pids} running: {left}" if left or not pids else 0)
 //--- wrap-rc.sh
 #!/bin/sh
 "@BIN@/sea-vc" "$@"
