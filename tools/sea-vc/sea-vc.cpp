@@ -8,10 +8,12 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "AckLowering.h"
 #include "AckPlan.h"
 #include "AgentGuideText.h"
 #include "ArithStats.h"
 #include "ArmStep.h"
+#include "CellsPlanStep.h"
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "MemWatch.h"
@@ -27,7 +29,6 @@
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/Uf.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
-#include "sea/Expr/AckCellsPlan.hh"
 #include "sea/Expr/AckRelax.hh"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/Arena/ArenaCompare.hh"
@@ -852,22 +853,6 @@ static cl::opt<bool>
 
 // --ackermannize, --ack-*, --ro-arrays
 static sea::vcrun::AckOptions ackOptions{catAckermann};
-
-// --ack-cells-plan: one event per (array, object) of the plan
-static sea::log::Tag logCellsPlan(
-    "vc.cells-plan", 2,
-    "--ack-cells-plan: per group of objects: reads by source, unknown "
-    "reads, cells, arms, keep, both costs and both modes");
-
-/// vc.ackermann-inconsistent when the pairs at fault are --ack-own drops
-/// (or --ack-arm's premise classes)
-static constexpr const char *ownBrokenMessage =
-    "the model puts two reads of different objects whose constraint "
-    "--ack-own or --ack-arm dropped at one index with different cells: it "
-    "breaks A-INB or A-OWN (an access through one object reaches another "
-    "object's cells), or a read that does not execute lands on another "
-    "object; the answer is not built on it (run without --ack-own / "
-    "--ack-arm)";
 
 // --narrow-offsets, --narrow-check, --narrow-check-rlimit
 static sea::vcrun::NarrowOptions narrowOptions{catSeam};
@@ -6160,7 +6145,6 @@ int main(int argc, char **argv) {
     const bool inb = mode.premises;
     const sea::vcrun::AckPlan plan(ackOpts, narrowOpts,
                                    seamWords != WordsMode::Off, mode);
-    const bool strideOn = on(plan.stride);
     const bool pickRun = mode.kind == RunKind::SplitPick;
     const bool consistencyRun =
         mode.kind == RunKind::ConsWith || mode.kind == RunKind::ConsWithout;
@@ -7326,10 +7310,7 @@ int main(int argc, char **argv) {
     bool ufLowered = false;
     if (sem.ufAny()) {
       Phase ufPhase("uf-ackermann");
-      expr::DiffDecider::Options ufDeciderOpt;
-      ufDeciderOpt.maxLeaves = ackOpts->deciderLeaves;
-      ufDeciderOpt.maxLeafPairs = ackOpts->deciderLeafPairs;
-      ufAck.setDecider(ackOpts->decider, ufDeciderOpt);
+      sea::vcrun::applyDecider(ackOpts, ufAck);
       ufAck.analyze(query);
       if (ufAck.applicationTerms() && ufAck.binders()) {
         sea::diag::error(
@@ -7392,29 +7373,19 @@ int main(int argc, char **argv) {
     // docs/design/Ackermann.md); its table rebuilds the arrays on a model
     Phase ackPhase("ackermann");
     expr::Ackermannizer ack;
-    ack.setValues(layoutValues);
-    expr::DiffDecider::Options deciderOpt;
-    deciderOpt.maxLeaves = ackOpts->deciderLeaves;
-    deciderOpt.maxLeafPairs = ackOpts->deciderLeafPairs;
-    ack.setDecider(ackOpts->decider, deciderOpt);
-    narrowStep.apply(ack);
-    ownStep.apply(ack);
-    armStep.apply(ack);
-    if (strideOn && !accessOrigins.byIndex.empty()) {
-      ack.setAccessOrigins(&accessOrigins);
-      std::unordered_set<expr::ENode *> size0;
-      for (const expr::ObjectBase &o : vcgen.baseRegistry().objects())
-        if (o.size.isZero())
-          size0.insert(o.term.get());
-      ack.setSize0Bases(std::move(size0));
-      ack.setAssumePremises(inb);
-    }
+    auto configure = [&](expr::Ackermannizer &a) {
+      a.setValues(layoutValues);
+      sea::vcrun::applyDecider(ackOpts, a);
+      narrowStep.apply(a);
+      ownStep.apply(a);
+      armStep.apply(a);
+      sea::vcrun::applyStride(plan.stride, accessOrigins, vcgen.baseRegistry(),
+                              inb, a);
+    };
+    configure(ack);
     ack.analyze(query);
-    // auto: not for Bitwuzla, whose own array handling (lemmas on demand)
-    // beat the eager constraints on every measured query (Ackermann.md)
-    const bool ackOn = (ackOpts->lower == sea::vcrun::AckMode::On ||
-                        (ackOpts->lower == sea::vcrun::AckMode::Auto &&
-                         !ack.hasStore() && backend != Backend::Bitwuzla));
+    const bool ackOn =
+        sea::vcrun::lowersQuery(ackOpts, ack.hasStore(), backend);
     // of this run, for the reports: its counters, or null
     const sea::vcrun::Lowered ackLowered = ackOn ? &ack.stats() : nullptr;
     // --eq-audit: the constrained pairs (of the lowering itself, or of a
@@ -7426,7 +7397,7 @@ int main(int argc, char **argv) {
       } else if (!ack.hasStore()) {
         auditAck = std::make_unique<expr::Ackermannizer>();
         auditAck->setValues(layoutValues);
-        auditAck->setDecider(ackOpts->decider, deciderOpt);
+        sea::vcrun::applyDecider(ackOpts, *auditAck);
         auditAck->recordPairs(true);
         (void)auditAck->lower(query);
       }
@@ -7456,117 +7427,15 @@ int main(int argc, char **argv) {
     const bool lowered = ackOn || ufOn;
     // the origins of the lowering's input (the reads' selects)
     sea::ExprOrigins preAckOrigins;
-    // --ack-cells-plan: the lowering's input, for the plan's own lowering
+    // the lowering's input, for the lowering of --ack-cells-plan
     expr::Expr preLowerQuery =
         ran(plan.cells, ackLowered) ? query : expr::Expr();
     if (lowered)
       query = ack.lower(query);
-    // --ack-cells-plan: a lowering configured as the real one, recording
-    // its constrained pairs and the selects of each read, made after the
-    // real one (the query is built first and stays as it is) and discarded;
-    // the reads' objects from ARM over their access addresses
-    std::optional<expr::CellsPlan> cellsPlan;
-    if (ran(plan.cells, ackLowered)) {
-      expr::Ackermannizer dry;
-      dry.setValues(layoutValues);
-      dry.setDecider(ackOpts->decider, deciderOpt);
-      narrowStep.apply(dry);
-      ownStep.apply(dry);
-      armStep.apply(dry);
-      if (strideOn && !accessOrigins.byIndex.empty()) {
-        dry.setAccessOrigins(&accessOrigins);
-        std::unordered_set<expr::ENode *> size0;
-        for (const expr::ObjectBase &o : vcgen.baseRegistry().objects())
-          if (o.size.isZero())
-            size0.insert(o.term.get());
-        dry.setSize0Bases(std::move(size0));
-        dry.setAssumePremises(inb);
-      }
-      dry.recordPairs(true);
-      dry.keepImages(true);
-      (void)dry.lower(preLowerQuery);
-      const expr::BaseRegistry &reg = vcgen.baseRegistry();
-      const auto &rules = sem.seamRewriter()->rules();
-      std::vector<expr::CellsObjectInfo> objs(reg.size());
-      for (const expr::ObjectBase &o : reg.objects())
-        if (o.order < objs.size())
-          objs[o.order] = expr::CellsObjectInfo{
-              rules.erase(o.term),
-              o.size.getActiveBits() <= 63 ? o.size.getZExtValue() : UINT64_MAX,
-              o.size.getActiveBits() <= 63, o.align, o.name};
-      uint64_t inbGapReads = 0;
-      // the join of the ARM maps of the access addresses of every select
-      // merged into the read (ReadArmMaps); none if one has no usable record
-      auto readMap = [&](size_t a,
-                         size_t k) -> std::optional<expr::AddrRangeMap> {
-        const auto &rd = dry.arrays()[a].reads[k];
-        std::optional<expr::AddrRangeMap> m;
-        for (const expr::Expr &sel : rd.selects) {
-          auto it = accessOrigins.byIndex.find(sel->arg(1));
-          if (it == accessOrigins.byIndex.end())
-            return std::nullopt;
-          std::optional<expr::ArmTable::Entry> e = armMaps->of(it->second);
-          if (!e)
-            return std::nullopt;
-          // a provenance no A-INB condition names (Rules::armInbGap): the
-          // rewriter refuses decisions on it; the read is unknown
-          if (e->gap) {
-            ++inbGapReads;
-            return expr::AddrRangeMap::top();
-          }
-          m = m ? m->join(e->map) : e->map;
-        }
-        return m;
-      };
-      // the cells of an array: its memory value is the name of its
-      // constant (the havoc's variant of the register of a sea value); an
-      // aligned word memory has its cells at offsets 0 mod k (the pass that
-      // chose the layout proved it), any other memory at every unit
-      auto cellUnits = [&](size_t a) -> unsigned {
-        expr::Expr n =
-            expr::op::bind::fname(expr::op::bind::fname(dry.arrays()[a].array));
-        for (unsigned i = 0; i < 8 && (expr::isOpX<expr::VARIANT>(n) ||
-                                       expr::isOpX<expr::TAG>(n));
-             ++i)
-          n = n->right();
-        if (!expr::isOpX<expr::MLIR_VALUE>(n))
-          return 1;
-        auto m = mlir::dyn_cast<sea::MemType>(
-            expr::getTerm<sea::ValueRef>(n).value.getType());
-        return m && m.getLayout() == sea::MemLayout::aligned ? m.getCellUnits()
-                                                             : 1;
-      };
-      cellsPlan = expr::planCells(dry, readMap, objs, cellUnits);
-      cellsPlan->readsInbGap = inbGapReads;
-      for (const expr::CellsPlan::Group &g : cellsPlan->groups) {
-        std::string names, sizes;
-        for (unsigned b : g.objects) {
-          names += (names.empty() ? "" : "+") + objs[b].name;
-          sizes += (sizes.empty() ? "" : "+") + std::to_string(objs[b].size);
-        }
-        SEA_LOG(logCellsPlan, sea::log::Object)
-            .msg("group")
-            .kv("array",
-                *expr::op::bind::fname(dry.arrays()[g.array].array->first()))
-            .kv("obj", names)
-            .kv("size", sizes)
-            .kv("reads", g.reads)
-            .kv("arm-interval", g.readsInterval)
-            .kv("full-object", g.readsFull)
-            .kv("unknown", g.unknown)
-            .kv("indices", g.indices)
-            .kv("cells", g.cells)
-            .kv("cells-bound", g.cellsBound ? 1 : 0)
-            .kv("arms", g.arms)
-            .kv("keep", g.keep)
-            .kv("other", g.other)
-            .kv("cost", g.cost)
-            .kv("keep-bits", g.keepBits)
-            .kv("cost-bits", g.costBits)
-            .kv("mode-count", g.convCount ? "cells" : "address")
-            .kv("mode-bits", g.convBits ? "cells" : "address");
-      }
-    }
+    // after the real lowering: the query is built first and stays as it is
+    sea::vcrun::CellsPlanStep cellsStep(plan.cells);
+    if (preLowerQuery)
+      cellsStep.build(preLowerQuery, configure, accessOrigins, *armMaps);
     if (lowered && originsOn) {
       preAckOrigins = origins;
       origins =
@@ -7574,32 +7443,7 @@ int main(int argc, char **argv) {
     }
     if (ackOn && !ackOpts->dumpPairs.empty()) {
       auto body = [&](llvm::raw_ostream &os) {
-        const auto &arrs = ack.arrays();
-        for (size_t a = 0; a < arrs.size(); ++a) {
-          os << "array " << a << " "
-             << *expr::op::bind::fname(arrs[a].array->first()) << "\n";
-          for (size_t k = 0; k < arrs[a].reads.size(); ++k) {
-            // the index, then the loads the read came from (the distinct
-            // locations of the selects merged into it; - for none)
-            os << "read " << a << " " << k << " " << *arrs[a].reads[k].index
-               << " loc=";
-            std::vector<std::string> ls;
-            for (const expr::Expr &sel : arrs[a].reads[k].selects)
-              for (mlir::Location l : preAckOrigins.of(sel.get())) {
-                std::string t = sea::formatLoc(l);
-                if (t.empty())
-                  t = "-";
-                if (!llvm::is_contained(ls, t))
-                  ls.push_back(t);
-              }
-            if (ls.empty())
-              os << "-";
-            llvm::interleave(ls, os, ";");
-            os << "\n";
-          }
-        }
-        for (const auto &p : ack.constrainedPairs())
-          os << "pair " << p.array << " " << p.k << " " << p.l << "\n";
+        sea::vcrun::writeAckPairs(os, ack, preAckOrigins);
         return success();
       };
       if (!consistencyRun &&
@@ -8155,15 +7999,10 @@ int main(int argc, char **argv) {
             .kv("defs", trailDefs)
             .kv("rounds", trailElim.rounds());
       }
-      {
-        using Stride = expr::Ackermannizer::Stats::Stride;
-        r.line("vc.ackermann").value(ackOn ? "on" : "off");
-        if (ackOn)
-          ack.stats().report(r, "vc.ackermann-",
-                             strideOn          ? Stride::On
-                             : ackOpts->stride ? Stride::Fallback
-                                               : Stride::Off);
-      }
+      r.line("vc.ackermann").value(ackOn ? "on" : "off");
+      if (ackOn)
+        ack.stats().report(r, "vc.ackermann-",
+                           sea::vcrun::strideReport(plan.stride));
       // --fp-math=uf: per uninterpreted function, its lowering's counters
       if (ufLowered)
         ufAck.report(r, "vc.ackermann-uf");
@@ -8180,12 +8019,7 @@ int main(int argc, char **argv) {
       }
       ownStep.report(r, ackLowered);
       armStep.report(r, ackLowered);
-      // --ack-cells-plan: whether it ran (and why not), its counters
-      if (asked(plan.cells)) {
-        r.line("vc.cells-plan").value(text(settled(plan.cells, ackLowered)));
-        if (cellsPlan)
-          cellsPlan->report(r, "vc.cells-plan-");
-      }
+      cellsStep.report(r, ackLowered);
       // --ack-relax: whether it runs, over how many candidates (the rounds
       // are reported after the solve)
       if (ackOpts->relaxGiven()) {
@@ -8512,7 +8346,7 @@ int main(int argc, char **argv) {
       audit.report(r, eqAuditShapes);
       // the pairs whose constraint the stride rule dropped are not audited
       // An audit under P3 is future work.
-      if (ackOn && strideOn)
+      if (ran(plan.stride, ackLowered))
         r.line("eq-audit.ack-stride-dropped")
             .value(ack.stats().stridePairs)
             .note("not audited");
@@ -9037,7 +8871,7 @@ int main(int argc, char **argv) {
         // a model that puts two reads whose constraint the stride rule
         // dropped at one index breaks a GEP promise; under --reach every
         // query is run again without the rule (a counterexample is not)
-        if (ackOn && strideOn && ack.stats().stridePairs) {
+        if (ran(plan.stride, ackLowered) && ack.stats().stridePairs) {
           expr::AckermannModel probe(*inner, ack);
           for (size_t a = 0; a < ack.arrays().size(); ++a)
             (void)probe.function(a);
@@ -9080,12 +8914,7 @@ int main(int argc, char **argv) {
           }
         }
         if (am && am->inconsistent()) {
-          sea::diag::error("vc.ackermann-inconsistent",
-                           am->ownBroken()
-                               ? ownBrokenMessage
-                               : "the model of the lowered query is not a "
-                                 "function on an array: a bug in the "
-                                 "Ackermann lowering");
+          sea::vcrun::errorInconsistent(*am);
           return 2;
         }
         return 0;
@@ -9586,7 +9415,7 @@ int main(int argc, char **argv) {
     // section 5). Counted here, before the result (the arrays are built
     // eagerly: AckermannModel)
     uint64_t strideBroken = 0;
-    if (ackOn && strideOn && ack.stats().stridePairs) {
+    if (ran(plan.stride, ackLowered) && ack.stats().stridePairs) {
       auto probeSolver = solver->get_model();
       sea::TrailModel probeInner(*probeSolver, trailElim);
       expr::AckermannModel probe(probeInner, ack);
@@ -9690,17 +9519,6 @@ int main(int argc, char **argv) {
     if (wordsModel)
       vout() << "words.model: decoded=" << wordsModel->decoded()
              << " defaulted=" << wordsModel->defaulted() << "\n";
-    // --ack-own: a model whose only inconsistencies are pairs the ownership
-    // drop dropped is excused when the replayed run confirms the answer (it
-    // fails the assertion, every value validated): the sat rests on that run,
-    // not on the model's arrays. Anything else keeps status 2 (or 4).
-    uint64_t ownExcused = 0;
-    if (ackModel && ackModel->ownBroken() &&
-        ackModel->inconsistent() == ackModel->ownBroken() &&
-        !(sem.ptrIntChecking() && sem.companionChecked()) &&
-        replay.run.status == sea::RunStatus::AssertFailed &&
-        replay.mismatches.empty())
-      ownExcused = ackModel->ownBroken();
     if (ackRedModel) {
       vout() << "ackred.model: inconsistent=" << ackRedModel->inconsistent()
              << "\n";
@@ -9723,32 +9541,15 @@ int main(int argc, char **argv) {
                          "uninterpreted function two values at one argument: "
                          "a bug in the lowering of uninterpreted functions");
     }
-    if (ackModel) {
-      vout() << "vc.ackermann-model: defaulted=" << ackModel->defaulted()
-             << " inconsistent=" << ackModel->inconsistent();
-      if (strideOn)
-        vout() << " stride-broken=" << ackModel->strideBroken();
-      if (plan.dropsOnOwnership())
-        vout() << " own-broken=" << ackModel->ownBroken()
-               << " own-excused=" << ownExcused;
-      vout() << "\n";
-      if (ownExcused)
-        sea::diag::warn("vc.ack-own-collision-excused",
-                        Twine(ownExcused) +
-                            " read pair(s) whose constraint --ack-own or "
-                            "--ack-arm dropped "
-                            "are at one index with different cells in the "
-                            "model (reads that do not execute, or whose guard "
-                            "is false); the replayed run fails the assertion "
-                            "and validates, so the counterexample is that run");
-      else if (ackModel->inconsistent())
-        sea::diag::error("vc.ackermann-inconsistent",
-                         ackModel->ownBroken()
-                             ? ownBrokenMessage
-                             : "the model of the lowered query is not a "
-                               "function on an array: a bug in the Ackermann "
-                               "lowering");
-    }
+    // the run confirms the answer (it fails the assertion, every value
+    // validated); anything else keeps status 2 (or 4)
+    const bool ownExcused =
+        ackModel && sea::vcrun::checkAckModel(
+                        *ackModel, plan,
+                        !(sem.ptrIntChecking() && sem.companionChecked()) &&
+                            replay.run.status == sea::RunStatus::AssertFailed &&
+                            replay.mismatches.empty(),
+                        vout());
     for (const sea::CellRead &cr : replay.run.cellReads) {
       sea::out::Record rec("memread");
       rec.num("site", sea::memSiteOf(cr.siteOp));
