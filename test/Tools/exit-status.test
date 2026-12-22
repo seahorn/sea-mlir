@@ -49,7 +49,7 @@ ONE: status: fail
 // memout. establish does not record it.
 RUN: mkdir -p %t/s/fam %t/home && cp %t/bench.yaml %t/s/fam/manifest.yaml
 RUN: cp %t/odd.mlir %t/oddsat.mlir %t/rc16.mlir %t/s/fam/
-DEFINE: %{bench} = env SEA_BENCH_SUITES=%t/s SEA_BENCH_HOME=%t/home %python %sea_src_root/utils/bench.py
+DEFINE: %{bench} = env SEA_BENCH_SUITES=%t/s SEA_BENCH_HOME=%t/home python3 %sea_src_root/utils/bench.py
 DEFINE: %{bargs} = --sea-vc %S/Inputs/fake-sea-vc.py --min-free-gb 0 --stagger 0 --par 1
 RUN: not %{bench} gate hard %{bargs} --no-record | FileCheck %s --check-prefix=BENCH
 BENCH: FAIL: undocumented-status s.fam.odd config=default rc=253 expected=unknown-ok log=
@@ -57,18 +57,24 @@ BENCH: FAIL: undocumented-status s.fam.oddsat config=default rc=253 expected=sat
 BENCH-NOT: FAIL:
 BENCH: verdicts: memout=1 undocumented-status=2
 BENCH: gate: fail
+// A run of that job alone changes nothing in the manifest; a run of the whole
+// family leaves the family block and gives the recorded job its provenance.
 RUN: not %{bench} establish s %{bargs} --jobs oddsat | FileCheck %s --check-prefix=EST
-RUN: FileCheck %s --check-prefix=MAN < %t/s/fam/manifest.yaml
+RUN: cmp %t/bench.yaml %t/s/fam/manifest.yaml
 EST: UNDOCUMENTED-STATUS: s/fam/oddsat rc=253
-MAN: oddsat:
-MAN-NEXT: expected: sat
+RUN: not %{bench} establish s %{bargs} | FileCheck %s --check-prefix=EST
+RUN: FileCheck %s --check-prefix=WHOLE --implicit-check-not=established-by < %t/s/fam/manifest.yaml
+WHOLE: sea-vc-sha256: old
+WHOLE: rc16:
+WHOLE: established-by:
 
 // fuzz-vc: a sea-vc that ends in 253, and a sea-run that prints what it
 // should and then ends in 253.
 DEFINE: %{fuzz} = %python %sea_src_root/utils/fuzz-vc.py --sea-opt %sea_bin/sea-opt --no-yices --seed 1 -n 2 --runs 2
 RUN: chmod +x %t/odd.sh
 RUN: not %{fuzz} --sea-vc %t/odd.sh --sea-run %sea_bin/sea-run | FileCheck %s --check-prefix=FVC
-FVC: FAIL program 0: undocumented exit status 253 of sea-vc:
+FVC: FAIL program 0: z3: exit 253
+FVC: undocumented exit status 253 of sea-vc:
 FVC: failures: 2
 RUN: sed 's|@BIN@|%sea_bin|' %t/run.sh > %t/oddrun.sh && chmod +x %t/oddrun.sh
 RUN: not %{fuzz} --sea-vc %sea_bin/sea-vc --sea-run %t/oddrun.sh | FileCheck %s --check-prefix=FSR
@@ -92,6 +98,7 @@ signal: SEGV
 //--- bench.yaml
 family: fam
 defaults: {args: [], timeout: 60}
+established: {sea-vc-sha256: old}
 jobs:
   odd: {expected: unknown-ok, tier: hard}
   oddsat: {expected: sat, tier: smoke}

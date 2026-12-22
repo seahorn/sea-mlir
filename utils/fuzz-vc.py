@@ -819,7 +819,7 @@ def main():
                         )
                         break
             if ODD_STATUS:
-                problem = ODD_STATUS[0]
+                problem = "\n".join(([problem] if problem else []) + ODD_STATUS[:1])
             if problem:
                 failures.append((i, problem, text))
                 if args.keep:

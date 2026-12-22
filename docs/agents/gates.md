@@ -569,11 +569,10 @@ A `DIFF` or `timeout` line has the same field when a side ended in one, and
 the `total:` line counts these jobs (`undocumented=`). A kill by a signal is
 not an exit status and is compared as before.
 
-The exit status is 1
-when a job is a `DIFF` or has an undocumented exit status, 2 on an all-failed entry, a timeout (`--timeout`, per run; NEW is not
-run after an OLD timeout), a run that
-could not start or a matrix flag a build refuses, and 0 when every job is
-identical. `--self-test` checks the masks and key lists without a build.
+The exit status is 1 when a job is a `DIFF` or has an undocumented exit
+status, 2 on an all-failed entry, a timeout (`--timeout`, per run; NEW is
+not run after an OLD timeout), a run that could not start or a matrix flag
+a build refuses, and 0 when every job is identical. `--self-test` checks the masks and key lists without a build.
 
 ## Pass validation
 

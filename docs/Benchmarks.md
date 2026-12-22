@@ -340,8 +340,8 @@ full and hard are run at the refresh of a suite, not by attest.
 writes `expected`, `tier`, `time` and `established` into the manifests:
 sat / unsat become the expected verdict, a timeout, unknown, memout, budget or error
 becomes `unknown-ok` with tier `hard`. A run with an undocumented exit status
-is not recorded: it prints `UNDOCUMENTED-STATUS:`, the job's fields stay, and
-establish exits 1. `--resume <results dir>` reuses the
+is not recorded: it prints `UNDOCUMENTED-STATUS:`, the job's fields stay, without
+an `established-by`, the family counts as run in part, and establish exits 1. `--resume <results dir>` reuses the
 finished runs of an interrupted establish. With `--no-run` it only writes the manifests from
 those runs; jobs without a run get `expected: pending` (no tier: not gated). It prints `HARNESS-DISAGREE:` when a
 verdict differs from the harness author's `harness-expected`. Review the

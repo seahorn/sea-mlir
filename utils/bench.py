@@ -160,7 +160,7 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
     A premise signal on an undeclared job prints `premise-hint:`; establish never writes `premise-class`. A
     declared job's explained sat (rc 2 / 4, as in gate) is recorded as sat; unsat on a class B job prints
     PREMISE-B-UNSAT and leaves `expected` as is; an undocumented-status run prints UNDOCUMENTED-STATUS, leaves
-    `expected` as is and makes establish exit 1; a clean sat on a class C job prints PREMISE-C-MISCLASSIFIED.
+    the job's fields as they are (no `established-by`; the family then counts as a subset) and makes establish exit 1; a clean sat on a class C job prints PREMISE-C-MISCLASSIFIED.
 """
 
 
@@ -1780,6 +1780,7 @@ def cmd_establish(a):
         if not rs:
             write_manifest(os.path.join(d, "manifest.yaml"), m)
             continue
+        kept = set()  # jobs whose run is not recorded: no provenance either
         for j, r in rs.items():
             v = m["jobs"][j]
             if a.record_counters and r["verdict"] in SOLVED:
@@ -1806,6 +1807,7 @@ def cmd_establish(a):
                 print(
                     f"UNDOCUMENTED-STATUS: {sn}/{fam}/{j} rc={r['status']} log={r['log']} (expected left as is)"
                 )
+                kept.add(j)
                 continue
             if a.counters_only:
                 continue
@@ -1837,11 +1839,11 @@ def cmd_establish(a):
                     f"HARNESS-DISAGREE: {sn}/{fam}/{j} verdict={r['verdict']} harness-expected={he}"
                 )
         if not a.counters_only:
-            if set(rs) >= set(
-                m["jobs"]
-            ):  # every job of the family has a result: the family block
+            recorded = set(rs) - kept
+            if recorded >= set(m["jobs"]):
+                # every job of the family has a recorded result: the family block
                 m["established"] = dict(est, config=gate_config("default", m))
-                for j in rs:
+                for j in recorded:
                     m["jobs"][j].pop("established-by", None)
             else:  # a subset: the family block and its note stay, the jobs carry the run
                 by_run = {
@@ -1851,7 +1853,7 @@ def cmd_establish(a):
                 }
                 if est["sea-mlir"]["dirty"]:
                     by_run["dirty"] = True
-                for j in rs:
+                for j in recorded:
                     m["jobs"][j]["established-by"] = dict(by_run)
         write_manifest(os.path.join(d, "manifest.yaml"), m)
         print(f"manifest: {d}/manifest.yaml")
