@@ -4442,10 +4442,8 @@ int main(int argc, char **argv) {
     return fail("--seam-words needs --seam");
   if (wordsCheck && seamWords == WordsMode::Off)
     return fail("--words-check needs --seam-words");
-  // the rules of the Ackermann and narrowing options (OptionRules.h),
-  // reported at three places: the first violated condition on the command
-  // line is the error, whichever options it is about
-  using Place = sea::vcrun::OptionRule::Place;
+  // the rules of the Ackermann and narrowing options (OptionRules.h): every
+  // violated one is reported
   const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
   const bool yicesOneShot =
       backend == Backend::Yices &&
@@ -4456,8 +4454,13 @@ int main(int argc, char **argv) {
        /*noSolve=*/queryOut() || vcgenOnly, /*reach=*/reach,
        /*yicesOneShot=*/yicesOneShot,
        /*split=*/splitOn || splitCandidatesOpt});
-  if (const std::string *error = optionCheck.firstAt(Place::Seam))
-    return fail(*error);
+  for (const auto &violation : optionCheck.violations())
+    (void)fail(violation.error);
+  if (!optionCheck.violations().empty())
+    return 1;
+  const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
+  const sea::vcrun::Checked<sea::vcrun::NarrowOptions> narrowOpts =
+      optionCheck.narrow();
   if (!z3Logic.empty()) {
     if (backend != Backend::Z3)
       return fail("--z3-logic needs --solver=z3");
@@ -4467,8 +4470,6 @@ int main(int argc, char **argv) {
     if (!sea::solver::parseLogic(z3Logic, why))
       return fail("--z3-logic: unknown logic '" + z3Logic + "': " + why);
   }
-  if (const std::string *error = optionCheck.firstAt(Place::AfterZ3Logic))
-    return fail(*error);
   if (vcJoinCases && joinEncoding != sea::JoinEncoding::Ite)
     return fail("--vc-join-cases builds the ite joins: needs --vc-join=ite");
   if ((vcCasesReorder || vcCasesDropDefault) && !vcJoinCases)
@@ -4549,7 +4550,7 @@ int main(int argc, char **argv) {
                 "--split-leaves or --split-auto (each part is an encoding)");
   if (!iteStats && iteStatsMax.getNumOccurrences())
     return fail("--ite-stats-max needs --ite-stats");
-  if (vcFoldTopEqs && ackOptions.relaxGiven())
+  if (vcFoldTopEqs && ackOpts->relaxGiven())
     return fail("--vc-fold-top-eqs: not with --ack-relax (its rounds "
                 "rebuild the lowered query)");
   if (vcFoldTopEqs && !simplify)
@@ -4566,7 +4567,7 @@ int main(int argc, char **argv) {
     foldTopEqsStatus = vcFoldTopEqs ? "on" : "off-flag";
   else if (reach)
     foldTopEqsStatus = "off-reach";
-  else if (ackOptions.relaxGiven())
+  else if (ackOpts->relaxGiven())
     foldTopEqsStatus = "off-ack-relax";
   else if (!simplify)
     foldTopEqsStatus = "off-no-simplify";
@@ -4579,11 +4580,6 @@ int main(int argc, char **argv) {
     return fail(std::string("--vc-fold-concat-ite needs the fold of "
                             "--vc-fold-top-eqs (vc.fold-top-eqs-status: ") +
                 foldTopEqsStatus + ")");
-  if (const std::string *error = optionCheck.firstAt(Place::AfterSplit))
-    return fail(*error);
-  const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
-  const sea::vcrun::Checked<sea::vcrun::NarrowOptions> narrowOpts =
-      optionCheck.narrow();
   if (splitOn && (queryOut() || reach || lambdaMem))
     return fail("--split, --split-leaves and --split-auto: not with --smt2 "
                 "(use --split-smt2), --reach or --mem=lambda (nor --terms)");

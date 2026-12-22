@@ -13,6 +13,14 @@
   `narrow-check*` lines of a retried run are printed only when it has an
   invalid check, between `check-retried-run: begin (<reason>)` and
   `check-retried-run: end`.
+- `sea-vc`: a command line that violates several of the conditions on
+  `--ack-own`, `--ack-arm`, `--ack-cells-plan`, `--ack-relax*`,
+  `--narrow-offsets` and `--narrow-check` gets an error for each (with
+  `--format=jsonl`, a record), no longer for the first one only. Those of
+  `--narrow-offsets`, and `--ack-relax` with a split, are now reported before
+  the errors about `--z3-logic`, `--vc-join-cases`, `--mem=lambda`,
+  `--split-candidates` and the other options checked after `--ack-*`. The
+  exit status is 1, as before.
 
 ### Changes
 

@@ -55,13 +55,7 @@ struct GivenOptions {
 };
 
 struct OptionRule {
-  /// Where in its checks sea-vc reports the rule. It reports the first
-  /// violated condition only, and it checks options that are not in this
-  /// table between these.
-  enum class Place { Seam, AfterZ3Logic, AfterSplit };
-
   const char *name;
-  Place place;
   /// The error when the rule is violated.
   std::optional<std::string> (*violated)(const GivenOptions &);
 };
@@ -86,33 +80,33 @@ inline std::optional<std::string> refuse(bool violated, const char *error) {
 
 /// In the order of the reports.
 inline constexpr OptionRule optionRules[] = {
-    {"narrow-check-needs-offsets", OptionRule::Place::Seam,
+    {"narrow-check-needs-offsets",
      [](const GivenOptions &g) {
        return needs(g.narrow.check, g.narrow.offsets);
      }},
-    {"own-needs-seam", OptionRule::Place::Seam,
+    {"own-needs-seam",
      [](const GivenOptions &g) {
        return needs(g.ack.own, g.seam,
                     "it rests on A-INB and A-OWN of the accesses SeaM records");
      }},
-    {"arm-needs-seam", OptionRule::Place::Seam,
+    {"arm-needs-seam",
      [](const GivenOptions &g) {
        return needs(g.ack.arm, g.seam,
                     "its maps are those of the accesses SeaM records");
      }},
-    {"cells-plan-needs-seam", OptionRule::Place::Seam,
+    {"cells-plan-needs-seam",
      [](const GivenOptions &g) {
        return needs(g.ack.cellsPlan, g.seam,
                     "its objects are those of the accesses SeaM records");
      }},
-    {"relax-selector", OptionRule::Place::Seam,
+    {"relax-selector",
      [](const GivenOptions &g) -> std::optional<std::string> {
        std::string error;
        if (!g.ack.relaxGiven() || g.ack.relaxSelector(error))
          return std::nullopt;
        return error;
      }},
-    {"relax-solves", OptionRule::Place::Seam,
+    {"relax-solves",
      [](const GivenOptions &g) {
        return refuse(
            g.ack.relaxGiven() && (g.noSolve || g.reach),
@@ -121,7 +115,7 @@ inline constexpr OptionRule optionRules[] = {
            "round's query)");
      }},
     // a context in one-shot mode takes no assertion after a check
-    {"relax-incremental-one-shot", OptionRule::Place::Seam,
+    {"relax-incremental-one-shot",
      [](const GivenOptions &g) {
        return refuse(g.ack.relaxGiven() &&
                          g.ack.relaxMode == AckRelaxMode::Incremental &&
@@ -129,7 +123,7 @@ inline constexpr OptionRule optionRules[] = {
                      "--ack-relax-mode=incremental asserts after a check: not "
                      "with --yices-config mode=one-shot");
      }},
-    {"relax-parameters", OptionRule::Place::Seam,
+    {"relax-parameters",
      [](const GivenOptions &g) {
        return refuse(!g.ack.relaxGiven() &&
                          (g.ack.relaxRounds.getNumOccurrences() ||
@@ -138,18 +132,18 @@ inline constexpr OptionRule optionRules[] = {
                      "--ack-relax-rounds, --ack-relax-mode and "
                      "--ack-relax-smt2 need --ack-relax");
      }},
-    {"narrow-needs-seam", OptionRule::Place::AfterZ3Logic,
+    {"narrow-needs-seam",
      [](const GivenOptions &g) {
        return needs(g.narrow.offsets, g.seam,
                     "it rests on A-INB of the accesses SeaM records");
      }},
-    {"narrow-seam-words", OptionRule::Place::AfterZ3Logic,
+    {"narrow-seam-words",
      [](const GivenOptions &g) {
        return refuse(g.narrow.offsets && g.seamWords,
                      "--narrow-offsets does not support --seam-words (the "
                      "words boundary records no read addresses)");
      }},
-    {"relax-split", OptionRule::Place::AfterSplit,
+    {"relax-split",
      [](const GivenOptions &g) {
        return refuse(g.ack.relaxGiven() && g.split,
                      "--ack-relax: not with --split, --split-leaves, "
@@ -184,14 +178,6 @@ public:
 
   /// Every violated rule, in the order of the table.
   const std::vector<Violation> &violations() const { return violated; }
-
-  /// The error of the first violated rule reported at \p place; null: none.
-  const std::string *firstAt(OptionRule::Place place) const {
-    for (const Violation &v : violated)
-      if (v.rule->place == place)
-        return &v.error;
-    return nullptr;
-  }
 
   /// The options, for use; a violation that was not reported is a bug.
   Checked<AckOptions> ack() const { return checked(given.ack); }

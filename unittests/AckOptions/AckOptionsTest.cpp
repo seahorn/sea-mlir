@@ -7,8 +7,7 @@
 // NarrowOptions.h:
 //  rules    for every combination of what the rules read, the violated rules
 //           are those written here, in the order of the reports
-//  reports  the options the error of each rule names, and the place sea-vc
-//           reports it at
+//  reports  the options the error of each rule names
 // and AckPlan.h:
 //  plan     the reason of each feature, for every combination of the features
 //           given and of the run, lowered or not, and what follows from it
@@ -34,7 +33,6 @@
 
 using namespace sea::vcrun;
 namespace cl = llvm::cl;
-using Place = OptionRule::Place;
 
 static cl::OptionCategory category("ackermann: test");
 static cl::opt<bool> seam("seam", cl::init(false));
@@ -175,65 +173,53 @@ static bool namesWord(llvm::StringRef error, llvm::StringRef word) {
 static void testReports() {
   const unsigned before = failures;
   struct Case {
-    Place place;
     const char *name;
     std::vector<const char *> options; // the error names them
     void (*violate)(GivenOptions &);
   };
   const Case cases[] = {
-      {Place::Seam,
-       "narrow-check-needs-offsets",
+      {"narrow-check-needs-offsets",
        {"--narrow-check", "--narrow-offsets"},
        [](GivenOptions &) { narrow.check = true; }},
-      {Place::Seam,
-       "own-needs-seam",
+      {"own-needs-seam",
        {"--ack-own", "--seam"},
        [](GivenOptions &) { ack.own = true; }},
-      {Place::Seam,
-       "arm-needs-seam",
+      {"arm-needs-seam",
        {"--ack-arm", "--seam"},
        [](GivenOptions &) { ack.arm = true; }},
-      {Place::Seam,
-       "cells-plan-needs-seam",
+      {"cells-plan-needs-seam",
        {"--ack-cells-plan", "--seam"},
        [](GivenOptions &) { ack.cellsPlan = true; }},
-      {Place::Seam,
-       "relax-selector",
+      {"relax-selector",
        {"--ack-relax", "x"},
        [](GivenOptions &) { give(ack.relax, "x"); }},
-      {Place::Seam,
-       "relax-solves",
+      {"relax-solves",
        {"--ack-relax", "--smt2", "--terms", "--vcgen-only", "--reach"},
        [](GivenOptions &g) {
          give(ack.relax, "all");
          g.reach = true;
        }},
-      {Place::Seam,
-       "relax-incremental-one-shot",
+      {"relax-incremental-one-shot",
        {"--ack-relax-mode", "--yices-config"},
        [](GivenOptions &g) {
          give(ack.relax, "all");
          give(ack.relaxMode, "incremental");
          g.yicesOneShot = true;
        }},
-      {Place::Seam,
-       "relax-parameters",
+      {"relax-parameters",
        {"--ack-relax-rounds", "--ack-relax-mode", "--ack-relax-smt2",
         "--ack-relax"},
        [](GivenOptions &) { give(ack.relaxRounds, "1"); }},
-      {Place::AfterZ3Logic,
-       "narrow-needs-seam",
+      {"narrow-needs-seam",
        {"--narrow-offsets", "--seam"},
        [](GivenOptions &) { narrow.offsets = true; }},
-      {Place::AfterZ3Logic,
-       "narrow-seam-words",
+      {"narrow-seam-words",
        {"--narrow-offsets", "--seam-words"},
        [](GivenOptions &g) {
          narrow.offsets = seam = true;
          g.seamWords = true;
        }},
-      {Place::AfterSplit,
-       "relax-split",
+      {"relax-split",
        {"--ack-relax", "--split", "--split-leaves", "--split-auto",
         "--split-candidates"},
        [](GivenOptions &g) {
@@ -248,16 +234,11 @@ static void testReports() {
     const OptionCheck check(given);
     expectEqual(names(check), c.name, "violated");
     covered.insert(c.name);
-    for (Place place : {Place::Seam, Place::AfterZ3Logic, Place::AfterSplit}) {
-      const std::string *error = check.firstAt(place);
-      expect(bool(error) == (place == c.place),
-             llvm::Twine(c.name) + " at place " + llvm::Twine(int(place)));
-      if (error)
-        for (const char *option : c.options)
-          expect(namesWord(*error, option), llvm::Twine(c.name) +
-                                                " does not name " + option +
-                                                ": " + *error);
-    }
+    for (const OptionCheck::Violation &v : check.violations())
+      for (const char *option : c.options)
+        expect(namesWord(v.error, option), llvm::Twine(c.name) +
+                                               " does not name " + option +
+                                               ": " + v.error);
   }
   for (const OptionRule &rule : optionRules)
     expect(covered.count(rule.name), "no case for " + llvm::Twine(rule.name));
