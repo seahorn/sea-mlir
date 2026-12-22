@@ -1,0 +1,13 @@
+// --narrow-offsets as a step of a sea-vc run (tools/sea-vc/NarrowOptions.h,
+// NarrowStep.h): the conditions on the options; when the step runs, also
+// after a retry; that every read index is counted once, for one reason, and
+// from zero in a new step; and what the step reports and assumes.
+RUN: sea-narrow-step-test | FileCheck %s
+CHECK: check: ok
+CHECK: gate: ok
+CHECK: counters: ok
+CHECK: report: ok
+CHECK: failures: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

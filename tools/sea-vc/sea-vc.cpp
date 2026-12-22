@@ -15,6 +15,8 @@
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "MemWatch.h"
+#include "NarrowOptions.h"
+#include "NarrowStep.h"
 #include "RunMode.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
@@ -937,22 +939,8 @@ static constexpr const char *ownBrokenMessage =
     "object; the answer is not built on it (run without --ack-own / "
     "--ack-arm)";
 
-static cl::opt<bool>
-    narrowOffsets("narrow-offsets",
-                  cl::desc("With --seam + Ackermann: compare in-object reads "
-                           "at k bits (rests on A-INB); default off"),
-                  cl::init(false), cl::cat(catSeam));
-
-static cl::opt<uint64_t> narrowCheckRlimit(
-    "narrow-check-rlimit",
-    cl::desc("z3 rlimit per --narrow-check obligation; default 50000000"),
-    cl::init(50000000), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    narrowCheck("narrow-check",
-                cl::desc("With --narrow-offsets: prove each narrowed index "
-                         "(exit 7 if unproven); default off"),
-                cl::init(false), cl::cat(catSeam));
+// --narrow-offsets, --narrow-check, --narrow-check-rlimit
+static sea::vcrun::NarrowOptions narrowOptions{catSeam};
 
 static cl::opt<bool>
     seamStride("seam-stride",
@@ -4560,8 +4548,8 @@ int main(int argc, char **argv) {
     return fail("--seam-words needs --seam");
   if (wordsCheck && seamWords == WordsMode::Off)
     return fail("--words-check needs --seam-words");
-  if (narrowCheck && !narrowOffsets)
-    return fail("--narrow-check needs --narrow-offsets");
+  if (std::optional<std::string> violated = narrowOptions.violatedByCheck())
+    return fail(*violated);
   if (ackOwn && !seam)
     return fail("--ack-own needs --seam (it rests on A-INB and A-OWN of the "
                 "accesses SeaM records)");
@@ -4603,12 +4591,9 @@ int main(int argc, char **argv) {
     if (!sea::solver::parseLogic(z3Logic, why))
       return fail("--z3-logic: unknown logic '" + z3Logic + "': " + why);
   }
-  if (narrowOffsets && !seam)
-    return fail("--narrow-offsets needs --seam (it rests on A-INB of the "
-                "accesses SeaM records)");
-  if (narrowOffsets && seamWords != WordsMode::Off)
-    return fail("--narrow-offsets does not support --seam-words (the words "
-                "boundary records no read addresses)");
+  if (std::optional<std::string> violated =
+          narrowOptions.violatedByOffsets(seam, seamWords != WordsMode::Off))
+    return fail(*violated);
   if (vcJoinCases && joinEncoding != sea::JoinEncoding::Ite)
     return fail("--vc-join-cases builds the ite joins: needs --vc-join=ite");
   if ((vcCasesReorder || vcCasesDropDefault) && !vcJoinCases)
@@ -6305,6 +6290,8 @@ int main(int argc, char **argv) {
       vcLaps.lap(name);
     };
     expr::ExprFactory efac;
+    // after efac: it holds terms
+    sea::vcrun::NarrowStep narrowStep(narrowOptions, mode);
     sea::ValueNames names(program);
     expr::SeaMOptions seamOpts;
     seamOpts.assumePremises = inb;
@@ -6320,8 +6307,8 @@ int main(int argc, char **argv) {
     // stride rule's model check (AckermannModel::strideBroken); --ack-arm
     // asks for them on the words path too, where it is off: no effect on the
     // query, but on the counts of nodes and cache hits
-    seamOpts.trackOwnReads =
-        narrowOffsets || ackOwn || ackStride || ackCellsPlan || armGate.asked();
+    seamOpts.trackOwnReads = narrowStep.asked() || ackOwn || ackStride ||
+                             ackCellsPlan || armGate.asked();
     seamOpts.layoutDecide = seamLayout;
     seamOpts.pruneSize0 = seamPruneSize0;
     seamOpts.wideAccess = seamWide;
@@ -7265,10 +7252,7 @@ int main(int argc, char **argv) {
     // the stride rule's record (--ack-stride; the plain boundary only: the
     // words path expands the nodes first and record nothing)
     expr::AccessOrigins accessOrigins;
-    // --narrow-offsets: with the premises only (A-INB implies them; a run
-    // without them, such as the out-of-object fallback, narrows nothing)
-    const bool narrowOn = narrowOffsets && inb && sem.seamRewriter();
-    // --ack-own: the same premises
+    // --ack-own: with the premises only (A-INB implies them)
     const bool ownOn = ackOwn && inb && sem.seamRewriter();
     // a pair may be dropped on A-INB + A-OWN (the model's own-broken)
     const bool ownDropOn = ownOn || armGate.premiseClasses();
@@ -7379,7 +7363,8 @@ int main(int argc, char **argv) {
     } else {
       // the stride rule's record: the address each read had before the
       // nodes were expanded (the query only); also --narrow-offsets'
-      if ((strideOn || narrowOn || ownOn || cellsPlanOn || armGate.on()) &&
+      if ((strideOn || narrowStep.on() || ownOn || cellsPlanOn ||
+           armGate.on()) &&
           sem.seamRewriter())
         sem.seamRewriter()->recordAccesses(&accessOrigins);
       query = sem.solverTerm(query);
@@ -7436,126 +7421,32 @@ int main(int argc, char **argv) {
                             ex);
       }
     }
-    // --narrow-offsets (docs/design/Ackermann.md, "Narrowed offsets"): the
-    // read indices whose every select is an own read of a program load (at
-    // the load's own address, Rules::noteOwnReads) into one object of size
-    // N > 0, with that object's erased base and k (2^k >= N); the read
-    // addresses for the check. --ack-own ("The ownership drop") takes the
-    // indices whose every address is in one known object of size N > 0,
-    // also those of selects the boundary made (a memory operation's reads,
-    // store-map expansion, wide expansion: not own, or shared), in its own
-    // table; shadow reads and indices with more than kMaxAddrs addresses are
-    // in neither.
-    expr::NarrowTable narrowTable, ownTable;
+    // --ack-own ("The ownership drop"): the read indices whose every address
+    // is in one known object of size N > 0, also those of selects the
+    // boundary made (a memory operation's reads, store-map expansion, wide
+    // expansion: not own, or shared); shadow reads and indices with more
+    // than kMaxAddrs addresses are not in the table
+    expr::NarrowTable ownTable;
     uint64_t ownBoundaryIndices = 0;
-    struct NarrowSite {
-      expr::Expr key, base;
-      unsigned k;
-      std::vector<expr::Expr> addrs;
-    };
-    std::vector<NarrowSite> narrowSites;
-    struct {
-      uint64_t indices = 0, notOwn = 0, shared = 0, shadow = 0, noObject = 0,
-               size = 0, many = 0;
-    } narrowSkip;
-    // the narrowed indices whose object's base is / is not a multiple of
-    // 2^k (read from the placement's numeral, BaseRegistry::alignedTo):
-    // bvadd(base, zext(low_k)) is carry-free in the first case
-    uint64_t narrowBaseAligned = 0, narrowBaseUnaligned = 0;
-    if (narrowOn || ownOn) {
-      const auto &rules = sem.seamRewriter()->rules();
-      const expr::BaseRegistry &reg = vcgen.baseRegistry();
-      // in a deterministic order (the check's lines)
-      std::vector<const expr::AccessOrigins::Entry *> entries;
-      for (const auto &kv : accessOrigins.byIndex)
-        entries.push_back(&kv.second);
-      std::sort(entries.begin(), entries.end(),
-                [](const auto *a, const auto *b) {
-                  return a->key->getId() < b->key->getId();
-                });
-      for (const expr::AccessOrigins::Entry *e : entries) {
-        ++narrowSkip.indices;
-        if (e->many) {
-          ++narrowSkip.many;
-          continue;
+    if (narrowStep.on() || ownOn) {
+      assert(sem.seamRewriter() &&
+             "--narrow-offsets / --ack-own without --seam");
+      sea::vcrun::ReadObjects readObjects(accessOrigins, vcgen.baseRegistry(),
+                                          sem.seamRewriter()->rules());
+      // before narrowStep, which asks for fewer of the reads: the terms are
+      // made in the order of the reads with or without it
+      if (ownOn)
+        for (const auto *read : readObjects.inOrder()) {
+          if (read->many || read->shadow)
+            continue;
+          const sea::vcrun::ReadObjects::Object &o = readObjects.of(*read);
+          if (o.state != sea::vcrun::ReadObjects::Object::State::Known)
+            continue;
+          ownTable.byIndex.emplace(read->key.get(),
+                                   expr::NarrowTable::Entry{o.base, o.k});
+          ownBoundaryIndices += read->shared || read->notOwn;
         }
-        if (e->shadow) {
-          ++narrowSkip.shadow;
-          continue;
-        }
-        // --narrow-offsets: a load's own reads only (its use lemma);
-        // --ack-own also takes the selects the boundary made
-        bool narrowOk = true;
-        if (e->shared) {
-          ++narrowSkip.shared;
-          narrowOk = false;
-        } else if (e->notOwn) {
-          ++narrowSkip.notOwn;
-          narrowOk = false;
-        }
-        if (!narrowOk && !ownOn)
-          continue;
-        expr::Expr base;
-        const expr::ObjectBase *obj = nullptr;
-        NarrowSite site;
-        bool ok = !e->addrs.empty();
-        for (const expr::Expr &a : e->addrs) {
-          // the address, or each leaf of an ite of addresses (a pointer
-          // phi), is in one object
-          std::vector<expr::Expr> leaves, stack{a};
-          while (!stack.empty() && ok) {
-            expr::Expr x = stack.back();
-            stack.pop_back();
-            if (expr::isOpX<expr::ITE>(x)) {
-              stack.push_back(expr::Expr(x->arg(1)));
-              stack.push_back(expr::Expr(x->arg(2)));
-              continue;
-            }
-            leaves.push_back(x);
-            if (leaves.size() > expr::Ackermannizer::kMaxSplitLeaves)
-              ok = false;
-          }
-          for (const expr::Expr &x : leaves) {
-            if (!ok)
-              break;
-            std::optional<expr::seam::PtrView> v = rules.view(x);
-            const expr::ObjectBase *o = v ? reg.lookup(v->base) : nullptr;
-            if (!o || (base && base != v->base)) {
-              ok = false;
-              break;
-            }
-            base = v->base;
-            obj = o;
-          }
-          if (!ok)
-            break;
-          site.addrs.push_back(a);
-        }
-        if (!ok) {
-          narrowSkip.noObject += narrowOk;
-          continue;
-        }
-        if (obj->size.isZero() || obj->size.getActiveBits() > 63) {
-          narrowSkip.size += narrowOk;
-          continue;
-        }
-        unsigned k = std::max(1u, (obj->size - 1).getActiveBits()); // 2^k >= N
-        site.key = e->key;
-        site.base = rules.erase(base);
-        site.k = k;
-        if (ownOn) {
-          ownTable.byIndex.emplace(e->key.get(),
-                                   expr::NarrowTable::Entry{site.base, k});
-          ownBoundaryIndices += !narrowOk;
-        }
-        if (!narrowOn || !narrowOk)
-          continue;
-        narrowTable.byIndex.emplace(e->key.get(),
-                                    expr::NarrowTable::Entry{site.base, k});
-        ++(expr::BaseRegistry::alignedTo(*obj, k) ? narrowBaseAligned
-                                                  : narrowBaseUnaligned);
-        narrowSites.push_back(std::move(site));
-      }
+      narrowStep.build(readObjects);
     }
     // ARM over the reads' addresses, for --ack-arm and --ack-cells-plan
     std::optional<sea::vcrun::ReadArmMaps> armMaps;
@@ -7646,8 +7537,7 @@ int main(int argc, char **argv) {
     deciderOpt.maxLeaves = ackDeciderLeaves;
     deciderOpt.maxLeafPairs = ackDeciderLeafPairs;
     ack.setDecider(ackDecider, deciderOpt);
-    if (narrowOn)
-      ack.setNarrow(&narrowTable);
+    narrowStep.apply(ack);
     if (ownOn)
       ack.setOwn(&ownTable);
     armStep.apply(ack);
@@ -7718,8 +7608,7 @@ int main(int argc, char **argv) {
       expr::Ackermannizer dry;
       dry.setValues(layoutValues);
       dry.setDecider(ackDecider, deciderOpt);
-      if (narrowOn)
-        dry.setNarrow(&narrowTable);
+      narrowStep.apply(dry);
       if (ownOn)
         dry.setOwn(&ownTable);
       armStep.apply(dry);
@@ -8462,33 +8351,7 @@ int main(int argc, char **argv) {
         if (relaxOn)
           r.line("vc.ack-relax-candidates").value(relaxQ.facts.size());
       }
-      // --narrow-offsets: whether it ran (and why not), what it narrowed
-      if (narrowOffsets) {
-        const auto &as = ack.stats();
-        r.line("vc.narrow")
-            .value(!narrowOn ? "off-no-premises"
-                   : !ackOn  ? "off-no-ackermann"
-                             : "on");
-        if (narrowOn && ackOn) {
-          r.line("vc.narrow-indices").value(narrowSkip.indices);
-          r.line("vc.narrow-eligible").value(narrowSites.size());
-          r.line("vc.narrow-base-aligned").value(narrowBaseAligned);
-          r.line("vc.narrow-base-unaligned").value(narrowBaseUnaligned);
-          r.line("vc.narrow-skip-not-own").value(narrowSkip.notOwn);
-          r.line("vc.narrow-skip-shared-boundary").value(narrowSkip.shared);
-          r.line("vc.narrow-skip-no-object").value(narrowSkip.noObject);
-          r.line("vc.narrow-skip-shadow").value(narrowSkip.shadow);
-          r.line("vc.narrow-skip-size").value(narrowSkip.size);
-          r.line("vc.narrow-skip-many").value(narrowSkip.many);
-          r.line("vc.narrow-skip-shape").value(as.narrowShape);
-          r.line("vc.narrow-reads").value(as.narrowReads);
-          r.line("vc.narrow-objects").value(as.narrowObjects);
-          r.line("vc.narrow-k-max").value(as.narrowKMax);
-          r.line("vc.narrow-pairs").value(as.narrowPairs);
-          r.line("vc.narrow-pair-bits").value(as.narrowPairBits);
-          r.line("vc.narrow-mixed").value(as.narrowMixed);
-        }
-      }
+      narrowStep.report(r, ackOn ? &ack.stats() : nullptr);
       r.line("vc.defs").value(vcDefs == VcDefs::Inline ? "inline"
                               : vcDefs == VcDefs::Nest ? "nest"
                               : vcDefs == VcDefs::Eq   ? "eq"
@@ -8560,12 +8423,7 @@ int main(int argc, char **argv) {
         vcAssumes.site(Name::ANull, "seam", count("premise.a-null"));
         vcAssumes.site(Name::ANoWrap, "seam", count("premise.a-nowrap"));
       }
-      // --narrow-offsets: every narrowed read rests on the A-INB of its
-      // access; the k-bit pairs compare two of them
-      if (narrowOn && ackOn) {
-        vcAssumes.site(Name::AInb, "narrow-reads", ack.stats().narrowReads);
-        vcAssumes.site(Name::AInb, "narrow-pairs", ack.stats().narrowPairs);
-      }
+      narrowStep.assumes(vcAssumes, ackOn ? &ack.stats() : nullptr);
       // A-SEP, also without --seam: the lowering dropped memhavocs that
       // are no-ops only if no access through another object touches their
       // object's cells
@@ -9072,14 +8930,14 @@ int main(int argc, char **argv) {
       // zext(low_k(S)) = i is the LowBits lemma (its unit test; proved in
       // seam-lean), not checked per run. It proves inb => S < 2^k, never
       // inb itself (the discharge of A-INB is a bounds check of the program).
-      if ((!checkOn && !narrowCheck) || !narrowOn || !ackOn)
+      if ((!checkOn && !narrowOptions.check) || !narrowStep.on() || !ackOn)
         return;
       raw_string_ostream os(checkReport);
       // a fresh solver per obligation (released after it), bounded by z3's
       // resource limit (deterministic), not by time
       auto mkCheckSolver = [&]() -> std::unique_ptr<sea::solver::Solver> {
         sea::solver::Limits cl;
-        cl.rlimit = narrowCheckRlimit;
+        cl.rlimit = narrowOptions.checkRlimit;
         sea::solver::SolverConfig cc = solverConfig;
         // the solver's default configuration (no push): the obligations are
         // bit-vector arithmetic that its preprocessing settles
@@ -9095,7 +8953,7 @@ int main(int argc, char **argv) {
       for (const auto &kv : ack.narrowedSelects())
         narrowedKeys.insert(kv.second.select->arg(1));
       uint64_t nNarrowed = 0, nNotNarrowed = 0;
-      for (const NarrowSite &site : narrowSites) {
+      for (const sea::vcrun::NarrowStep::Site &site : narrowStep.sites()) {
         if (!narrowedKeys.count(site.key.get())) {
           ++nNotNarrowed;
           os << "narrow-check-not-narrowed: index="
@@ -9223,7 +9081,7 @@ int main(int argc, char **argv) {
             added ? cs->check() : sea::solver::SolverResult::UNKNOWN;
         // no timeout is set: a canceled check ran out of the rlimit
         bool rlimitHit = added && res == sea::solver::SolverResult::UNKNOWN &&
-                         hitRlimit(*cs, narrowCheckRlimit, 0, 0);
+                         hitRlimit(*cs, narrowOptions.checkRlimit, 0, 0);
         if (res == sea::solver::SolverResult::SAT) {
           std::unique_ptr<sea::solver::Solver> cc = mkCheckSolver();
           if (!cc)
@@ -9231,7 +9089,7 @@ int main(int argc, char **argv) {
           bool cadded = cc->add(concrete);
           res = cadded ? cc->check() : sea::solver::SolverResult::UNKNOWN;
           rlimitHit = cadded && res == sea::solver::SolverResult::UNKNOWN &&
-                      hitRlimit(*cc, narrowCheckRlimit, 0, 0);
+                      hitRlimit(*cc, narrowOptions.checkRlimit, 0, 0);
         }
         if (res == sea::solver::SolverResult::UNSAT) {
           ++nValid;
@@ -9253,7 +9111,7 @@ int main(int argc, char **argv) {
          << " unexpressible=" << nUnexpr << " not-narrowed=" << nNotNarrowed
          << " syntactic=" << nSyntactic << "\n";
       checkInvalid += nInvalid;
-      if (narrowCheck)
+      if (narrowOptions.check)
         narrowUnproven += nUnknown + nUnexpr;
     };
     if (terms) {
@@ -9932,8 +9790,9 @@ int main(int argc, char **argv) {
       const char *skipped = !withInstances || !ufAxiomsConsistency ? nullptr
                             : splitOn                              ? "split"
                             : unrollCheckCuts ? "unroll-check-cuts"
-                            : checkOn || narrowCheck || auditOn ? "check-mode"
-                                                                : nullptr;
+                            : checkOn || narrowOptions.check || auditOn
+                                ? "check-mode"
+                                : nullptr;
       const bool consistencyDue =
           withInstances && ufAxiomsConsistency && !skipped;
       if (skipped)
@@ -11401,7 +11260,7 @@ int main(int argc, char **argv) {
     statOut() << auditReport;
     gOut->flush();
   }
-  if (checkOn || narrowCheck) {
+  if (checkOn || narrowOptions.check) {
     statOut() << checkReport;
     gOut->flush();
     if (checkInvalid > checkPremiseFalse && rc != 1)

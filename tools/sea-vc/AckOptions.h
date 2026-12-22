@@ -19,11 +19,11 @@
 #ifndef SEA_VC_TOOL_ACKOPTIONS_H
 #define SEA_VC_TOOL_ACKOPTIONS_H
 
+#include "OptionChecks.h"
 #include "RunMode.h"
 #include "sea/Support/HelpPages.h"
 
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/Twine.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -31,17 +31,6 @@
 #include <string>
 
 namespace sea::vcrun {
-
-/// The condition "\p option needs \p other": the error when it is violated,
-/// which names both by their flags. \p why: the note in parentheses.
-inline std::optional<std::string> needs(const llvm::cl::opt<bool> &option,
-                                        const llvm::cl::opt<bool> &other,
-                                        llvm::StringRef why) {
-  if (!option || other)
-    return std::nullopt;
-  return ("--" + option.ArgStr + " needs --" + other.ArgStr + " (" + why + ")")
-      .str();
-}
 
 struct AckOptions {
   /// the help category (and page) of the options below
