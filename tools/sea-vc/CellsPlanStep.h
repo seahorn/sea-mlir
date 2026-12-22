@@ -24,6 +24,7 @@
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 
+#include <cassert>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -46,9 +47,12 @@ public:
   /// pairs and the selects of each read, and is discarded. \p configure: as
   /// the run's own lowering is; \p query: the input of that one; the objects
   /// of the reads: from ARM over their addresses in \p reads (\p maps).
+  /// Nothing with the step off.
   void build(const expr::Expr &query,
              llvm::function_ref<void(expr::Ackermannizer &)> configure,
              const expr::AccessOrigins &reads, ReadArmMaps &maps) {
+    if (!on(planned))
+      return;
     expr::Ackermannizer dry;
     configure(dry);
     dry.recordPairs(true);
@@ -140,8 +144,10 @@ public:
     if (!asked(planned))
       return;
     r.line("vc.cells-plan").value(text(settled(planned, lowered)));
-    if (plan)
-      plan->report(r, "vc.cells-plan-");
+    if (!ran(planned, lowered))
+      return;
+    assert(plan && "--ack-cells-plan runs without build()");
+    plan->report(r, "vc.cells-plan-");
   }
 
 private:

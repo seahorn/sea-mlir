@@ -4447,15 +4447,15 @@ int main(int argc, char **argv) {
   // line is the error, whichever options it is about
   using Place = sea::vcrun::OptionRule::Place;
   const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
-  sea::vcrun::GivenOptions given{ackOptions, narrowOptions, seam};
-  given.seamWords = seamWords != WordsMode::Off;
-  given.noSolve = queryOut() || vcgenOnly;
-  given.reach = reach;
-  given.yicesOneShot =
+  const bool yicesOneShot =
       backend == Backend::Yices &&
       llvm::is_contained(yicesConfig, std::string("mode=one-shot"));
-  given.split = splitOn || splitCandidatesOpt;
-  const sea::vcrun::OptionCheck optionCheck(given);
+  const sea::vcrun::OptionCheck optionCheck(
+      {ackOptions, narrowOptions, seam,
+       /*seamWords=*/seamWords != WordsMode::Off,
+       /*noSolve=*/queryOut() || vcgenOnly, /*reach=*/reach,
+       /*yicesOneShot=*/yicesOneShot,
+       /*split=*/splitOn || splitCandidatesOpt});
   if (const std::string *error = optionCheck.firstAt(Place::Seam))
     return fail(*error);
   if (!z3Logic.empty()) {
@@ -6140,8 +6140,7 @@ int main(int argc, char **argv) {
   auto encodeAndSolve = [&](const RunMode &mode,
                             sea::vcrun::CheckResults &runChecks) -> RunOutcome {
     const bool inb = mode.premises;
-    const sea::vcrun::AckPlan plan(ackOpts, narrowOpts,
-                                   seamWords != WordsMode::Off, mode);
+    const sea::vcrun::AckPlan plan(optionCheck, mode);
     const bool pickRun = mode.kind == RunKind::SplitPick;
     const bool consistencyRun =
         mode.kind == RunKind::ConsWith || mode.kind == RunKind::ConsWithout;

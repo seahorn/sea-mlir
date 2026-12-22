@@ -7,12 +7,14 @@
 // NarrowOptions.h:
 //  rules    for every combination of what the rules read, the violated rules
 //           are those written here, in the order of the reports
-//  reports  the error of each rule, and the place sea-vc reports it at
+//  reports  the options the error of each rule names, and the place sea-vc
+//           reports it at
 // and AckPlan.h:
 //  plan     the reason of each feature, for every combination of the features
 //           given and of the run, lowered or not, and what follows from it
 //  retry    the plan of the run after each retry
-// Prints `failures: N`.
+// Prints `failures: N`. With the argument `unchecked`: uses the options of a
+// command line that violates a rule, which aborts.
 //
 //===----------------------------------------------------------------------===//
 
@@ -28,6 +30,7 @@
 
 #include <set>
 #include <type_traits>
+#include <vector>
 
 using namespace sea::vcrun;
 namespace cl = llvm::cl;
@@ -41,6 +44,8 @@ static NarrowOptions narrow{category};
 // only an OptionCheck makes one
 static_assert(!std::is_constructible_v<Checked<AckOptions>, AckOptions &>);
 static_assert(!std::is_default_constructible_v<Checked<AckOptions>>);
+// a flag that is left out does not compile
+static_assert(!std::is_default_constructible_v<Given>);
 
 static unsigned failures = 0;
 
@@ -73,7 +78,14 @@ static GivenOptions nothing() {
            &ack.relaxRounds, &ack.relaxMode, &ack.relaxSmt2, &ack.stride,
            &narrow.offsets, &narrow.check})
     o->reset();
-  return {ack, narrow, seam};
+  return {ack,
+          narrow,
+          seam,
+          /*seamWords=*/false,
+          /*noSolve=*/false,
+          /*reach=*/false,
+          /*yicesOneShot=*/false,
+          /*split=*/false};
 }
 
 static std::string names(const OptionCheck &check) {
@@ -147,66 +159,83 @@ static void testRules() {
   section("rules", before);
 }
 
+/// \p word is in \p error, and not only as a part of a longer option's name.
+static bool namesWord(llvm::StringRef error, llvm::StringRef word) {
+  auto inName = [](char c) { return llvm::isAlnum(c) || c == '-'; };
+  for (size_t at = error.find(word); at != llvm::StringRef::npos;
+       at = error.find(word, at + 1)) {
+    const size_t end = at + word.size();
+    if ((at == 0 || !inName(error[at - 1])) &&
+        (end == error.size() || !inName(error[end])))
+      return true;
+  }
+  return false;
+}
+
 static void testReports() {
   const unsigned before = failures;
   struct Case {
     Place place;
-    const char *name, *error;
+    const char *name;
+    std::vector<const char *> options; // the error names them
     void (*violate)(GivenOptions &);
   };
   const Case cases[] = {
-      {Place::Seam, "narrow-check-needs-offsets",
-       "--narrow-check needs --narrow-offsets",
+      {Place::Seam,
+       "narrow-check-needs-offsets",
+       {"--narrow-check", "--narrow-offsets"},
        [](GivenOptions &) { narrow.check = true; }},
-      {Place::Seam, "own-needs-seam",
-       "--ack-own needs --seam (it rests on A-INB and A-OWN of the accesses "
-       "SeaM records)",
+      {Place::Seam,
+       "own-needs-seam",
+       {"--ack-own", "--seam"},
        [](GivenOptions &) { ack.own = true; }},
-      {Place::Seam, "arm-needs-seam",
-       "--ack-arm needs --seam (its maps are those of the accesses SeaM "
-       "records)",
+      {Place::Seam,
+       "arm-needs-seam",
+       {"--ack-arm", "--seam"},
        [](GivenOptions &) { ack.arm = true; }},
-      {Place::Seam, "cells-plan-needs-seam",
-       "--ack-cells-plan needs --seam (its objects are those of the accesses "
-       "SeaM records)",
+      {Place::Seam,
+       "cells-plan-needs-seam",
+       {"--ack-cells-plan", "--seam"},
        [](GivenOptions &) { ack.cellsPlan = true; }},
-      {Place::Seam, "relax-selector",
-       "--ack-relax: unknown selector 'x' (implemented: all)",
+      {Place::Seam,
+       "relax-selector",
+       {"--ack-relax", "x"},
        [](GivenOptions &) { give(ack.relax, "x"); }},
-      {Place::Seam, "relax-solves",
-       "--ack-relax solves the query in rounds: not with --smt2, --terms, "
-       "--vcgen-only or --reach (--ack-relax-smt2 writes the last round's "
-       "query)",
+      {Place::Seam,
+       "relax-solves",
+       {"--ack-relax", "--smt2", "--terms", "--vcgen-only", "--reach"},
        [](GivenOptions &g) {
          give(ack.relax, "all");
          g.reach = true;
        }},
-      {Place::Seam, "relax-incremental-one-shot",
-       "--ack-relax-mode=incremental asserts after a check: not with "
-       "--yices-config mode=one-shot",
+      {Place::Seam,
+       "relax-incremental-one-shot",
+       {"--ack-relax-mode", "--yices-config"},
        [](GivenOptions &g) {
          give(ack.relax, "all");
          give(ack.relaxMode, "incremental");
          g.yicesOneShot = true;
        }},
-      {Place::Seam, "relax-parameters",
-       "--ack-relax-rounds, --ack-relax-mode and --ack-relax-smt2 need "
-       "--ack-relax",
+      {Place::Seam,
+       "relax-parameters",
+       {"--ack-relax-rounds", "--ack-relax-mode", "--ack-relax-smt2",
+        "--ack-relax"},
        [](GivenOptions &) { give(ack.relaxRounds, "1"); }},
-      {Place::AfterZ3Logic, "narrow-needs-seam",
-       "--narrow-offsets needs --seam (it rests on A-INB of the accesses "
-       "SeaM records)",
+      {Place::AfterZ3Logic,
+       "narrow-needs-seam",
+       {"--narrow-offsets", "--seam"},
        [](GivenOptions &) { narrow.offsets = true; }},
-      {Place::AfterZ3Logic, "narrow-seam-words",
-       "--narrow-offsets does not support --seam-words (the words boundary "
-       "records no read addresses)",
+      {Place::AfterZ3Logic,
+       "narrow-seam-words",
+       {"--narrow-offsets", "--seam-words"},
        [](GivenOptions &g) {
          narrow.offsets = seam = true;
          g.seamWords = true;
        }},
-      {Place::AfterSplit, "relax-split",
-       "--ack-relax: not with --split, --split-leaves, --split-auto or "
-       "--split-candidates",
+      {Place::AfterSplit,
+       "relax-split",
+       {"--ack-relax", "--split", "--split-leaves", "--split-auto",
+        "--split-candidates"},
        [](GivenOptions &g) {
          give(ack.relax, "all");
          g.split = true;
@@ -221,8 +250,13 @@ static void testReports() {
     covered.insert(c.name);
     for (Place place : {Place::Seam, Place::AfterZ3Logic, Place::AfterSplit}) {
       const std::string *error = check.firstAt(place);
-      expectEqual(error ? *error : "", place == c.place ? c.error : "",
-                  llvm::Twine(c.name) + " at place " + llvm::Twine(int(place)));
+      expect(bool(error) == (place == c.place),
+             llvm::Twine(c.name) + " at place " + llvm::Twine(int(place)));
+      if (error)
+        for (const char *option : c.options)
+          expect(namesWord(*error, option), llvm::Twine(c.name) +
+                                                " does not name " + option +
+                                                ": " + *error);
     }
   }
   for (const OptionRule &rule : optionRules)
@@ -247,7 +281,7 @@ static AckPlan planOf(unsigned set, bool seamWords, const RunMode &mode) {
     give(ack.relax, "all");
   given.seamWords = seamWords;
   const OptionCheck check(given);
-  return AckPlan(check.ack(), check.narrow(), seamWords, mode);
+  return AckPlan(check, mode);
 }
 
 static Reason reasonOf(const AckPlan &p, unsigned feature) {
@@ -351,7 +385,13 @@ static void testRetry() {
   section("retry", before);
 }
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc > 1 && llvm::StringRef(argv[1]) == "unchecked") {
+    const GivenOptions given = nothing();
+    ack.own = true; // without --seam
+    (void)OptionCheck(given).ack();
+    return 0;
+  }
   testRules();
   testReports();
   testPlan();

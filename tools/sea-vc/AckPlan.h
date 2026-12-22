@@ -86,20 +86,8 @@ struct AckPlan {
   Reason narrow; ///< --narrow-offsets
   Reason relax;  ///< --ack-relax
 
-  /// \p seamWords: --seam-words is not off.
-  AckPlan(const Checked<AckOptions> &ack, const Checked<NarrowOptions> &narrow,
-          bool seamWords, const RunMode &mode)
-      : stride(!ack->stride   ? Reason::NotAsked
-               : !mode.stride ? Reason::StrideRetry
-                              : Reason::On),
-        own(premised(ack->own, mode)), arm(!ack->arm        ? Reason::NotAsked
-                                           : seamWords      ? Reason::SeamWords
-                                           : !mode.premises ? Reason::ExactOnly
-                                                            : Reason::On),
-        cells(ack->cellsPlan && seamWords ? Reason::SeamWords
-                                          : premised(ack->cellsPlan, mode)),
-        narrow(premised(narrow->offsets, mode)),
-        relax(ack->relaxGiven() ? Reason::On : Reason::NotAsked) {}
+  AckPlan(const OptionCheck &options, const RunMode &mode)
+      : AckPlan(options.ack(), options.narrow(), options.seamWords(), mode) {}
 
   /// The rewriter marks the reads that are own reads of program loads, with
   /// their loads' execution conditions. By what is asked, not by what runs:
@@ -117,6 +105,20 @@ struct AckPlan {
   bool dropsOnOwnership() const { return on(own) || arm == Reason::On; }
 
 private:
+  AckPlan(const Checked<AckOptions> &ack, const Checked<NarrowOptions> &narrow,
+          bool seamWords, const RunMode &mode)
+      : stride(!ack->stride   ? Reason::NotAsked
+               : !mode.stride ? Reason::StrideRetry
+                              : Reason::On),
+        own(premised(ack->own, mode)), arm(!ack->arm        ? Reason::NotAsked
+                                           : seamWords      ? Reason::SeamWords
+                                           : !mode.premises ? Reason::ExactOnly
+                                                            : Reason::On),
+        cells(ack->cellsPlan && seamWords ? Reason::SeamWords
+                                          : premised(ack->cellsPlan, mode)),
+        narrow(premised(narrow->offsets, mode)),
+        relax(ack->relaxGiven() ? Reason::On : Reason::NotAsked) {}
+
   /// The reason of a feature that rests on A-INB as a whole.
   static Reason premised(bool given, const RunMode &mode) {
     return !given           ? Reason::NotAsked

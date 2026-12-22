@@ -94,9 +94,10 @@ public:
   void report(stats::Report &r, Lowered lowered) const {
     if (!asked(planned))
       return;
-    const Reason why = settled(planned, lowered);
-    r.line("vc.ack-relax").value(on(why) ? selector.str() : text(why).str());
-    if (on(why))
+    const bool runs = ran(planned, lowered);
+    r.line("vc.ack-relax")
+        .value(runs ? selector.str() : text(settled(planned, lowered)).str());
+    if (runs)
       r.line("vc.ack-relax-candidates").value(rounds.facts.size());
   }
 

@@ -141,7 +141,15 @@
 // RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax=top 2>&1 | FileCheck %s --check-prefix=BADSEL
 // BADSEL: --ack-relax: unknown selector 'top'
 // RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax=all --smt2 2>&1 | FileCheck %s --check-prefix=NOSOLVE
-// NOSOLVE: not with --smt2
+// NOSOLVE: --ack-relax {{.*}}--smt2
+// RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax=all --terms 2>&1 | FileCheck %s --check-prefix=NOTERMS
+// NOTERMS: --ack-relax {{.*}}--terms
+// RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax=all --vcgen-only 2>&1 | FileCheck %s --check-prefix=NOVCGEN
+// NOVCGEN: --ack-relax {{.*}}--vcgen-only
+// RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax=all --reach 2>&1 | FileCheck %s --check-prefix=NOREACH
+// NOREACH: --ack-relax {{.*}}--reach
+// RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax=all --split-auto 2>&1 | FileCheck %s --check-prefix=NOSPLIT
+// NOSPLIT: --ack-relax: {{.*}}--split-auto
 // RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax-rounds=3 2>&1 | FileCheck %s --check-prefix=NORELAX
 // NORELAX: need --ack-relax
 // RUN: not sea-vc %t/unsat.mlir --lower --seam --ack-relax-mode=incremental 2>&1 | FileCheck %s --check-prefix=NORELAX

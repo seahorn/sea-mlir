@@ -740,7 +740,10 @@ def run_side(bindir, tool, path, args, timeout):
         p.communicate()
         return None, "", "", time.monotonic() - t
     finally:
-        # the children that are left; none in a run that ended as it should
+        # the children that are left; none in a run that ended as it should.
+        # The leader is reaped already (communicate), so in theory its pid can
+        # be reused and the signal reach another group: the small window that
+        # run_group.py describes
         run_group.kill_group(p.pid, signal.SIGKILL)
         with run_group.LIVE_LOCK:
             run_group.LIVE_GROUPS.discard(p.pid)

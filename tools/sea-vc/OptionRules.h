@@ -5,9 +5,12 @@
 //
 // optionRules is the table of the conditions on the options that live in a
 // struct (AckOptions.h, NarrowOptions.h), among them and with the rest of the
-// command line (GivenOptions). OptionCheck evaluates it, once, before any
-// use. What uses the options of a struct T takes a Checked<T>, which only an
-// OptionCheck without a violation gives.
+// command line (GivenOptions); OptionCheck evaluates it.
+//
+// What is enforced: the headers that use the options (AckPlan.h, AckLowering.h,
+// RelaxStep.h) take an OptionCheck or a Checked<T>, and an OptionCheck gives
+// a Checked<T> only when no rule is violated (else it aborts). sea-vc.cpp has
+// the structs themselves, and nothing keeps it from reading them directly.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_VC_TOOL_OPTIONRULES_H
@@ -27,17 +30,28 @@
 
 namespace sea::vcrun {
 
+/// A bool without a default: an aggregate with such a member does not compile
+/// when its initializer leaves the member out.
+class Given {
+public:
+  Given(bool value) : value(value) {}
+  operator bool() const { return value; }
+
+private:
+  bool value;
+};
+
 /// What the rules read: the structs, and what the rest of the command line
 /// says that matters to them.
 struct GivenOptions {
   const AckOptions &ack;
   const NarrowOptions &narrow;
   const llvm::cl::opt<bool> &seam;
-  bool seamWords = false;    ///< --seam-words is not off
-  bool noSolve = false;      ///< --smt2, --terms or --vcgen-only
-  bool reach = false;        ///< --reach
-  bool yicesOneShot = false; ///< --solver=yices --yices-config mode=one-shot
-  bool split = false;        ///< a --split* job, or --split-candidates
+  Given seamWords;    ///< --seam-words is not off
+  Given noSolve;      ///< --smt2, --terms or --vcgen-only
+  Given reach;        ///< --reach
+  Given yicesOneShot; ///< --solver=yices --yices-config mode=one-shot
+  Given split;        ///< a --split* job, or --split-candidates
 };
 
 struct OptionRule {
@@ -182,6 +196,8 @@ public:
   /// The options, for use; a violation that was not reported is a bug.
   Checked<AckOptions> ack() const { return checked(given.ack); }
   Checked<NarrowOptions> narrow() const { return checked(given.narrow); }
+  /// --seam-words is not off.
+  bool seamWords() const { return given.seamWords; }
 
 private:
   template <typename Options>
