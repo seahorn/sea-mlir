@@ -1,0 +1,12 @@
+// The pass is not quadratic in memhavocs x program size: 20,000 memhavocs of
+// 10,000 objects over 20,001 blocks. A walk of the memory chain per memhavoc
+// needs minutes here (and the blocks each block reaches, gigabytes); the
+// limit is CPU seconds, so the load of the machine does not matter, and far
+// above what the pass needs, also in a Debug build.
+RUN: %python %S/Inputs/memhavocs.py 10000 > %t.mlir
+RUN: sh -c 'ulimit -t 60 && exec sea-opt %t.mlir --sea-drop-fresh-memhavoc -o %t.out'
+RUN: grep -c "= sea.memhavoc" %t.out | FileCheck %s
+CHECK: {{^}}10000{{$}}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

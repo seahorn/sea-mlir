@@ -71,6 +71,18 @@
 //     report of sea-vc --seam runs on the lowered program and no longer
 //     sees the memhavoc. Best effort, syntactic and cheap; the A-SEP count
 //     is the guarantee, not the warning.
+//   Decides: in the order of the blocks as written, each memhavoc with the
+//     earlier ones already dropped (a dropped one is no write any more).
+//   Cost: one pass over the program, then little per memhavoc, for a memory
+//     whose versions are used linearly in a loop-free CFG (FreshIndex,
+//     which has the conditions and the argument that its answers are those
+//     of the rules above). What grows faster: memories live across the
+//     whole program (blocks x such memories), and accesses of one object on
+//     many paths that exclude each other. A memhavoc of any other memory (a
+//     loop, two roots joined, an earlier version used after an update) is
+//     decided by a walk of the program of its own (WalkDecider), counted in
+//     the pass statistic `walks`. SEA_EXPENSIVE_CHECKS compares both in
+//     programs of at most 256 memhavocs.
 //
 //===----------------------------------------------------------------------===//
 
@@ -78,11 +90,17 @@
 #include "sea/Dialect/Sea/SeaOps.h"
 #include "sea/Dialect/Sea/ShadowMemory.h"
 #include "sea/Support/Diag.h"
+#include "sea/Support/ExpensiveChecks.h"
+#include "sea/Support/UnionFind.h"
 #include "sea/Transforms/Passes.h"
 
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Pass/Pass.h"
+
+#include <memory>
+#include <set>
+#include <vector>
 
 using namespace mlir;
 
@@ -96,6 +114,8 @@ public:
 
   explicit DropFreshMemHavocPass(bool memhavocNullNoop)
       : memhavocNullNoop(memhavocNullNoop) {}
+  DropFreshMemHavocPass(const DropFreshMemHavocPass &other)
+      : PassWrapper(other), memhavocNullNoop(other.memhavocNullNoop) {}
 
   StringRef getArgument() const final { return "sea-drop-fresh-memhavoc"; }
   StringRef getDescription() const final {
@@ -108,6 +128,9 @@ public:
 private:
   /// --memhavoc-null=noop: a memhavoc of null is a no-op
   bool memhavocNullNoop;
+  Statistic numWalks{this, "walks",
+                     "memhavocs outside a regular memory web, each decided "
+                     "by a walk of the program"};
 };
 
 /// Values visited by allocationsOf, with whether under an offset.
@@ -207,6 +230,12 @@ private:
   llvm::DenseMap<Block *, llvm::DenseSet<Block *>> cache;
 };
 
+/// Does `op` make a new version of its memory operand 0?
+static bool isUpdate(Operation *op) {
+  return isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
+             ResetModifiedOp>(op);
+}
+
 /// No update on the chain ending in `mem` may write `alloc`'s object, and
 /// the chain starts at a sea.mem.nondet: only there are a fresh object's
 /// contents unconstrained (a sea.mem.const gives them its value, which a
@@ -242,8 +271,7 @@ static bool fresh(Value mem, Operation *alloc, HappensBefore &before,
       r = true;
       break;
     }
-    if (!isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
-             ResetModifiedOp>(def)) {
+    if (!isUpdate(def)) {
       r = false; // a sea.mem.const, or an unknown producer
       break;
     }
@@ -295,8 +323,7 @@ static void rootsOf(Value mem, SmallVectorImpl<Value> &roots) {
       continue;
     }
     Operation *def = v.getDefiningOp();
-    if (isa<StoreOp, MemSetOp, MemMoveOp, MemHavocOp, MemFillOp, BoxSetOp,
-            ResetModifiedOp>(def))
+    if (isUpdate(def))
       work.push_back(def->getOperand(0));
     else
       roots.push_back(v);
@@ -473,6 +500,566 @@ static bool rangeInObject(MemHavocOp op) {
   return true;
 }
 
+/// What the pass decides about one memhavoc.
+struct Decision {
+  /// fresh and unread: it is a no-op
+  bool drop = false;
+  /// with drop: some access precedes it (PriorAccesses::any)
+  bool any = false;
+};
+
+/// The decision by the definition: one walk of the chain back and one of its
+/// versions forward, for this memhavoc alone. Linear in the program; used
+/// where FreshIndex has no answer, and to check it (expensive checks).
+class WalkDecider {
+public:
+  explicit WalkDecider(ProgramOp program) : dom(program), before(dom) {}
+  Decision operator()(MemHavocOp op, ArrayRef<Operation *> objects) {
+    // a memhavoc that may run more than once (its block reaches itself)
+    // stays: the values two runs see can differ, the drop makes them equal
+    if (before.reaches(op->getBlock(), op->getBlock()))
+      return {};
+    for (Operation *alloc : objects) {
+      llvm::DenseMap<Value, std::optional<bool>> memo;
+      if (!fresh(op.getMem(), alloc, before, memo))
+        return {};
+    }
+    // A read of the object since its allocation makes the memhavoc
+    // observable: a later read may see other values. Then it stays.
+    llvm::SmallPtrSet<Operation *, 4> allocs(objects.begin(), objects.end());
+    PriorAccesses acc = priorAccesses(op, allocs, before);
+    return {!acc.readsObject, acc.any};
+  }
+
+private:
+  DominanceInfo dom;
+  HappensBefore before;
+};
+
+/// allocationsOf of each pointer, computed once. (Not of the values on the
+/// way: a cycle, a join and the depth limit make those answers depend on
+/// where the walk started.) Dropping a memhavoc changes no pointer.
+class PointerSources {
+public:
+  struct Sources {
+    /// allocationsOf's answer; false: `allocs` is not the whole set
+    bool known = false;
+    bool null = false;
+    SmallVector<Operation *, 1> allocs;
+  };
+  const Sources &of(Value p) {
+    std::unique_ptr<Sources> &s = memo[p];
+    if (!s) {
+      s = std::make_unique<Sources>();
+      llvm::SmallPtrSet<Operation *, 4> allocs;
+      PtrSeen seen;
+      s->known = allocationsOf(p, allocs, seen, &s->null);
+      s->allocs.assign(allocs.begin(), allocs.end());
+    }
+    return *s;
+  }
+
+private:
+  llvm::DenseMap<Value, std::unique_ptr<Sources>> memo;
+};
+
+/// Paths between the live blocks of a region (those reachable from its
+/// entry), which must be loop-free. A block is its position in a topological
+/// order; a second one (the successors taken in the opposite order) refutes
+/// most pairs without a path: for the CFGs of nested ifs, all of them. The
+/// other pairs are searched backward, over dominators: linear space, and a
+/// search stays near the joins between the two blocks.
+class LoopFreeCfg {
+public:
+  explicit LoopFreeCfg(Region &region) {
+    SmallVector<Block *> other;
+    if (!topological(region, /*reverse=*/false, blocks) ||
+        !topological(region, /*reverse=*/true, other))
+      return;
+    const unsigned n = blocks.size();
+    for (auto [i, b] : llvm::enumerate(blocks))
+      position[b] = i;
+    for (Block *b : blocks)
+      for (Block *p : b->getPredecessors())
+        if (!position.contains(p))
+          return;
+    second.resize(n);
+    for (auto [i, b] : llvm::enumerate(other))
+      second[position[b]] = i;
+    preds.resize(n);
+    idom.assign(n, 0);
+    jump.assign(n, 0);
+    depth.assign(n, 0);
+    for (unsigned b = 1; b < n; ++b) {
+      for (Block *p : blocks[b]->getPredecessors())
+        preds[b].push_back(position[p]);
+      // a topological order: the predecessors' dominators are known
+      unsigned d = preds[b].front();
+      for (unsigned p : preds[b])
+        d = commonDominator(d, p);
+      idom[b] = d;
+      depth[b] = depth[d] + 1;
+      // a skip list over the dominators: `jump` spans the two jumps before
+      // it when they are equally long
+      unsigned j = jump[d];
+      jump[b] = depth[d] - depth[j] == depth[j] - depth[jump[j]] ? jump[j] : d;
+    }
+    isRegular = true;
+  }
+  /// The live blocks are loop-free, and no dead block branches to one: live
+  /// code then uses no value of a dead block.
+  bool regular() const { return isRegular; }
+  ArrayRef<Block *> order() const { return blocks; }
+  unsigned positionOf(Block *b) const { return position.lookup(b); }
+  ArrayRef<unsigned> predecessors(unsigned b) const { return preds[b]; }
+
+  unsigned commonDominator(unsigned a, unsigned b) const {
+    while (depth[a] != depth[b]) {
+      unsigned &deep = depth[a] > depth[b] ? a : b;
+      unsigned to = std::min(depth[a], depth[b]);
+      deep = depth[jump[deep]] >= to ? jump[deep] : idom[deep];
+    }
+    while (a != b) {
+      bool far = jump[a] != jump[b];
+      a = far ? jump[a] : idom[a];
+      b = far ? jump[b] : idom[b];
+    }
+    return a;
+  }
+
+  /// Is there a path of one or more edges from `a` to `b`?
+  bool reaches(unsigned a, unsigned b) const {
+    auto below = [&](unsigned x) { return a < x && second[a] < second[x]; };
+    if (!below(b))
+      return false;
+    llvm::SmallDenseSet<unsigned, 8> seen;
+    SmallVector<unsigned> work{b};
+    while (!work.empty()) {
+      // a path from `a` to x passes each dominator of x that is not above
+      // `a`: go on from the highest one
+      unsigned x = work.pop_back_val();
+      while (below(idom[x]))
+        x = below(jump[x]) ? jump[x] : idom[x];
+      if (idom[x] == a)
+        return true;
+      if (!seen.insert(x).second)
+        continue;
+      for (unsigned p : preds[x]) {
+        if (p == a)
+          return true;
+        if (below(p))
+          work.push_back(p);
+      }
+    }
+    return false;
+  }
+
+private:
+  /// The reverse postorder of a depth-first search from the entry. False if
+  /// it finds a cycle.
+  static bool topological(Region &region, bool reverse,
+                          SmallVector<Block *> &out) {
+    enum { Open = 1, Done = 2 };
+    llvm::DenseMap<Block *, unsigned> state;
+    SmallVector<std::pair<Block *, unsigned>> stack{{&region.front(), 0}};
+    state[&region.front()] = Open;
+    while (!stack.empty()) {
+      auto &[b, next] = stack.back();
+      const unsigned n = b->getNumSuccessors();
+      if (next == n) {
+        state[b] = Done;
+        out.push_back(b);
+        stack.pop_back();
+        continue;
+      }
+      Block *s = b->getSuccessor(reverse ? n - 1 - next : next);
+      ++next;
+      unsigned &st = state[s];
+      if (st == Open)
+        return false;
+      if (st == Done)
+        continue;
+      st = Open;
+      stack.push_back({s, 0});
+    }
+    std::reverse(out.begin(), out.end());
+    return true;
+  }
+
+  bool isRegular = false;
+  SmallVector<Block *> blocks; // by position
+  llvm::DenseMap<Block *, unsigned> position;
+  // by position: the position in the second order; the predecessors; the
+  // immediate dominator, a dominator further up, the depth in the tree
+  SmallVector<unsigned> second;
+  SmallVector<SmallVector<unsigned, 2>> preds;
+  SmallVector<unsigned> idom, jump, depth;
+};
+
+/// The same decisions as WalkDecider, from one pass over the program.
+///
+/// A web is a class of memory versions joined by updates and block
+/// arguments. The index answers for the memhavocs of a regular web:
+///   - the program's CFG is regular (LoopFreeCfg); no path from or to a
+///     live block passes a dead one, so what dead blocks do is no matter;
+///   - every version is a block argument of the program's own region (fed by
+///     branches), an update's result or the web's one root (sea.mem.nondet /
+///     sea.mem.const);
+///   - every user is known, and a user in a nested region only reads;
+///   - linear: each update, read and branch uses the version current at that
+///     point, the last one on every path to it (none is used after a later
+///     one was made).
+/// Notation: e < f, e is executed before f on some path (loop-free: never
+/// also f < e). In a regular web, for a memhavoc H of the web:
+///   (1) The updates on the chain back from H are the updates U < H of the
+///       web. Follow a path through U and H: H's chain and U's result both
+///       lead back to the one root, and if U were not on H's chain, the
+///       version where the two part would have two users on that path, the
+///       second of which does not use the current version.
+///   (2) The accesses priorAccesses visits are the accesses < H of the web:
+///       each is on such a path; and one after H that sees a version made
+///       before H without passing H is a use of a version no longer current.
+///   (3) HappensBefore(e, A), for an allocation A, is e < A (dominance
+///       implies a path; an op of a nested region never happens before A).
+///   (4) A pointer that may point into A is used after A only (SSA).
+/// So H stays iff for one of its allocations A some e < H is
+///   own:    an update of A alone, or a read whose pointer may come from A:
+///           by (4) not before A;
+///   open:   an update whose target is no single allocation, or a read
+///           through an unknown pointer, and not e < A;
+///   nested: a read through an unknown pointer in a nested region;
+/// or the web's root is no sea.mem.nondet. If A dominates H, every e < H is
+/// before A or after it, and numbering the ops along a topological order
+/// tells which: only the last open e < H matters, found for all
+/// memhavocs in one sweep over the blocks. If not, the undecided ones lie
+/// between A and the last common dominator of A and H.
+///
+/// Memhavocs the pass may still drop are kept apart (own, openHavocs,
+/// havocs of the web) and leave with dropped(); everything else is fixed.
+class FreshIndex {
+public:
+  FreshIndex(ProgramOp program, ArrayRef<MemHavocOp> havocs,
+             PointerSources &sources)
+      : cfg(program.getBody()), sources(sources) {
+    if (cfg.regular())
+      build(program.getBody(), havocs);
+  }
+
+  /// None: `op` is not in a regular web.
+  std::optional<Decision> decide(MemHavocOp op,
+                                 ArrayRef<Operation *> objects) const {
+    auto it = queries.find(op);
+    if (it == queries.end())
+      return std::nullopt;
+    const Query &q = it->second;
+    const Web &web = *q.web;
+    if (!objects.empty() && (q.nested || !web.nondetRoot))
+      return Decision{};
+    for (Operation *alloc : objects)
+      if (observes(q, alloc))
+        return Decision{};
+    return Decision{true, q.any || anyBefore(web.havocs, q.at)};
+  }
+
+  /// The pass dropped `op`, a memhavoc decide() answered for.
+  void dropped(MemHavocOp op) {
+    auto it = queries.find(op);
+    if (it == queries.end())
+      return;
+    Query &q = it->second;
+    q.web->havocs.erase(q.at);
+    q.web->openHavocs.erase(q.at);
+    const PointerSources::Sources &src = sources.of(op.getAddr());
+    if (src.allocs.size() == 1)
+      q.web->own[src.allocs.front()].erase(q.at);
+    queries.erase(it);
+  }
+
+private:
+  /// The position of an op: a number from 1 along the topological order of
+  /// the blocks, and its block. An op of a nested region has its ancestor's.
+  struct Position {
+    unsigned at = 0, block = 0;
+    bool operator<(const Position &o) const { return at < o.at; }
+  };
+  using Positions = std::set<Position>;
+
+  /// A use of a version of the web, or a block argument (op null)
+  struct Event {
+    Position at;
+    Value version; // the version used, or the argument
+    Operation *op;
+    bool read; // else an update
+  };
+  struct Web {
+    Value root;
+    bool nondetRoot = false;
+    bool regular = true;
+    bool wanted = false; // has a memhavoc to decide
+    SmallVector<Event> events;
+    // after the sweep:
+    llvm::DenseMap<Operation *, Positions> own; // by allocation
+    SmallVector<Position> open;                 // fixed ones, ascending
+    Positions openHavocs, havocs;
+  };
+  /// What precedes a memhavoc, of the events no drop removes
+  struct Query {
+    Web *web;
+    Position at;
+    Position lastOpen;
+    bool nested, any;
+  };
+
+  void build(Region &region, ArrayRef<MemHavocOp> havocs);
+  void collect(Region &region, ArrayRef<MemHavocOp> havocs);
+  void sweep(Web &web);
+
+  /// is p executed before q on some path?
+  bool before(Position p, Position q) const {
+    return p < q && (p.block == q.block || cfg.reaches(p.block, q.block));
+  }
+  bool anyBefore(const Positions &ps, Position q) const {
+    for (Position p : ps) {
+      if (!(p < q))
+        return false;
+      if (before(p, q))
+        return true;
+    }
+    return false;
+  }
+  /// Is some own or open event of `alloc` before the memhavoc?
+  bool observes(const Query &q, Operation *alloc) const {
+    const Web &web = *q.web;
+    auto own = web.own.find(alloc);
+    if (own != web.own.end() && anyBefore(own->second, q.at))
+      return true;
+    const Position a = position.lookup(alloc);
+    if (a < q.lastOpen)
+      return true;
+    // an open event above the last common dominator is before `alloc`
+    const unsigned d = cfg.commonDominator(a.block, q.at.block);
+    const Position from = d == a.block ? a : lastIn[d];
+    auto seen = [&](Position p) { return before(p, q.at) && !before(p, a); };
+    // the fixed ones after `alloc` in the order are not before the memhavoc
+    for (auto it = llvm::upper_bound(web.open, from);
+         it != web.open.end() && *it < a; ++it)
+      if (seen(*it))
+        return true;
+    for (auto it = web.openHavocs.upper_bound(from);
+         it != web.openHavocs.end() && *it < q.at; ++it)
+      if (seen(*it))
+        return true;
+    return false;
+  }
+
+  LoopFreeCfg cfg;
+  PointerSources &sources;
+  SmallVector<Position> lastIn;                   // by block: its terminator
+  llvm::DenseMap<Operation *, Position> position; // of the allocations
+  llvm::DenseSet<Operation *> candidates;
+  std::vector<std::unique_ptr<Web>> webs;
+  llvm::DenseMap<Operation *, Query> queries;
+};
+
+void FreshIndex::build(Region &region, ArrayRef<MemHavocOp> havocs) {
+  collect(region, havocs);
+  for (std::unique_ptr<Web> &web : webs) {
+    if (web->wanted && web->regular && web->root)
+      sweep(*web);
+    web->events = {};
+  }
+}
+
+/// The webs and their events, in the order of the blocks.
+void FreshIndex::collect(Region &region, ArrayRef<MemHavocOp> havocs) {
+  auto isMem = [](Value v) { return isa<MemType>(v.getType()); };
+  UnionFind<Value> classes;
+  SmallVector<Value> roots, unknown;
+  for (Block *b : cfg.order()) {
+    for (BlockArgument arg : b->getArguments()) {
+      if (!isMem(arg))
+        continue;
+      classes.insert(arg);
+      if (b->hasNoPredecessors())
+        unknown.push_back(arg);
+      for (auto p = b->pred_begin(); p != b->pred_end(); ++p) {
+        auto br = dyn_cast<BranchOpInterface>((*p)->getTerminator());
+        Value in = br ? br.getSuccessorOperands(
+                            p.getSuccessorIndex())[arg.getArgNumber()]
+                      : Value();
+        if (in)
+          classes.unite(arg, in);
+        else
+          unknown.push_back(arg);
+      }
+    }
+    for (Operation &op : *b)
+      for (Value r : op.getResults()) {
+        if (!isMem(r))
+          continue;
+        classes.insert(r);
+        if (isUpdate(&op))
+          classes.unite(op.getOperand(0), r);
+        else
+          (isa<MemNondetOp, MemConstOp>(op) ? roots : unknown).push_back(r);
+      }
+  }
+  llvm::DenseMap<Value, Web *> byLeader;
+  auto webOf = [&](Value v) -> Web & {
+    Web *&w = byLeader[classes.find(v)];
+    if (!w)
+      w = webs.emplace_back(std::make_unique<Web>()).get();
+    return *w;
+  };
+  for (Value r : roots) {
+    Web &w = webOf(r);
+    w.regular &= !w.root;
+    w.root = r;
+    w.nondetRoot = isa<MemNondetOp>(r.getDefiningOp());
+  }
+  for (Value v : unknown)
+    webOf(v).regular = false;
+  for (MemHavocOp op : havocs)
+    if (op->getParentRegion() == &region) {
+      candidates.insert(op);
+      webOf(op.getMem()).wanted = true;
+    }
+
+  Position at;
+  for (auto [block, b] : llvm::enumerate(cfg.order())) {
+    auto add = [&](Value version, Operation *op, bool read) {
+      Web &w = webOf(version);
+      if (w.wanted && w.regular)
+        w.events.push_back({at, version, op, read});
+    };
+    at = {at.at + 1, unsigned(block)};
+    for (BlockArgument arg : b->getArguments())
+      if (isMem(arg))
+        add(arg, nullptr, false);
+    for (Operation &op : *b) {
+      ++at.at;
+      if (isa<AllocaOp, MallocOp>(op))
+        position[&op] = at;
+      op.walk([&](Operation *user) {
+        const bool nested = user != &op;
+        if (isa<IsModifiedOp, PrintMemOp>(user))
+          return; // the set of modified objects; a print changes nothing
+        if (isa<LoadOp>(user)) {
+          if (classes.contains(user->getOperand(0)))
+            add(user->getOperand(0), user, true);
+          return;
+        }
+        if (!nested && isUpdate(user)) {
+          // the source is read before the write
+          if (auto mv = dyn_cast<MemMoveOp>(user))
+            add(mv.getSrc(), user, true);
+          add(user->getOperand(0), user, false);
+          return;
+        }
+        auto br = dyn_cast<BranchOpInterface>(user);
+        for (OpOperand &use : user->getOpOperands())
+          if (isMem(use.get()) && classes.contains(use.get()) &&
+              (nested || !br ||
+               !br.getSuccessorBlockArgument(use.getOperandNumber())))
+            webOf(use.get()).regular = false;
+      });
+    }
+    lastIn.push_back(at);
+  }
+}
+
+/// Checks that the web is linear, and finds what precedes each of its
+/// memhavocs, by one forward pass over the blocks between its first and its
+/// last event.
+void FreshIndex::sweep(Web &web) {
+  if (web.events.empty())
+    return;
+  struct State {
+    Value current; // null: the paths to here differ
+    Position lastOpen;
+    bool nested = false, any = false;
+  };
+  State start;
+  start.current = web.root;
+  const unsigned first = web.events.front().at.block,
+                 last = web.events.back().at.block;
+  SmallVector<State> out(last - first + 1);
+  // no event of the web is before `first`
+  auto atEndOf = [&](unsigned b) -> const State & {
+    return b < first ? start : out[b - first];
+  };
+  SmallVector<std::pair<Operation *, Query>> found;
+  auto event = web.events.begin();
+  for (unsigned b = first; b <= last; ++b) {
+    ArrayRef<unsigned> preds = cfg.predecessors(b);
+    State s = preds.empty() ? start : atEndOf(preds.front());
+    for (unsigned p : preds) {
+      const State &in = atEndOf(p);
+      if (in.current != s.current)
+        s.current = Value();
+      s.lastOpen = std::max(s.lastOpen, in.lastOpen);
+      s.nested |= in.nested;
+      s.any |= in.any;
+    }
+    bool hasArg = false;
+    for (; event != web.events.end() && event->at.block == b; ++event) {
+      if (!event->op) {
+        auto arg = cast<BlockArgument>(event->version);
+        Block *block = arg.getOwner();
+        for (auto p = block->pred_begin(); p != block->pred_end(); ++p) {
+          auto br = cast<BranchOpInterface>((*p)->getTerminator());
+          Value in = br.getSuccessorOperands(
+              p.getSuccessorIndex())[arg.getArgNumber()];
+          if (in != atEndOf(cfg.positionOf(*p)).current)
+            return; // not linear
+        }
+        if (std::exchange(hasArg, true))
+          return; // two current versions
+        s.current = arg;
+        continue;
+      }
+      if (event->version != s.current)
+        return; // not linear
+      Operation *op = event->op;
+      auto open = [&] {
+        s.lastOpen = event->at;
+        web.open.push_back(event->at);
+      };
+      if (event->read) {
+        auto mv = dyn_cast<MemMoveOp>(op);
+        const PointerSources::Sources &src =
+            sources.of(mv ? mv.getSrcAddr() : cast<LoadOp>(op).getAddr());
+        s.any = true;
+        if (src.known)
+          for (Operation *alloc : src.allocs)
+            web.own[alloc].insert(event->at);
+        else if (op->getParentRegion() == cfg.order().front()->getParent())
+          open();
+        else
+          s.nested = true;
+        continue;
+      }
+      const PointerSources::Sources &src = sources.of(op->getOperand(1));
+      const bool single = src.known && src.allocs.size() == 1;
+      if (single)
+        web.own[src.allocs.front()].insert(event->at);
+      if (src.known && candidates.contains(op)) {
+        found.push_back({op, {&web, event->at, s.lastOpen, s.nested, s.any}});
+        web.havocs.insert(event->at);
+        if (!single)
+          web.openHavocs.insert(event->at);
+      } else {
+        s.any |= !isa<ResetModifiedOp>(op); // no cell changes
+        if (!single)
+          open();
+      }
+      s.current = op->getResult(0);
+    }
+    out[b - first] = s;
+  }
+  queries.insert(found.begin(), found.end());
+}
+
 void DropFreshMemHavocPass::runOnOperation() {
   ProgramOp program = getOperation();
   SmallVector<MemHavocOp> havocs;
@@ -487,34 +1074,39 @@ void DropFreshMemHavocPass::runOnOperation() {
   });
   if (havocs.empty())
     return;
-  DominanceInfo dom(program);
-  HappensBefore before(dom);
+  PointerSources sources;
+  FreshIndex index(program, havocs, sources);
+  std::optional<WalkDecider> walk;
+  auto byWalk = [&](MemHavocOp op, ArrayRef<Operation *> objects) {
+    if (!walk)
+      walk.emplace(program);
+    return (*walk)(op, objects);
+  };
+  // each check walks the program: small programs only
+  const bool check = kExpensiveChecks && havocs.size() <= 256;
   uint64_t inbDrops = 0, nullDrops = 0;
   for (MemHavocOp op : havocs) {
-    llvm::SmallPtrSet<Operation *, 4> allocs;
-    PtrSeen seen;
-    bool mayBeNull = false;
-    if (!allocationsOf(op.getAddr(), allocs, seen, &mayBeNull))
+    const PointerSources::Sources &src = sources.of(op.getAddr());
+    if (!src.known)
       continue;
+    const bool mayBeNull = src.null;
     // --memhavoc-null=error: a memhavoc of null is an error, not a no-op;
     // it stays so the run on null keeps it
     if (mayBeNull && !memhavocNullNoop)
       continue;
-    // a memhavoc that may run more than once (its block reaches itself)
-    // stays: the values two runs see can differ, the drop makes them equal
-    if (before.reaches(op->getBlock(), op->getBlock()))
-      continue;
-    bool allFresh = true;
-    for (Operation *alloc : allocs) {
-      llvm::DenseMap<Value, std::optional<bool>> memo;
-      allFresh = allFresh && fresh(op.getMem(), alloc, before, memo);
+    std::optional<Decision> indexed = index.decide(op, src.allocs);
+    if (!indexed)
+      ++numWalks;
+    Decision decision = indexed ? *indexed : byWalk(op, src.allocs);
+    if (check && indexed) {
+      Decision walked = byWalk(op, src.allocs);
+      if (walked.drop != decision.drop ||
+          (walked.drop && walked.any != decision.any))
+        llvm::report_fatal_error(
+            "sea-drop-fresh-memhavoc: the index disagrees with the walk of "
+            "the memory chain (expensive checks)");
     }
-    if (!allFresh)
-      continue;
-    // A read of the object since its allocation makes the memhavoc
-    // observable: a later read may see other values. Then it stays.
-    PriorAccesses acc = priorAccesses(op, allocs, before);
-    if (acc.readsObject)
+    if (!decision.drop)
       continue;
     // A-SEP: the drop is sound only if no access through another provenance
     // touches the object's cells (after placement objects share one
@@ -525,7 +1117,7 @@ void DropFreshMemHavocPass::runOnOperation() {
     // the object's cells are the initial memory's: unconstrained already,
     // and nothing saw them.
     bool inObject = rangeInObject(op);
-    if (acc.any || !inObject)
+    if (decision.any || !inObject)
       ++inbDrops;
     // The static out-of-object report (sea-vc --seam) runs on the lowered
     // program, where this memhavoc is gone: say it here. Best effort, as
@@ -540,6 +1132,7 @@ void DropFreshMemHavocPass::runOnOperation() {
     // no-op, counted with sea-guard-null-memhavoc's guards
     if (mayBeNull)
       ++nullDrops;
+    index.dropped(op);
     op.getResult().replaceAllUsesWith(op.getMem());
     op.erase();
   }

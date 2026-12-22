@@ -189,6 +189,15 @@
   run too. It killed only `sea-vc`, and the parts of `--split-asserts`,
   `--check-inb` and `--unroll-check-cuts` ran on until they were done. The
   same for a run that crashes and leaves its parts.
+- `sea-drop-fresh-memhavoc` (in `sea-vc --lower` of an abstract program) is
+  no longer quadratic in the number of memhavocs times the size of the
+  program, in time, nor in the number of blocks, in memory: 27,000 memhavocs
+  of 10,000 objects took 30 s, and 4 minutes and 3 GB with a branch per
+  object, now 0.2 s or less. It drops the same memhavocs, with the same
+  `assume.a-sep` and `assume.memhavoc-null-noop` counts and warnings. A
+  memhavoc in a program with a loop, or of a memory with two roots or with
+  an earlier version used after an update, still costs a walk of the program;
+  the new pass statistic `walks` (`--mlir-pass-statistics`) counts them.
 - `utils/bench.py establish` writes no provenance on a job whose run it does
   not record (an unsat of a `premise-class: B` job, an undocumented exit
   status).
