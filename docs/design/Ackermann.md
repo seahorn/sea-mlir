@@ -490,6 +490,14 @@ address: `--seam-arm=0`, which turns off the rewriter's ARM decisions, does
 not change it, here or in the plan. They run after the ownership drop, on
 what it leaves.
 
+With `--seam-arm=0` the run does not state the A-INB condition of an
+address that only ARM reads as a pointer (it has no pointer view):
+`conditions=` of `seam.premises:` does not count it, `seam.out-of-object:`
+and `--seam-out-of-object=fallback` do not see its violation, and
+`--eq-audit` may leave its pairs undecided. An unsat does not rest on it (a
+dropped constraint only adds models), and a sat is still checked against
+the dropped pairs.
+
 Why not a second ownership drop. The premise classes are the ownership
 drop with ARM identifying the objects, and share all of its accounting:
 their pairs go into the same dropped set (`ownDropped`), so a sat model

@@ -2546,9 +2546,11 @@ public:
   /// inside its object (armAllIn), the case the A-INB gap alone does not
   /// cover (counted once per address, arm.prov-refused).
   ///
-  /// A property of the term, whatever --seam-arm: the Ackermann lowering's
-  /// ARM separation and the cells plan ask for it too. Only the counter
-  /// belongs to the ARM rule, and stays off with it.
+  /// A property of the term, whatever --seam-arm: whether armInBounds with
+  /// the rule on leaves a provenance out (with it off, armInBounds states no
+  /// condition). The Ackermann lowering's ARM separation and the cells plan
+  /// ask for it too. Only the counter belongs to the ARM rule, and stays off
+  /// with it.
   bool armInbGap(const Expr &addr, uint64_t units) const {
     auto pointerPart = [&](const Expr &p) {
       const AddrRangeMap &m = m_arm.alpha(p);
