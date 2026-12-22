@@ -8700,6 +8700,12 @@ int main(int argc, char **argv) {
       // up to kFillExpandCheckCap bytes, where an unknown is a failure;
       // above it covered by its theorem, not checked
       uint64_t covered = 0, failed = 0;
+      // on every way out: a check that ends early keeps what it found
+      llvm::scope_exit countResults([&] {
+        runChecks.invalid += invalid;
+        runChecks.fillUnproved += failed;
+        runChecks.premiseFalse += premiseFalse;
+      });
       unsigned ms = seamCheckTimeout * 1000;
       // a fresh solver per query. Hypothesis (measured, not read in z3's
       // source): z3 decides its auto-configuration at the first push, before
@@ -8914,9 +8920,6 @@ int main(int argc, char **argv) {
         os << " unknown-rlimit=" << unknownRlimit;
       os << " premise-false=" << premiseFalse;
       os << "\n";
-      runChecks.invalid += invalid;
-      runChecks.fillUnproved += failed;
-      runChecks.premiseFalse += premiseFalse;
       return true;
     };
 
