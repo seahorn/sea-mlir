@@ -21,6 +21,7 @@ import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -108,14 +109,17 @@ OUTPUT (stdout):
       [keys=+k,-k] [brunch=+k,-k]  then indented first differing lines
   <job> <entry> <format> UNDOCUMENTED undocumented-status=old:<n>,new:<n>
       both sides agree, on an exit status the tool does not document
-      (utils/exit_status.py; docs/agents/<tool>/status.md): a failure. A DIFF
-      or timeout line has the same undocumented-status= field, with the sides
-      concerned. A kill by a signal (rc < 0) is not an exit status.
+      (utils/exit_status.py; docs/agents/<tool>/status.md): a failure
+  <job> <entry> <format> SIGNAL signal=old:<SIGNAME>,new:<SIGNAME>
+      both sides agree, and a signal ended both (a crash): a failure.
+      A DIFF or timeout line has the same undocumented-status= and signal=
+      fields, with the sides concerned
   <job> <entry> <format> timeout side=old (new not run)|new | error why=..
   entry: <name> tool=<t> jobs=<n> identical=<n> diff=<n> rc-nonzero=<n>
       secs=<run time of both sides>
   total: jobs=<n> identical=<n> diff=<n> keys-diff=<n> brunch-diff=<n>
       timeout=<n> error=<n> undocumented=<jobs with such a status on a side>
+      signal=<jobs with a side ended by a signal>
   quick-excluded: <input> entries=<e>,...   [--quick: a QUICK_SLOW program]
   skipped: <entry>=<n>,... (--quick: jobs left out: heavy entries on bench
       inputs, QUICK_SLOW programs)   [only with --quick]
@@ -128,8 +132,8 @@ OUTPUT (stdout):
       sides: it checked nothing)
   rc-nonzero counts jobs that failed alike on both sides (partial failures
   are allowed and reported).
-STATUS: 0 pass (every job identical); 1 some job DIFF or with an
-  undocumented exit status; 2 a timeout, an
+STATUS: 0 pass (every job identical); 1 some job DIFF, or with an
+  undocumented exit status or a side ended by a signal; 2 a timeout, an
   error, a bad matrix, a missing input or an all-failed entry (checked in
   this order).
 --keep DIR writes both sides' stdout / stderr of every non-identical job.
@@ -714,6 +718,14 @@ def run_side(bindir, tool, path, args, timeout):
     return p.returncode, p.stdout, p.stderr, time.monotonic() - t
 
 
+def signal_name(rc):
+    """The signal of a return code rc < 0: SIGSEGV for -11."""
+    try:
+        return signal.Signals(-rc).name
+    except ValueError:  # a real-time signal has no name
+        return f"SIG{-rc}"
+
+
 def one(task, a):
     (job, path, program), entry, fmt = task
     args = entry.args + a.common[entry.tool] + [f"--format={fmt}"]
@@ -736,13 +748,13 @@ def one(task, a):
             "why=" + (err_o if rc_o == "error" else err_n).replace(" ", "_")
         ]
         return r
-    odd = [
-        f"{side}:{rc}"
-        for side, rc in (("old", rc_o), ("new", rc_n))
-        if isinstance(rc, int) and exit_status.undocumented(entry.tool, rc)
-    ]
-    odd = ["undocumented-status=" + ",".join(odd)] if odd else []
-    r["undocumented"] = bool(odd)
+    # an end that is a failure even when both sides agree on it
+    ended = [(s, rc) for s, rc in (("old", rc_o), ("new", rc_n)) if type(rc) is int]
+    undoc = [f"{s}:{rc}" for s, rc in ended if exit_status.undocumented(entry.tool, rc)]
+    sigs = [f"{s}:{signal_name(rc)}" for s, rc in ended if rc < 0]
+    r["undocumented"], r["signal"] = bool(undoc), bool(sigs)
+    odd = ["undocumented-status=" + ",".join(undoc)] if undoc else []
+    odd += ["signal=" + ",".join(sigs)] if sigs else []
     if rc_o is None or rc_n is None:
         r["cls"] = "timeout"
         r["details"] = ["side=old (new not run)" if rc_o is None else "side=new"]
@@ -770,7 +782,7 @@ def one(task, a):
         if rc_o:
             r["details"] = [f"rc={rc_o}"]
         return r
-    r["cls"] = "UNDOCUMENTED" if same else "DIFF"
+    r["cls"] = "DIFF" if not same else "SIGNAL" if sigs else "UNDOCUMENTED"
     d = r["details"]
     if no != nn:
         d.append("stdout")
@@ -1249,8 +1261,9 @@ def main():
             c["rc-nonzero"] += r["cls"] == "identical" and bool(r.get("rc"))
             tot["keys-diff"] += bool(r.get("keys_diff"))
             tot["brunch-diff"] += bool(r.get("brunch_diff"))
-            c["undocumented"] += bool(r.get("undocumented"))
-            tot["undocumented"] += bool(r.get("undocumented"))
+            for k in ("undocumented", "signal"):
+                c[k] += bool(r.get(k))
+                tot[k] += bool(r.get(k))
             if r["cls"] == "identical" and a.quiet:
                 continue
             print(" ".join([r["job"], e.name, r["fmt"], r["cls"]] + r["details"]))
@@ -1263,7 +1276,9 @@ def main():
         if c["jobs"] and c["rc-nonzero"] == c["jobs"]:
             allfailed.append(e.name)
         extra = "".join(
-            f" {k}={c[k]}" for k in ("timeout", "error", "undocumented") if c[k]
+            f" {k}={c[k]}"
+            for k in ("timeout", "error", "undocumented", "signal")
+            if c[k]
         )
         print(
             f"entry: {e.name} tool={e.tool} jobs={c['jobs']} identical={c['identical']} "
@@ -1276,7 +1291,7 @@ def main():
         f"total: jobs={tot['jobs']} identical={tot['identical']} diff={tot['DIFF']} "
         f"keys-diff={tot['keys-diff']} brunch-diff={tot['brunch-diff']} "
         f"timeout={tot['timeout']} error={tot['error']} "
-        f"undocumented={tot['undocumented']}"
+        f"undocumented={tot['undocumented']} signal={tot['signal']}"
     )
     if a.quick:
         for j, names in excluded.items():
@@ -1286,7 +1301,7 @@ def main():
         print(f"nonterminating-skipped: {j} entries={','.join(names)}")
     print(f"skipped-nonterminating: {sum(len(v) for v in nonterm.values())}")
     print(f"wall: {time.monotonic() - t0:.0f}")
-    if tot["DIFF"] or tot["undocumented"]:
+    if tot["DIFF"] or tot["undocumented"] or tot["signal"]:
         status, rc = "fail", 1
     elif tot["timeout"] or tot["error"] or allfailed:
         status, rc = "incomplete", 2

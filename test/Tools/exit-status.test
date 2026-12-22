@@ -1,7 +1,7 @@
 // An exit status that sea-vc or sea-run does not document is a failure in
 // output-diff.py, fuzz-vc.py and bench.py, whatever the run printed and also
-// when two builds agree on it. Documented statuses, signals and memouts keep
-// their handling.
+// when two builds agree on it; so is a kill by a signal in output-diff.py.
+// Documented statuses and memouts keep their handling.
 // Inputs/fake-sea-vc.py stands in for the tools: a job file scripts how the
 // run ends.
 RUN: rm -rf %t && split-file %s %t
@@ -11,16 +11,14 @@ RUN: %python %S/Inputs/exit-status.py %sea_src_root | FileCheck %s --check-prefi
 DOC: sea-vc: match 0 1 2 3 4 5 6 7 8 9 10
 DOC: sea-run: match 0 1 4
 
-// output-diff: every documented status, and a kill by a signal, compares
-// identical.
+// output-diff: every documented status compares identical.
 DEFINE: %{od} = %python %sea_src_root/utils/output-diff.py --formats text --vc-common= --old %t/fake --new
-RUN: mkdir -p %t/fake %t/fixed %t/vc %t/run
+RUN: mkdir -p %t/fake %t/fixed %t/slow %t/vc %t/run
 RUN: cp %S/Inputs/fake-sea-vc.py %t/fake/sea-vc && cp %S/Inputs/fake-sea-vc.py %t/fake/sea-run
 RUN: chmod +x %t/fake/sea-vc %t/fake/sea-run
 RUN: %python -c "import sys; [open(f'{sys.argv[1]}/{d}/s{i}.mlir', 'w').write(f'rc: {i}') for d, r in (('vc', range(11)), ('run', (0, 1, 4))) for i in r]" %t
-RUN: %{od} %t/fake --matrix %t/vc.matrix %t/vc/s0.mlir %t/vc/s1.mlir %t/vc/s2.mlir %t/vc/s3.mlir %t/vc/s4.mlir %t/vc/s5.mlir %t/vc/s6.mlir %t/vc/s7.mlir %t/vc/s8.mlir %t/vc/s9.mlir %t/vc/s10.mlir %t/segv.mlir | FileCheck %s --check-prefix=OK
-OK: segv plain text identical rc=-11
-OK: total: jobs=12 identical=12 {{.*}} undocumented=0
+RUN: %{od} %t/fake --matrix %t/vc.matrix %t/vc/s0.mlir %t/vc/s1.mlir %t/vc/s2.mlir %t/vc/s3.mlir %t/vc/s4.mlir %t/vc/s5.mlir %t/vc/s6.mlir %t/vc/s7.mlir %t/vc/s8.mlir %t/vc/s9.mlir %t/vc/s10.mlir | FileCheck %s --check-prefix=OK
+OK: total: jobs=11 identical=11 {{.*}} undocumented=0 signal=0
 OK: status: pass
 RUN: %{od} %t/fake --matrix %t/run.matrix %t/run/s0.mlir %t/run/s1.mlir %t/run/s4.mlir | FileCheck %s --check-prefix=OKSR
 OKSR: total: jobs=3 identical=3 {{.*}} undocumented=0
@@ -38,11 +36,27 @@ RUN: not %{od} %t/fake --matrix %t/run.matrix %t/run/s0.mlir %t/vc/s2.mlir | Fil
 RUN2: s2 r text UNDOCUMENTED undocumented-status=old:2,new:2
 RUN2: status: fail
 
+// The same signal on both sides fails and is named.
+RUN: not %{od} %t/fake --matrix %t/vc.matrix %t/vc/s0.mlir %t/segv.mlir | FileCheck %s --check-prefix=SIG
+SIG: segv plain text SIGNAL signal=old:SIGSEGV,new:SIGSEGV
+SIG: total: jobs=2 identical=1 diff=0 {{.*}} undocumented=0 signal=1
+SIG: status: fail
+
 // One side only: a DIFF that names the side.
 RUN: cp %t/zero.sh %t/fixed/sea-vc && chmod +x %t/fixed/sea-vc
 RUN: not %{od} %t/fixed --matrix %t/vc.matrix %t/odd.mlir | FileCheck %s --check-prefix=ONE
 ONE: odd plain text DIFF rc=253/0 undocumented-status=old:253
 ONE: status: fail
+RUN: not %{od} %t/fixed --matrix %t/vc.matrix %t/segv.mlir | FileCheck %s --check-prefix=ONES
+ONES: segv plain text DIFF rc=-11/0 signal=old:SIGSEGV
+ONES: status: fail
+
+// A timeout stays a timeout: exit status 2, not a signal.
+RUN: cp %t/slow.sh %t/slow/sea-vc && chmod +x %t/slow/sea-vc
+RUN: not %{od} %t/slow --timeout 2 --matrix %t/vc.matrix %t/vc/s0.mlir | FileCheck %s --check-prefix=SLOW
+SLOW: s0 plain text timeout side=new
+SLOW: undocumented=0 signal=0
+SLOW: status: incomplete
 
 // bench.py gate: a verdict of its own that fails on every tier, also after a
 // printed answer and on an unknown-ok job; rc 16 with no answer stays a
@@ -103,6 +117,10 @@ jobs:
   odd: {expected: unknown-ok, tier: hard}
   oddsat: {expected: sat, tier: smoke}
   rc16: {expected: unknown-ok, tier: hard}
+//--- slow.sh
+#!/bin/sh
+case " $* " in *--help-hidden*) exit 0 ;; esac
+exec sleep 20
 //--- zero.sh
 #!/bin/sh
 exit 0

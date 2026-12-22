@@ -8,8 +8,16 @@
   exit status that the tool does not document as a failure (`sea-vc`;
   `sea-run` in the first two). output-diff did not name one that both
   builds share (now a job `UNDOCUMENTED`, and `undocumented=` on the
-  `total:` line); bench.py has the verdict `undocumented-status`, which
-  fails the gate on every tier and which `establish` does not record.
+  `total:` line), nor a crash by the same signal on both sides (now a job
+  `SIGNAL` that names it, and `signal=`). bench.py has the verdict
+  `undocumented-status`, which fails the gate on every tier and which
+  `establish` does not record.
+- `utils/output-diff.py` runs sea-vc with `--mlir-disable-threading` by
+  default (`--vc-common`): on a module of several programs a build differed
+  from itself in the order of log lines and diagnostics. Order differences
+  of the parallel lowering are not checked.
+- `utils/bench.py establish` writes no provenance on a job whose run it does
+  not record (an unsat of a `premise-class: B` job).
 
 ## 0.14.0
 
