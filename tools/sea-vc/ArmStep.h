@@ -71,8 +71,10 @@ public:
   ArmStep(const ArmStep &) = delete;
   ArmStep &operator=(const ArmStep &) = delete;
 
-  /// Fills the table from the reads of the query; only with the gate on.
+  /// Fills the table from the reads of the query; nothing with the gate off.
   void build(const expr::AccessOrigins &reads, ReadArmMaps &maps) {
+    if (!gate.on())
+      return;
     for (const auto &[index, read] : reads.byIndex)
       if (auto e = maps.of(read))
         table.byIndex.emplace(index, std::move(*e));

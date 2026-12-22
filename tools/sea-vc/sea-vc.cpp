@@ -7559,11 +7559,13 @@ int main(int argc, char **argv) {
     }
     // ARM over the reads' addresses, for --ack-arm and --ack-cells-plan
     std::optional<sea::vcrun::ReadArmMaps> armMaps;
-    if (armGate.on() || cellsPlanOn)
-      armMaps.emplace(vcgen.baseRegistry(), sem.seamRewriter()->rules());
     sea::vcrun::ArmStep armStep(armGate);
-    if (armGate.on())
+    if (armGate.on() || cellsPlanOn) {
+      assert(sem.seamRewriter() &&
+             "--ack-arm / --ack-cells-plan without --seam");
+      armMaps.emplace(vcgen.baseRegistry(), sem.seamRewriter()->rules());
       armStep.build(accessOrigins, *armMaps);
+    }
     // uninterpreted functions (--fp-math=uf, sea.uf calls; docs/design/
     // UninterpretedFunctions.md, sections 5 and 7): every application
     // lowered eagerly, whatever --ackermannize says and for every solver
