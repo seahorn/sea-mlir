@@ -154,7 +154,8 @@ signal above (rc 2 with both lines, rc 4, or rc 0 with
 `premise-hint:` line says so. `establish` prints the same `premise-hint:`
 and never writes the field. It records a declared job's explained sat
 (rc 2 / 4 as above) as sat; for an unsat of a class B job it prints
-`PREMISE-B-UNSAT:` and leaves `expected` as it was, and for a clean sat of
+`PREMISE-B-UNSAT:` and leaves the job's fields as they were, without an
+`established-by` (the family counts as run in part), and for a clean sat of
 a class C job it prints `PREMISE-C-MISCLASSIFIED:`.
 
 ### Counter expectations (completeness)
@@ -354,7 +355,7 @@ The manifest's `established:` block describes a run of the whole family. When
 its note stay as they are, and each job that was run gets
 `established-by: {rev, sea-vc-sha256, date}` (sea-mlir commit, sea-vc hash, time
 of that run; `dirty: true` when the tree was dirty). The block counts a run as
-whole when every job of the family has a result in it. A later run of every job rewrites the block and removes these
+whole when every job of the family has a recorded result in it. A later run of every job rewrites the block and removes these
 fields. `gate` and `suites` do not read `established-by`. The manifest's
 leading comment block is kept as written; the built-in header is used only
 for a manifest without one. A manifest whose content establish does not change

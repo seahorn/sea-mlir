@@ -159,7 +159,7 @@ SUITES (benchmark repos outside sea-mlir, docs/Benchmarks.md): suite roots = $SE
     A sat that cannot be replayed prints `replay-impossible:`; establish never writes `replay` (curation).
     A premise signal on an undeclared job prints `premise-hint:`; establish never writes `premise-class`. A
     declared job's explained sat (rc 2 / 4, as in gate) is recorded as sat; unsat on a class B job prints
-    PREMISE-B-UNSAT and leaves `expected` as is; an undocumented-status run prints UNDOCUMENTED-STATUS, leaves
+    PREMISE-B-UNSAT and leaves the job's fields as they are, like a job that did not run; an undocumented-status run prints UNDOCUMENTED-STATUS, leaves
     the job's fields as they are (no `established-by`; the family then counts as a subset) and makes establish exit 1; a clean sat on a class C job prints PREMISE-C-MISCLASSIFIED.
 """
 
@@ -1823,6 +1823,7 @@ def cmd_establish(a):
                 print(
                     f"PREMISE-B-UNSAT: {sn}/{fam}/{j} (premise-class B requires a sat; expected left as is)"
                 )
+                kept.add(j)
                 continue
             if verdict in SOLVED:
                 v["expected"] = verdict

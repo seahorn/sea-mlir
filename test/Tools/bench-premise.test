@@ -72,6 +72,10 @@
 // EST-DAG: PREMISE-B-UNSAT: s/fam/b-unsat
 // EST-DAG: PREMISE-C-MISCLASSIFIED: s/fam/c-clean
 // RUN: python3 -c "import yaml,sys; j=yaml.safe_load(open(sys.argv[1]))['jobs']; print(*(f'{n} {j[n][\"expected\"]} {j[n].get(\"premise-class\")}' for n in ('b-unconf','b-inb','b-unsat','a-unconf','c-unsat','b-noclob','b-nofail')), sep='\n')" %t/s/fam/manifest.yaml | FileCheck %s --check-prefix=MAN
+// The unsat of b-unsat is not recorded: no provenance on it, and the family is
+// a subset (no family block, established-by on the other jobs).
+// RUN: python3 -c "import yaml,sys; m=yaml.safe_load(open(sys.argv[1])); print('family', 'established' in m, 'without', *(n for n, v in m['jobs'].items() if 'established-by' not in v))" %t/s/fam/manifest.yaml | FileCheck %s --check-prefix=PROV
+// PROV: family False without b-unsat{{$}}
 // MAN: b-unconf sat B
 // MAN-NEXT: b-inb sat B
 // MAN-NEXT: b-unsat sat B
