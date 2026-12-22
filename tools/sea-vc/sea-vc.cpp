@@ -15,6 +15,7 @@
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "MemWatch.h"
+#include "NarrowCheck.h"
 #include "NarrowOptions.h"
 #include "NarrowStep.h"
 #include "RunMode.h"
@@ -8922,197 +8923,27 @@ int main(int argc, char **argv) {
     // --narrow-offsets: each narrowed index against its representative
     // (--seam-check or --narrow-check; no rule trail needed)
     auto runNarrowCheck = [&]() {
-      // --narrow-offsets: for each narrowed index i = base + S (the query's,
-      // before the lowering), the premise bound: under the layout and the
-      // A-INB of each of its read addresses a (inBounds(a, 1): what the
-      // executing load's A-INB gives for the byte it reads), S <u 2^k;
-      // `layout && inb && !(S <u 2^k)` must be unsat. That then i' = base +
-      // zext(low_k(S)) = i is the LowBits lemma (its unit test; proved in
-      // seam-lean), not checked per run. It proves inb => S < 2^k, never
-      // inb itself (the discharge of A-INB is a bounds check of the program).
       if ((!checkOn && !narrowOptions.check) || !narrowStep.on() || !ackOn)
         return;
-      raw_string_ostream os(checkReport);
-      // a fresh solver per obligation (released after it), bounded by z3's
-      // resource limit (deterministic), not by time
-      auto mkCheckSolver = [&]() -> std::unique_ptr<sea::solver::Solver> {
-        sea::solver::Limits cl;
-        cl.rlimit = narrowOptions.checkRlimit;
-        sea::solver::SolverConfig cc = solverConfig;
+      const uint64_t rlimit = narrowOptions.checkRlimit;
+      auto makeCheckSolver = [&] {
+        sea::solver::Limits limits;
+        limits.rlimit = rlimit;
         // the solver's default configuration (no push): the obligations are
         // bit-vector arithmetic that its preprocessing settles
-        return sea::solver::makeSolver(efac, auxBackend(), cl, cc);
+        return sea::solver::makeSolver(efac, auxBackend(), limits,
+                                       solverConfig);
       };
-      uint64_t nValid = 0, nInvalid = 0, nUnknown = 0, nUnexpr = 0;
-      uint64_t nSyntactic = 0; // of nValid: the bound is a premise conjunct
-      expr::Expr layout = sem.layoutFacts();
-      std::unordered_map<expr::ENode *, expr::Expr> narrowFree;
-      // the indices the lowering narrowed (an eligible index it did not:
-      // vc.narrow-skip-shape, or an array it kept)
-      std::unordered_set<expr::ENode *> narrowedKeys;
-      for (const auto &kv : ack.narrowedSelects())
-        narrowedKeys.insert(kv.second.select->arg(1));
-      uint64_t nNarrowed = 0, nNotNarrowed = 0;
-      for (const sea::vcrun::NarrowStep::Site &site : narrowStep.sites()) {
-        if (!narrowedKeys.count(site.key.get())) {
-          ++nNotNarrowed;
-          os << "narrow-check-not-narrowed: index="
-             << expr::RewriteTrail::text(site.key, 300) << "\n";
-          continue;
-        }
-        ++nNarrowed;
-        unsigned w = ack.lowBits().width(site.key);
-        expr::Expr rest;
-        if (!w ||
-            !expr::Ackermannizer::splitBase(site.key, site.base, w, rest)) {
-          ++nUnexpr;
-          os << "narrow-check-unexpressible: index="
-             << expr::RewriteTrail::text(site.key, 300) << " why=shape\n";
-          continue;
-        }
-        // the premise bound only: S = i - base below 2^k. That i' =
-        // base + zext(low_k(S)) equals i for such S is the LowBits lemma
-        // (low_k rebuilt = extract(k-1, 0, S)), checked by its unit test,
-        // not per run
-        expr::Expr bound =
-            expr::op::bv::bvnum(expr::mpz_class(1UL) << site.k, w, efac);
-        expr::ExprVector conj{layout};
-        std::string why;
-        bool expressible = true;
-        for (const expr::Expr &a : site.addrs) {
-          bool violated = false;
-          expr::Expr c = sem.seamRewriter()->rules().inBounds(a, 1, violated);
-          c = c ? sem.solverTerm(c, why) : c;
-          if (!c || violated) {
-            expressible = false;
-            break;
-          }
-          conj.push_back(c);
-        }
-        if (!expressible) {
-          ++nUnexpr;
-          os << "narrow-check-unexpressible: index="
-             << expr::RewriteTrail::text(site.key, 300) << " why=premise\n";
-          continue;
-        }
-        conj.push_back(expr::mk<expr::NEG>(expr::mk<expr::BULT>(rest, bound)));
-        std::unique_ptr<sea::solver::Solver> cs = mkCheckSolver();
-        if (!cs)
-          return;
-        // first with the reads as free constants: valid for every value
-        // of them is valid for the arrays' values (no array reasoning: the
-        // obligation is about the offset arithmetic); a model of that one
-        // may break the arrays' congruence, so it is checked again with
-        // the reads (sat there: invalid)
-        expr::Expr concrete = expr::mknary<expr::AND>(conj.begin(), conj.end());
-        expr::Expr ob = concrete;
-        {
-          std::unordered_map<expr::ENode *, expr::Expr> memo;
-          std::vector<expr::Expr> keep;
-          ob = expr::ackermann_detail::rewriteDag(
-              ob, memo, keep, [](expr::ENode *n) { return expr::Expr(n); },
-              [&](expr::ENode *n, SmallVectorImpl<expr::Expr> &kids) {
-                // a sum's summands in one order (by node id): the offset
-                // of the premise and of the index are then one node
-                if (expr::isOpX<expr::BADD>(n)) {
-                  std::sort(kids.begin(), kids.end(),
-                            [](const expr::Expr &a, const expr::Expr &b) {
-                              return a->getId() < b->getId();
-                            });
-                  return efac.mkNary(n->op(), kids.begin(), kids.end());
-                }
-                if (!expr::isOpX<expr::SELECT>(n))
-                  return expr::ackermann_detail::withKids(n, kids);
-                unsigned wv = ack.lowBits().width(expr::Expr(n));
-                auto it = narrowFree.find(n);
-                if (it == narrowFree.end())
-                  it = narrowFree
-                           .emplace(
-                               n, expr::op::bv::bvConst(
-                                      expr::mkTerm<std::string>(
-                                          "narrow.read." +
-                                              std::to_string(narrowFree.size()),
-                                          efac),
-                                      wv))
-                           .first;
-                return it->second;
-              });
-        }
-        // syntactic first: a premise conjunct bvule(S, c) with c < 2^k over
-        // the same (canonical) S is the bound itself (the in-bounds
-        // condition of a load at base + S, A-INB's `off <= size - units`);
-        // z3's incremental solver bit-blasts S instead of seeing it
-        // (through ites of one condition on both sides: a pointer phi's
-        // offset under the ite of its leaves' conditions)
-        expr::mpz_class kmax = (expr::mpz_class(1UL) << site.k);
-        std::function<bool(expr::ENode *, expr::ENode *)> bounds =
-            [&](expr::ENode *sv, expr::ENode *pv) -> bool {
-          if (expr::isOpX<expr::AND>(pv)) {
-            for (size_t q = 0; q < pv->arity(); ++q)
-              if (bounds(sv, pv->arg(q)))
-                return true;
-            return false;
-          }
-          if (expr::isOpX<expr::BULE>(pv) && pv->arg(0) == sv &&
-              expr::op::bv::isBvNum(expr::Expr(pv->arg(1))))
-            return expr::ackermann_detail::reducedValue(
-                       expr::Expr(pv->arg(1))) < kmax;
-          if (expr::isOpX<expr::ITE>(sv) && expr::isOpX<expr::ITE>(pv) &&
-              sv->arg(0) == pv->arg(0))
-            return bounds(sv->arg(1), pv->arg(1)) &&
-                   bounds(sv->arg(2), pv->arg(2));
-          return false;
-        };
-        bool syntactic = false;
-        if (expr::isOpX<expr::AND>(ob) && ob->arity() >= 2) {
-          expr::Expr last(ob->arg(ob->arity() - 1)); // !(S <u 2^k)
-          if (expr::isOpX<expr::NEG>(last) &&
-              expr::isOpX<expr::BULT>(last->arg(0)))
-            for (size_t q = 0; q + 1 < ob->arity() && !syntactic; ++q)
-              syntactic = bounds(last->arg(0)->arg(0), ob->arg(q));
-        }
-        if (syntactic) {
-          ++nValid;
-          ++nSyntactic;
-          continue;
-        }
-        bool added = cs->add(ob);
-        sea::solver::SolverResult res =
-            added ? cs->check() : sea::solver::SolverResult::UNKNOWN;
-        // no timeout is set: a canceled check ran out of the rlimit
-        bool rlimitHit = added && res == sea::solver::SolverResult::UNKNOWN &&
-                         hitRlimit(*cs, narrowOptions.checkRlimit, 0, 0);
-        if (res == sea::solver::SolverResult::SAT) {
-          std::unique_ptr<sea::solver::Solver> cc = mkCheckSolver();
-          if (!cc)
-            return;
-          bool cadded = cc->add(concrete);
-          res = cadded ? cc->check() : sea::solver::SolverResult::UNKNOWN;
-          rlimitHit = cadded && res == sea::solver::SolverResult::UNKNOWN &&
-                      hitRlimit(*cc, narrowOptions.checkRlimit, 0, 0);
-        }
-        if (res == sea::solver::SolverResult::UNSAT) {
-          ++nValid;
-        } else if (res == sea::solver::SolverResult::SAT) {
-          ++nInvalid;
-          os << "narrow-check-invalid: index="
-             << expr::RewriteTrail::text(site.key, 300) << " k=" << site.k
-             << "\n";
-        } else {
-          ++nUnknown;
-          os << "narrow-check-unknown: index="
-             << expr::RewriteTrail::text(site.key, 300)
-             << (rlimitHit ? " reason=rlimit" : "") << "\n";
-        }
-      }
-      os << "narrow-check: indices=" << nNarrowed
-         << " checked=" << (nValid + nInvalid + nUnknown) << " valid=" << nValid
-         << " invalid=" << nInvalid << " unknown=" << nUnknown
-         << " unexpressible=" << nUnexpr << " not-narrowed=" << nNotNarrowed
-         << " syntactic=" << nSyntactic << "\n";
-      checkInvalid += nInvalid;
+      // no timeout is set: a canceled check ran out of the rlimit
+      auto limitHit = [&](sea::solver::Solver &s) {
+        return hitRlimit(s, rlimit, 0, 0);
+      };
+      raw_string_ostream os(checkReport);
+      sea::vcrun::NarrowCheck check = sea::vcrun::checkNarrowed(
+          narrowStep.sites(), ack, sem, makeCheckSolver, limitHit, os);
+      checkInvalid += check.invalid;
       if (narrowOptions.check)
-        narrowUnproven += nUnknown + nUnexpr;
+        narrowUnproven += check.unknown + check.unexpressible;
     };
     if (terms) {
       // the query of the solver, in the arena term format
