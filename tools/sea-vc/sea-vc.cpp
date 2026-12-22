@@ -21,6 +21,7 @@
 #include "NarrowStep.h"
 #include "OptionRules.h"
 #include "OwnStep.h"
+#include "RelaxStep.h"
 #include "RunMode.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
@@ -29,7 +30,6 @@
 #include "sea/Dialect/Sea/Semantics.h"
 #include "sea/Dialect/Sea/Uf.h"
 #include "sea/Dialect/SeaImp/SeaImpDialect.h"
-#include "sea/Expr/AckRelax.hh"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/Arena/ArenaCompare.hh"
 #include "sea/Expr/Arena/RewriteLog.hh"
@@ -4584,9 +4584,6 @@ int main(int argc, char **argv) {
   const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
   const sea::vcrun::Checked<sea::vcrun::NarrowOptions> narrowOpts =
       optionCheck.narrow();
-  std::string relaxError; // none: a rule
-  const std::optional<expr::AckRelaxSelector> relaxSel =
-      ackOpts->relaxSelector(relaxError);
   if (splitOn && (queryOut() || reach || lambdaMem))
     return fail("--split, --split-leaves and --split-auto: not with --smt2 "
                 "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
@@ -7406,15 +7403,8 @@ int main(int argc, char **argv) {
       ack.recordPairs(true);
     if (ackOn && originsOn)
       ack.keepImages(true);
-    // --ack-relax: the constraints are candidates, the rounds rebuild the
-    // query from the body and the kept ones
-    const bool relaxOn = ran(plan.relax, ackLowered);
-    if (ackOpts->relaxGiven() && !relaxOn && !ackOpts->relaxSmt2.empty())
-      sea::diag::warn("vc.ack-relax-off",
-                      "--ack-relax-smt2: no file written (the query is not "
-                      "Ackermann-lowered)");
-    if (relaxOn)
-      ack.recordConstraints(true);
+    sea::vcrun::RelaxStep relaxStep(ackOpts, plan.relax);
+    relaxStep.apply(ack, ackLowered);
     // --ro-arrays=uf: the arrays the eager lowering would take, as
     // functions, when it does not run (with it on there are none left)
     const bool ufOn = ackOpts->roArrays == sea::vcrun::RoArrays::Uf && !ackOn;
@@ -7506,14 +7496,7 @@ int main(int argc, char **argv) {
       }
       lap("model-trail");
     }
-    // --ack-relax: the parts of the solver's query (after --vc-defs) a
-    // round's query is made of: the lowered body, each candidate's conjunct,
-    // the definitions of named sums (all of them: the names are made once,
-    // on the whole query)
-    expr::AckRelaxQuery relaxQ;
-    if (relaxOn)
-      relaxQ = expr::AckRelaxQuery::of(ack, query);
-    const expr::Expr relaxLowered = query;
+    relaxStep.start(query);
     // named address sums (an encoding step of the query, after Ackermann,
     // which decides its pairs on the flat sums; docs/design/SumNames.md)
     std::optional<expr::SumNamer::Stats> defStats;
@@ -7543,9 +7526,8 @@ int main(int argc, char **argv) {
       }
       query = namer.name(query);
       defStats = namer.stats();
-      if (relaxOn &&
-          !relaxQ.rename([&](const expr::Expr &n) { return namer.image(n); },
-                         relaxLowered, query))
+      if (!relaxStep.rename([&](const expr::Expr &n) { return namer.image(n); },
+                            query))
         return fail("--ack-relax: the query after --vc-defs is not the "
                     "named lowered query and its definitions (a bug)");
       if (originsOn)
@@ -7634,12 +7616,10 @@ int main(int argc, char **argv) {
                     "(docs/design/CanonicalSums.md)");
       expr::CanonicalSums canon(canonNegForm(), vcCanonicalSumsEq,
                                 vcCanonicalSumsInner);
-      const expr::Expr before = query;
       query = canon.rewrite(query);
       canonStats = canon.stats();
-      if (relaxOn &&
-          !relaxQ.rename([&](const expr::Expr &n) { return canon.image(n); },
-                         before, query))
+      if (!relaxStep.rename([&](const expr::Expr &n) { return canon.image(n); },
+                            query))
         return fail("--ack-relax: the query after --vc-canonical-sums is not "
                     "the image of the lowered query (a bug)");
       if (originsOn)
@@ -7652,10 +7632,7 @@ int main(int argc, char **argv) {
                             "are left as leaves (not canonical)");
       lap("canonical-sums");
     }
-    // --ack-relax: with every candidate kept, a round's query is the whole
-    // query (one node)
-    if (relaxOn &&
-        relaxQ.build(std::vector<bool>(relaxQ.facts.size(), true)) != query)
+    if (!relaxStep.allCandidatesMake(query))
       return fail("--ack-relax: the query of all candidates is not the "
                   "whole query (a bug)");
     // the size of what the solver gets: distinct nodes (shared subterms
@@ -8020,14 +7997,7 @@ int main(int argc, char **argv) {
       ownStep.report(r, ackLowered);
       armStep.report(r, ackLowered);
       cellsStep.report(r, ackLowered);
-      // --ack-relax: whether it runs, over how many candidates (the rounds
-      // are reported after the solve)
-      if (ackOpts->relaxGiven()) {
-        r.line("vc.ack-relax")
-            .value(ackOn ? relaxSel->str() : "off-no-ackermann");
-        if (relaxOn)
-          r.line("vc.ack-relax-candidates").value(relaxQ.facts.size());
-      }
+      relaxStep.report(r, ackLowered);
       narrowStep.report(r, ackLowered);
       r.line("vc.defs").value(vcDefs == VcDefs::Inline ? "inline"
                               : vcDefs == VcDefs::Nest ? "nest"
@@ -9001,234 +8971,25 @@ int main(int argc, char **argv) {
     Phase solvePhase("solve");
     sea::Stopwatch solveClock;
     sea::solver::SolverResult res = sea::solver::SolverResult::UNKNOWN;
-    // --ack-relax: the rounds (a fresh solver each); the solver of the
-    // answer becomes `solver`, or the whole query's after the last round
-    std::optional<expr::AckRelaxOutcome> relaxOut;
     // the time of the solve that decided; the whole time is solveSec
     std::optional<double> decidingSec;
     bool relaxTimedOut = false; // --ack-relax: --timeout of the loop expired
-    if (relaxOn) {
-      sea::Stopwatch relaxClock;
-      const bool incremental =
-          ackOpts->relaxMode == sea::vcrun::AckRelaxMode::Incremental;
-      std::unique_ptr<sea::solver::Solver> last;
-      bool addFailed = false;
-      // --timeout bounds the whole loop: each solve gets what is left
-      unsigned solvesDone = 0;
-      auto leftMs = [&]() -> unsigned {
-        const double left = solveTimeout * 1000.0 - solveClock.seconds() * 1000;
-        return left < 1 ? 1 : unsigned(left);
-      };
-      // an unknown round that ran to its own deadline (z3 can stop just
-      // before the loop's budget is gone) is a timeout
-      bool roundTimedOut = false;
-      auto expired = [&]() {
-        if (roundTimedOut)
-          return true;
-        if (ackOpts->relaxTestExpire && solvesDone >= ackOpts->relaxTestExpire)
-          return true;
-        return solveTimeout && solveClock.seconds() >= solveTimeout;
-      };
-      // incremental: the candidates asserted into `last` so far; z3's counts
-      // before this check (rlimit: of the context, over every check;
-      // conflicts: of z3's incremental solver, over its checks)
-      std::vector<bool> asserted;
-      unsigned incChecks = 0;
-      uint64_t incRlimit = 0, incConflicts = 0;
-      // the effort of the check `s` just ran (fresh: the solver's own;
-      // incremental: this check's share of z3's running counts)
-      auto effort = [&](sea::solver::Solver &s, expr::AckRelaxRound &rd) {
-        rd.conflicts = s.conflicts();
-        rd.rlimit = s.rlimit_count();
-        if (!incremental || backend != Backend::Z3)
-          return;
-        // z3's combined solver: the first check runs the logic's tactic
-        // (its statistics are that check's); a check after more
-        // assertions runs z3's incremental solver, whose statistics
-        // accumulate over its checks: `conflicts` of the SMT core, or `sat
-        // conflicts` of the incremental SAT solver (z3's
-        // combined_solver.cpp, smt_strategic_solver.cpp)
-        if (rd.rlimit) {
-          uint64_t now = *rd.rlimit;
-          rd.rlimit = now >= incRlimit ? now - incRlimit : now;
-          incRlimit = now;
-        }
-        if (incChecks++ == 0) {
-          rd.engine = "tactic";
-          return;
-        }
-        // any `sat ` statistic: z3 drops a zero count, so `sat conflicts`
-        // is missing on a check without conflicts
-        rd.engine = s.statistic("conflicts")         ? "smt"
-                    : s.has_statistic_prefix("sat ") ? "sat"
-                                                     : "incremental";
-        if (rd.conflicts) {
-          uint64_t now = *rd.conflicts;
-          rd.conflicts = now >= incConflicts ? now - incConflicts : now;
-          incConflicts = now;
-        }
-      };
-      relaxOut = expr::runAckRelax(
-          relaxQ.facts.size(), *relaxSel, ackOpts->relaxRounds,
-          [&](const std::vector<bool> &keep, std::vector<size_t> &broken) {
-            expr::AckRelaxRound rd;
-            ++solvesDone;
-            const double roundEnd =
-                solveClock.seconds() + (solveTimeout ? leftMs() / 1000.0 : 0);
-            if (!incremental || !last) {
-              auto s = makeSolver(/*limits=*/true, solveTimeout ? leftMs() : 0);
-              if (!s || !s->add(relaxQ.build(keep))) {
-                addFailed = true;
-                return rd; // unknown: ends the loop
-              }
-              last = std::move(s);
-              asserted = keep;
-            } else {
-              // the candidates that joined K since the last check
-              for (size_t i = 0; i < keep.size(); ++i)
-                if (keep[i] && !asserted[i]) {
-                  if (!last->add(relaxQ.facts[i])) {
-                    addFailed = true;
-                    return rd;
-                  }
-                  asserted[i] = true;
-                }
-            }
-            sea::Stopwatch w;
-            rd.result = last->check();
-            rd.seconds = w.seconds();
-            // an error the backend reported (diag::error): the run stops
-            if (rd.result == sea::solver::SolverResult::ERROR) {
-              addFailed = true;
-              rd.result = sea::solver::SolverResult::UNKNOWN;
-              return rd;
-            }
-            if (solveTimeout &&
-                rd.result == sea::solver::SolverResult::UNKNOWN &&
-                solveClock.seconds() >= roundEnd - 0.05)
-              roundTimedOut = true;
-            effort(*last, rd);
-            if (rd.result == sea::solver::SolverResult::SAT) {
-              auto m = last->get_model();
-              broken = expr::ackRelaxBroken(ack, ack.constraints(), keep, *m,
-                                            rd.unevaluated);
-            }
-            return rd;
+    if (ran(plan.relax, ackLowered)) {
+      std::optional<sea::vcrun::RelaxStep::Solved> solved = relaxStep.solve(
+          query, backend, solveTimeout, solveClock,
+          [&](unsigned timeoutMs) {
+            return makeSolver(/*limits=*/true, timeoutMs);
           },
-          expired);
-      if (addFailed)
+          solver);
+      if (!solved)
         return Status::Error;
-      using Stop = expr::AckRelaxOutcome::Stop;
-      // after the last round: the whole query, on the solver that has it
-      // (incremental: the rounds' solver, given the candidates left)
-      std::optional<expr::AckRelaxRound> fallback;
-      if (relaxOut->stop == Stop::Timeout) {
-        // the budget is gone: unknown, no further solve; the solver is
-        // the last solve's (--ack-relax-smt2 writes its query; the stats
-        // below are still printed)
-        relaxTimedOut = true;
-        if (last)
-          solver = std::move(last);
-        if (!relaxOut->rounds.empty())
-          decidingSec = relaxOut->rounds.back().seconds;
-      } else if (relaxOut->stop != Stop::Rounds) {
-        solver = std::move(last);
-        res = relaxOut->rounds.back().result;
-        decidingSec = relaxOut->rounds.back().seconds;
-      } else {
-        sea::diag::warn("vc.ack-relax-fallback",
-                        Twine(relaxOut->rounds.size()) +
-                            " relaxed round(s) (--ack-relax-rounds) without "
-                            "an answer: solving the whole query");
-        if (incremental && last) {
-          for (size_t i = 0; i < asserted.size(); ++i)
-            if (!asserted[i] && !last->add(relaxQ.facts[i]))
-              return Status::Error;
-          solver = std::move(last);
-        }
-        last.reset();
-        if (!incremental && solveTimeout) {
-          // the whole query, with what is left of the budget
-          solver = makeSolver(/*limits=*/true, leftMs());
-          if (!solver || !solver->add(query))
-            return Status::Error;
-        }
-        fallback.emplace();
-        fallback->kept = relaxQ.facts.size();
-        sea::Stopwatch w;
-        res = solver->check();
-        fallback->seconds = w.seconds();
-        decidingSec = fallback->seconds;
-        fallback->result = res;
-        effort(*solver, *fallback);
-      }
-      const double relaxSec = relaxClock.seconds();
-      {
-        // the outcome first, then each round (broken: the omitted
-        // constraints its model breaks, all added to the next round)
-        sea::stats::Report r;
-        if (incremental)
-          r.line("vc.ack-relax-mode").value("incremental");
-        r.line("vc.ack-relax-stop")
-            .value(expr::AckRelaxOutcome::stopName(relaxOut->stop))
-            .brunch(sea::stats::Brunch::Value);
-        r.line("vc.ack-relax-rounds")
-            .value(relaxOut->rounds.size())
-            .brunch(sea::stats::Brunch::Value);
-        r.line("vc.ack-relax-kept")
-            .value(relaxOut->kept())
-            .brunch(sea::stats::Brunch::Value);
-        uint64_t conflictSum = 0;
-        bool haveConflicts = false;
-        std::vector<expr::AckRelaxRound> all = relaxOut->rounds;
-        if (fallback)
-          all.push_back(*fallback);
-        for (size_t i = 0; i < all.size(); ++i) {
-          const expr::AckRelaxRound &rd = all[i];
-          auto &l = r.line("vc.ack-relax-round");
-          if (fallback && i + 1 == all.size())
-            l.value("fallback");
-          else
-            l.value(i + 1);
-          l.kv("kept", rd.kept);
-          l.kv("result", rd.result == sea::solver::SolverResult::SAT ? "sat"
-                         : rd.result == sea::solver::SolverResult::UNSAT
-                             ? "unsat"
-                             : "unknown");
-          l.kv("broken", rd.broken);
-          if (rd.unevaluated)
-            l.kv("unevaluated", rd.unevaluated);
-          if (rd.conflicts) {
-            l.kv("conflicts", *rd.conflicts);
-            conflictSum += *rd.conflicts;
-            haveConflicts = true;
-          }
-          if (rd.rlimit)
-            l.kv("rlimit", *rd.rlimit);
-          if (!rd.engine.empty())
-            l.kv("engine", rd.engine);
-          l.kv("time", llvm::formatv("{0:f3}", rd.seconds).str());
-        }
-        if (haveConflicts)
-          r.line("vc.ack-relax-conflicts")
-              .value(conflictSum)
-              .brunch(sea::stats::Brunch::Value);
-        // fresh: no line (its output stays what it was); solve-time is the
-        // time of the rounds in both modes
-        if (incremental)
-          r.line("vc.ack-relax-time")
-              .seconds(relaxSec)
-              .brunch(sea::stats::Brunch::Value);
-        r.print(vout(), brunchStats);
-      }
-      if (!ackOpts->relaxSmt2.empty() && !consistencyRun &&
-          failed(sea::writeFileAtomic(
-              ackOpts->relaxSmt2,
-              [&](llvm::raw_ostream &os) {
-                solver->to_smt_lib(os, smt2Dialect);
-                return success();
-              },
-              "vc.ack-relax-smt2", "--ack-relax-smt2")))
+      res = solved->result;
+      decidingSec = solved->decidingSec;
+      relaxTimedOut = solved->timedOut;
+      sea::stats::Report r;
+      relaxStep.reportRounds(r);
+      r.print(vout(), brunchStats);
+      if (!consistencyRun && failed(relaxStep.writeQuery(*solver, smt2Dialect)))
         return Status::Error;
     } else {
       res = solver->check();
