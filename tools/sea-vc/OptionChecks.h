@@ -3,8 +3,8 @@
 
 //===- OptionChecks.h - conditions between sea-vc's options -----*- C++ -*-===//
 //
-// The forms of condition the check() methods of the options structs
-// (AckOptions.h, NarrowOptions.h) are written with.
+// The forms of condition the options structs (AckOptions.h, NarrowOptions.h)
+// state their checks with.
 //
 //===----------------------------------------------------------------------===//
 #ifndef SEA_VC_TOOL_OPTIONCHECKS_H
