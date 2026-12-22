@@ -73,6 +73,7 @@ llvm_config.add_tool_substitutions(
         "sea-timer-test",
         "sea-stats-test",
         "sea-run-mode-test",
+        "sea-ack-options-test",
         "sea-solver-factory-test",
         "sea-nary-marshal-test",
         "sea-store-map-test",
