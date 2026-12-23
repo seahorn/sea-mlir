@@ -53,6 +53,9 @@
   it on one part. The parts run in the job's directory and each wrote the
   same files: a relative prefix left no log (or one in a kept directory), an
   absolute one the log of a single part, and nothing said so.
+- `sea-vc`: `--check-inb` and `--split-asserts` refuse an output file named
+  `0` or `false` (`--seam-trail=0`), as any other: these are names of files
+  in a run without a job. Only an empty name (`--seam-trail=`) is no file.
 - `sea-vc`: a negative `--mem-trace-interval` and `--mem-watch-step=0` are
   errors also when no memory log or budget is on.
 - `sea-vc`: an option given without the option that makes it act is an error
@@ -125,9 +128,7 @@
   or other options, from their `parts.cfg`.
 - Fix: `sea-vc --unroll-check-cuts --seam-trail=<f> --seam-trail-text`
   answers the cuts. The cut query's run got the second option without the
-  first and was refused (`unroll-cuts: error`, `result: unknown`). So were
-  the parts of `--check-inb` and `--split-asserts` with `--seam-trail=0
-  --seam-trail-text`.
+  first and was refused (`unroll-cuts: error`, `result: unknown`).
 - Fix: `sea-vc --unroll-check-cuts --x-arena-compare --x-arena-log=<p>`
   leaves the log of the program's query. The cut query's run wrote the same
   files after it.

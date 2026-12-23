@@ -263,9 +263,9 @@ static const Case cases[] = {
     {"split-asserts-split-candidates", PARTS "--seam --split-candidates",
      PARTS "--seam --split-candidates=false"},
     {"check-inb-shared-output", "--print-lowered=f " INB,
-     "--print-lowered=false " INB},
+     "--print-lowered= " INB},
     {"split-asserts-shared-output", "--seam-trail=f --seam " PARTS,
-     "--seam-trail=0 --seam " PARTS},
+     "--seam-trail= --seam " PARTS},
     {"parts-split-name", PARTS "--split=%x", PARTS "--split=nd.1"},
     {"abstract-in-lower", "--abstract-in=f --seam --lower",
      "--abstract-in=f --seam"},
@@ -711,8 +711,11 @@ static const Alternatives alternatives[] = {
      "--ack-relax-smt2=f --ack-relax=all|--split-smt2=f --split=nd.1|"
      "--model-trail-out=f|--arena-log=f --solver=arena|--x-arena-log=f "
      "--x-arena-compare"},
-    {nullptr, PARTS "--seam ",
-     "--seam-trail=|--seam-trail=FALSE|--seam-trail=0"},
+    // the names of files, as without a job
+    {"split-asserts-shared-output", PARTS "--seam ",
+     "--seam-trail=false|--seam-trail=0"},
+    {"check-inb-shared-output", INB, "--seam-trail=0 --seam-trail-text"},
+    {nullptr, PARTS "--seam ", "--seam-trail="},
     {"parts-split-name", PARTS,
      "--split=%x|--split=^x|--split-leaves=%x|--split-leaves=^x"},
     {"abstract-in-seam", "--abstract-in=f ",
@@ -875,11 +878,7 @@ static bool checkChild(llvm::StringRef job, llvm::StringRef line,
 
 static void testChildren() {
   const unsigned before = failures;
-  std::vector<std::string> lines = {
-      // an option turned off, which one that needs it follows
-      "--seam-trail=0 --seam-trail-text",
-      "--seam --seam-trail=0 --seam-trail-text",
-      "--seam --seam-trail=f --seam-trail-text"};
+  std::vector<std::string> lines = {"--seam --seam-trail=f --seam-trail-text"};
   for (const Case &c : cases)
     lines.push_back(c.fixed);
   for (const Alternatives &a : alternatives) {

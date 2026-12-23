@@ -48,15 +48,13 @@ inline RuleErrors sharedOutputs(const GivenOptions &g, llvm::StringRef job) {
               .str());
   };
   shared(g.smt2.smt2, g.smt2.smt2);
-  // a profile may turn a file off by `false` or `0`; --rewrite-log has a rule
-  // of its own, rewrite-log-one-query
+  // any name is a file, `0` and `false` too: the run would write it.
+  // --rewrite-log has a rule of its own, rewrite-log-one-query
   for (const llvm::cl::opt<std::string> *file :
        {&g.lower.printLowered, &g.seamReport.trail, &g.ack.dumpPairs,
         &g.ack.relaxSmt2, &g.split.smt2, &g.encode.modelTrailOut,
-        &g.solve.arenaLog, &g.slow.arenaLog}) {
-    const std::string name = llvm::StringRef(*file).lower();
-    shared(*file, !name.empty() && name != "false" && name != "0");
-  }
+        &g.solve.arenaLog, &g.slow.arenaLog})
+    shared(*file, !file->empty());
   return errors;
 }
 

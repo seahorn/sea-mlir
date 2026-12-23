@@ -16,13 +16,15 @@
 // RUN: not sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --solver=arena --arena-log=%t.al 2>&1 | FileCheck %s --check-prefix=INBALOG --implicit-check-not=result:
 // RUN: not sea-vc %s --lower --split-asserts --x-arena-compare --x-arena-log=%t.xl 2>&1 | FileCheck %s --check-prefix=XARENA --implicit-check-not=result:
 // RUN: not sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --x-arena-compare --x-arena-log=%t.xl 2>&1 | FileCheck %s --check-prefix=INBXLOG --implicit-check-not=result:
-// An output turned off is not passed on to the parts, nor what needs it.
+// `0` and `false` are names of files, as without a job; an empty name is no
+// file, and is not passed on to the parts.
+// RUN: not sea-vc %s --lower --split-asserts --solver=arena --arena-log=false 2>&1 | FileCheck %s --check-prefix=ARENA
 // RUN: rm -rf %t.off
-// RUN: sea-vc %s --lower --split-asserts --vcgen-only --arena-log=false --solver=arena --split-asserts-dir=%t.off
+// RUN: sea-vc %s --lower --split-asserts --vcgen-only --arena-log= --solver=arena --split-asserts-dir=%t.off
 // RUN: not grep arena-log %t.off/parts.cfg
 // RUN: rm -rf %t.off
-// RUN: sea-vc %s --lower --split-asserts --vcgen-only --x-arena-compare --x-arena-log=false --x-arena-dumps=smt2 --split-asserts-dir=%t.off
-// RUN: not grep -E 'x-arena-(log|dumps)' %t.off/parts.cfg
+// RUN: sea-vc %s --lower --split-asserts --vcgen-only --x-arena-compare --x-arena-log= --split-asserts-dir=%t.off
+// RUN: not grep x-arena-log %t.off/parts.cfg
 
 // The combinations --split-asserts and --recover-asserts refuse, by name.
 // NOLOWER: --split-asserts needs --lower {{.*}}[vc.split-asserts-config]
