@@ -90,6 +90,10 @@
 // A record is replaced, another file is not.
 // RUN: sea-vc %s --lower --config-out=%t/rec
 // RUN: not diff %t/rec %t/rec.copy
+// An empty file, as mktemp makes it, is taken.
+// RUN: touch %t/empty.cfg
+// RUN: sea-vc %s --lower --config-out=%t/empty.cfg
+// RUN: grep -x -e --lower %t/empty.cfg
 // RUN: echo "--lower" > %t/user.cfg
 // RUN: not sea-vc %s --lower --config-out=%t/user.cfg 2>&1 | FileCheck %s --check-prefix=THERE
 // THERE: Error: --config-out={{.*}}user.cfg: the file is there and is not a record of --config-out; give another name [vc.config-out]

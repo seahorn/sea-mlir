@@ -130,6 +130,8 @@
   `fuzz-seam.py`: a run that reaches its time limit ends with its child
   processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The
   children were left running.
+- `sea-vc --config-out=<file>` takes an empty file that is there, such as the
+  one `mktemp` makes.
 - Fix: `sea-vc --mem-limit` keeps a z3 memory limit given in another spelling
   that z3 takes (`--z3-param=memory-max-size=<MB>`); it replaced the value by
   its own. z3 reads `-` as `_` in a parameter name, any case, and a leading
