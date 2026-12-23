@@ -15,6 +15,8 @@
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/RangeFold.h"
 
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CommandLine.h"
 
 #include <cstdint>
@@ -180,6 +182,19 @@ struct LowerOptions {
       llvm::cl::desc(
           "With --widen-memory: a remark per memory, widened or not and why"),
       llvm::cl::init(false), llvm::cl::cat(category), sea::helpPageOnly};
+
+  /// The sea::LowerDisable bit of a pass --lower-disable takes; 0 for another
+  /// name.
+  static unsigned disableBit(llvm::StringRef pass) {
+    return llvm::StringSwitch<unsigned>(pass)
+        .Case("sccp", sea::LowerDisableSccp)
+        .Case("cse", sea::LowerDisableCse)
+        .Case("canonicalize", sea::LowerDisableCanonicalize)
+        .Case("assume-fold", sea::LowerDisableAssumeFold)
+        .Case("prune-edges", sea::LowerDisablePruneEdges)
+        .Case("normalize-bool", sea::LowerDisableNormalizeBool)
+        .Default(0);
+  }
 };
 
 } // namespace sea::vcrun

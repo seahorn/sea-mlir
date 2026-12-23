@@ -1,0 +1,12 @@
+// The rules between sea-vc's options (tools/sea-vc/OptionRules.h): each has a
+// name of its own, fires alone on a command line that violates it and not on
+// the corrected one, and names the option; several mistakes give several
+// errors, in the order of the tables.
+RUN: sea-option-rules-test | FileCheck %s
+CHECK: names: ok
+CHECK: rules: ok
+CHECK: lists: ok
+CHECK: failures: 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

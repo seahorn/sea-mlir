@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_REACHOPTIONS_H
 #define SEA_VC_TOOL_REACHOPTIONS_H
 
+#include "sea/Interp/ReachTargets.h"
 #include "sea/Support/HelpPages.h"
 #include "sea/VC/Reach.h"
 
@@ -136,6 +137,22 @@ struct ReachOptions {
       llvm::cl::desc("Test only: plant a fault in --reach (skip-assumes, "
                      "block-last, mismatch)"),
       llvm::cl::cat(category)};
+
+  /// a reach run: --reach is given, and not off
+  bool on() const { return reach.getNumOccurrences() && reach != "off"; }
+  /// The kinds of a reach run (none when it is off), with --reach-failures;
+  /// false, and \p error, if --reach names something else.
+  bool parseKinds(sea::ReachKinds &kinds, std::string &error) const {
+    kinds = {};
+    if (!on())
+      return true;
+    if (reach.empty())
+      kinds.checks = kinds.covers = true;
+    else if (!sea::parseReachKinds(reach, kinds, error))
+      return false;
+    kinds.failures |= failures;
+    return true;
+  }
 };
 
 } // namespace sea::vcrun

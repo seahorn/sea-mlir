@@ -65,6 +65,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -501,10 +502,10 @@ inline int worseStatus(int a, int b) {
 /// own options and the lowering's dropped (a part is lowered already), and
 /// so are diagnostic output options (--log-file, crash reproducers, IR
 /// dumps): the job directory stays relocatable. An option that writes one
-/// file every part would share, when in effect, is refused (false, \p bad
-/// says which).
-inline bool partArguments(llvm::ArrayRef<const char *> args,
-                          std::vector<std::string> &out, std::string &bad) {
+/// file every part would share is turned off here, if it is given at all
+/// (sharedOutputs, JobRules.h): dropped too.
+inline void partArguments(llvm::ArrayRef<const char *> args,
+                          std::vector<std::string> &out) {
   // the job's own options, and the lowering's: a part is lowered already
   static const llvm::StringSet<> dropped = {
       "check-inb", "check-inb-dir", "check-inb-keep", "check-inb-static",
@@ -533,30 +534,12 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
   static const llvm::StringSet<> shared = {
       "smt2",           "print-lowered", "seam-trail",     "ack-dump-pairs",
       "ack-relax-smt2", "split-smt2",    "model-trail-out"};
-  return forEachOption(
-      args, [&](llvm::StringRef name, bool hasValue, const std::string &v) {
-        if (dropped.contains(name))
-          return true;
-        // a shared output option in effect: no value (a flag), or a value
-        // other than false / 0 / empty (a profile may turn one off)
-        auto inEffect = [&] {
-          if (!hasValue)
-            return true;
-          std::string lv = llvm::StringRef(v).lower();
-          return !(lv.empty() || lv == "false" || lv == "0");
-        };
-        if (shared.contains(name) && !inEffect())
-          return true;
-        if (shared.contains(name)) {
-          bad = "--" + name.str() +
-                " writes one output that every part would share; run it on a "
-                "part instead (the job directory: --check-inb-dir / "
-                "--split-asserts-dir, the manifest's argv)";
-          return false;
-        }
-        out.push_back(optionToken(name, hasValue, v));
-        return true;
-      });
+  forEachOption(args,
+                [&](llvm::StringRef name, bool hasValue, const std::string &v) {
+                  if (!dropped.contains(name) && !shared.contains(name))
+                    out.push_back(optionToken(name, hasValue, v));
+                  return true;
+                });
 }
 
 /// The defaults of the parts' solver (docs/design/CheckInb.md, "The parts'
@@ -574,15 +557,15 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
 /// --check-inb needs --ackermannize=off), the default follows L, which
 /// the logic guard holds every part to (sea/Expr/Smt/LogicGuard.h): L
 /// with UF keeps `uf`; L with arrays but no UF gets `--ro-arrays=array`
-/// (roNote `array (--z3-logic)`); L with neither is refused (false,
-/// \p error): every part that reads memory would fail. An explicit
+/// (roNote `array (--z3-logic)`); L with neither is refused before the job
+/// (check-inb-z3-logic, JobRules.h). An explicit
 /// --ro-arrays= wins (the guard refuses a part outside L). \p roNote: what
 /// happened to --ro-arrays. \p ignored: the z3-only options an explicit
 /// non-z3 solver ignores.
-inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
+inline void partDefaults(std::vector<std::string> &args, bool haveYices,
                          std::string &solver, std::string &reason,
-                         std::string &roNote, std::vector<std::string> &ignored,
-                         std::string &error) {
+                         std::string &roNote,
+                         std::vector<std::string> &ignored) {
   static const llvm::StringSet<> z3Only = {
       "z3-tactic",      "z3-logic",          "z3-param",
       "z3-plant-error", "z3-aig-max-memory", "seam-check-rlimit"};
@@ -641,30 +624,19 @@ inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
   if (solver == "z3" && !logic.empty()) {
     std::string why;
     theories = solver::parseLogic(logic, why);
-    if (!theories) {
-      error = "--z3-logic '" + logic + "': " + why;
-      return false;
-    }
+    assert(theories && "z3-logic-name");
   }
   if (hasRo)
     roNote = explicitRo + " (--ro-arrays)";
   else if (theories && !theories->uf && theories->arrays) {
     args.push_back("--ro-arrays=array");
     roNote = "array (--z3-logic)";
-  } else if (theories && !theories->uf) {
-    error = "--z3-logic=" + logic +
-            " admits neither arrays nor uninterpreted functions, and a part "
-            "that reads memory keeps it as one of them (--check-inb needs "
-            "--ackermannize=off; --ro-arrays=uf states read-only arrays as "
-            "functions): every such part would fail. Use a logic with A or "
-            "UF (QF_ABV, QF_UFBV, QF_AUFBV, ALL)";
-    return false;
   } else if (solver == "z3") {
+    assert((!theories || theories->uf) && "check-inb-z3-logic");
     args.push_back("--ro-arrays=uf");
     roNote = "uf (default)";
   } else
     roNote = "array (default)";
-  return true;
 }
 
 /// One part as the manifest describes it: everything an outside runner

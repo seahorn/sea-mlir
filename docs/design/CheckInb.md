@@ -174,7 +174,7 @@ directory, with the pointer mode the job resolved on the input
 (`check-inb.unsupported`; a value `false`, `0` or empty turns it off):
 run it on one part instead. `--terms` and `--split-candidates`, under
 which a part gives no answer, are refused too, also when no part is run
-(`--vcgen-only`; tools/sea-vc/OptionRules.h). `--ptr-companion=check` is
+(`--vcgen-only`; tools/sea-vc/JobRules.h). `--ptr-companion=check` is
 refused with the other check jobs: it replaces the property of a query
 (the guard of every split pointer load, not the program's assertions),
 so a part would no longer check its bounds check.

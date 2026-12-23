@@ -1,19 +1,20 @@
 // A command line that violates several rules of the Ackermann and narrowing
-// options (tools/sea-vc/OptionRules.h) gets one error for each, in the order
+// options (tools/sea-vc/AckRules.h) gets one error for each, in the order
 // of the table, and ends with status 1.
 //
 // Two rules, one of --narrow-offsets, one of --ack-own.
 // RUN: %python -c "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode != 1)" sea-vc %S/unsat.mlir --lower --narrow-offsets --ack-own > %t.two 2>&1
-// RUN: FileCheck %s --check-prefix=TWO --implicit-check-not=sea-vc: < %t.two
+// RUN: FileCheck %s --check-prefix=TWO --implicit-check-not='vc: --' < %t.two
 // TWO: sea-vc: --ack-own {{.*}}--seam
 // TWO: sea-vc: --narrow-offsets {{.*}}--seam
 //
-// Three, about --ack-relax and --narrow-offsets.
+// Three, about --ack-relax and --narrow-offsets; the last is the split's.
 // RUN: %python -c "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode != 1)" sea-vc %S/unsat.mlir --lower --seam --seam-words=all --narrow-offsets --ack-relax=all --reach --split-auto > %t.three 2>&1
-// RUN: FileCheck %s --check-prefix=THREE --implicit-check-not=sea-vc: < %t.three
+// RUN: FileCheck %s --check-prefix=THREE --implicit-check-not='vc: --' < %t.three
 // THREE: sea-vc: --ack-relax {{.*}}--reach
 // THREE: sea-vc: --narrow-offsets {{.*}}--seam-words
 // THREE: sea-vc: --ack-relax: {{.*}}--split-auto
+// THREE: sea-vc: --split, --split-leaves and --split-auto: {{.*}}--reach
 //
 // Under jsonl, a record for each.
 // RUN: not sea-vc %S/unsat.mlir --lower --narrow-offsets --ack-own --format=jsonl 2>&1 | FileCheck %s --check-prefix=JSONL --implicit-check-not='"level"'

@@ -1,0 +1,24 @@
+// A command line that breaks several rules between options
+// (tools/sea-vc/OptionRules.h) gets an error for each, in the order of the
+// tables, and ends with status 1 before the input is read: the input here
+// does not exist. Each rule by itself: test/Tools/option-rules.test.
+// RUN: %python -c "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode != 1)" sea-vc %t.none --z3-param=x --place-slots=x --check-align --check-ptr-index --split-auto --lower > %t.text 2>&1
+// RUN: FileCheck %s --check-prefix=TEXT --implicit-check-not='--' --implicit-check-not=none < %t.text
+// TEXT: --z3-param wants key=value, got 'x'
+// TEXT: --place-slots must be none or aligned
+// A rule with a kind of its own prints it.
+// TEXT: --check-align, --check-ptr-index and --check-shadow-start are separate jobs {{.*}}[vc.check-jobs]
+// TEXT: --split-auto {{.*}} needs --seam
+//
+// Under jsonl, a record for each and nothing else but the version.
+// RUN: not sea-vc %t.none --z3-param=x --place-slots=x --check-align --check-ptr-index --split-auto --lower --format=jsonl > %t.jsonl
+// RUN: %python -c "import json, sys; [print(r['level'], r.get('tag'), r['message'].split()[0]) if r['kind'] == 'diag' else print(r['key']) for r in map(json.loads, open(sys.argv[1]))]" %t.jsonl | FileCheck %s --check-prefix=JSONL
+// JSONL: tool.version
+// JSONL-NEXT: error None --z3-param
+// JSONL-NEXT: error None --place-slots
+// JSONL-NEXT: error vc.check-jobs --check-align,
+// JSONL-NEXT: error None --split-auto
+// JSONL-NOT: {{.}}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

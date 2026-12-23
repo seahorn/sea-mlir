@@ -139,7 +139,6 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
@@ -1857,57 +1856,12 @@ int main(int argc, char **argv) {
   sea::diag::setFormat(outputOptions.format);
   if (!unrollOptions.diagKindPrefix.empty())
     sea::diag::setKindPrefix(unrollOptions.diagKindPrefix);
-  for (const std::string &kv : llvm::concat<std::string>(
-           solveOptions.yicesParams, solveOptions.yicesConfig)) {
-    auto [k, v] = StringRef(kv).split('=');
-    if (k.empty() || v.empty()) {
-      return fail("--yices-param / --yices-config wants key=value, got '" + kv +
-                  "'");
-    }
-  }
   sea::setZ3ErrorHooks(
       [] {
         if (gOut)
           gOut->flush();
       },
       z3MemoutHit);
-  for (const std::string &kv : solveOptions.z3Params) {
-    auto [k, v] = StringRef(kv).split('=');
-    if (k.empty() || v.empty()) {
-      return fail("--z3-param wants key=value, got '" + kv + "'");
-    }
-    // z3 only warns about an unknown name or a bad value: report it
-    std::string perr;
-    if (!sea::z3SetGlobalParam(k.str(), v.str(), perr)) {
-      sea::diag::error("smt.z3-param",
-                       "z3 rejects --z3-param " + kv + ": " + perr);
-      return 1;
-    }
-  }
-  if (solveOptions.z3AigMaxMemory.getNumOccurrences()) {
-    // z3 reads a name case-insensitively, `-` as `_`
-    if (llvm::any_of(solveOptions.z3Params, [](const std::string &kv) {
-          std::string k = StringRef(kv).split('=').first.lower();
-          llvm::replace(k, '-', '_');
-          return k == "tactic.qfbv.aig.max_memory";
-        })) {
-      sea::diag::error("smt.z3-param",
-                       "--z3-aig-max-memory and --z3-param="
-                       "tactic.qfbv.aig.max_memory set one parameter: give "
-                       "one");
-      return 1;
-    }
-    std::string perr;
-    if (!sea::z3SetGlobalParam("tactic.qfbv.aig.max_memory",
-                               std::to_string(solveOptions.z3AigMaxMemory),
-                               perr)) {
-      sea::diag::error("smt.z3-param",
-                       "z3 rejects --z3-aig-max-memory=" +
-                           std::to_string(solveOptions.z3AigMaxMemory) + ": " +
-                           perr);
-      return 1;
-    }
-  }
   if (outputOptions.helpPage.getNumOccurrences())
     return sea::runHelpPage(errs(), helpPages, outputOptions.helpPage);
   if (outputOptions.agent.getNumOccurrences()) {
@@ -1939,6 +1893,30 @@ int main(int argc, char **argv) {
   statOut() << "tool.version: " << sea::versionString() << "\n";
   for (const std::string &p : configsLoaded)
     statOut() << "vc.config: " << p << "\n";
+  // the rules between the options (OptionRules.h): every violated one is
+  // reported, before the input is read
+  const bool memWatchOn = logMem.on(sea::log::Flow) || watchOptions.maxNodes ||
+                          watchOptions.maxRss || !watchOptions.testHit.empty();
+  const sea::vcrun::GivenOptions given{
+      solveOptions,           smt2Options,   memLimitOptions,
+      watchOptions,           slowOptions,   lowerOptions,
+      unrollOptions,          memoryOptions, encodeOptions,
+      replayOptions,          seamOptions,   seamCheckOptions,
+      seamReportOptions,      ackOptions,    narrowOptions,
+      checksOptions,          splitOptions,  reachOptions,
+      /*memWatch=*/memWatchOn};
+  const sea::vcrun::OptionCheck optionCheck(given);
+  for (const auto &violation : optionCheck.violations()) {
+    if (violation.rule->kind)
+      sea::diag::error(violation.rule->kind, violation.error);
+    else
+      (void)fail(violation.error);
+  }
+  if (!optionCheck.violations().empty())
+    return 1;
+  const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
+  const sea::vcrun::Checked<sea::vcrun::NarrowOptions> narrowOpts =
+      optionCheck.narrow();
 #ifndef WITH_YICES2
   // Yices is optional at build time (SEA_ENABLE_YICES); release binaries
   // from v0.5.0 link it (docs/Release.md)
@@ -1949,72 +1927,40 @@ int main(int argc, char **argv) {
                 "--yices-* are unavailable (configure with "
                 "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>)");
 #endif
-  if (smt2Options.dialect.getNumOccurrences() && !solveOptions.z3Family())
-    return fail("--smt2-dialect needs --solver=z3 or arena (z3's printer; "
-                "Bitwuzla prints its own query)");
-  if (smt2Options.vcgenOnly && smt2Options.queryOut())
-    return fail("--vcgen-only runs no solver; --smt2 / --terms print the "
-                "solver's query: use one");
-  if (smt2Options.smt2 && smt2Options.terms)
-    return fail("--smt2 and --terms both print the query: use one");
+  for (const std::string &kv : solveOptions.z3Params) {
+    auto [k, v] = StringRef(kv).split('=');
+    // z3 only warns about an unknown name or a bad value: report it
+    std::string perr;
+    if (!sea::z3SetGlobalParam(k.str(), v.str(), perr)) {
+      sea::diag::error("smt.z3-param",
+                       "z3 rejects --z3-param " + kv + ": " + perr);
+      return 1;
+    }
+  }
+  if (solveOptions.z3AigMaxMemory.getNumOccurrences()) {
+    std::string perr;
+    if (!sea::z3SetGlobalParam("tactic.qfbv.aig.max_memory",
+                               std::to_string(solveOptions.z3AigMaxMemory),
+                               perr)) {
+      sea::diag::error("smt.z3-param",
+                       "z3 rejects --z3-aig-max-memory=" +
+                           std::to_string(solveOptions.z3AigMaxMemory) + ": " +
+                           perr);
+      return 1;
+    }
+  }
   // the kinds --reach selects (none: off), with --reach-failures
   sea::ReachKinds reachKinds;
-  if (reachOptions.reach.getNumOccurrences() && reachOptions.reach != "off") {
+  {
     std::string error;
-    if (reachOptions.reach.empty())
-      reachKinds.checks = reachKinds.covers = true;
-    else if (!sea::parseReachKinds(reachOptions.reach, reachKinds, error))
-      return fail("--reach: " + error);
+    const bool parsed = reachOptions.parseKinds(reachKinds, error);
+    assert(parsed && "reach-kinds");
+    (void)parsed;
   }
-  // --reach-failures: the kind failures (an alias)
-  if (reachKinds.any() && reachOptions.failures)
-    reachKinds.failures = true;
   const bool reach = reachKinds.any();
-  if (!reach && !reachOptions.only.empty())
-    return fail("--reach-only needs --reach");
-  if (!reach &&
-      (reachOptions.rlimit || !reachOptions.witness.empty() ||
-       reachOptions.incremental.getNumOccurrences() ||
-       !reachOptions.corpus.empty() ||
-       reachOptions.modelRuns.getNumOccurrences() ||
-       reachOptions.order.getNumOccurrences() || reachOptions.fuzz ||
-       reachOptions.seed.getNumOccurrences() ||
-       !reachOptions.programs.empty() ||
-       reachOptions.query.getNumOccurrences() || reachOptions.keepSites ||
-       reachOptions.failures || reachOptions.foldFacts))
-    return fail("--reach-rlimit, --reach-witness, --reach-incremental, "
-                "--reach-model-runs, --reach-order, --reach-corpus, "
-                "--reach-fuzz, --reach-seed, --reach-programs, "
-                "--reach-query, --reach-keep-sites, --reach-failures and "
-                "--reach-fold-facts need --reach");
-  if (reachOptions.foldFacts && !lowerOptions.lower)
-    return fail("--reach-fold-facts needs --lower");
-  if (!reachOptions.query && reachOptions.corpus.empty() && !reachOptions.fuzz)
-    return fail("--reach-query=false decides by runs only: give "
-                "--reach-corpus or --reach-fuzz");
   unsigned lowerDisableMask = 0;
-  for (const std::string &p : lowerOptions.disable) {
-    unsigned bit = llvm::StringSwitch<unsigned>(p)
-                       .Case("sccp", sea::LowerDisableSccp)
-                       .Case("cse", sea::LowerDisableCse)
-                       .Case("canonicalize", sea::LowerDisableCanonicalize)
-                       .Case("assume-fold", sea::LowerDisableAssumeFold)
-                       .Case("prune-edges", sea::LowerDisablePruneEdges)
-                       .Case("normalize-bool", sea::LowerDisableNormalizeBool)
-                       .Default(0);
-    if (p == "sea-drop-fresh-memhavoc")
-      return fail("--lower-disable: sea-drop-fresh-memhavoc is a semantics "
-                  "decision, not an optimization: it decides that a "
-                  "memhavoc of a fresh object is no modification (tracking), "
-                  "so the lowering without it means something else");
-    if (!bit)
-      return fail("--lower-disable: '" + p +
-                  "' is not one of sccp, cse, canonicalize, assume-fold, "
-                  "prune-edges, normalize-bool");
-    lowerDisableMask |= bit;
-  }
-  if (!lowerOptions.disable.empty() && !lowerOptions.lower)
-    return fail("--lower-disable needs --lower");
+  for (const std::string &p : lowerOptions.disable)
+    lowerDisableMask |= sea::vcrun::LowerOptions::disableBit(p);
   // --reach: everything visible by default (vacuity-safe); the fold of
   // facts can erase checks and blocks, and sea-prune-edges removes the
   // prefixes of executions that block later (exact for the safety query
@@ -2022,73 +1968,6 @@ int main(int argc, char **argv) {
   if (reach && !reachOptions.foldFacts)
     lowerDisableMask |=
         sea::LowerDisableAssumeFold | sea::LowerDisablePruneEdges;
-  if (lowerOptions.rangeFold != sea::RangeFoldMode::Off && !lowerOptions.lower)
-    return fail("--range-fold needs --lower");
-  // the --check-inb job's own options (--split-asserts refuses them below,
-  // vc.split-asserts-job)
-  if (!checksOptions.inb && !checksOptions.splitAsserts)
-    for (const cl::Option *opt : std::initializer_list<const cl::Option *>{
-             &checksOptions.inbDir, &checksOptions.inbKeep,
-             &checksOptions.inbStatic, &checksOptions.inbMaxTime,
-             &checksOptions.inbRangeFold})
-      if (opt->getNumOccurrences())
-        return fail("--" + opt->ArgStr + " needs --check-inb");
-  if (lowerOptions.expandMemMove && !lowerOptions.lower)
-    return fail("--expand-memmove needs --lower");
-  if (lowerOptions.boxAllExpand.getNumOccurrences() && !lowerOptions.lower)
-    return fail("--box-all-expand needs --lower");
-  if (lowerOptions.mergeWitnesses && !lowerOptions.lower)
-    return fail("--merge-witnesses needs --lower");
-  if (lowerOptions.boxAllExpand > sea::kMaxBoxAllExpand)
-    return fail("--box-all-expand=" + Twine(lowerOptions.boxAllExpand) +
-                " is above the limit (" + Twine(sea::kMaxBoxAllExpand) + ")");
-  if (lowerOptions.expandMemMove > sea::kMaxExpandMemMoveBytes)
-    return fail("--expand-memmove=" + Twine(lowerOptions.expandMemMove) +
-                " is above the limit (" + Twine(sea::kMaxExpandMemMoveBytes) +
-                ")");
-  if ((!lowerOptions.placeIn.empty() || !lowerOptions.placeOut.empty()) &&
-      !lowerOptions.lower)
-    return fail("--place-in and --place-out need --lower");
-  if (lowerOptions.symbolicSize != "assume" &&
-      lowerOptions.symbolicSize != "assert" &&
-      lowerOptions.symbolicSize != "refuse")
-    return fail("--symbolic-size must be assume, assert or refuse");
-  if ((lowerOptions.symbolicSize.getNumOccurrences() ||
-       lowerOptions.maxSymbolicSize.getNumOccurrences()) &&
-      !lowerOptions.lower)
-    return fail("--symbolic-size and --max-symbolic-size need --lower");
-  if (lowerOptions.placeSlots != "none" && lowerOptions.placeSlots != "aligned")
-    return fail("--place-slots must be none or aligned");
-  if (lowerOptions.placeSlots.getNumOccurrences() && !lowerOptions.lower)
-    return fail("--place-slots needs --lower");
-  if (lowerOptions.placeRedzone.getNumOccurrences() && !lowerOptions.lower)
-    return fail("--place-redzone needs --lower");
-  if (lowerOptions.placeRedzone == 0)
-    return fail("--place-redzone must be at least 1");
-  if (memoryOptions.ptrMetaAddr.getNumOccurrences() && !lowerOptions.lower)
-    return fail("--ptr-meta-addr needs --lower");
-  if (memoryOptions.ptrMetaRoot.getNumOccurrences() && !lowerOptions.lower)
-    return fail("--ptr-meta-root needs --lower");
-  if (lowerOptions.placeSlots.getNumOccurrences() &&
-      !lowerOptions.placeIn.empty())
-    return fail("--place-slots and --place-in exclude each other (the file "
-                "gives the bases)");
-  if (!lowerOptions.placeIn.empty() && !lowerOptions.placeOut.empty())
-    return fail("--place-in and --place-out exclude each other");
-  if (lowerOptions.printLowered == "-")
-    return fail("--print-lowered needs a file (stdout is the report)");
-  if (encodeOptions.modelTrailOut == "-")
-    return fail("--model-trail-out needs a file (stdout is the report)");
-  if (reachOptions.seed.getNumOccurrences() && !reachOptions.fuzz)
-    return fail("--reach-seed is the seed of --reach-fuzz");
-  if (!reachOptions.programs.empty() &&
-      (!reachOptions.corpus.empty() || reachOptions.fuzz ||
-       !reachOptions.witness.empty() || reachOptions.rlimit ||
-       reachOptions.incremental.getNumOccurrences() ||
-       reachOptions.query.getNumOccurrences()))
-    return fail("--reach-programs writes the R_T programs and exits: not "
-                "with --reach-corpus, --reach-fuzz, --reach-witness, "
-                "--reach-rlimit, --reach-incremental or --reach-query");
   // the corpus, read before any work
   std::vector<sea::CorpusEntryText> reachCorpusEntries;
   for (const std::string &c : reachOptions.corpus) {
@@ -2096,51 +1975,6 @@ int main(int argc, char **argv) {
     if (failed(sea::readCorpus(c, reachCorpusEntries, error)))
       return fail("--reach-corpus: " + error);
   }
-  if (reach && (smt2Options.queryOut() || smt2Options.vcgenOnly))
-    return fail("--reach runs its own queries: not with --smt2, --terms or "
-                "--vcgen-only");
-  if (encodeOptions.foldTopEqs && reach)
-    return fail("--vc-fold-top-eqs: not with --reach (its targets are "
-                "block guards the trail may eliminate)");
-  if (encodeOptions.canonicalSumsNeg.getNumOccurrences() &&
-      !encodeOptions.canonicalSums)
-    return fail("--vc-canonical-sums-neg needs --vc-canonical-sums");
-  if (encodeOptions.canonicalSumsEq.getNumOccurrences() &&
-      !encodeOptions.canonicalSums)
-    return fail("--vc-canonical-sums-eq needs --vc-canonical-sums");
-  if (encodeOptions.canonicalSumsInner.getNumOccurrences() &&
-      !encodeOptions.canonicalSums)
-    return fail("--vc-canonical-sums-inner needs --vc-canonical-sums");
-  if (reach && lowerOptions.sinkAssumes)
-    return fail("--reach: --sink-assumes moves every assume before the "
-                "assertion, which changes what reaches a target");
-  if (reach && (memoryOptions.ptrCompanion == CompanionMode::Assume ||
-                memoryOptions.ptrCompanion == CompanionMode::Check))
-    return fail("--reach: --ptr-companion=assume|check is not supported "
-                "(use exact or off)");
-  if (reach && reachOptions.rlimit && !solveOptions.z3Family())
-    return fail("--reach-rlimit is a z3 limit (--solver=z3 or arena)");
-  if (solveOptions.backend != Backend::Arena &&
-      (solveOptions.arenaEffort.getNumOccurrences() ||
-       solveOptions.arenaDropDefs.getNumOccurrences() ||
-       !solveOptions.arenaLog.empty()))
-    return fail("--arena-effort, --arena-drop-defs and --arena-log need "
-                "--solver=arena");
-  if (solveOptions.arenaEffort != "full" && solveOptions.arenaEffort != "fast")
-    return fail("--arena-effort: full or fast, not '" +
-                solveOptions.arenaEffort + "'");
-  if (memLimitOptions.plant && !memLimitOptions.limit)
-    return fail("--mem-limit-plant needs --mem-limit");
-  if (!memLimitOptions.plantPhase.empty() && !memLimitOptions.limit)
-    return fail("--mem-limit-plant-phase needs --mem-limit");
-  // the report is entered again through the fault handler only when it
-  // runs outside it (Yices's callback): inside it SIGSEGV is blocked
-  // (--mem-limit-plant-fault), and with address space left the fault is a
-  // crash
-  if (memLimitOptions.plantHitFault &&
-      (!memLimitOptions.limit || !memLimitOptions.plantYices))
-    return fail("--mem-limit-plant-hit-fault needs --mem-limit and "
-                "--mem-limit-plant-yices");
   const bool splitOn = splitOptions.parts();
   // --seam-stats; the per-part counters (alias.open.*, row.*) are part of a
   // split's report
@@ -2150,10 +1984,7 @@ int main(int argc, char **argv) {
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
-  if (logMem.on(sea::log::Flow) || watchOptions.maxNodes ||
-      watchOptions.maxRss || !watchOptions.testHit.empty()) {
-    if (watchOptions.traceInterval < 0)
-      return fail("--mem-trace-interval: a number of seconds >= 0");
+  if (memWatchOn) {
     sea::MemWatchOptions mo;
     mo.interval = watchOptions.traceInterval;
     mo.top = watchOptions.top;
@@ -2166,8 +1997,6 @@ int main(int argc, char **argv) {
                        "(/proc/self/statm), which cannot be read here");
       return 1;
     }
-    if (watchOptions.step == 0)
-      return fail("--mem-watch-step: a number > 0");
     mo.step = watchOptions.step;
     memWatch.emplace(logMem, mo,
                      [&](sea::MemWatch::Budget b, uint64_t limit,
@@ -2596,24 +2425,7 @@ int main(int argc, char **argv) {
   // --recover-asserts: SeaHorn's error block -> one assert per edge into
   // it, on the program as exported, before every other pass
   // (docs/design/RecoverAsserts.md, "Where it runs")
-  if (checksOptions.recoverAssertsMarkers && !checksOptions.recoverAsserts) {
-    sea::diag::error("vc.recover-asserts-config",
-                     "--recover-asserts-markers needs --recover-asserts");
-    return 1;
-  }
   if (checksOptions.recoverAsserts) {
-    if (!lowerOptions.lower)
-      return fail("--recover-asserts needs --lower (the recovered program "
-                  "has one assert per site, not the BMC form)");
-    if (checksOptions.inb || checksOptions.align || checksOptions.ptrIndex ||
-        checksOptions.shadowStart) {
-      sea::diag::error("vc.recover-asserts-job",
-                       "--recover-asserts is not with --check-inb, "
-                       "--check-align, --check-ptr-index or "
-                       "--check-shadow-start: the job drops the program's "
-                       "asserts");
-      return 1;
-    }
     // several programs recovered: each line names its program
     unsigned recovered = 0;
     for (auto p : module->getOps<sea::ProgramOp>())
@@ -2652,40 +2464,6 @@ int main(int argc, char **argv) {
   // --summarize-loops: summarized loops first, before the loops file and
   // the unrolling see them (docs/design/PureLoops.md); refused ones stay
   if (unrollOptions.summarizeLoops) {
-    if (!lowerOptions.lower) {
-      sea::diag::error("vc.summarize-loops-config",
-                       "--summarize-loops needs --lower (the summarized "
-                       "program is lowered like any other)");
-      return 1;
-    }
-    // jobs whose sat or part answers mean something else, or that rerun
-    // the original: not yet with summaries
-    std::string with;
-    if (replayOptions.original)
-      with = "--replay-original";
-    else if (checksOptions.inb)
-      with = "--check-inb";
-    else if (checksOptions.splitAsserts)
-      with = "--split-asserts";
-    else if (reach)
-      with = "--reach";
-    if (!with.empty()) {
-      sea::diag::error("vc.summarize-loops-job",
-                       "--summarize-loops is not with " + with +
-                           " (a counterexample of the summarized program "
-                           "reads fresh values the original does not have)");
-      return 1;
-    }
-    // an unsat under --seam rests on A-INB, discharged by --check-inb,
-    // which has no job for a summarized program yet
-    // (docs/design/PureLoops.md, "Summaries: first slice")
-    if (seamOptions.seam) {
-      sea::diag::error("summarize.seam",
-                       "--summarize-loops with --seam: an unsat would rest "
-                       "on A-INB, and --check-inb, its discharge, does not "
-                       "run on a summarized program yet");
-      return 1;
-    }
     uint64_t summarized = 0, refused = 0;
     for (auto p : module->getOps<sea::ProgramOp>()) {
       if (!inputOptions.program.empty() &&
@@ -2731,80 +2509,10 @@ int main(int argc, char **argv) {
           failed(sea::inlineLoops(p)))
         return 1;
   if (unrollOptions.bound.getNumOccurrences()) {
-    if (!lowerOptions.lower)
-      return fail("--unroll needs --lower (the unrolled program is not in "
-                  "BMC form)");
     if (replayOptions.original) {
       for (auto p : module->getOps<sea::ProgramOp>())
         sea::tagAsserts(p);
       loopedOriginal = module->clone();
-    }
-    // --unroll-check-cuts with a job (Unroll.md, "Composition with a
-    // job"): the cut check asks whether an execution the job considers
-    // reaches a cut. --check-inb: the cut query of its instrumented
-    // program; --reach (=checks): the cuts are targets of the run. Every
-    // other job is refused, with its reason.
-    if (unrollOptions.checkCuts) {
-      std::string with, why;
-      if (checksOptions.align || checksOptions.ptrIndex ||
-          checksOptions.shadowStart) {
-        with = checksOptions.align      ? "--check-align"
-               : checksOptions.ptrIndex ? "--check-ptr-index"
-                                        : "--check-shadow-start";
-        why = "not composed: the job instruments the program inside the "
-              "lowering, and no cut query is made there (no use yet)";
-      }
-      if (checksOptions.ptrIndexAssumeAsserts) {
-        with = "--check-ptr-index-assume-asserts";
-        why = "a diagnostic, never a discharge: no answer for the cut "
-              "check to extend past the bound";
-      }
-      if (lowerOptions.rangeFold == sea::RangeFoldMode::Check) {
-        with = "--range-fold=check";
-        why = "its answer is about the folds of the unrolled program's own "
-              "lowering, not about executions past the bound: nothing rests "
-              "on the bound";
-      }
-      if (memoryOptions.ptrCompanion == CompanionMode::Check) {
-        with = "--ptr-companion=check";
-        why = "its property is in the encoding (the split pointer loads), "
-              "not in a program a cut query can be made of";
-      }
-      if (reach && !reachKinds.checks) {
-        with = "--reach=" + reachKinds.text();
-        why = "a cut is a check target (its sea.unreachable), and the "
-              "lowering merges a cut into a block with other ops; --reach "
-              "with kind checks has every cut as a target";
-      }
-      if (reach && !reachOptions.only.empty()) {
-        with = "--reach-only";
-        why = "every cut must be a target of the run";
-      }
-      if (reach && reachOptions.foldFacts) {
-        with = "--reach-fold-facts";
-        why = "sea-prune-edges turns the edge into a cut into an assume (a "
-              "cut reaches no assert), so a reachable cut would leave the "
-              "targets";
-      }
-      if (reach && !reachOptions.programs.empty()) {
-        with = "--reach-programs";
-        why = "it writes programs and answers no target";
-      }
-      if (smt2Options.vcgenOnly || smt2Options.smt2 ||
-          !splitOptions.values.empty() || !splitOptions.leaves.empty() ||
-          splitOptions.pick || splitOptions.candidates) {
-        with = smt2Options.vcgenOnly ? "--vcgen-only"
-               : smt2Options.smt2    ? "--smt2"
-                                     : "--split*";
-        why = "no answer to check the cuts after";
-      }
-      if (!with.empty()) {
-        sea::diag::error("unroll.cut-check-job",
-                         "--unroll-check-cuts with " + with + ": " + why +
-                             " (docs/design/Unroll.md, \"Composition with a "
-                             "job\")");
-        return 1;
-      }
     }
     // --program: only the selected program (the others are not verified);
     // each program its own bounds: the file's, then the command line's
@@ -2831,10 +2539,6 @@ int main(int argc, char **argv) {
     // --reach: only the list of cuts (they are targets of the run; no cut
     // query, no job; Unroll.md, "Composition with a job")
     if (unrollOptions.checkCuts && reach) {
-      if (!unrollOptions.cutQueryArgs.empty() ||
-          unrollOptions.cutQueryFromRound.getNumOccurrences())
-        return fail("--x-cut-query-arg / --x-cut-query-from-round: under "
-                    "--reach there is no cut query job");
       for (auto p : module->getOps<sea::ProgramOp>())
         if (inputOptions.program.empty() ||
             p.getSymName() == inputOptions.program) {
@@ -2880,28 +2584,7 @@ int main(int argc, char **argv) {
       if (!unrollOptions.cutQueryArgs.empty())
         sea::diag::warn("vc.test-hook", "--x-cut-query-arg: options passed to "
                                         "the cut query only (test hook)");
-      // the cut query's job is a safety job: no job of its own (the test
-      // hook must not bring one in: it would drop the cut asserts)
-      for (StringRef t :
-           llvm::concat<const std::string>(cutArgs, cutLateArgs)) {
-        auto [name, value] = t.ltrim('-').split('=');
-        if (name == "check-inb" || name == "check-align" ||
-            name == "check-ptr-index" || name == "check-shadow-start" ||
-            name == "check-ptr-index-assume-asserts" || name == "reach" ||
-            ((name == "range-fold" || name == "ptr-companion") &&
-             value == "check"))
-          if (!(t.contains('=') &&
-                (value == "false" || value == "0" || value == "off")))
-            return fail("--unroll-check-cuts: the cut query's job is a "
-                        "safety job; '" +
-                        t + "' would replace its cut asserts");
-      }
     }
-  } else if (unrollOptions.checkCuts) {
-    return fail("--unroll-check-cuts needs --unroll");
-  } else if (!unrollOptions.at.empty() || !unrollOptions.boundsFile.empty()) {
-    return fail("--unroll-at and --unroll-bounds need --unroll (the bound of "
-                "the loops they do not name; there is no default)");
   } else if (Operation *loop = [&]() -> Operation * {
                for (auto p : module->getOps<sea::ProgramOp>())
                  if (inputOptions.program.empty() ||
@@ -3028,97 +2711,8 @@ int main(int argc, char **argv) {
   if (program && failed(lemmaEngines(program, reach, checksOptions.splitAsserts,
                                      solveOptions, z3Params)))
     return 1;
-  if ((!seamOptions.premises || seamOptions.outOfObject.getNumOccurrences() ||
-       !seamOptions.rowExpand || !seamOptions.rowGroup ||
-       !seamOptions.shadowIndex || !seamOptions.cancelNeg ||
-       !seamOptions.shadowKeyIn || !seamOptions.shadowKeyAligned ||
-       !seamOptions.shadowKeyCopy || seamOptions.checkInbPremise ||
-       !seamOptions.layout || !seamOptions.arm || !seamOptions.pruneSize0 ||
-       seamOptions.wide || seamOptions.wideIteOpen || !seamOptions.leafSplit ||
-       seamOptions.leafSplitPartial || seamOptions.pullIndex ||
-       seamOptions.offsetLeaves.getNumOccurrences() ||
-       seamOptions.resolveIteNodes || seamOptions.pullConcat ||
-       seamOptions.congruence.getNumOccurrences() ||
-       memoryOptions.ptrCompanion != CompanionMode::Off ||
-       !seamOptions.storeMap || !seamOptions.simplify) &&
-      !seamOptions.seam)
-    return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
-                "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
-                "--seam-shadow-key-in, --seam-shadow-key-aligned, "
-                "--seam-shadow-key-copy, "
-                "--seam-check-inb-premise, --seam-layout, --seam-prune-size0, "
-                "--seam-wide, --seam-wide-ite-open, --seam-leaf-split, "
-                "--seam-leaf-split-partial, --seam-offset-leaves, "
-                "--seam-arm, --seam-pull-index, --seam-resolve-ite-nodes, "
-                "--seam-pull-concat, --seam-congruence, --ptr-companion, "
-                "--seam-store-map and "
-                "--seam-simplify need "
-                "--seam");
-  if (seamOptions.words != WordsMode::Off && !seamOptions.seam)
-    return fail("--seam-words needs --seam");
-  if (seamCheckOptions.wordsCheck && seamOptions.words == WordsMode::Off)
-    return fail("--words-check needs --seam-words");
-  // the rules of the Ackermann and narrowing options, and what --check-inb
-  // refuses (OptionRules.h): every violated one is reported
-  const bool yicesOneShot = solveOptions.backend == Backend::Yices &&
-                            llvm::is_contained(solveOptions.yicesConfig,
-                                               std::string("mode=one-shot"));
-  const sea::vcrun::OptionCheck optionCheck(
-      {ackOptions, narrowOptions, seamOptions.seam,
-       /*seamWords=*/seamOptions.words != WordsMode::Off,
-       /*noSolve=*/smt2Options.queryOut() || smt2Options.vcgenOnly,
-       /*reach=*/reach,
-       /*yicesOneShot=*/yicesOneShot,
-       /*split=*/splitOn || splitOptions.candidates,
-       /*checkInb=*/bool(checksOptions.inb), /*terms=*/bool(smt2Options.terms),
-       /*splitCandidates=*/bool(splitOptions.candidates)});
-  for (const auto &violation : optionCheck.violations())
-    (void)fail(violation.error);
-  if (!optionCheck.violations().empty())
-    return 1;
-  const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
-  const sea::vcrun::Checked<sea::vcrun::NarrowOptions> narrowOpts =
-      optionCheck.narrow();
-  if (!solveOptions.z3Logic.empty()) {
-    if (solveOptions.backend != Backend::Z3)
-      return fail("--z3-logic needs --solver=z3");
-    // the names the logic guard has a table for (LogicGuard.h): any other
-    // is refused, since the guard could not check the query against it
-    std::string why;
-    if (!sea::solver::parseLogic(solveOptions.z3Logic, why))
-      return fail("--z3-logic: unknown logic '" + solveOptions.z3Logic +
-                  "': " + why);
-  }
-  if (encodeOptions.joinCases && encodeOptions.join != sea::JoinEncoding::Ite)
-    return fail("--vc-join-cases builds the ite joins: needs --vc-join=ite");
-  if ((encodeOptions.casesReorder || encodeOptions.casesDropDefault) &&
-      !encodeOptions.joinCases)
-    return fail("--vc-cases-reorder and --vc-cases-drop-default rearrange "
-                "cases joins: need --vc-join-cases");
-  if (seamStats && !seamOptions.seam && !encodeOptions.simplify)
-    return fail("--seam-stats needs --seam or --simplify");
-  // the rewriter normalizes under --simplify, and under --seam unless
-  // --seam-simplify=0
-  // (--simplify with --seam would be ignored: refuse it instead)
-  if (seamOptions.seam && encodeOptions.simplify.getNumOccurrences() > 0)
-    return fail("--simplify is the normalization without SeaM; --seam has it "
-                "on by default (--seam-simplify=0 turns it off)");
-  const bool simplify =
-      seamOptions.seam ? seamOptions.simplify : encodeOptions.simplify;
-  if (encodeOptions.simplifyArrays &&
-      (seamOptions.seam || !encodeOptions.simplify))
-    return fail("--simplify-arrays needs --simplify without --seam");
-  if (encodeOptions.simplifyAckermann && !encodeOptions.simplifyArrays)
-    return fail("--simplify-ackermann needs --simplify-arrays");
-  if (encodeOptions.simplifyAckermann &&
-      !seamReportOptions.rewriteLog.empty() &&
-      !seamReportOptions.rewriteLogArrays)
-    return fail("--simplify-ackermann with --rewrite-log needs "
-                "--rewrite-log-arrays (the step is of the arrays layer)");
-  if (encodeOptions.simplifyFixpointCheck && !simplify)
-    return fail("--simplify-fixpoint-check needs --simplify (or --seam with "
-                "its simplification)");
-  const bool lambdaMem = memoryOptions.encoding == MemEncoding::Lambda;
+  const bool simplify = given.normalizes();
+  const bool lambdaMem = memoryOptions.lambda();
   // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
   const sea::BoxSetKeep boxSetKeep =
       lambdaMem          ? sea::BoxSetKeep::All
@@ -3126,139 +2720,23 @@ int main(int argc, char **argv) {
                                 ? sea::BoxSetKeep::SeamAll
                                 : sea::BoxSetKeep::SeamSymbolic)
                          : sea::BoxSetKeep::None;
-  if (lambdaMem && (seamOptions.seam || encodeOptions.simplify))
-    return fail("--mem=lambda is an alternative to --seam / --simplify "
-                "(docs/design/Lambda.md): not with them");
-  if (lambdaMem && encodeOptions.join != sea::JoinEncoding::Ite)
-    return fail("vc.lambda-join: --mem=lambda needs --vc-join=ite (an "
-                "equality of memories is not specified for lambdas)");
-  if (lambdaMem && solveOptions.backend != Backend::Z3)
-    return fail("vc.lambda-unsupported: --mem=lambda needs --solver=z3 "
-                "(the Yices and Bitwuzla marshalers refuse lambdas; the "
-                "arena takes bit-vectors only)");
   // case splitting (sea/VC/Split.h)
   gSplitRun = splitOn;
-  if (splitOptions.candidates) {
-    if (splitOn)
-      return fail("--split-candidates lists split targets without solving: "
-                  "not with --split, --split-leaves or --split-auto");
-    if (smt2Options.queryOut() || reach || lambdaMem)
-      return fail("--split-candidates: not with --smt2, --terms, --reach or "
-                  "--mem=lambda");
-    if (!seamOptions.seam)
-      return fail("--split-candidates ranks SeaM's open alias questions: "
-                  "needs --seam");
-    if (splitOptions.maxParts.getNumOccurrences() ||
-        splitOptions.check.getNumOccurrences() ||
-        splitOptions.checkRlimit.getNumOccurrences() ||
-        splitOptions.stopOnSat.getNumOccurrences() ||
-        !splitOptions.smt2.empty())
-      return fail("--split-candidates splits nothing: --split-max-parts, "
-                  "--split-check, --split-check-rlimit, --split-stop-on-sat "
-                  "and --split-smt2 need --split, --split-leaves or "
-                  "--split-auto");
-    // they run after a solve, which --split-candidates never reaches
-    if (seamCheckOptions.check.getNumOccurrences() ||
-        seamCheckOptions.eqAudit.getNumOccurrences())
-      return fail("--split-candidates solves nothing: not with --seam-check "
-                  "or --eq-audit");
-  } else if (splitOptions.candidatesMax.getNumOccurrences()) {
-    return fail("--split-candidates-max needs --split-candidates");
-  }
-  if (!splitOn && !splitOptions.candidates &&
-      (splitOptions.maxParts.getNumOccurrences() ||
-       splitOptions.maxPaths.getNumOccurrences() ||
-       splitOptions.check.getNumOccurrences() ||
-       splitOptions.checkRlimit.getNumOccurrences() ||
-       splitOptions.stopOnSat.getNumOccurrences() ||
-       !splitOptions.smt2.empty()))
-    return fail("--split-max-parts, --split-max-paths, --split-check, "
-                "--split-check-rlimit, --split-stop-on-sat and --split-smt2 "
-                "need --split, --split-leaves or --split-auto "
-                "(--split-max-paths: or --split-candidates)");
-  if (slowOptions.iteStats && splitOn)
-    return fail("--ite-stats reports one encoding: not with --split, "
-                "--split-leaves or --split-auto (each part is an encoding)");
-  if (!slowOptions.iteStats && slowOptions.iteStatsMax.getNumOccurrences())
-    return fail("--ite-stats-max needs --ite-stats");
-  if (encodeOptions.foldTopEqs && ackOpts->relaxGiven())
-    return fail("--vc-fold-top-eqs: not with --ack-relax (its rounds "
-                "rebuild the lowered query)");
-  if (encodeOptions.foldTopEqs && !simplify)
-    return fail("--vc-fold-top-eqs needs --simplify (on under --seam): "
-                "the substituted query is simplified again");
-  // --vc-fold-top-eqs: on by default where it applies; an explicit =true
-  // where it does not is an error above, =false turns it off. A written
-  // query (--smt2, --split-smt2) is folded too: it is equisatisfiable
-  // with the VC, not equivalent, and the model trail extends its models;
-  // the query comparisons pass =false
-  // (docs/design/FoldTopEqs.md, "Default")
-  const char *foldTopEqsStatus = "on";
-  if (encodeOptions.foldTopEqs.getNumOccurrences())
-    foldTopEqsStatus = encodeOptions.foldTopEqs ? "on" : "off-flag";
-  else if (reach)
-    foldTopEqsStatus = "off-reach";
-  else if (ackOpts->relaxGiven())
-    foldTopEqsStatus = "off-ack-relax";
-  else if (!simplify)
-    foldTopEqsStatus = "off-no-simplify";
-  const bool foldTopEqs = StringRef(foldTopEqsStatus) == "on";
-  if (!encodeOptions.modelTrailOut.empty() && !foldTopEqs)
-    return fail(std::string("--model-trail-out needs the fold of "
-                            "--vc-fold-top-eqs (vc.fold-top-eqs-status: ") +
-                foldTopEqsStatus + ")");
-  if (encodeOptions.foldConcatIte.getNumOccurrences() && !foldTopEqs)
-    return fail(std::string("--vc-fold-concat-ite needs the fold of "
-                            "--vc-fold-top-eqs (vc.fold-top-eqs-status: ") +
-                foldTopEqsStatus + ")");
-  if (splitOn && (smt2Options.queryOut() || reach || lambdaMem))
-    return fail("--split, --split-leaves and --split-auto: not with --smt2 "
-                "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
-  if (!splitOptions.plant.empty() && splitOptions.plant != "drop-case" &&
-      splitOptions.plant != "wrong-value")
-    return fail("--x-split-plant: drop-case or wrong-value");
-  if (splitOptions.pick && !seamOptions.seam)
-    return fail("--split-auto ranks SeaM's open alias questions: needs --seam");
-  if (splitOn && !splitOptions.maxParts)
-    return fail("--split-max-parts must be at least 1");
-  const bool checkOn = seamCheckOptions.check.getNumOccurrences() > 0;
-  const bool auditOn = seamCheckOptions.eqAudit.getNumOccurrences() > 0;
+  const char *foldTopEqsStatus = given.foldTopEqsStatus();
+  const bool foldTopEqs = given.foldsTopEqs();
+  const bool checkOn = seamCheckOptions.checkOn();
+  const bool auditOn = seamCheckOptions.auditOn();
   unsigned auditSample = 200;
-  if (auditOn && !seamCheckOptions.eqAudit.empty() &&
-      StringRef(seamCheckOptions.eqAudit).getAsInteger(10, auditSample))
-    return fail("--eq-audit=N needs a number");
-  if (auditOn && !seamOptions.seam)
-    return fail("--eq-audit needs --seam");
+  (void)seamCheckOptions.parseSample(seamCheckOptions.eqAudit, auditSample);
+  unsigned checkSample = 0; // 0: every firing
+  (void)seamCheckOptions.parseSample(seamCheckOptions.check, checkSample);
   const bool trailOn = !seamReportOptions.trail.empty() ||
                        !seamReportOptions.trace.empty() || checkOn || auditOn;
-  if (trailOn && !seamOptions.seam && !encodeOptions.simplify)
-    return fail("--seam-trail, --seam-trace and --seam-check need --seam or "
-                "--simplify");
-  if (!seamReportOptions.rewriteLog.empty()) {
-    if (seamOptions.seam || !encodeOptions.simplify)
-      return fail("--rewrite-log needs --simplify without --seam (SeaM's "
-                  "rewriting keeps its own trail, --seam-trail)");
-    if (reach || splitOn || splitOptions.candidates || checksOptions.inb ||
-        unrollOptions.checkCuts || lambdaMem)
-      return fail("--rewrite-log writes one log per process: not with "
-                  "--reach, --split*, --check-inb, --unroll-check-cuts or "
-                  "--mem=lambda");
-  }
-  if (seamReportOptions.trailText && seamReportOptions.trail.empty())
-    return fail("--seam-trail-text needs --seam-trail");
-  if (seamCheckOptions.cost && !checkOn)
-    return fail("--seam-check-cost needs --seam-check");
-  unsigned checkSample = 0; // 0: every firing
-  if (checkOn && !seamCheckOptions.check.empty() &&
-      StringRef(seamCheckOptions.check).getAsInteger(10, checkSample))
-    return fail("--seam-check=N needs a number");
   expr::SeaMOptions::PlantBug plantBug = expr::SeaMOptions::PlantBug::None;
   if (seamCheckOptions.plantBug == "sub.const")
     plantBug = expr::SeaMOptions::PlantBug::SubConst;
   else if (seamCheckOptions.plantBug == "row.store-hit")
     plantBug = expr::SeaMOptions::PlantBug::RowStoreHit;
-  else if (!seamCheckOptions.plantBug.empty())
-    return fail("--seam-plant-bug: sub.const or row.store-hit");
   // the trail outlives the runs (a run without the premises may follow the
   // first)
   expr::RewriteTrail trail;
@@ -3345,69 +2823,6 @@ int main(int argc, char **argv) {
   // overflow predicate (a query with one would be arena-unsupported).
   bool nativeMulOverflow = solveOptions.backend != Backend::Yices &&
                            solveOptions.backend != Backend::Arena;
-  // --check-inb: instrument, split, and run each part as a job of its own;
-  // --split-asserts: split the program's own asserts, the same way
-  // --split-asserts-only selects a part of --split-asserts (this is the
-  // config check only: given empty, with --split-asserts, it is a syntax
-  // error)
-  if (checksOptions.splitAssertsOnly.getNumOccurrences() &&
-      !checksOptions.splitAsserts) {
-    sea::diag::error("vc.split-asserts-config",
-                     "--split-asserts-only needs --split-asserts (it selects "
-                     "one of its parts)");
-    return 1;
-  }
-  if (checksOptions.splitAsserts) {
-    if (!program)
-      return fail(inputOptions.program.empty()
-                      ? "no sea.program in input"
-                      : "no program named '" + inputOptions.program + "'");
-    if (!lowerOptions.lower) {
-      sea::diag::error("vc.split-asserts-config",
-                       "--split-asserts needs --lower (each part is "
-                       "lowered, then checked as its own query)");
-      return 1;
-    }
-    std::string with;
-    if (checksOptions.inb)
-      with = "--check-inb";
-    else if (checksOptions.align)
-      with = "--check-align";
-    else if (checksOptions.ptrIndex)
-      with = "--check-ptr-index";
-    else if (checksOptions.shadowStart)
-      with = "--check-shadow-start";
-    else if (reach)
-      with = "--reach";
-    else if (lowerOptions.rangeFold == sea::RangeFoldMode::Check)
-      with = "--range-fold=check";
-    else if (memoryOptions.ptrCompanion == CompanionMode::Check)
-      with = "--ptr-companion=check";
-    else if (unrollOptions.checkCuts)
-      with = "--unroll-check-cuts";
-    else if (replayOptions.original)
-      with = "--replay-original";
-    // the check-inb job's own options, which the split does not read
-    else if (checksOptions.inbDir.getNumOccurrences())
-      with = "--check-inb-dir";
-    else if (checksOptions.inbKeep.getNumOccurrences())
-      with = "--check-inb-keep";
-    else if (checksOptions.inbStatic.getNumOccurrences())
-      with = "--check-inb-static";
-    else if (checksOptions.inbMaxTime.getNumOccurrences())
-      with = "--check-inb-max-time";
-    else if (checksOptions.inbRangeFold.getNumOccurrences())
-      with = "--check-inb-range-fold";
-    if (!with.empty()) {
-      sea::diag::error("vc.split-asserts-job",
-                       "--split-asserts is not with " + with +
-                           ": a job of its own, whose property is not the "
-                           "program's asserts, a check the parts do not "
-                           "compose, or an option of the --check-inb job "
-                           "(docs/design/RecoverAsserts.md)");
-      return 1;
-    }
-  }
   // --merge-witnesses: exact for the safety query only; a job that turns
   // asserts into assumes (--split-asserts' parts), drops them for checks of
   // its own (--check-*, --range-fold=check, --ptr-companion=check), checks
@@ -3435,35 +2850,9 @@ int main(int argc, char **argv) {
                           " (exact for the safety query only)");
     }
   }
+  // --check-inb: instrument, split, and run each part as a job of its own;
+  // --split-asserts: split the program's own asserts, the same way
   if (checksOptions.inb || checksOptions.splitAsserts) {
-    if (!program)
-      return fail(inputOptions.program.empty()
-                      ? "no sea.program in input"
-                      : "no program named '" + inputOptions.program + "'");
-    if (checksOptions.inb && (!lowerOptions.lower || !seamOptions.seam ||
-                              ackOpts->lower != sea::vcrun::AckMode::Off)) {
-      sea::diag::error("vc.check-inb-config",
-                       "--check-inb runs with --lower --seam "
-                       "--ackermannize=off (the premises of each check's "
-                       "part are justified by the checks before it; the "
-                       "Ackermann lowering uses A-INB itself)");
-      return 1;
-    }
-    // --ptr-companion=check replaces the property of the query (every
-    // split pointer load's guard, not the program's assertions): in a
-    // part it would drop the part's bounds check
-    if (checksOptions.inb &&
-        (checksOptions.align || checksOptions.ptrIndex ||
-         checksOptions.shadowStart || reach ||
-         lowerOptions.rangeFold == sea::RangeFoldMode::Check ||
-         memoryOptions.ptrCompanion == CompanionMode::Check)) {
-      sea::diag::error("vc.check-jobs",
-                       "--check-inb is a job of its own: not with "
-                       "--check-align, --check-ptr-index, "
-                       "--check-shadow-start, --reach, --range-fold=check "
-                       "or --ptr-companion=check");
-      return 1;
-    }
     if (checksOptions.inb && !sea::isAbstract(program)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb needs an abstract program (pointers "
@@ -3475,24 +2864,6 @@ int main(int argc, char **argv) {
     if (checksOptions.splitAsserts)
       jo.kind = sea::checkinb::JobOptions::Kind::SplitAsserts;
     const std::string jobName = jo.prefix().str();
-    // --split / --split-leaves in the parts: each part numbers its values
-    // and blocks itself (and uniques NameLoc names among its own values),
-    // so a value or block name may select different values in two parts.
-    // Refused; a position or a site means the same in every part
-    for (const auto *sels : {&splitOptions.values, &splitOptions.leaves})
-      for (const std::string &sel : *sels)
-        if (StringRef(sel).starts_with("%") ||
-            StringRef(sel).starts_with("^")) {
-          sea::diag::error(
-              "vc.split-job-name",
-              "split selector '" + sel + "': under --" + jobName +
-                  " each part numbers its values and blocks itself, so a "
-                  "name may select different values in two parts; select "
-                  "by @<file>:<line>[:<col>] or nd.<site>, which mean the "
-                  "same in every part (docs/design/Split.md, \"Finding "
-                  "targets\")");
-          return 1;
-        }
     jo.self = llvm::sys::fs::getMainExecutable(
         argv[0], reinterpret_cast<void *>(&printSolverVersions));
     jo.dir = checksOptions.splitAsserts
@@ -3511,13 +2882,10 @@ int main(int argc, char **argv) {
     if (checksOptions.splitAssertsOnly.getNumOccurrences()) {
       sea::checkinb::AssertSelector sel;
       std::string why;
-      if (!sea::checkinb::parseAssertSelector(checksOptions.splitAssertsOnly,
-                                              sel, why)) {
-        sea::diag::error("vc.split-asserts-only-syntax",
-                         "--split-asserts-only='" +
-                             checksOptions.splitAssertsOnly + "': " + why);
-        return 1;
-      }
+      const bool parsed = sea::checkinb::parseAssertSelector(
+          checksOptions.splitAssertsOnly, sel, why);
+      assert(parsed && "split-asserts-only-syntax");
+      (void)parsed;
       jo.only = std::move(sel);
     }
     // --seam: a part's sat whose replay fails is classified on the abstract
@@ -3539,29 +2907,19 @@ int main(int argc, char **argv) {
         sea::diag::error("vc.config-read", toString(std::move(e)));
         return 1;
       }
-      std::string bad;
-      if (!sea::checkinb::partArguments(
-              ArrayRef<const char *>(expanded).drop_front(), jo.partArgs,
-              bad)) {
-        sea::diag::error(jobName + ".unsupported", "--" + jobName + ": " + bad);
-        return 1;
-      }
+      sea::checkinb::partArguments(
+          ArrayRef<const char *>(expanded).drop_front(), jo.partArgs);
 #ifdef WITH_YICES2
       constexpr bool haveYices = true;
 #else
       constexpr bool haveYices = false;
 #endif
       std::vector<std::string> ignored;
-      std::string defaultsError;
       // --split-asserts: the parts run with the command line's solver and
       // options, as the one query would
-      if (checksOptions.inb &&
-          !sea::checkinb::partDefaults(jo.partArgs, haveYices, jo.solverName,
-                                       jo.solverReason, jo.roArraysNote,
-                                       ignored, defaultsError)) {
-        sea::diag::error("check-inb.z3-logic", "--check-inb: " + defaultsError);
-        return 1;
-      }
+      if (checksOptions.inb)
+        sea::checkinb::partDefaults(jo.partArgs, haveYices, jo.solverName,
+                                    jo.solverReason, jo.roArraysNote, ignored);
       // once, at the job: z3-only options given with another solver
       if (!ignored.empty())
         sea::diag::warn("check-inb.z3-option-ignored",
@@ -3732,13 +3090,6 @@ int main(int argc, char **argv) {
       sea::diag::error("vc.abstract-in", "--abstract-in: " + why);
       return 1;
     };
-    if (lowerOptions.lower)
-      return refuseAbstractIn("for a --split-asserts part, a lowered "
-                              "program (not with --lower)");
-    // the classification it serves is --seam's with its premises
-    if (!seamOptions.seam || !seamOptions.premises)
-      return refuseAbstractIn("only with --seam and its premises on (the "
-                              "replay failure it classifies is theirs)");
     if (!llvm::sys::fs::exists(checksOptions.abstractIn))
       return refuseAbstractIn("no such file: " + checksOptions.abstractIn);
     abstractModule = sea::parseInputFile(checksOptions.abstractIn, &context);
@@ -3793,26 +3144,6 @@ int main(int argc, char **argv) {
                     "--addr0-is-null=false changes the replays only: the VC "
                     "still identifies null with address 0 (placement puts "
                     "the null object there; assume.addr0-is-null: vc)");
-  if (lowerOptions.rangeFold == sea::RangeFoldMode::Check &&
-      (checksOptions.align || checksOptions.ptrIndex ||
-       checksOptions.shadowStart)) {
-    sea::diag::error("vc.check-jobs",
-                     "--range-fold=check is a job of its own (each check "
-                     "job drops the program's asserts): run one at a time");
-    return 1;
-  }
-  if (int(checksOptions.align) + int(checksOptions.ptrIndex) +
-          int(checksOptions.shadowStart) >
-      1) {
-    sea::diag::error("vc.check-jobs",
-                     "--check-align, --check-ptr-index and "
-                     "--check-shadow-start are separate jobs (each drops the "
-                     "program's asserts): run one at a time");
-    return 1;
-  }
-  if (checksOptions.shadowStart && !lowerOptions.lower)
-    return fail("--check-shadow-start needs --lower (the job instruments the "
-                "program in the lowering)");
   if (checksOptions.shadowStart && !sea::isAbstract(program)) {
     sea::diag::error("vc.check-shadow-start-config",
                      "--check-shadow-start needs an abstract program "
@@ -4343,12 +3674,10 @@ int main(int argc, char **argv) {
       for (const std::string &text : reachOptions.only) {
         sea::checkinb::AssertSelector sel;
         std::string why;
-        if (!sea::checkinb::parseAssertSelector(
-                text, sel, why, sea::checkinb::SelectorKeys::Reach)) {
-          sea::diag::error("vc.reach-only-syntax",
-                           "--reach-only='" + text + "': " + why);
-          return 1;
-        }
+        const bool parsed = sea::checkinb::parseAssertSelector(
+            text, sel, why, sea::checkinb::SelectorKeys::Reach);
+        assert(parsed && "reach-only-syntax");
+        (void)parsed;
         sels.push_back(std::move(sel));
       }
       std::vector<bool> keep(reachTargets.size(), false);
@@ -5351,9 +4680,7 @@ int main(int argc, char **argv) {
     // its second step, after the Ackermann lowering; the model trail
     sea::TopConstEliminator trailElim;
     if (foldTopEqs) {
-      if (!sem.simplifies())
-        return fail("--vc-fold-top-eqs needs --simplify (on under --seam): "
-                    "the substituted query is simplified again");
+      assert(sem.simplifies() && "fold-top-eqs-simplify");
       sem.setTrailContext("fold-top-eqs");
       if (encodeOptions.foldTopEqsNoBaseSkip)
         sea::diag::warn("vc.fold-top-eqs-no-base-skip",
@@ -5794,8 +5121,7 @@ int main(int argc, char **argv) {
     expr::Expr preBoundary = originsOn ? query : expr::Expr();
     Phase solverTermPhase("solver-term");
     if (seamOptions.words != WordsMode::Off) {
-      if (!sem.seamRewriter())
-        return fail("--seam-words needs --seam");
+      assert(sem.seamRewriter() && "seam-words-needs-seam");
       std::string why;
       expr::Expr before = query;
       words->recordReads(seamCheckOptions.wordsCheck);
@@ -6235,28 +5561,15 @@ int main(int argc, char **argv) {
     // the same point (docs/design/Arena.md, "The BV slice"); the query is
     // not changed
     expr::arena::rw::Policy policy;
-    if (!expr::arena::rw::parsePolicy(slowOptions.arenaPolicy, policy))
-      return fail("--x-arena-policy: unknown policy '" +
-                  slowOptions.arenaPolicy + "'");
+    (void)expr::arena::rw::parsePolicy(slowOptions.arenaPolicy, policy);
     expr::arena::rw::SchedTuning arenaTune;
     arenaTune.revisit = !slowOptions.arenaNoRevisit;
     arenaTune.fanoutRevisit = !slowOptions.arenaNoFanoutRevisit;
     arenaTune.lookahead = !slowOptions.arenaNoLookahead;
-    if (!expr::arena::rw::parseTies(slowOptions.arenaTies, arenaTune.ties))
-      return fail("--x-arena-ties: unknown order '" + slowOptions.arenaTies +
-                  "'");
+    (void)expr::arena::rw::parseTies(slowOptions.arenaTies, arenaTune.ties);
     expr::arena::LogFiles arenaFiles(slowOptions.arenaLog);
-    if (!expr::arena::parseLogDumps(slowOptions.arenaDumps, arenaFiles))
-      return fail("--x-arena-dumps: a list of terms and smt2, not '" +
-                  slowOptions.arenaDumps + "'");
+    (void)expr::arena::parseLogDumps(slowOptions.arenaDumps, arenaFiles);
     arenaFiles.inputByRef = slowOptions.arenaLogInputRef;
-    if (slowOptions.arenaLogInputRef && !arenaFiles.terms)
-      return fail("--x-arena-log-input-ref needs --x-arena-dumps with terms");
-    if ((slowOptions.arenaDumps.getNumOccurrences() ||
-         slowOptions.arenaLogInputRef) &&
-        slowOptions.arenaLog.empty())
-      return fail("--x-arena-dumps and --x-arena-log-input-ref need "
-                  "--x-arena-log");
     if (slowOptions.arenaCompare) {
       expr::arena::Comparison cmp =
           expr::arena::compare(efac, vcgen.baseRegistry(), query,
@@ -6266,26 +5579,11 @@ int main(int argc, char **argv) {
       if (cmp.verdict == "log-error")
         return fail("--x-arena-log: cannot write the files of " +
                     slowOptions.arenaLog);
-    } else if (!slowOptions.arenaLog.empty()) {
-      return fail("--x-arena-log needs --x-arena-compare");
-    } else if (slowOptions.arenaPolicy.getNumOccurrences()) {
-      return fail("--x-arena-policy needs --x-arena-compare");
-    } else if (slowOptions.arenaNoRevisit.getNumOccurrences() ||
-               slowOptions.arenaNoFanoutRevisit.getNumOccurrences() ||
-               slowOptions.arenaNoLookahead.getNumOccurrences() ||
-               slowOptions.arenaTies.getNumOccurrences()) {
-      return fail("--x-arena-no-revisit, --x-arena-no-fanout-revisit, "
-                  "--x-arena-no-lookahead and --x-arena-ties need "
-                  "--x-arena-compare");
     }
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)
     std::optional<expr::CanonicalSums::Stats> canonStats;
     if (encodeOptions.canonicalSums) {
-      if (encodeOptions.defs != VcDefs::Inline)
-        return fail("--vc-canonical-sums is not combined with --vc-defs: "
-                    "the canonical form flattens the nested and named sums "
-                    "(docs/design/CanonicalSums.md)");
       expr::CanonicalSums canon(encodeOptions.negForm(solveOptions.backend),
                                 encodeOptions.canonicalSumsEq,
                                 encodeOptions.canonicalSumsInner);

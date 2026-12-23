@@ -14,6 +14,7 @@
 
 #include "sea/Support/HelpPages.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
 
 #include <cstdint>
@@ -105,6 +106,15 @@ struct SeamCheckOptions {
       "eq-audit-shapes",
       llvm::cl::desc("--eq-audit: shapes printed per level; default 8"),
       llvm::cl::init(8), llvm::cl::cat(category), sea::helpPageOnly};
+
+  bool checkOn() const { return check.getNumOccurrences() > 0; }
+  bool auditOn() const { return eqAudit.getNumOccurrences() > 0; }
+  /// N of --seam-check=N or --eq-audit=N in \p sample, which keeps its value
+  /// without one; false if it is not a number.
+  static bool parseSample(const llvm::cl::opt<std::string> &option,
+                          unsigned &sample) {
+    return option.empty() || !llvm::StringRef(option).getAsInteger(10, sample);
+  }
 };
 
 } // namespace sea::vcrun

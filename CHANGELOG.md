@@ -13,14 +13,26 @@
   `narrow-check*` lines of a retried run are printed only when it has an
   invalid check, between `check-retried-run: begin (<reason>)` and
   `check-retried-run: end`.
-- `sea-vc`: a command line that violates several of the conditions on
-  `--ack-own`, `--ack-arm`, `--ack-cells-plan`, `--ack-relax*`,
-  `--narrow-offsets` and `--narrow-check` gets an error for each (with
-  `--format=jsonl`, a record), no longer for the first one only. Those of
-  `--narrow-offsets`, and `--ack-relax` with a split, are now reported before
-  the errors about `--z3-logic`, `--vc-join-cases`, `--mem=lambda`,
-  `--split-candidates` and the other options checked after `--ack-*`. The
-  exit status is 1, as before.
+- `sea-vc`: a command line that breaks several rules between options (or
+  gives options values they do not take) gets an error for each (with
+  `--format=jsonl`, a record), no longer for the first one only. The exit
+  status is 1 and the wording is the same, as before. The rules are checked
+  before the input is read, so their errors come in a new order and before
+  an error about the input, a `--unroll-bounds` file or a `--z3-param` that
+  z3 rejects, and no pass has run or printed. In particular:
+  - the rules of `--x-arena-*`, `--reach-only`, `--abstract-in` and
+    `--vc-canonical-sums` with `--vc-defs` were checked during the run: a
+    run that ended before (`--vcgen-only`, `--max-nodes`) is now refused, and
+    so are `--check-inb` and `--split-asserts` with `--abstract-in`, which
+    they dropped, and with bad `--x-arena-*` options when no part is left to
+    solve;
+  - `tool.version` is printed before the errors about `--z3-param`,
+    `--yices-param`, `--yices-config` and `--z3-aig-max-memory`; `--agent`
+    and `--help-page` answer whatever these options say;
+  - the last value of an option counts: `--smt2 --smt2=false` is not refused
+    with `--check-inb` and `--split-asserts`, nor `--check-align
+    --check-align=false` or `--range-fold=check --range-fold=off` with
+    `--unroll-check-cuts`.
 - `sea-vc`: `--ack-own` with `--seam-words` prints `vc.ack-own:
   off-seam-words`, as `--ack-arm` does (see the fix below), and no
   `vc.ackermann-own-*`, `vc.ack-own-indices`, `vc.ack-own-boundary-indices`,

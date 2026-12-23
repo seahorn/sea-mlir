@@ -151,6 +151,8 @@ struct MemoryOptions {
       llvm::cl::desc(
           "--mem=lambda: also simplify the whole query with z3; default off"),
       llvm::cl::init(false), llvm::cl::cat(category), sea::helpPageOnly};
+
+  bool lambda() const { return encoding == MemEncoding::Lambda; }
 };
 
 } // namespace sea::vcrun

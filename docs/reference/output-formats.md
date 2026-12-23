@@ -1148,6 +1148,9 @@ response file cl cannot expand (recursive)) is one record of level
 `notes` its other lines and the pointer to `--help` and `--agent`. When
 one command line has both a usage error and an option value error, the
 record names the first, and the value error stays on stderr.
+Options that do not go together, or a value an option does not take, are
+a record of level `error` for each broken rule, with a tag when the rule
+has one; the input is not read.
 
 What stays on stderr as text under jsonl: an option's value error, which
 LLVM's command-line parser prints itself (`sea-vc: for the --print

@@ -446,13 +446,16 @@ listed as `wrap-flags` in `split-asserts.under` (RangeFold.md).
 
 `--split-asserts` needs `--lower` (`vc.split-asserts-config`) and is
 refused with `--check-inb`, `--check-align`, `--check-ptr-index`,
-`--reach`, `--range-fold=check`, `--ptr-companion=check`,
+`--check-shadow-start`, `--reach`, `--range-fold=check`, `--ptr-companion=check`,
 `--unroll-check-cuts`, `--replay-original` and the options only the
 `--check-inb` job reads (`--check-inb-dir`, `--check-inb-keep`,
-`--check-inb-static`, `--check-inb-max-time`) (`vc.split-asserts-job`),
-and by `--summarize-loops`: jobs whose property is not the program's
-asserts, checks the parts do not compose yet, or options the split would
-ignore. `--split-asserts-dir`
+`--check-inb-static`, `--check-inb-max-time`, `--check-inb-range-fold`)
+(`vc.split-asserts-job`), and by `--summarize-loops`: jobs whose property
+is not the program's asserts, checks the parts do not compose yet, or
+options the split would ignore. It is also refused with an option that
+writes one output every part would share (`split-asserts.unsupported`; the
+list is in CheckInb.md) and with `--split` / `--split-leaves` by a value or
+block name (`vc.split-job-name`). `--split-asserts-dir`
 keeps the parts and the manifest, as `--check-inb-dir` does.
 
 ### Checking one assert
