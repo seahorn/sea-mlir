@@ -29,7 +29,7 @@ A record:
 # replay: sea-vc --config=./rec p.mlir
 # the replay leaves out the options that write files (`not replayed` below), and may end otherwise without them: to have them, add them to the replay command, with new names
 # command line: sea-vc p.mlir --config=seam --timeout 60 --print-lowered=low.mlir --config-out=rec
-# version: sea-mlir 0.14.0 (v0.14.0)
+# version: sea-mlir 0.15.0 (v0.15.0)
 # version: z3 5.5.0.0
 # input: p.mlir sha256=b63f72ae...
 # from --config=seam (/usr/share/sea-mlir/profiles/seam.cfg)

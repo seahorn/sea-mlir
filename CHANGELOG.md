@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
+
+A minor release with the pins of 0.14.0 (docs/Release.md, "Version numbers
+of the 0.x preview"). Breaking: `sea-vc` refuses an option given without the
+option that makes it act, which it ignored before; drop the option or add
+the other one, also in profiles. New: `--show-config` prints the options
+given and where each comes from, `--config-out=<file>` writes a record from
+which `--config` replays the run (docs/agents/sea-vc/config.md), a command
+line that breaks several rules gets an error for each, and an option of a
+solver that does not run gets a warning. The pass
+`sea-drop-fresh-memhavoc` is no longer quadratic on a program with many
+memhavocs and no loops. Fixes: a run that is repeated without a
+premise no longer counts the unproven checks of the abandoned run, and
+`--mem-limit` keeps a z3 memory limit given in another spelling. Some output
+formats change; the entries under "Changes that affect parsers of the
+output" list them.
 
 ### Changes that affect parsers of the output
 
