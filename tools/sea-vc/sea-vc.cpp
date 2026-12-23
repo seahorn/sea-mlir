@@ -1209,19 +1209,19 @@ static std::vector<std::string> profileDirs(const char *argv0) {
   return dirs;
 }
 
-/// --config: takes the --config options out of \p argv and returns the
-/// arguments to parse: argv[0], each config's options in order, then the
-/// rest of the command line (cl::opt keeps the last value: later configs,
-/// then the command line, win). \p loaded gets the resolved paths. False
-/// (after a diagnostic) if a config cannot be found or read.
-static bool expandConfigs(int argc, char **argv, StringSaver &saver,
+/// --config: takes the --config options out of \p argv (response files read)
+/// and returns the arguments to parse: argv[0], each config's options in order,
+/// then the rest of the command line (cl::opt keeps the last value: later
+/// configs, then the command line, win). \p loaded gets the resolved paths.
+/// False (after a diagnostic) if a config cannot be found or read.
+static bool expandConfigs(ArrayRef<const char *> argv, StringSaver &saver,
                           BumpPtrAllocator &alloc,
                           SmallVectorImpl<const char *> &out,
                           std::vector<std::string> &loaded) {
   SmallVector<StringRef> names;
   SmallVector<const char *> rest;
   bool positional = false;
-  for (int i = 1; i < argc; ++i) {
+  for (size_t i = 1; i < argv.size(); ++i) {
     StringRef a = argv[i];
     if (!positional && a == "--")
       positional = true;
@@ -1231,7 +1231,7 @@ static bool expandConfigs(int argc, char **argv, StringSaver &saver,
         names.push_back(opt);
         continue;
       }
-      if (opt == "config" && i + 1 < argc) {
+      if (opt == "config" && i + 1 < argv.size()) {
         names.push_back(argv[++i]);
         continue;
       }
@@ -1801,18 +1801,29 @@ int main(int argc, char **argv) {
   struct Summary {
     ~Summary() { sea::diag::printSummary(); }
   } summary;
+  // response files (@file): read once, here, and not again by cl (a pipe can
+  // be read once). After an error (a recursive one) the arguments go to cl as
+  // they are: it meets the error too, and reports it.
+  BumpPtrAllocator configAlloc;
+  StringSaver configSaver(configAlloc);
+  SmallVector<const char *> typed(argv, argv + argc);
+  {
+    cl::ExpansionContext ectx(configAlloc, cl::TokenizeGNUCommandLine);
+    if (Error e = ectx.expandResponseFiles(typed)) {
+      consumeError(std::move(e));
+      typed.assign(argv, argv + argc);
+    }
+  }
   // diagnostics follow --format from the start (jsonl: diag records): the
   // command line's, before the --config files are read, then the last one
   // of the options read so far (docs/reference/output-formats.md)
   sea::diag::setFormat(
-      sea::diag::formatOption(ArrayRef<const char *>(argv + 1, argv + argc))
+      sea::diag::formatOption(ArrayRef<const char *>(typed).drop_front())
           .value_or(sea::out::Format::Text));
   // --config files: their options first, then the command line's
-  BumpPtrAllocator configAlloc;
-  StringSaver configSaver(configAlloc);
   SmallVector<const char *> args;
   std::vector<std::string> configsLoaded;
-  if (!expandConfigs(argc, argv, configSaver, configAlloc, args, configsLoaded))
+  if (!expandConfigs(typed, configSaver, configAlloc, args, configsLoaded))
     return 1;
   sea::setVersionPrinter("sea-vc", printSolverVersions);
   // the library's options: --log / --log-file under output (--log with a
@@ -2571,14 +2582,7 @@ int main(int argc, char **argv) {
           return 1;
         cutList = std::move(*cs);
       }
-      SmallVector<const char *> expanded(args.begin(), args.end());
-      cl::ExpansionContext ectx(configAlloc, cl::TokenizeGNUCommandLine);
-      if (Error e = ectx.expandResponseFiles(expanded)) {
-        sea::diag::error("vc.config-read", toString(std::move(e)));
-        return 1;
-      }
-      sea::cutcheck::jobArguments(ArrayRef<const char *>(expanded).drop_front(),
-                                  cutArgs);
+      sea::cutcheck::jobArguments(ArrayRef(args).drop_front(), cutArgs);
       cutLateArgs.assign(unrollOptions.cutQueryArgs.begin(),
                          unrollOptions.cutQueryArgs.end());
       if (!unrollOptions.cutQueryArgs.empty())
@@ -2901,14 +2905,7 @@ int main(int argc, char **argv) {
     // options of the job itself, so a part runs the same from any directory and
     // with any profile path
     {
-      SmallVector<const char *> expanded(args.begin(), args.end());
-      cl::ExpansionContext ectx(configAlloc, cl::TokenizeGNUCommandLine);
-      if (Error e = ectx.expandResponseFiles(expanded)) {
-        sea::diag::error("vc.config-read", toString(std::move(e)));
-        return 1;
-      }
-      sea::checkinb::partArguments(
-          ArrayRef<const char *>(expanded).drop_front(), jo.partArgs);
+      sea::checkinb::partArguments(ArrayRef(args).drop_front(), jo.partArgs);
 #ifdef WITH_YICES2
       constexpr bool haveYices = true;
 #else

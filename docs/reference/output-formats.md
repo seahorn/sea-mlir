@@ -1139,9 +1139,10 @@ options, so the error of a `--config` file (`vc.config-not-found`,
 `--config` file applies once that file is read (to a later file's error
 and to the usage errors); one on the command line wins over it. Of
 several, the last wins: `--format=jsonl` and `--format jsonl` (one dash
-or two) count alike; options after `--` and in a response file (`@file`)
-are not read for it. A `--format` taken as the space-separated value of
-another option (`--log-file --format jsonl`) is still read as `--format`.
+or two) count alike; options after `--` are not read for it, nor, but by
+`sea-vc`, those in a response file (`@file`). A `--format` taken as the
+space-separated value of another option (`--log-file --format jsonl`) is
+still read as `--format`.
 A usage error (an unknown option, too many positional arguments, a
 response file cl cannot expand (recursive)) is one record of level
 `error` without a tag: `message` is cl's first line without `<tool>: `,

@@ -56,6 +56,9 @@
 
 ### Changes
 
+- `sea-vc` reads response files (`@file`) once, before it looks for
+  `--config`: a `--config` in one is now read, and was ignored without a word
+  before.
 - Fix: `sea-vc --check-inb` and `--split-asserts` refuse an option value with
   a newline or `<CFGDIR>` (`vc.config-value`). The parts read another value,
   or other options, from their `parts.cfg`.
