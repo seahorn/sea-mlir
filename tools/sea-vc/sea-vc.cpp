@@ -16,10 +16,12 @@
 #include "CellsPlanStep.h"
 #include "CheckInbJob.h"
 #include "EqAudit.h"
+#include "InputOptions.h"
 #include "MemWatch.h"
 #include "NarrowCheck.h"
 #include "NarrowStep.h"
 #include "OptionRules.h"
+#include "OutputOptions.h"
 #include "OwnStep.h"
 #include "RelaxStep.h"
 #include "RunMode.h"
@@ -184,26 +186,10 @@ static cl::OptionCategory *const helpPageCategories[] = {
     &catSolve,  &catSmt2,      &catEncode, &catLower, &catUnroll, &catMemory,
     &catSeam,   &catAckermann, &catChecks, &catSplit, &catReach,  &catReplay,
     &catOutput, &catSlow,      &catConfig, &catUf};
-static cl::opt<std::string>
-    inputFilename(cl::Positional, cl::desc("<input .mlir>"), cl::init("-"));
 
-static cl::opt<std::string> programName(
-    "program",
-    cl::desc("Program to check; default: the only one (several: an error)"),
-    cl::value_desc("name"), sea::helpMain, cl::cat(catSolve));
-
-static cl::list<std::string> linkFiles(
-    "link",
-    cl::desc("Side file of sea.func macros to link (repeatable); default none"),
-    cl::value_desc("file"), sea::helpMain, cl::cat(catSolve));
-
-static cl::opt<bool> linkOverrideUf(
-    "link-override-uf",
-    cl::desc("With --link: a definition replaces a sea.uf declaration of its "
-             "name (warning link.uf-overridden); axioms over it are "
-             "proved as lemmas against the body (sea-vc); default off: "
-             "link.uf-defined"),
-    sea::helpPageOnly, cl::cat(catUf));
+// the options, one struct per group (<Group>Options.h)
+static sea::vcrun::InputOptions inputOptions{catSolve, catUf, catConfig};
+static sea::vcrun::OutputOptions outputOptions{catOutput};
 
 using sea::solver::Backend;
 static cl::opt<Backend>
@@ -1366,17 +1352,6 @@ static bool hitRlimit(sea::solver::Solver &s, uint64_t rlimit,
          (r == "timeout" && !(timeoutSec && sec >= timeoutSec));
 }
 
-static cl::opt<sea::out::Format> outFormat(
-    "format", cl::desc("stdout format: text (default) or jsonl"),
-    cl::init(sea::out::Format::Text),
-    cl::values(
-        clEnumValN(sea::out::Format::Text, "text",
-                   "`key: value` lines (default)"),
-        clEnumValN(
-            sea::out::Format::Jsonl, "jsonl",
-            "one JSON object per line (docs/reference/output-formats.md)")),
-    sea::helpMain, cl::cat(catOutput));
-
 /// stdout: every line goes through it (sea/Support/Output.h); set in main
 static sea::out::Emitter *gOut = nullptr;
 
@@ -1402,18 +1377,13 @@ static bool gSplitRun = false;
 /// text lines of stdout (stat records under --format=jsonl)
 static raw_ostream &vout() { return gOut->lines(); }
 
-static cl::opt<bool> brunchStats(
-    "brunch-stats",
-    cl::desc("Also print BRUNCH_STAT <key> <value> lines; default off"),
-    cl::init(false), cl::cat(catOutput));
-
 /// The lines \p add adds to a report, on \p os (BRUNCH_STAT lines with
 /// --brunch-stats)
 static void printStats(raw_ostream &os,
                        llvm::function_ref<void(sea::stats::Report &)> add) {
   sea::stats::Report r;
   add(r);
-  r.print(os, brunchStats);
+  r.print(os, outputOptions.brunchStats);
 }
 /// The same on vout(): the text lines, or the stat records of jsonl.
 static void printStats(llvm::function_ref<void(sea::stats::Report &)> add) {
@@ -1775,7 +1745,7 @@ class HandlerNote {
 public:
   /// `textLine`: one `key: value k=v ...` line, no newline.
   void set(StringRef textLine) {
-    std::string line = outFormat == sea::out::Format::Jsonl
+    std::string line = outputOptions.format == sea::out::Format::Jsonl
                            ? sea::out::parseLine(textLine).json()
                            : textLine.str();
     line += '\n';
@@ -1895,7 +1865,7 @@ static void writeMemCurOp(int fd) {
   t.putNum(memCurOpIndex.load(std::memory_order_relaxed));
   t.put(" at=");
   rawLoc(t, op->getLoc());
-  if (outFormat != sea::out::Format::Jsonl) {
+  if (outputOptions.format != sea::out::Format::Jsonl) {
     t.put("\n");
     (void)!::write(fd, t.b, t.n);
     return;
@@ -2179,14 +2149,14 @@ static volatile int *volatile gPlantNull = nullptr;
   static const char jbres[] =
       "{\"kind\":\"stat\",\"key\":\"result\",\"value\":\"unknown\","
       "\"brunch\":true,\"text\":\"BRUNCH_STAT result unknown\"}\n";
-  const bool jsonl = outFormat == sea::out::Format::Jsonl;
+  const bool jsonl = outputOptions.format == sea::out::Format::Jsonl;
   if (step(2) && !gResultPrinted) {
     gResultPrinted = true;
     if (jsonl)
       (void)!::write(1, jres, sizeof(jres) - 1);
     else
       (void)!::write(1, res, sizeof(res) - 1);
-    if (brunchStats && !gSplitRun) {
+    if (outputOptions.brunchStats && !gSplitRun) {
       if (jsonl)
         (void)!::write(1, jbres, sizeof(jbres) - 1);
       else
@@ -2261,7 +2231,7 @@ static volatile int *volatile gPlantNull = nullptr;
   const bool settled = gResultPrinted;
   if (!settled) {
     gResultPrinted = true;
-    if (outFormat == sea::out::Format::Jsonl)
+    if (outputOptions.format == sea::out::Format::Jsonl)
       (void)!::write(1, jmsg, sizeof(jmsg) - 1);
     else
       (void)!::write(1, msg, sizeof(msg) - 1);
@@ -2272,7 +2242,7 @@ static volatile int *volatile gPlantNull = nullptr;
       "{\"kind\":\"diag\",\"level\":\"warning\",\"tag\":\"vc.unknown\","
       "\"message\":\"the solver returned unknown (memout)\",\"text\":"
       "\"Warning: the solver returned unknown (memout) [vc.unknown]\"}\n";
-  if (outFormat == sea::out::Format::Jsonl)
+  if (outputOptions.format == sea::out::Format::Jsonl)
     (void)!::write(1, jerr, sizeof(jerr) - 1);
   else
     (void)!::write(2, err, sizeof(err) - 1);
@@ -2517,12 +2487,6 @@ static void memLimitExhaustAddressSpace() {
   ::_exit(8);
 }
 
-static cl::list<std::string>
-    configFiles("config",
-                cl::desc("Read options from a config file or profile name "
-                         "(repeatable); default none"),
-                cl::value_desc("file|name"), sea::helpMain, cl::cat(catConfig));
-
 /// The directories a bare --config name is looked up in, in order.
 static std::vector<std::string> profileDirs(const char *argv0) {
   std::vector<std::string> dirs;
@@ -2716,24 +2680,6 @@ static cl::opt<std::string> splitSmt2(
     "split-smt2",
     cl::desc("Write part N's query to <prefix>.part<N>.smt2; default none"),
     cl::value_desc("prefix"), cl::cat(catSplit));
-
-// --agent: the router; --agent=<topic>: one workflow topic; --agent=all:
-// everything (tools/sea-vc/AgentGuideText.h)
-static cl::opt<std::string> agent(
-    "agent",
-    cl::desc(
-        "Print the agent guide (=<topic>: one topic) and exit; default none"),
-    cl::ValueOptional, cl::value_desc("topic"), sea::helpMain,
-    cl::cat(catOutput));
-
-// --help-page: the list of pages; --help-page=<page>: a category's options,
-// with those --help leaves out (sea/Support/HelpPages.h)
-static cl::opt<std::string>
-    helpPage("help-page",
-             cl::desc("List the help pages (=<page>: print one) and "
-                      "exit; default none"),
-             cl::ValueOptional, cl::value_desc("page"), sea::helpMain,
-             cl::cat(catOutput));
 
 // --help: the pointer to --agent first (the overview) and last; the
 // overview's second line names the help pages (built in main, once every
@@ -3294,7 +3240,7 @@ int main(int argc, char **argv) {
                                        " Options: sea-vc --help."))
     return 1;
   // the parsed --format (the pre-scan's choice, unless it misread one)
-  sea::diag::setFormat(outFormat);
+  sea::diag::setFormat(outputOptions.format);
   if (!diagKindPrefix.empty())
     sea::diag::setKindPrefix(diagKindPrefix);
   for (const std::string &kv :
@@ -3346,19 +3292,21 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  if (helpPage.getNumOccurrences())
-    return sea::runHelpPage(errs(), helpPages, helpPage);
-  if (agent.getNumOccurrences()) {
+  if (outputOptions.helpPage.getNumOccurrences())
+    return sea::runHelpPage(errs(), helpPages, outputOptions.helpPage);
+  if (outputOptions.agent.getNumOccurrences()) {
     sea::AgentGuide guide{"sea-vc", seavc::kAgentRouter, seavc::kAgentTopics};
-    return sea::runAgentGuide(outs(), errs(), guide, agent, argv[0]);
+    return sea::runAgentGuide(outs(), errs(), guide, outputOptions.agent,
+                              argv[0]);
   }
   // --smt2 / --terms in text: stdout is the query, so every statistic and
   // info line of the emitter goes to stderr (the query is written to outs())
   sea::out::Emitter emitter(
-      queryOut() && outFormat == sea::out::Format::Text ? errs() : outs(),
-      outFormat);
+      queryOut() && outputOptions.format == sea::out::Format::Text ? errs()
+                                                                   : outs(),
+      outputOptions.format);
   gOut = &emitter;
-  sea::log::setFormat(outFormat);
+  sea::log::setFormat(outputOptions.format);
   // --mlir-timing: reported on stderr when main returns
   mlir::DefaultTimingManager timing;
   mlir::applyDefaultTimingManagerCLOptions(timing);
@@ -3667,18 +3615,18 @@ int main(int argc, char **argv) {
   // with --link the input may call macros of a side file: verified once
   // linked (sea::linkFiles)
   OwningOpRef<ModuleOp> module = sea::parseInputFile(
-      inputFilename, &context, &splitInputNames, linkFiles.empty());
+      inputOptions.file, &context, &splitInputNames, inputOptions.link.empty());
   if (!module)
     return 1;
   // --link: the side files' macros, before the inlining (PureFunctions.md,
   // section 4)
-  if (!linkFiles.empty()) {
+  if (!inputOptions.link.empty()) {
     FailureOr<unsigned> funcs =
-        sea::linkFiles(*module, linkFiles, linkOverrideUf);
+        sea::linkFiles(*module, inputOptions.link, inputOptions.linkOverrideUf);
     if (failed(funcs))
       return 1;
-    gOut->lines() << "link: files=" << linkFiles.size() << " funcs=" << *funcs
-                  << "\n";
+    gOut->lines() << "link: files=" << inputOptions.link.size()
+                  << " funcs=" << *funcs << "\n";
   }
   // procedures: every seaimp.call inlined, the procedures dropped, before
   // the axioms, the lemmas, the macros and any copy kept for replay
@@ -4023,9 +3971,11 @@ int main(int argc, char **argv) {
     // several programs recovered: each line names its program
     unsigned recovered = 0;
     for (auto p : module->getOps<sea::ProgramOp>())
-      recovered += programName.empty() || p.getSymName() == programName;
+      recovered += inputOptions.program.empty() ||
+                   p.getSymName() == inputOptions.program;
     for (auto p : module->getOps<sea::ProgramOp>()) {
-      if (!programName.empty() && p.getSymName() != programName)
+      if (!inputOptions.program.empty() &&
+          p.getSymName() != inputOptions.program)
         continue;
       PassManager pm(&context, sea::ProgramOp::getOperationName());
       pm.addPass(sea::createRecoverAssertsPass(recoverAssertsMarkers));
@@ -4091,7 +4041,8 @@ int main(int argc, char **argv) {
     }
     uint64_t summarized = 0, refused = 0;
     for (auto p : module->getOps<sea::ProgramOp>()) {
-      if (!programName.empty() && p.getSymName() != programName)
+      if (!inputOptions.program.empty() &&
+          p.getSymName() != inputOptions.program)
         continue;
       FailureOr<sea::SummarizeCounts> n = sea::summarizeLoops(p);
       if (failed(n))
@@ -4105,7 +4056,8 @@ int main(int argc, char **argv) {
   }
   if (!unrollLoopsOut.empty()) {
     for (auto p : module->getOps<sea::ProgramOp>())
-      if ((programName.empty() || p.getSymName() == programName) &&
+      if ((inputOptions.program.empty() ||
+           p.getSymName() == inputOptions.program) &&
           !p.getBody().empty()) {
         sea::UnrollHeadBounds at = fileBounds[p.getSymName().str()];
         for (const auto &[h, k] : cliBounds)
@@ -4126,9 +4078,9 @@ int main(int argc, char **argv) {
   // --program does not select get their sea.loop ops inlined (their CFG
   // loops stay, as those of a CFG program do; they are not verified), so
   // no pass of the lowering meets a sea.loop
-  if (lower && !programName.empty())
+  if (lower && !inputOptions.program.empty())
     for (auto p : module->getOps<sea::ProgramOp>())
-      if (p.getSymName() != programName && sea::findLoopOp(p) &&
+      if (p.getSymName() != inputOptions.program && sea::findLoopOp(p) &&
           failed(sea::inlineLoops(p)))
         return 1;
   if (unrollBound.getNumOccurrences()) {
@@ -4206,7 +4158,8 @@ int main(int argc, char **argv) {
     // --program: only the selected program (the others are not verified);
     // each program its own bounds: the file's, then the command line's
     for (auto p : module->getOps<sea::ProgramOp>()) {
-      if (!programName.empty() && p.getSymName() != programName)
+      if (!inputOptions.program.empty() &&
+          p.getSymName() != inputOptions.program)
         continue;
       sea::UnrollHeadBounds at = fileBounds[p.getSymName().str()];
       for (const auto &[h, k] : cliBounds)
@@ -4231,7 +4184,8 @@ int main(int argc, char **argv) {
         return fail("--x-cut-query-arg / --x-cut-query-from-round: under "
                     "--reach there is no cut query job");
       for (auto p : module->getOps<sea::ProgramOp>())
-        if (programName.empty() || p.getSymName() == programName) {
+        if (inputOptions.program.empty() ||
+            p.getSymName() == inputOptions.program) {
           cutProgram = p.getSymName().str();
           FailureOr<SmallVector<sea::UnrollCut>> cs = sea::unrollCuts(p);
           if (failed(cs))
@@ -4244,7 +4198,8 @@ int main(int argc, char **argv) {
       sea::copyFpEnv(*module, *cutModule);
       sea::copyUfDecls(*module, *cutModule);
       for (auto p : module->getOps<sea::ProgramOp>())
-        if (programName.empty() || p.getSymName() == programName) {
+        if (inputOptions.program.empty() ||
+            p.getSymName() == inputOptions.program) {
           cutModule->push_back(p->clone());
           // the cut query's sat is a reached cut (of the summarized
           // program, an over-approximation: still a cut to report), not
@@ -4296,7 +4251,8 @@ int main(int argc, char **argv) {
                 "the loops they do not name; there is no default)");
   } else if (Operation *loop = [&]() -> Operation * {
                for (auto p : module->getOps<sea::ProgramOp>())
-                 if (programName.empty() || p.getSymName() == programName)
+                 if (inputOptions.program.empty() ||
+                     p.getSymName() == inputOptions.program)
                    if (Operation *l = sea::findLoopOp(p))
                      return l;
                return nullptr;
@@ -4341,7 +4297,7 @@ int main(int argc, char **argv) {
   // checkinb::runJob, after which main returns.
   sea::ProgramOp program;
   for (auto p : module->getOps<sea::ProgramOp>()) {
-    if (!programName.empty() && p.getSymName() != programName)
+    if (!inputOptions.program.empty() && p.getSymName() != inputOptions.program)
       continue;
     if (program)
       return fail("several programs; pick one with --program");
@@ -4654,8 +4610,9 @@ int main(int argc, char **argv) {
   // checkAxiomConsistency add to it, no run does
   sea::vcrun::CheckResults checks;
   if (!program)
-    return fail(programName.empty() ? "no sea.program in input"
-                                    : "no program named '" + programName + "'");
+    return fail(inputOptions.program.empty()
+                    ? "no sea.program in input"
+                    : "no program named '" + inputOptions.program + "'");
   // memory updates without `inplace`: the VC is exact, but the interpreter
   // runs updates in place only, so no counterexample of this program
   // replays (a sat ends in the error vc.replay-impossible; the message
@@ -4726,9 +4683,9 @@ int main(int argc, char **argv) {
   }
   if (splitAssertsOpt) {
     if (!program)
-      return fail(programName.empty()
+      return fail(inputOptions.program.empty()
                       ? "no sea.program in input"
-                      : "no program named '" + programName + "'");
+                      : "no program named '" + inputOptions.program + "'");
     if (!lower) {
       sea::diag::error("vc.split-asserts-config",
                        "--split-asserts needs --lower (each part is "
@@ -4803,9 +4760,9 @@ int main(int argc, char **argv) {
   }
   if (checkInb || splitAssertsOpt) {
     if (!program)
-      return fail(programName.empty()
+      return fail(inputOptions.program.empty()
                       ? "no sea.program in input"
-                      : "no program named '" + programName + "'");
+                      : "no program named '" + inputOptions.program + "'");
     if (checkInb &&
         (!lower || !seam || ackOpts->lower != sea::vcrun::AckMode::Off)) {
       sea::diag::error("vc.check-inb-config",
@@ -4996,7 +4953,7 @@ int main(int argc, char **argv) {
     jo.ufAxiomInstances = axiomInstanceCount;
     jo.pairIterationProgram = pairIterationProgram;
     jo.pairIterationAsserts = pairIterationAsserts;
-    jo.source = inputFilename;
+    jo.source = inputOptions.file;
     for (int i = 1; i < argc; ++i)
       jo.jobArgs.push_back(argv[i]);
     jo.emitResult = [](llvm::StringRef v, int status) {
@@ -5756,9 +5713,9 @@ int main(int argc, char **argv) {
     rro.seed = reachSeed;
     sea::ReachOptions ropts;
     ropts.witnessDir = reachWitness;
-    ropts.programPath = inputFilename;
-    ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
-    ropts.linkOverrideUf = linkOverrideUf;
+    ropts.programPath = inputOptions.file;
+    ropts.linkFiles.assign(inputOptions.link.begin(), inputOptions.link.end());
+    ropts.linkOverrideUf = inputOptions.linkOverrideUf;
     ropts.lowered = lower;
     ropts.lemmas = loweredLemmas;
     ropts.addr0IsNull = addr0IsNull;
@@ -6093,7 +6050,7 @@ int main(int argc, char **argv) {
       used.useRun(o.run);
       sea::stats::Report r(sea::stats::Brunch::Parts);
       used.report(r);
-      r.printEach(vout(), brunchStats);
+      r.printEach(vout(), outputOptions.brunchStats);
     }
     gOut->flush();
     if (match || otherAssert)
@@ -7709,7 +7666,7 @@ int main(int argc, char **argv) {
           .kv("dropped", a.dropped)
           .kv("rewrite-timeouts", a.rewriteTimeouts)
           .kv("bv-check-time", llvm::formatv("{0:f3}", a.bvCheckSeconds).str());
-      r.print(vout(), brunchStats);
+      r.print(vout(), outputOptions.brunchStats);
     };
     // Backend::Bitwuzla without the library is an error (null solver)
     // \p limits: --timeout / --mem-limit (the solver of the verdict only)
@@ -8219,7 +8176,7 @@ int main(int argc, char **argv) {
     auto printSeamStats = [&](raw_ostream &os) {
       sea::stats::Report r(sea::stats::Brunch::Derived);
       seamReport(r);
-      r.print(os, brunchStats);
+      r.print(os, outputOptions.brunchStats);
     };
     // --eq-audit (tools/sea-vc/EqAudit.h): sampled undecided equalities,
     // each by the lowest level of facts that decides it. z3, with a timeout.
@@ -8319,7 +8276,7 @@ int main(int argc, char **argv) {
       audit.counters(r);
       r.line("eq-audit-time").seconds(watch.seconds());
       raw_string_ostream os(runChecks.audit);
-      r.printEach(os, brunchStats);
+      r.printEach(os, outputOptions.brunchStats);
     };
     // every recorded firing (or a sample) as a validity query,
     // `premise => lhs = rhs`, on the solver of the run. Runs after the
@@ -8738,7 +8695,7 @@ int main(int argc, char **argv) {
     {
       sea::stats::Report r;
       vcLines(r);
-      r.print(vout(), brunchStats);
+      r.print(vout(), outputOptions.brunchStats);
     }
     // the base registry (SeaM), in allocation order
     for (const expr::ObjectBase &o : vcgen.baseRegistry().objects()) {
@@ -8904,9 +8861,10 @@ int main(int argc, char **argv) {
       ropts.modelRuns = reachModelRuns;
       ropts.order = reachOrder;
       ropts.witnessDir = reachWitness;
-      ropts.programPath = inputFilename;
-      ropts.linkFiles.assign(linkFiles.begin(), linkFiles.end());
-      ropts.linkOverrideUf = linkOverrideUf;
+      ropts.programPath = inputOptions.file;
+      ropts.linkFiles.assign(inputOptions.link.begin(),
+                             inputOptions.link.end());
+      ropts.linkOverrideUf = inputOptions.linkOverrideUf;
       ropts.lowered = lower;
       ropts.lemmas = loweredLemmas;
       ropts.plantMismatch = reachPlant == "mismatch";
@@ -8983,7 +8941,7 @@ int main(int argc, char **argv) {
       relaxTimedOut = solved->timedOut;
       sea::stats::Report r;
       relaxStep.reportRounds(r);
-      r.print(vout(), brunchStats);
+      r.print(vout(), outputOptions.brunchStats);
       if (!consistencyRun && failed(relaxStep.writeQuery(*solver, smt2Dialect)))
         return Status::Error;
     } else {
@@ -9045,7 +9003,7 @@ int main(int argc, char **argv) {
                  : res == sea::solver::SolverResult::UNSAT ? "unsat"
                                                            : "unknown");
       gSolverReached = true;
-      r.print(vout(), brunchStats);
+      r.print(vout(), outputOptions.brunchStats);
     }
     printArenaStats();
     // a consistency run's answer, no replay
@@ -9073,7 +9031,7 @@ int main(int argc, char **argv) {
       sea::stats::Report r;
       if (sem.ptrIntChecking() && sem.companionChecked())
         r.line("seam.ptrint").value("holds");
-      r.print(vout(), brunchStats);
+      r.print(vout(), outputOptions.brunchStats);
       return consistencyDue ? RunOutcome::consistencyDue()
                             : RunOutcome(Answer::Unsat);
     }
@@ -9102,7 +9060,7 @@ int main(int argc, char **argv) {
           // the solver's own limit: in solve (the new-handler's note line)
           r.line("mem-limit-phase").value("solve");
         }
-        r.printEach(vout(), brunchStats);
+        r.printEach(vout(), outputOptions.brunchStats);
       }
       // where to go next: the split targets, when the normalized query
       // has open alias questions to attribute, or else Ackermann
@@ -9187,13 +9145,13 @@ int main(int argc, char **argv) {
                             sem.seamRewriter()->rules().ownExecIncomplete()));
         r.line("vc.ackermann-stride-exec-overflow")
             .value(accessOrigins.execOverflow);
-        r.print(vout(), brunchStats);
+        r.print(vout(), outputOptions.brunchStats);
       }
       strideBroken = probe.strideBroken();
       if (strideBroken) {
         sea::stats::Report r;
         r.line("vc.ackermann-stride-broken").value(strideBroken);
-        r.print(vout(), brunchStats);
+        r.print(vout(), outputOptions.brunchStats);
       }
     }
     if (sem.companionAssumed()) {
@@ -10563,7 +10521,7 @@ int main(int argc, char **argv) {
   {
     sea::stats::Report r;
     r.line("status").value(rc).brunch(sea::stats::Brunch::Value).brunchOnly();
-    r.print(statOut(), brunchStats);
+    r.print(statOut(), outputOptions.brunchStats);
   }
   return rc;
 }
