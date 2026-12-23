@@ -152,6 +152,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_group  # noqa: E402
+
 
 def as_ptr_index(text, rng, strides=(1,), in_bounds=True):
     """Each `p = sea.ptr.add b, o : T, i32` as `p = sea.ptr.index b [i]
@@ -1273,11 +1276,9 @@ def run(sea_vc, path, flags, solver):
     # a run over the budget is a timeout result (a failure of the program,
     # reported), not a crash of the fuzzer
     try:
-        r = subprocess.run(
+        r = run_group.run(
             [sea_vc, path, "--lower", f"--solver={solver}", "--widen-memory=0"] + flags,
-            capture_output=True,
-            text=True,
-            timeout=RUN_TIMEOUT,
+            RUN_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
         return "timeout", -1, f"timed out after {RUN_TIMEOUT} s", ""
@@ -1362,7 +1363,7 @@ def leaves_object(sea_run, path, plain_out):
     args = [sea_run, path, "--missing=error"]
     for m in re.finditer(r"^nondet: site=(\d+) .* value=(\d+)", plain_out, re.M):
         args.append(f"--input={m.group(1)}={m.group(2)}")
-    r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    r = run_group.run(args, 120)
     if "memory access out of bounds" in r.stdout + r.stderr:
         return True
     st = re.search(r"^status: (\S+)", r.stdout, re.M)
@@ -1585,6 +1586,7 @@ def main():
         "(whitespace-separated, e.g. --seam-stride)",
     )
     args = ap.parse_args()
+    run_group.forward_signals()
     try:
         ptr_index_strides = tuple(int(x) for x in args.ptr_index_strides.split(","))
     except ValueError:

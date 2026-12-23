@@ -101,6 +101,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_group  # noqa: E402
 import seavc_flags  # noqa: E402
 
 AGENT = """\
@@ -583,9 +584,7 @@ class Z3:
             t.write(text)
         cmd = [self.path, f"rlimit={self.rlimit}", f"-T:{self.timeout}", "-st", t.name]
         try:
-            z = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=self.timeout + 30
-            )
+            z = run_group.run(cmd, self.timeout + 30)
         except subprocess.TimeoutExpired:
             return "unknown:timeout"
         finally:
@@ -676,11 +675,8 @@ INB = re.compile(r"seam\.(?:premises|inb): \S+ accesses=(\d+) conditions=(\d+)")
 
 def run(binary, f, args, timeout):
     try:
-        p = subprocess.run(
-            [binary, f] + seavc_flags.no_fold(binary) + args + ["--smt2"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+        p = run_group.run(
+            [binary, f] + seavc_flags.no_fold(binary) + args + ["--smt2"], timeout
         )
     except subprocess.TimeoutExpired:
         return None, None
@@ -772,6 +768,7 @@ def main():
     counts = {k: 0 for k in CLASSES}
     by_exists = by_hints = 0
     inb = [0, 0, 0, 0]
+    run_group.forward_signals()
     with cf.ThreadPoolExecutor(a.par) as ex:
         for job, cls, details, io, iN in ex.map(lambda f: one(f, a), files):
             counts[cls] += 1

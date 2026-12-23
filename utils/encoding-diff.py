@@ -66,6 +66,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_group  # noqa: E402
 import seavc_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -371,7 +372,7 @@ def query(a, path, flags, alias, drops=()):
             *flags,
         ]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=a.timeout)
+            r = run_group.run(cmd, a.timeout)
         except subprocess.TimeoutExpired:
             raise Failure(f"sea-vc timed out on {path}") from None
         if r.returncode or not low.exists():
@@ -519,11 +520,8 @@ def compare(a, left, right):
                 )
             )
         try:
-            r = subprocess.run(
-                [a.z3, f"rlimit={a.rlimit}", f"-T:{a.timeout}", f.name],
-                capture_output=True,
-                text=True,
-                timeout=a.timeout + 30,
+            r = run_group.run(
+                [a.z3, f"rlimit={a.rlimit}", f"-T:{a.timeout}", f.name], a.timeout + 30
             )
         except subprocess.TimeoutExpired:
             return "unknown", ""
@@ -627,6 +625,7 @@ def main():
     if len(a.files) % 2:
         ap.error("an even number of files: LEFT RIGHT pairs")
     seavc_flags.require((a.sea_vc,), 1)
+    run_group.forward_signals()
     counts = dict.fromkeys(
         (
             "identical",

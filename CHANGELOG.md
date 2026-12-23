@@ -122,6 +122,10 @@
 
 ### Changes
 
+- `utils/cover-diff.py`, `query-diff.py`, `encoding-diff.py` and
+  `fuzz-seam.py`: a run that reaches its time limit ends with its child
+  processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The
+  children were left running.
 - `sea-vc` reads response files (`@file`) once, before it looks for
   `--config`: a `--config` in one is now read, and was ignored without a word
   before. A `--config <file>` with a blank inside a config file, also ignored

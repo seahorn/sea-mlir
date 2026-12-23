@@ -707,46 +707,21 @@ def programs_of(path, sides, timeout):
 
 # --------------------------------------------------------------------- jobs
 def run_side(bindir, tool, path, args, timeout):
-    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout. The run is a
-    session of its own: its child sea-vc processes (--split-asserts,
-    --check-inb, --unroll-check-cuts) end with it, on a timeout and when it
-    crashed and left them running."""
+    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout. Its child
+    processes end with it (run_group.run)."""
     t = time.monotonic()
     try:
-        with run_group.LIVE_LOCK:
-            p = subprocess.Popen(
-                [os.path.join(bindir, tool), path] + args,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                errors="replace",
-                start_new_session=True,
-            )
-            run_group.LIVE_GROUPS.add(p.pid)
+        p = run_group.run(
+            [os.path.join(bindir, tool), path] + args,
+            timeout,
+            stdin=subprocess.DEVNULL,
+            errors="replace",
+        )
     except OSError as e:
         return "error", "", str(e), time.monotonic() - t
-    try:
-        out, err = p.communicate(timeout=timeout)
-        return p.returncode, out, err, time.monotonic() - t
     except subprocess.TimeoutExpired:
-        # SIGTERM first: sea-vc's handler removes its job directories
-        run_group.kill_group(p.pid, signal.SIGTERM)
-        try:
-            p.communicate(timeout=run_group.KILL_GRACE)
-        except subprocess.TimeoutExpired:
-            pass
-        run_group.kill_group(p.pid, signal.SIGKILL)
-        p.communicate()
         return None, "", "", time.monotonic() - t
-    finally:
-        # the children that are left; none in a run that ended as it should.
-        # The leader is reaped already (communicate), so in theory its pid can
-        # be reused and the signal reach another group: the small window that
-        # run_group.py describes
-        run_group.kill_group(p.pid, signal.SIGKILL)
-        with run_group.LIVE_LOCK:
-            run_group.LIVE_GROUPS.discard(p.pid)
+    return p.returncode, p.stdout, p.stderr, time.monotonic() - t
 
 
 def signal_name(rc):
