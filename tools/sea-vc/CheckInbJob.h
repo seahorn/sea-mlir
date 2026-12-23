@@ -166,6 +166,8 @@ struct JobOptions {
   /// the parts' solver and why (`check-inb.solver:`), and the read-only
   /// array mode when the job chose it (partDefaults)
   std::string solverName, solverReason, roArraysNote;
+  /// options no part takes, warned about already (vc.solver-option-ignored)
+  std::vector<std::string> ignoredOptions;
   /// the job's answer (`none`, its verdict): sea-vc holds it and prints the
   /// run's one `result:` line once the status is final (a verdict only with
   /// status 0); unset: a `result:` record on the emitter at once
@@ -1810,6 +1812,9 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       if (any && !llvm::is_contained(engines, e.str()))
         engines.push_back(e.str());
     }
+    llvm::erase_if(ignored, [&](const std::string &name) {
+      return llvm::is_contained(o.ignoredOptions, name);
+    });
     if (!ignored.empty())
       diag::warn(
           "lemma.engine-option-ignored",

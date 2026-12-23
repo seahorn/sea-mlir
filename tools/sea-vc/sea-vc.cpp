@@ -1518,6 +1518,38 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach,
   return success();
 }
 
+/// The options given that belong to a solver this run does not start
+/// (vc.solver-option-ignored), named once and added to \p ignored. Not in a
+/// process a job started, nor for --check-inb, whose parts have a solver of
+/// their own: the job warns.
+static void warnSolverOptions(sea::ProgramOp program,
+                              const sea::vcrun::GivenOptions &g,
+                              std::vector<std::string> &ignored) {
+  // no solve: every solver option is without effect
+  if (g.smt2.vcgenOnly || g.smt2.queryOut() || g.checks.inb ||
+      program->hasAttr(sea::kSplitAssertAttr) ||
+      !g.unroll.diagKindPrefix.empty())
+    return;
+  // the solvers that parts of --split-asserts run for their lemma's engine
+  bool z3 = g.solve.z3Family(), yices = g.solve.backend == Backend::Yices;
+  if (g.checks.splitAsserts)
+    program.walk([&](sea::AssertOp a) {
+      if (auto e = a->getAttrOfType<StringAttr>(sea::kLemmaEngineAttr)) {
+        z3 |= e.getValue() == "z3";
+        yices |= e.getValue() == "yices";
+      }
+    });
+  if (!z3)
+    ignored = g.solve.z3Given(/*verdictOnly=*/g.z3Checks());
+  if (!yices)
+    llvm::append_range(ignored, g.solve.yicesGiven());
+  if (!ignored.empty())
+    sea::diag::warn("vc.solver-option-ignored",
+                    "the solver is " +
+                        Twine(sea::solver::backendName(g.solve.backend)) +
+                        ", which ignores " + llvm::join(ignored, ", "));
+}
+
 static void printValue(raw_ostream &os, Value v) {
   if (Operation *op = v.getDefiningOp())
     os << op->getName() << " " << op->getLoc();
@@ -2807,6 +2839,9 @@ int main(int argc, char **argv) {
   if (program && failed(lemmaEngines(program, reach, checksOptions.splitAsserts,
                                      solveOptions, z3Params)))
     return 1;
+  std::vector<std::string> ignoredOptions;
+  if (program)
+    warnSolverOptions(program, given, ignoredOptions);
   const bool simplify = given.normalizes();
   const bool lambdaMem = memoryOptions.lambda();
   // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
@@ -3012,11 +3047,19 @@ int main(int argc, char **argv) {
       if (gReplayRecord && checksOptions.inb)
         gReplayRecord->chose(
             {{"check-inb.solver", sea::checkinb::solverText(jo)}});
+      if (given.z3Checks()) // they act there, in the parts
+        llvm::erase_if(ignored, sea::vcrun::SolveOptions::z3Global);
       // once, at the job: z3-only options given with another solver
       if (!ignored.empty())
         sea::diag::warn("check-inb.z3-option-ignored",
                         "the parts' verdict solver is " + jo.solverName +
                             ", which ignores " + llvm::join(ignored, ", "));
+      if (checksOptions.inb && jo.solverName != "yices")
+        if (auto yicesOnly = solveOptions.yicesGiven(); !yicesOnly.empty())
+          sea::diag::warn("check-inb.yices-option-ignored",
+                          "the parts' verdict solver is " + jo.solverName +
+                              ", which ignores " + llvm::join(yicesOnly, ", "));
+      jo.ignoredOptions = ignoredOptions;
     }
     // the lowering's options, as the --lower below would take them; the
     // job runs its stages (docs/design/CheckInb.md)

@@ -124,6 +124,15 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
                                  #   tactic.qfbv.aig.max_memory=
 ```
 
+An option of a solver that the run does not start is ignored, with one
+warning `vc.solver-option-ignored` that names the solver and the options:
+`--z3-tactic`, `--z3-param` and `--z3-aig-max-memory` under `--solver=yices`
+or `bitwuzla`, `--yices-*` under another solver than Yices. `--z3-param` and
+`--z3-aig-max-memory` do act, and give no warning, when a check runs z3
+beside the solver (`--split-check`, `--words-check`, `--eq-audit`). The
+verdict and the exit status do not change. (`--z3-logic` and the options of
+the arena backend are errors without their solver.)
+
 ## Output lines
 
 The lines of this area; what each means is in [Output formats and exit codes](../../reference/output-formats.md):

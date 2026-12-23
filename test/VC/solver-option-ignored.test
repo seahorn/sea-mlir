@@ -1,0 +1,59 @@
+// An option of a solver that does not run: one warning, which names the option
+// and the solver. The verdict and the exit status are as without it.
+// REQUIRES: yices
+// DEFINE: %{ig} = FileCheck %s --implicit-check-not=ignored]
+// RUN: rm -rf %t && mkdir %t
+// DEFINE: %{p} = %S/ackermann/unsat.mlir --lower --seam
+
+// RUN: sea-vc %{p} --solver=yices --z3-tactic=smt --z3-param=smt.random_seed=1,smt.arith.solver=2 --z3-param=verbose=0 --z3-aig-max-memory=500 2>&1 | %{ig} --check-prefix=Y
+// Y: Warning: the solver is yices, which ignores --z3-tactic, --z3-param, --z3-aig-max-memory [vc.solver-option-ignored]
+// Y: result: unsat
+// RUN: sea-vc %{p} --yices-param=random-seed=7 --yices-config=mode=one-shot --yices-logic=QF_ABV 2>&1 | %{ig} --check-prefix=Z
+// Z: Warning: the solver is z3, which ignores --yices-param, --yices-config, --yices-logic [vc.solver-option-ignored]
+// Z: result: unsat
+// RUN: sea-vc %{p} --solver=yices --z3-tactic=smt --format=jsonl | %{ig} --check-prefix=JSONL
+// JSONL: {"kind":"diag","level":"warning","tag":"vc.solver-option-ignored","message":"the solver is yices, which ignores --z3-tactic",{{.*}}[vc.solver-option-ignored]"}
+// JSONL: {"kind":"result","value":"unsat"
+// RUN: %if bitwuzla %{ sea-vc %{p} --solver=bitwuzla --z3-tactic=smt --yices-param=random-seed=7 2>&1 | %{ig} --check-prefix=B %}
+// B: Warning: the solver is bitwuzla, which ignores --z3-tactic, --yices-param [vc.solver-option-ignored]
+// Several runs of one command: --reach.
+// RUN: sea-vc %{p} --reach --yices-param=random-seed=7 2>&1 | %{ig} --check-prefix=ZR
+// ZR: Warning: the solver is z3, which ignores --yices-param [vc.solver-option-ignored]
+
+// No warning: the option's own solver, a value that asks for nothing, no solve.
+// RUN: sea-vc %{p} --z3-tactic=smt --z3-param=smt.random_seed=1 --z3-aig-max-memory=500 2>&1 | %{ig} --check-prefix=NONE
+// RUN: sea-vc %{p} --solver=yices --yices-param=random-seed=7 --z3-tactic=default 2>&1 | %{ig} --check-prefix=NONE
+// RUN: sea-vc %{p} --solver=yices --z3-tactic=smt --vcgen-only 2>&1 | %{ig} --check-prefix=VCGEN
+// NONE: result: unsat
+// VCGEN: vc.
+
+// z3's global parameters act in a check that runs z3 beside the solver; the
+// tactic is the verdict's.
+// RUN: sea-vc %{p} --solver=yices --eq-audit --z3-param=smt.random_seed=1 2>&1 | %{ig} --check-prefix=NONE
+// RUN: sea-vc %{p} --solver=yices --eq-audit --z3-param=smt.random_seed=1 --z3-tactic=smt 2>&1 | %{ig} --check-prefix=TACTIC
+// TACTIC: Warning: the solver is yices, which ignores --z3-tactic [vc.solver-option-ignored]
+
+// A job warns, its processes do not.
+// RUN: sea-vc %{p} --solver=yices --split-asserts --split-asserts-dir=%t/d --z3-tactic=smt 2>&1 | %{ig} --check-prefix=TACTIC
+// RUN: cat %t/d/part-*.err %t/d/part-*.jsonl | FileCheck %s --check-prefix=PART --allow-empty
+// PART-NOT: ignored]
+// RUN: sea-vc %S/unroll-check-cuts.mlir --program=covered --lower --seam --unroll=4 --unroll-check-cuts --solver=yices --z3-tactic=smt 2>&1 | %{ig} --check-prefix=CUTS
+// CUTS: Warning: the solver is yices, which ignores --z3-tactic [vc.solver-option-ignored]
+// CUTS: unroll-cuts: unreachable
+// RUN: sea-vc %S/check-inb-solver.mlir --check-inb --lower --seam --ackermannize=off --solver=z3 --yices-param=random-seed=7 2>&1 | %{ig} --check-prefix=INB
+// INB: Warning: the parts' verdict solver is z3, which ignores --yices-param [check-inb.yices-option-ignored]
+// A check of the parts that runs z3 reads z3's global parameters: they act
+// (the limit of 1 MB makes the parts unknown), no warning.
+// DEFINE: %{inb} = %S/check-inb-solver.mlir --check-inb --lower --seam --ackermannize=off --solver=yices
+// RUN: not sea-vc %{inb} --eq-audit --z3-param=memory_max_size=1 2>&1 | %{ig} --check-prefix=INBACT
+// RUN: not sea-vc %{inb} --seam-words=all --words-check --z3-param=memory_max_size=1 --z3-aig-max-memory=500 2>&1 | %{ig} --check-prefix=INBACT
+// INBACT: check-inb.parts: total=2 {{.*}}unknown=2
+// RUN: sea-vc %{inb} --split-auto --split-check --z3-param=smt.random_seed=1 2>&1 | %{ig} --check-prefix=INBSAT
+// INBSAT: result: sat
+// RUN: sea-vc %{inb} --eq-audit --z3-param=smt.random_seed=1 --z3-tactic=smt 2>&1 | %{ig} --check-prefix=INBTAC
+// INBTAC: Warning: the parts' verdict solver is yices, which ignores --z3-tactic [check-inb.z3-option-ignored]
+// RUN: sea-vc %{inb} --z3-param=smt.random_seed=1 2>&1 | %{ig} --check-prefix=INBPAR
+// INBPAR: Warning: the parts' verdict solver is yices, which ignores --z3-param [check-inb.z3-option-ignored]
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -29,6 +29,12 @@
 // SPLIT: split-asserts.part: {{[0-9]+}} {{.*}}name=own {{.*}}result=unsat
 // SPLIT-NOT: solver=
 // SPLIT: result: unsat
+// An option that neither the job's solver nor an engine takes: warned about
+// once, for the run; one that a part's engine takes: not for the run.
+// RUN: sea-vc %t/main.mlir --lower --split-asserts --solver=yices --z3-tactic=qfbv 2>&1 | FileCheck %s --check-prefix=RUNOPT --implicit-check-not=ignored]
+// RUNOPT: Warning: the solver is yices, which ignores --z3-tactic [vc.solver-option-ignored]
+// RUN: sea-vc %t/mulo.mlir --lower --split-asserts --solver=yices --z3-tactic=qfbv 2>&1 | FileCheck %s --check-prefix=PARTOPT --implicit-check-not=ignored]
+// PARTOPT: Warning: the parts of lemmas with engine bitwuzla run that solver, which ignores --z3-tactic [lemma.engine-option-ignored]
 // ARGV-DAG: lemma.k.ensures solver=bitwuzla options=
 // ARGV-DAG: own solver= options=--z3-tactic=qfbv
 // JSONL: "at_name":"lemma.k.ensures"{{.*}}"solver":"bitwuzla"

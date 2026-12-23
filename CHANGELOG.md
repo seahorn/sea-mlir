@@ -138,6 +138,15 @@
   `fuzz-seam.py`: a run that reaches its time limit ends with its child
   processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The
   children were left running.
+- New: `sea-vc` warns once about an option of a solver that does not run
+  (`vc.solver-option-ignored`): `--z3-tactic`, `--z3-param` and
+  `--z3-aig-max-memory` with `--solver=yices` or `bitwuzla`, `--yices-param`,
+  `--yices-config` and `--yices-logic` with another solver than Yices. They
+  were ignored without a word. No warning for z3's global parameters when a
+  check runs z3 beside the solver (`--split-check`, `--words-check`,
+  `--eq-audit`). `--check-inb` warns about the Yices options too
+  (`check-inb.yices-option-ignored`). The verdict and the exit status are as
+  before.
 - `sea-vc --config-out=<file>` takes an empty file that is there, such as the
   one `mktemp` makes.
 - Fix: `sea-vc --mem-limit` keeps a z3 memory limit given in another spelling
