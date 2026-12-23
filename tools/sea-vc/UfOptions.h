@@ -21,7 +21,8 @@ namespace sea::vcrun {
 
 /// --fp-math
 enum class FpMath { Refuse, Uf };
-/// --uf-instantiate
+/// --uf-instantiate (UninterpretedFunctions.md, 9.4): the instances of the
+/// axioms marked `trigger`, inserted before sea-lower-lemmas
 enum class UfInstantiate { None, Unary };
 
 struct UfOptions {

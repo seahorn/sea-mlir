@@ -15,6 +15,7 @@
 #include "ArmStep.h"
 #include "CellsPlanStep.h"
 #include "CheckInbJob.h"
+#include "ChecksOptions.h"
 #include "EncodeOptions.h"
 #include "EqAudit.h"
 #include "InputOptions.h"
@@ -27,6 +28,7 @@
 #include "OptionRules.h"
 #include "OutputOptions.h"
 #include "OwnStep.h"
+#include "ReachOptions.h"
 #include "RelaxStep.h"
 #include "ReplayOptions.h"
 #include "RunMode.h"
@@ -36,6 +38,7 @@
 #include "SlowOptions.h"
 #include "Smt2Options.h"
 #include "SolveOptions.h"
+#include "SplitOptions.h"
 #include "UfOptions.h"
 #include "UnrollOptions.h"
 #include "WatchOptions.h"
@@ -229,120 +232,13 @@ static sea::vcrun::ReplayOptions replayOptions{catReplay};
 static sea::vcrun::SeamOptions seamOptions{catSeam};
 static sea::vcrun::SeamCheckOptions seamCheckOptions{catSeam};
 static sea::vcrun::SeamReportOptions seamReportOptions{catSeam};
+static sea::vcrun::AckOptions ackOptions{catAckermann};
+static sea::vcrun::NarrowOptions narrowOptions{catSeam};
+static sea::vcrun::ChecksOptions checksOptions{catChecks};
+static sea::vcrun::SplitOptions splitOptions{catSplit};
+static sea::vcrun::ReachOptions reachOptions{catReach};
 
 using sea::solver::Backend;
-
-static cl::opt<bool> checkAlign(
-    "check-align",
-    cl::desc(
-        "With --lower: A-ALIGN job, assert every align promise; default off"),
-    cl::init(false), cl::cat(catChecks));
-
-static cl::opt<bool>
-    checkInb("check-inb",
-             cl::desc("A-INB job: bounds-check every access (needs --lower "
-                      "--seam --ackermannize=off); default off"),
-             cl::init(false), sea::helpMain, cl::cat(catChecks));
-static cl::opt<std::string>
-    checkInbDir("check-inb-dir",
-                cl::desc("With --check-inb: keep parts and outputs in this "
-                         "directory; default none"),
-                cl::value_desc("dir"), cl::init(""), cl::cat(catChecks));
-static cl::opt<bool> checkInbStatic(
-    "check-inb-static",
-    cl::desc(
-        "With --check-inb: discharge constant checks statically; default on"),
-    cl::init(true), cl::cat(catChecks), sea::helpPageOnly);
-static cl::opt<bool> checkInbKeep(
-    "check-inb-keep",
-    cl::desc("With --check-inb: keep the temporary job directory and print it"),
-    cl::init(false), cl::cat(catChecks), sea::helpPageOnly);
-static cl::opt<sea::RangeFoldMode> checkInbRangeFold(
-    "check-inb-range-fold",
-    cl::desc("With --check-inb: sea-range-fold on the program with every "
-             "check, before the split (the earlier checks are facts); "
-             "default on"),
-    cl::values(clEnumValN(sea::RangeFoldMode::Off, "off", "not run"),
-               clEnumValN(sea::RangeFoldMode::Fold, "on", "fold (default)"),
-               clEnumValN(sea::RangeFoldMode::Check, "check",
-                          "the paranoid job: check every fold the job's range "
-                          "fold makes, instead of the bounds")),
-    cl::init(sea::RangeFoldMode::Fold), cl::cat(catChecks), sea::helpPageOnly);
-static cl::opt<unsigned> checkInbMaxTime(
-    "check-inb-max-time",
-    cl::desc("With --check-inb: start no part after this many s (a part not "
-             "started: result=skipped reason=max-time); 0 (default): none"),
-    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), sea::helpPageOnly);
-
-static cl::opt<bool> recoverAsserts(
-    "recover-asserts",
-    cl::desc("With --lower: one assert per sassert site of SeaHorn's error "
-             "block; default off"),
-    cl::init(false), sea::helpMain, cl::cat(catChecks));
-static cl::opt<bool> recoverAssertsMarkers(
-    "recover-asserts-markers",
-    cl::desc("With --recover-asserts: other asserts are markers (mode B); "
-             "default off"),
-    cl::init(false), cl::cat(catChecks), sea::helpPageOnly);
-static cl::opt<bool> splitAssertsOpt(
-    "split-asserts",
-    cl::desc("With --lower: one part per assert, earlier asserts assumed; "
-             "default off"),
-    cl::init(false), sea::helpMain, cl::cat(catChecks));
-static cl::opt<std::string> splitAssertsDir(
-    "split-asserts-dir",
-    cl::desc("With --split-asserts: keep parts and outputs in this "
-             "directory; default none"),
-    cl::value_desc("dir"), cl::init(""), cl::cat(catChecks), sea::helpPageOnly);
-static cl::opt<std::string> splitAssertsOnly(
-    "split-asserts-only",
-    cl::desc("With --split-asserts: check only the assert selected by the "
-             "fields of its part line (name=, at=, inlined-at=, conjunct=, "
-             "ctx=, part=; a lone word is a name); default all"),
-    cl::value_desc("selector"), cl::init(""), cl::cat(catChecks),
-    sea::helpPageOnly);
-static cl::opt<unsigned> splitAssertsMaxTime(
-    "split-asserts-max-time",
-    cl::desc("With --split-asserts: start no part after this many s (a "
-             "part not started: result=skipped reason=max-time); 0 "
-             "(default): none"),
-    cl::value_desc("s"), cl::init(0), cl::cat(catChecks), sea::helpPageOnly);
-static cl::opt<std::string> abstractIn(
-    "abstract-in",
-    cl::desc("A --split-asserts part: the abstract program its SeaM replay "
-             "failure is classified on; set by the job"),
-    cl::value_desc("file"), cl::init(""), cl::cat(catChecks), cl::Hidden);
-static cl::opt<bool> splitAssertsLog(
-    "split-asserts-log",
-    cl::desc("With --split-asserts: print the assumed asserts per part; "
-             "default off"),
-    cl::init(false), cl::cat(catChecks));
-
-static cl::opt<bool> checkPtrIndex(
-    "check-ptr-index",
-    cl::desc(
-        "With --lower: assert every used GEP no-wrap promise; default off"),
-    cl::init(false), cl::cat(catChecks));
-
-static cl::opt<bool> checkShadowStart(
-    "check-shadow-start",
-    cl::desc("With --lower: assert that no range op of a pointer-keyed "
-             "shadow memory starts before its object; default off"),
-    cl::init(false), cl::cat(catChecks), sea::helpPageOnly);
-
-static cl::opt<bool> checkPtrIndexAssumeAsserts(
-    "check-ptr-index-assume-asserts", sea::helpPageOnly,
-    cl::desc("Diagnostic for --check-ptr-index: asserts become assumes"),
-    cl::init(false), cl::cat(catChecks));
-
-// --ackermannize, --ack-*, --ro-arrays
-static sea::vcrun::AckOptions ackOptions{catAckermann};
-
-// --narrow-offsets, --narrow-check, --narrow-check-rlimit
-static sea::vcrun::NarrowOptions narrowOptions{catSeam};
-
-// unary triggers (UninterpretedFunctions.md, 9.4): the instances of the
-// axioms marked `trigger`, inserted before sea-lower-lemmas
 
 /// Whether the last unknown of \p s, after a check of \p sec seconds, is z3's
 /// resource limit: z3 says `max. resource limit exceeded`, but in an
@@ -515,96 +411,6 @@ static void warnSolveLimit(const sea::ArithStats::Brief &shape,
            "array form can solve faster or slower)";
   sea::diag::warn("vc.solve-timeout", msg);
 }
-
-// --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
-// the safety query
-static cl::opt<std::string> reachOpt(
-    "reach",
-    cl::desc("Is each target reached, earlier assumes holding? Kinds: "
-             "checks, blocks, failures, covers, all (alone: checks,covers); "
-             "default off"),
-    cl::init(""), cl::ValueOptional, cl::value_desc("kinds"), sea::helpMain,
-    cl::cat(catReach));
-// the kinds --reach selects (none: off), from reachOpt and --reach-failures
-static sea::ReachKinds reachKinds;
-static cl::list<std::string>
-    reachOnly("reach-only",
-              cl::desc("With --reach: only the targets a selector matches "
-                       "(repeatable; name=, at=, inlined-at=, site=, id=)"),
-              cl::value_desc("selector"), cl::cat(catReach));
-static cl::opt<uint64_t>
-    reachRlimit("reach-rlimit",
-                cl::desc("z3 rlimit per reach query; 0 (default): none"),
-                cl::init(0), cl::value_desc("n"), cl::cat(catReach));
-static cl::opt<std::string>
-    reachWitness("reach-witness",
-                 cl::desc("Write each reachable target's inputs to "
-                          "<dir>/reach-<k>.txt; default none"),
-                 cl::value_desc("dir"), cl::cat(catReach));
-// TEST ONLY: plant a fault to exercise --reach's checks of its answers
-// (skip-assumes: the reach query without the assume facts; block-last: the
-// last target's guard forced false; mismatch: one mismatch per replay)
-static cl::opt<std::string>
-    reachPlant("x-reach-plant", cl::Hidden, cl::init(""),
-               cl::desc("Test only: plant a fault in --reach (skip-assumes, "
-                        "block-last, mismatch)"),
-               cl::cat(catReach));
-// concrete runs first (lib/VC/Reach.cpp, runReachRuns): the targets runs
-// reach are not queried
-static cl::list<std::string> reachCorpus(
-    "reach-corpus",
-    cl::desc("Run these input files before the reach queries; default none"),
-    cl::value_desc("dir|file"), cl::CommaSeparated, cl::cat(catReach));
-static cl::opt<uint64_t>
-    reachFuzz("reach-fuzz",
-              cl::desc("N fuzz trials before the reach queries; default 0"),
-              cl::init(0), cl::value_desc("N"), cl::cat(catReach));
-static cl::opt<uint64_t> reachSeed("reach-seed",
-                                   cl::desc("Seed of --reach-fuzz; default 0"),
-                                   cl::init(0), cl::value_desc("n"),
-                                   cl::cat(catReach), sea::helpPageOnly);
-static cl::opt<std::string> reachPrograms(
-    "reach-programs",
-    cl::desc(
-        "Write R_T per target to <dir>/reach-<k>.mlir and exit; default none"),
-    cl::value_desc("dir"), cl::cat(catReach));
-static cl::opt<bool> reachIncremental(
-    "reach-incremental",
-    cl::desc(
-        "One solver for all reach queries; default on unless corpus / fuzz"),
-    cl::init(true), cl::cat(catReach), sea::helpPageOnly);
-static cl::opt<bool>
-    reachModelRuns("reach-model-runs",
-                   cl::desc("A reachable target's replay decides the targets "
-                            "it reaches; default on"),
-                   cl::init(true), cl::cat(catReach), sea::helpPageOnly);
-static cl::opt<bool> reachKeepSites(
-    "reach-keep-sites",
-    cl::desc("With --reach: keep checks of constant true as targets"),
-    cl::init(false), cl::cat(catReach), sea::helpPageOnly);
-static cl::opt<bool> reachFoldFacts(
-    "reach-fold-facts",
-    cl::desc(
-        "With --reach --lower: run assume-fold and prune-edges; default off"),
-    cl::init(false), cl::cat(catReach));
-static cl::opt<bool>
-    reachFailures("reach-failures",
-                  cl::desc("With --reach: each tagged assert's failure is a "
-                           "target too; default off"),
-                  cl::init(false), cl::cat(catReach));
-static cl::opt<bool>
-    reachQuery("reach-query",
-               cl::desc("=false: no reach query (runs only); default true"),
-               cl::init(true), cl::cat(catReach), sea::helpPageOnly);
-static cl::opt<sea::ReachOrder> reachOrder(
-    "reach-order",
-    cl::desc("Order of reach queries: deepest (default) or program"),
-    cl::init(sea::ReachOrder::Deepest),
-    cl::values(clEnumValN(sea::ReachOrder::Program, "program", "program order"),
-               clEnumValN(sea::ReachOrder::Deepest, "deepest",
-                          "reverse program order (default): a model's run "
-                          "passes through the targets before its own")),
-    cl::cat(catReach), sea::helpPageOnly);
 
 // Flow logs (docs/reference/logging.md). Every event is written whole and
 // flushed, so the phase in progress is visible when a run is killed.
@@ -1491,60 +1297,6 @@ static bool expandConfigs(int argc, char **argv, StringSaver &saver,
   return true;
 }
 
-// Case splitting of the VC (sea/VC/Split.h, docs/design/Split.md)
-static cl::list<std::string>
-    splitBool("split", cl::CommaSeparated,
-              cl::desc("Split the VC on an i1 value or block guard (VC name or "
-                       "@file:line); default none"),
-              cl::value_desc("selector"), cl::cat(catSplit));
-static cl::list<std::string>
-    splitLeaves("split-leaves", cl::CommaSeparated,
-                cl::desc("Split the VC on the leaves of an ite-valued address "
-                         "or integer; default none"),
-                cl::value_desc("selector"), cl::cat(catSplit));
-static cl::opt<bool>
-    splitAuto("split-auto",
-              cl::desc("With --seam: pick the address to split on, then split "
-                       "on its leaves; default off"),
-              cl::init(false), cl::cat(catSplit));
-static cl::opt<bool> splitCandidatesOpt(
-    "split-candidates",
-    cl::desc(
-        "With --seam: list split targets and exit (no solver); default off"),
-    cl::init(false), cl::cat(catSplit));
-static cl::opt<unsigned> splitCandidatesMax(
-    "split-candidates-max",
-    cl::desc("--split-candidates: lines per list; default 20 (0: all)"),
-    cl::init(20), cl::cat(catSplit), sea::helpPageOnly);
-static cl::opt<unsigned> splitMaxParts(
-    "split-max-parts",
-    cl::desc("Most parts of a split; default 64; more is an error"),
-    cl::init(64), cl::cat(catSplit));
-static cl::opt<unsigned> splitMaxPaths(
-    "split-max-paths",
-    cl::desc("--split-leaves: most paths of an ite tree; default 1024"),
-    cl::init(1024), cl::cat(catSplit), sea::helpPageOnly);
-static cl::opt<bool> splitCheck(
-    "split-check",
-    cl::desc("z3 check of each split level; default on (failed: exit 5)"),
-    cl::init(true), cl::cat(catSplit), sea::helpPageOnly);
-static cl::opt<uint64_t> splitCheckRlimit(
-    "split-check-rlimit",
-    cl::desc("z3 rlimit per --split-check query; default 10000000"),
-    cl::init(10000000), cl::cat(catSplit), sea::helpPageOnly);
-static cl::opt<bool>
-    splitStopOnSat("split-stop-on-sat",
-                   cl::desc("Stop at the first sat part; default off"),
-                   cl::init(false), cl::cat(catSplit));
-static cl::opt<std::string>
-    splitPlant("x-split-plant", cl::Hidden,
-               cl::desc("Test only: plant a split construction bug"),
-               cl::cat(catSplit));
-static cl::opt<std::string> splitSmt2(
-    "split-smt2",
-    cl::desc("Write part N's query to <prefix>.part<N>.smt2; default none"),
-    cl::value_desc("prefix"), cl::cat(catSplit));
-
 // --help: the pointer to --agent first (the overview) and last; the
 // overview's second line names the help pages (built in main, once every
 // option is registered); the uf page ends with the syntax of UFs and axioms
@@ -1822,12 +1574,14 @@ static LogicalResult configurePM(PassManager &pm,
 }
 
 /// --reach-programs: R_T (sea-reach-target) of each target of `program`,
-/// on a copy of `module`, to <dir>/reach-<k>.mlir; a `reach.program` record
+/// on a copy of `module`, to `dir`/reach-<k>.mlir; a `reach.program` record
 /// per target, then `reach.programs`. The status of the run.
 static int writeReachPrograms(ModuleOp module, sea::ProgramOp program,
-                              ArrayRef<sea::ReachTarget> targets) {
-  if (std::error_code ec = sys::fs::create_directories(reachPrograms))
-    return fail("cannot create '" + reachPrograms + "': " + ec.message());
+                              ArrayRef<sea::ReachTarget> targets,
+                              const std::string &dir,
+                              const sea::ReachKinds &kinds) {
+  if (std::error_code ec = sys::fs::create_directories(dir))
+    return fail("cannot create '" + dir + "': " + ec.message());
   for (auto [k, t] : llvm::enumerate(targets)) {
     OwningOpRef<ModuleOp> copy = module.clone();
     sea::ProgramOp p;
@@ -1836,7 +1590,7 @@ static int writeReachPrograms(ModuleOp module, sea::ProgramOp program,
         p = q;
     // the same target on the copy, by its id (--reach-only may have
     // selected some)
-    std::vector<sea::ReachTarget> ts = sea::collectReachTargets(p, reachKinds);
+    std::vector<sea::ReachTarget> ts = sea::collectReachTargets(p, kinds);
     const std::string &id = t.id;
     auto same = llvm::find_if(
         ts, [&](const sea::ReachTarget &u) { return u.id == id; });
@@ -1845,7 +1599,7 @@ static int writeReachPrograms(ModuleOp module, sea::ProgramOp program,
                   "differ (a bug)");
     if (failed(sea::buildReachTargetProgram(p, same->op, t.id)))
       return 1;
-    SmallString<128> path(reachPrograms);
+    SmallString<128> path(dir);
     sys::path::append(path, "reach-" + Twine(k) + ".mlir");
     // with the locations; R_T's own target has its id in sea.reach_target
     if (failed(sea::writeFileAtomic(
@@ -1872,8 +1626,7 @@ static int writeReachPrograms(ModuleOp module, sea::ProgramOp program,
     }
     gOut->emit(rec);
   }
-  vout() << "reach.programs: " << targets.size() << " dir=" << reachPrograms
-         << "\n";
+  vout() << "reach.programs: " << targets.size() << " dir=" << dir << "\n";
   gOut->flush();
   return 0;
 }
@@ -2204,34 +1957,39 @@ int main(int argc, char **argv) {
                 "solver's query: use one");
   if (smt2Options.smt2 && smt2Options.terms)
     return fail("--smt2 and --terms both print the query: use one");
-  if (reachOpt.getNumOccurrences() && reachOpt != "off") {
+  // the kinds --reach selects (none: off), with --reach-failures
+  sea::ReachKinds reachKinds;
+  if (reachOptions.reach.getNumOccurrences() && reachOptions.reach != "off") {
     std::string error;
-    if (reachOpt.empty())
+    if (reachOptions.reach.empty())
       reachKinds.checks = reachKinds.covers = true;
-    else if (!sea::parseReachKinds(reachOpt, reachKinds, error))
+    else if (!sea::parseReachKinds(reachOptions.reach, reachKinds, error))
       return fail("--reach: " + error);
   }
   // --reach-failures: the kind failures (an alias)
-  if (reachKinds.any() && reachFailures)
+  if (reachKinds.any() && reachOptions.failures)
     reachKinds.failures = true;
   const bool reach = reachKinds.any();
-  if (!reach && !reachOnly.empty())
+  if (!reach && !reachOptions.only.empty())
     return fail("--reach-only needs --reach");
   if (!reach &&
-      (reachRlimit || !reachWitness.empty() ||
-       reachIncremental.getNumOccurrences() || !reachCorpus.empty() ||
-       reachModelRuns.getNumOccurrences() || reachOrder.getNumOccurrences() ||
-       reachFuzz || reachSeed.getNumOccurrences() || !reachPrograms.empty() ||
-       reachQuery.getNumOccurrences() || reachKeepSites || reachFailures ||
-       reachFoldFacts))
+      (reachOptions.rlimit || !reachOptions.witness.empty() ||
+       reachOptions.incremental.getNumOccurrences() ||
+       !reachOptions.corpus.empty() ||
+       reachOptions.modelRuns.getNumOccurrences() ||
+       reachOptions.order.getNumOccurrences() || reachOptions.fuzz ||
+       reachOptions.seed.getNumOccurrences() ||
+       !reachOptions.programs.empty() ||
+       reachOptions.query.getNumOccurrences() || reachOptions.keepSites ||
+       reachOptions.failures || reachOptions.foldFacts))
     return fail("--reach-rlimit, --reach-witness, --reach-incremental, "
                 "--reach-model-runs, --reach-order, --reach-corpus, "
                 "--reach-fuzz, --reach-seed, --reach-programs, "
                 "--reach-query, --reach-keep-sites, --reach-failures and "
                 "--reach-fold-facts need --reach");
-  if (reachFoldFacts && !lowerOptions.lower)
+  if (reachOptions.foldFacts && !lowerOptions.lower)
     return fail("--reach-fold-facts needs --lower");
-  if (!reachQuery && reachCorpus.empty() && !reachFuzz)
+  if (!reachOptions.query && reachOptions.corpus.empty() && !reachOptions.fuzz)
     return fail("--reach-query=false decides by runs only: give "
                 "--reach-corpus or --reach-fuzz");
   unsigned lowerDisableMask = 0;
@@ -2261,17 +2019,18 @@ int main(int argc, char **argv) {
   // facts can erase checks and blocks, and sea-prune-edges removes the
   // prefixes of executions that block later (exact for the safety query
   // only), so both run only on request
-  if (reach && !reachFoldFacts)
+  if (reach && !reachOptions.foldFacts)
     lowerDisableMask |=
         sea::LowerDisableAssumeFold | sea::LowerDisablePruneEdges;
   if (lowerOptions.rangeFold != sea::RangeFoldMode::Off && !lowerOptions.lower)
     return fail("--range-fold needs --lower");
   // the --check-inb job's own options (--split-asserts refuses them below,
   // vc.split-asserts-job)
-  if (!checkInb && !splitAssertsOpt)
+  if (!checksOptions.inb && !checksOptions.splitAsserts)
     for (const cl::Option *opt : std::initializer_list<const cl::Option *>{
-             &checkInbDir, &checkInbKeep, &checkInbStatic, &checkInbMaxTime,
-             &checkInbRangeFold})
+             &checksOptions.inbDir, &checksOptions.inbKeep,
+             &checksOptions.inbStatic, &checksOptions.inbMaxTime,
+             &checksOptions.inbRangeFold})
       if (opt->getNumOccurrences())
         return fail("--" + opt->ArgStr + " needs --check-inb");
   if (lowerOptions.expandMemMove && !lowerOptions.lower)
@@ -2320,18 +2079,19 @@ int main(int argc, char **argv) {
     return fail("--print-lowered needs a file (stdout is the report)");
   if (encodeOptions.modelTrailOut == "-")
     return fail("--model-trail-out needs a file (stdout is the report)");
-  if (reachSeed.getNumOccurrences() && !reachFuzz)
+  if (reachOptions.seed.getNumOccurrences() && !reachOptions.fuzz)
     return fail("--reach-seed is the seed of --reach-fuzz");
-  if (!reachPrograms.empty() &&
-      (!reachCorpus.empty() || reachFuzz || !reachWitness.empty() ||
-       reachRlimit || reachIncremental.getNumOccurrences() ||
-       reachQuery.getNumOccurrences()))
+  if (!reachOptions.programs.empty() &&
+      (!reachOptions.corpus.empty() || reachOptions.fuzz ||
+       !reachOptions.witness.empty() || reachOptions.rlimit ||
+       reachOptions.incremental.getNumOccurrences() ||
+       reachOptions.query.getNumOccurrences()))
     return fail("--reach-programs writes the R_T programs and exits: not "
                 "with --reach-corpus, --reach-fuzz, --reach-witness, "
                 "--reach-rlimit, --reach-incremental or --reach-query");
   // the corpus, read before any work
   std::vector<sea::CorpusEntryText> reachCorpusEntries;
-  for (const std::string &c : reachCorpus) {
+  for (const std::string &c : reachOptions.corpus) {
     std::string error;
     if (failed(sea::readCorpus(c, reachCorpusEntries, error)))
       return fail("--reach-corpus: " + error);
@@ -2358,7 +2118,7 @@ int main(int argc, char **argv) {
                 memoryOptions.ptrCompanion == CompanionMode::Check))
     return fail("--reach: --ptr-companion=assume|check is not supported "
                 "(use exact or off)");
-  if (reach && reachRlimit && !solveOptions.z3Family())
+  if (reach && reachOptions.rlimit && !solveOptions.z3Family())
     return fail("--reach-rlimit is a z3 limit (--solver=z3 or arena)");
   if (solveOptions.backend != Backend::Arena &&
       (solveOptions.arenaEffort.getNumOccurrences() ||
@@ -2381,11 +2141,12 @@ int main(int argc, char **argv) {
       (!memLimitOptions.limit || !memLimitOptions.plantYices))
     return fail("--mem-limit-plant-hit-fault needs --mem-limit and "
                 "--mem-limit-plant-yices");
-  const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
+  const bool splitOn = splitOptions.parts();
   // --seam-stats; the per-part counters (alias.open.*, row.*) are part of a
   // split's report
-  const bool seamStats = seamReportOptions.stats ||
-                         ((splitOn || splitCandidatesOpt) && seamOptions.seam);
+  const bool seamStats =
+      seamReportOptions.stats ||
+      ((splitOn || splitOptions.candidates) && seamOptions.seam);
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
@@ -2490,7 +2251,7 @@ int main(int argc, char **argv) {
   // block: an error for one the lowered program does not have says what it
   // named in the input (resolveSplitTargets)
   sea::InputNameQuery splitInputNames;
-  for (const auto *sels : {&splitBool, &splitLeaves})
+  for (const auto *sels : {&splitOptions.values, &splitOptions.leaves})
     for (const std::string &sel : *sels)
       if (!StringRef(sel).starts_with("@"))
         splitInputNames.names.push_back(sel);
@@ -2554,8 +2315,9 @@ int main(int argc, char **argv) {
         llvm::any_of(module->getOps<sea::ProgramOp>(), [](sea::ProgramOp p) {
           return bool(p->getAttr(sea::kLemmasAttr));
         });
-    const bool dropsAsserts =
-        checkInb || checkAlign || checkPtrIndex || checkShadowStart;
+    const bool dropsAsserts = checksOptions.inb || checksOptions.align ||
+                              checksOptions.ptrIndex ||
+                              checksOptions.shadowStart;
     // an axiom instance is made by sea-lower-lemmas (here, or before: its
     // program lists the axiom, kAxiomsAttr); a hand-written sea.axiom
     // would make an assume a global fact (UninterpretedFunctions.md, 9.2)
@@ -2660,7 +2422,7 @@ int main(int argc, char **argv) {
         return 1;
       }
     FailureOr<sea::LemmaCounts> lc =
-        sea::lowerLemmas(*module, dropsAsserts && !recoverAsserts
+        sea::lowerLemmas(*module, dropsAsserts && !checksOptions.recoverAsserts
                                       ? sea::LemmaLowering::AssumeImplication
                                       : sea::LemmaLowering::Obligations);
     if (failed(lc))
@@ -2677,13 +2439,13 @@ int main(int argc, char **argv) {
     // obligations, reported as assume.lemma-obligations (the program's own
     // run discharges it)
     std::string job;
-    if (recoverAsserts && (loweredLemmas || loweredBefore))
+    if (checksOptions.recoverAsserts && (loweredLemmas || loweredBefore))
       job = "--recover-asserts";
     else if (dropsAsserts && loweredBefore)
-      job = checkInb        ? "--check-inb"
-            : checkAlign    ? "--check-align"
-            : checkPtrIndex ? "--check-ptr-index"
-                            : "--check-shadow-start";
+      job = checksOptions.inb        ? "--check-inb"
+            : checksOptions.align    ? "--check-align"
+            : checksOptions.ptrIndex ? "--check-ptr-index"
+                                     : "--check-shadow-start";
     if (!job.empty()) {
       sea::diag::error(
           "lemma.job",
@@ -2834,16 +2596,17 @@ int main(int argc, char **argv) {
   // --recover-asserts: SeaHorn's error block -> one assert per edge into
   // it, on the program as exported, before every other pass
   // (docs/design/RecoverAsserts.md, "Where it runs")
-  if (recoverAssertsMarkers && !recoverAsserts) {
+  if (checksOptions.recoverAssertsMarkers && !checksOptions.recoverAsserts) {
     sea::diag::error("vc.recover-asserts-config",
                      "--recover-asserts-markers needs --recover-asserts");
     return 1;
   }
-  if (recoverAsserts) {
+  if (checksOptions.recoverAsserts) {
     if (!lowerOptions.lower)
       return fail("--recover-asserts needs --lower (the recovered program "
                   "has one assert per site, not the BMC form)");
-    if (checkInb || checkAlign || checkPtrIndex || checkShadowStart) {
+    if (checksOptions.inb || checksOptions.align || checksOptions.ptrIndex ||
+        checksOptions.shadowStart) {
       sea::diag::error("vc.recover-asserts-job",
                        "--recover-asserts is not with --check-inb, "
                        "--check-align, --check-ptr-index or "
@@ -2861,7 +2624,8 @@ int main(int argc, char **argv) {
           p.getSymName() != inputOptions.program)
         continue;
       PassManager pm(&context, sea::ProgramOp::getOperationName());
-      pm.addPass(sea::createRecoverAssertsPass(recoverAssertsMarkers));
+      pm.addPass(
+          sea::createRecoverAssertsPass(checksOptions.recoverAssertsMarkers));
       if (failed(configurePM(pm)))
         return 1;
       if (failed(pm.run(p)))
@@ -2899,9 +2663,9 @@ int main(int argc, char **argv) {
     std::string with;
     if (replayOptions.original)
       with = "--replay-original";
-    else if (checkInb)
+    else if (checksOptions.inb)
       with = "--check-inb";
-    else if (splitAssertsOpt)
+    else if (checksOptions.splitAsserts)
       with = "--split-asserts";
     else if (reach)
       with = "--reach";
@@ -2982,14 +2746,15 @@ int main(int argc, char **argv) {
     // other job is refused, with its reason.
     if (unrollOptions.checkCuts) {
       std::string with, why;
-      if (checkAlign || checkPtrIndex || checkShadowStart) {
-        with = checkAlign      ? "--check-align"
-               : checkPtrIndex ? "--check-ptr-index"
-                               : "--check-shadow-start";
+      if (checksOptions.align || checksOptions.ptrIndex ||
+          checksOptions.shadowStart) {
+        with = checksOptions.align      ? "--check-align"
+               : checksOptions.ptrIndex ? "--check-ptr-index"
+                                        : "--check-shadow-start";
         why = "not composed: the job instruments the program inside the "
               "lowering, and no cut query is made there (no use yet)";
       }
-      if (checkPtrIndexAssumeAsserts) {
+      if (checksOptions.ptrIndexAssumeAsserts) {
         with = "--check-ptr-index-assume-asserts";
         why = "a diagnostic, never a discharge: no answer for the cut "
               "check to extend past the bound";
@@ -3011,22 +2776,23 @@ int main(int argc, char **argv) {
               "lowering merges a cut into a block with other ops; --reach "
               "with kind checks has every cut as a target";
       }
-      if (reach && !reachOnly.empty()) {
+      if (reach && !reachOptions.only.empty()) {
         with = "--reach-only";
         why = "every cut must be a target of the run";
       }
-      if (reach && reachFoldFacts) {
+      if (reach && reachOptions.foldFacts) {
         with = "--reach-fold-facts";
         why = "sea-prune-edges turns the edge into a cut into an assume (a "
               "cut reaches no assert), so a reachable cut would leave the "
               "targets";
       }
-      if (reach && !reachPrograms.empty()) {
+      if (reach && !reachOptions.programs.empty()) {
         with = "--reach-programs";
         why = "it writes programs and answers no target";
       }
-      if (smt2Options.vcgenOnly || smt2Options.smt2 || !splitBool.empty() ||
-          !splitLeaves.empty() || splitAuto || splitCandidatesOpt) {
+      if (smt2Options.vcgenOnly || smt2Options.smt2 ||
+          !splitOptions.values.empty() || !splitOptions.leaves.empty() ||
+          splitOptions.pick || splitOptions.candidates) {
         with = smt2Options.vcgenOnly ? "--vcgen-only"
                : smt2Options.smt2    ? "--smt2"
                                      : "--split*";
@@ -3259,7 +3025,7 @@ int main(int argc, char **argv) {
   // part
   std::vector<std::string> z3Params(solveOptions.z3Params.begin(),
                                     solveOptions.z3Params.end());
-  if (program && failed(lemmaEngines(program, reach, splitAssertsOpt,
+  if (program && failed(lemmaEngines(program, reach, checksOptions.splitAsserts,
                                      solveOptions, z3Params)))
     return 1;
   if ((!seamOptions.premises || seamOptions.outOfObject.getNumOccurrences() ||
@@ -3303,7 +3069,7 @@ int main(int argc, char **argv) {
        /*noSolve=*/smt2Options.queryOut() || smt2Options.vcgenOnly,
        /*reach=*/reach,
        /*yicesOneShot=*/yicesOneShot,
-       /*split=*/splitOn || splitCandidatesOpt});
+       /*split=*/splitOn || splitOptions.candidates});
   for (const auto &violation : optionCheck.violations())
     (void)fail(violation.error);
   if (!optionCheck.violations().empty())
@@ -3370,7 +3136,7 @@ int main(int argc, char **argv) {
                 "arena takes bit-vectors only)");
   // case splitting (sea/VC/Split.h)
   gSplitRun = splitOn;
-  if (splitCandidatesOpt) {
+  if (splitOptions.candidates) {
     if (splitOn)
       return fail("--split-candidates lists split targets without solving: "
                   "not with --split, --split-leaves or --split-auto");
@@ -3380,9 +3146,11 @@ int main(int argc, char **argv) {
     if (!seamOptions.seam)
       return fail("--split-candidates ranks SeaM's open alias questions: "
                   "needs --seam");
-    if (splitMaxParts.getNumOccurrences() || splitCheck.getNumOccurrences() ||
-        splitCheckRlimit.getNumOccurrences() ||
-        splitStopOnSat.getNumOccurrences() || !splitSmt2.empty())
+    if (splitOptions.maxParts.getNumOccurrences() ||
+        splitOptions.check.getNumOccurrences() ||
+        splitOptions.checkRlimit.getNumOccurrences() ||
+        splitOptions.stopOnSat.getNumOccurrences() ||
+        !splitOptions.smt2.empty())
       return fail("--split-candidates splits nothing: --split-max-parts, "
                   "--split-check, --split-check-rlimit, --split-stop-on-sat "
                   "and --split-smt2 need --split, --split-leaves or "
@@ -3392,13 +3160,16 @@ int main(int argc, char **argv) {
         seamCheckOptions.eqAudit.getNumOccurrences())
       return fail("--split-candidates solves nothing: not with --seam-check "
                   "or --eq-audit");
-  } else if (splitCandidatesMax.getNumOccurrences()) {
+  } else if (splitOptions.candidatesMax.getNumOccurrences()) {
     return fail("--split-candidates-max needs --split-candidates");
   }
-  if (!splitOn && !splitCandidatesOpt &&
-      (splitMaxParts.getNumOccurrences() || splitMaxPaths.getNumOccurrences() ||
-       splitCheck.getNumOccurrences() || splitCheckRlimit.getNumOccurrences() ||
-       splitStopOnSat.getNumOccurrences() || !splitSmt2.empty()))
+  if (!splitOn && !splitOptions.candidates &&
+      (splitOptions.maxParts.getNumOccurrences() ||
+       splitOptions.maxPaths.getNumOccurrences() ||
+       splitOptions.check.getNumOccurrences() ||
+       splitOptions.checkRlimit.getNumOccurrences() ||
+       splitOptions.stopOnSat.getNumOccurrences() ||
+       !splitOptions.smt2.empty()))
     return fail("--split-max-parts, --split-max-paths, --split-check, "
                 "--split-check-rlimit, --split-stop-on-sat and --split-smt2 "
                 "need --split, --split-leaves or --split-auto "
@@ -3441,12 +3212,12 @@ int main(int argc, char **argv) {
   if (splitOn && (smt2Options.queryOut() || reach || lambdaMem))
     return fail("--split, --split-leaves and --split-auto: not with --smt2 "
                 "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
-  if (!splitPlant.empty() && splitPlant != "drop-case" &&
-      splitPlant != "wrong-value")
+  if (!splitOptions.plant.empty() && splitOptions.plant != "drop-case" &&
+      splitOptions.plant != "wrong-value")
     return fail("--x-split-plant: drop-case or wrong-value");
-  if (splitAuto && !seamOptions.seam)
+  if (splitOptions.pick && !seamOptions.seam)
     return fail("--split-auto ranks SeaM's open alias questions: needs --seam");
-  if (splitOn && !splitMaxParts)
+  if (splitOn && !splitOptions.maxParts)
     return fail("--split-max-parts must be at least 1");
   const bool checkOn = seamCheckOptions.check.getNumOccurrences() > 0;
   const bool auditOn = seamCheckOptions.eqAudit.getNumOccurrences() > 0;
@@ -3465,7 +3236,7 @@ int main(int argc, char **argv) {
     if (seamOptions.seam || !encodeOptions.simplify)
       return fail("--rewrite-log needs --simplify without --seam (SeaM's "
                   "rewriting keeps its own trail, --seam-trail)");
-    if (reach || splitOn || splitCandidatesOpt || checkInb ||
+    if (reach || splitOn || splitOptions.candidates || checksOptions.inb ||
         unrollOptions.checkCuts || lambdaMem)
       return fail("--rewrite-log writes one log per process: not with "
                   "--reach, --split*, --check-inb, --unroll-check-cuts or "
@@ -3577,13 +3348,14 @@ int main(int argc, char **argv) {
   // --split-asserts-only selects a part of --split-asserts (this is the
   // config check only: given empty, with --split-asserts, it is a syntax
   // error)
-  if (splitAssertsOnly.getNumOccurrences() && !splitAssertsOpt) {
+  if (checksOptions.splitAssertsOnly.getNumOccurrences() &&
+      !checksOptions.splitAsserts) {
     sea::diag::error("vc.split-asserts-config",
                      "--split-asserts-only needs --split-asserts (it selects "
                      "one of its parts)");
     return 1;
   }
-  if (splitAssertsOpt) {
+  if (checksOptions.splitAsserts) {
     if (!program)
       return fail(inputOptions.program.empty()
                       ? "no sea.program in input"
@@ -3595,13 +3367,13 @@ int main(int argc, char **argv) {
       return 1;
     }
     std::string with;
-    if (checkInb)
+    if (checksOptions.inb)
       with = "--check-inb";
-    else if (checkAlign)
+    else if (checksOptions.align)
       with = "--check-align";
-    else if (checkPtrIndex)
+    else if (checksOptions.ptrIndex)
       with = "--check-ptr-index";
-    else if (checkShadowStart)
+    else if (checksOptions.shadowStart)
       with = "--check-shadow-start";
     else if (reach)
       with = "--reach";
@@ -3614,15 +3386,15 @@ int main(int argc, char **argv) {
     else if (replayOptions.original)
       with = "--replay-original";
     // the check-inb job's own options, which the split does not read
-    else if (checkInbDir.getNumOccurrences())
+    else if (checksOptions.inbDir.getNumOccurrences())
       with = "--check-inb-dir";
-    else if (checkInbKeep.getNumOccurrences())
+    else if (checksOptions.inbKeep.getNumOccurrences())
       with = "--check-inb-keep";
-    else if (checkInbStatic.getNumOccurrences())
+    else if (checksOptions.inbStatic.getNumOccurrences())
       with = "--check-inb-static";
-    else if (checkInbMaxTime.getNumOccurrences())
+    else if (checksOptions.inbMaxTime.getNumOccurrences())
       with = "--check-inb-max-time";
-    else if (checkInbRangeFold.getNumOccurrences())
+    else if (checksOptions.inbRangeFold.getNumOccurrences())
       with = "--check-inb-range-fold";
     if (!with.empty()) {
       sea::diag::error("vc.split-asserts-job",
@@ -3642,11 +3414,11 @@ int main(int argc, char **argv) {
   // runs without (docs/design/WitnessMerge.md, "Assumed asserts and jobs")
   bool mergeWitnesses = lowerOptions.mergeWitnesses;
   if (lowerOptions.mergeWitnesses) {
-    const char *job = splitAssertsOpt    ? "--split-asserts"
-                      : checkInb         ? "--check-inb"
-                      : checkAlign       ? "--check-align"
-                      : checkPtrIndex    ? "--check-ptr-index"
-                      : checkShadowStart ? "--check-shadow-start"
+    const char *job = checksOptions.splitAsserts  ? "--split-asserts"
+                      : checksOptions.inb         ? "--check-inb"
+                      : checksOptions.align       ? "--check-align"
+                      : checksOptions.ptrIndex    ? "--check-ptr-index"
+                      : checksOptions.shadowStart ? "--check-shadow-start"
                       : lowerOptions.rangeFold == sea::RangeFoldMode::Check
                           ? "--range-fold=check"
                       : memoryOptions.ptrCompanion == CompanionMode::Check
@@ -3661,13 +3433,13 @@ int main(int argc, char **argv) {
                           " (exact for the safety query only)");
     }
   }
-  if (checkInb || splitAssertsOpt) {
+  if (checksOptions.inb || checksOptions.splitAsserts) {
     if (!program)
       return fail(inputOptions.program.empty()
                       ? "no sea.program in input"
                       : "no program named '" + inputOptions.program + "'");
-    if (checkInb && (!lowerOptions.lower || !seamOptions.seam ||
-                     ackOpts->lower != sea::vcrun::AckMode::Off)) {
+    if (checksOptions.inb && (!lowerOptions.lower || !seamOptions.seam ||
+                              ackOpts->lower != sea::vcrun::AckMode::Off)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb runs with --lower --seam "
                        "--ackermannize=off (the premises of each check's "
@@ -3678,9 +3450,11 @@ int main(int argc, char **argv) {
     // --ptr-companion=check replaces the property of the query (every
     // split pointer load's guard, not the program's assertions): in a
     // part it would drop the part's bounds check
-    if (checkInb && (checkAlign || checkPtrIndex || checkShadowStart || reach ||
-                     lowerOptions.rangeFold == sea::RangeFoldMode::Check ||
-                     memoryOptions.ptrCompanion == CompanionMode::Check)) {
+    if (checksOptions.inb &&
+        (checksOptions.align || checksOptions.ptrIndex ||
+         checksOptions.shadowStart || reach ||
+         lowerOptions.rangeFold == sea::RangeFoldMode::Check ||
+         memoryOptions.ptrCompanion == CompanionMode::Check)) {
       sea::diag::error("vc.check-jobs",
                        "--check-inb is a job of its own: not with "
                        "--check-align, --check-ptr-index, "
@@ -3688,7 +3462,7 @@ int main(int argc, char **argv) {
                        "or --ptr-companion=check");
       return 1;
     }
-    if (checkInb && !sea::isAbstract(program)) {
+    if (checksOptions.inb && !sea::isAbstract(program)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb needs an abstract program (pointers "
                        "with their objects)",
@@ -3696,14 +3470,14 @@ int main(int argc, char **argv) {
       return 1;
     }
     sea::checkinb::JobOptions jo;
-    if (splitAssertsOpt)
+    if (checksOptions.splitAsserts)
       jo.kind = sea::checkinb::JobOptions::Kind::SplitAsserts;
     const std::string jobName = jo.prefix().str();
     // --split / --split-leaves in the parts: each part numbers its values
     // and blocks itself (and uniques NameLoc names among its own values),
     // so a value or block name may select different values in two parts.
     // Refused; a position or a site means the same in every part
-    for (const auto *sels : {&splitBool, &splitLeaves})
+    for (const auto *sels : {&splitOptions.values, &splitOptions.leaves})
       for (const std::string &sel : *sels)
         if (StringRef(sel).starts_with("%") ||
             StringRef(sel).starts_with("^")) {
@@ -3719,22 +3493,27 @@ int main(int argc, char **argv) {
         }
     jo.self = llvm::sys::fs::getMainExecutable(
         argv[0], reinterpret_cast<void *>(&printSolverVersions));
-    jo.dir = splitAssertsOpt ? std::string(splitAssertsDir)
-                             : std::string(checkInbDir);
-    jo.staticDischarge = checkInbStatic;
+    jo.dir = checksOptions.splitAsserts
+                 ? std::string(checksOptions.splitAssertsDir)
+                 : std::string(checksOptions.inbDir);
+    jo.staticDischarge = checksOptions.inbStatic;
     // --split-asserts: not run (its parts' queries stay as they were)
-    jo.rangeFold = splitAssertsOpt ? sea::RangeFoldMode::Off
-                                   : checkInbRangeFold.getValue();
+    jo.rangeFold = checksOptions.splitAsserts
+                       ? sea::RangeFoldMode::Off
+                       : checksOptions.inbRangeFold.getValue();
     jo.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
-    jo.maxSeconds = splitAssertsOpt ? splitAssertsMaxTime : checkInbMaxTime;
-    jo.logAssumed = splitAssertsLog;
-    if (splitAssertsOnly.getNumOccurrences()) {
+    jo.maxSeconds = checksOptions.splitAsserts
+                        ? checksOptions.splitAssertsMaxTime
+                        : checksOptions.inbMaxTime;
+    jo.logAssumed = checksOptions.splitAssertsLog;
+    if (checksOptions.splitAssertsOnly.getNumOccurrences()) {
       sea::checkinb::AssertSelector sel;
       std::string why;
-      if (!sea::checkinb::parseAssertSelector(splitAssertsOnly, sel, why)) {
+      if (!sea::checkinb::parseAssertSelector(checksOptions.splitAssertsOnly,
+                                              sel, why)) {
         sea::diag::error("vc.split-asserts-only-syntax",
-                         "--split-asserts-only='" + splitAssertsOnly +
-                             "': " + why);
+                         "--split-asserts-only='" +
+                             checksOptions.splitAssertsOnly + "': " + why);
         return 1;
       }
       jo.only = std::move(sel);
@@ -3742,7 +3521,7 @@ int main(int argc, char **argv) {
     // --seam: a part's sat whose replay fails is classified on the abstract
     // program, as the one query's (vc.seam-inb-spurious): the job writes it
     // into its directory
-    jo.writeAbstract = splitAssertsOpt && seamOptions.seam &&
+    jo.writeAbstract = checksOptions.splitAsserts && seamOptions.seam &&
                        seamOptions.premises && sea::isAbstract(program);
     jo.boxAllExpand = lowerOptions.boxAllExpand;
     // the part's options and solver, before the lowering below: the
@@ -3774,7 +3553,7 @@ int main(int argc, char **argv) {
       std::string defaultsError;
       // --split-asserts: the parts run with the command line's solver and
       // options, as the one query would
-      if (checkInb &&
+      if (checksOptions.inb &&
           !sea::checkinb::partDefaults(jo.partArgs, haveYices, jo.solverName,
                                        jo.solverReason, jo.roArraysNote,
                                        ignored, defaultsError)) {
@@ -3789,10 +3568,10 @@ int main(int argc, char **argv) {
     }
     // the lowering's options, as the --lower below would take them; the
     // job runs its stages (docs/design/CheckInb.md)
-    jo.lower.abstract = checkInb || sea::isAbstract(program);
+    jo.lower.abstract = checksOptions.inb || sea::isAbstract(program);
     // --split-asserts: the parts run the command line's solver, a part of
     // a lemma with an engine its engine (docs/design/LemmaJobs.md)
-    if (splitAssertsOpt)
+    if (checksOptions.splitAsserts)
       jo.solverName = sea::solver::backendName(solveOptions.backend);
     // the parts' solver, not the job's: Yices gets the mul overflow
     // expansion (--split-asserts: the command line's). A lemma's part with
@@ -3800,8 +3579,8 @@ int main(int argc, char **argv) {
     // lowering; each part's own lowering tail expands it for a part whose
     // solver lacks it
     jo.lower.nativeMulOverflow =
-        checkInb ? jo.solverName != "yices" : nativeMulOverflow;
-    if (splitAssertsOpt && !nativeMulOverflow)
+        checksOptions.inb ? jo.solverName != "yices" : nativeMulOverflow;
+    if (checksOptions.splitAsserts && !nativeMulOverflow)
       program.walk([&](sea::AssertOp a) {
         if (auto e = a->getAttrOfType<StringAttr>(sea::kLemmaEngineAttr))
           if (e.getValue() != "yices")
@@ -3845,11 +3624,11 @@ int main(int argc, char **argv) {
                        ? "address"
                        : "opaque";
     }
-    jo.splitBool = splitBool;
-    jo.splitLeaves = splitLeaves;
+    jo.splitBool = splitOptions.values;
+    jo.splitLeaves = splitOptions.leaves;
     jo.sinkAssumes = lowerOptions.sinkAssumes;
     jo.printRefs = replayOptions.printRefs;
-    jo.keep = checkInb && checkInbKeep;
+    jo.keep = checksOptions.inb && checksOptions.inbKeep;
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = smt2Options.vcgenOnly;
     jo.lemmaObligations = lemmaObligationsAssumed;
@@ -3867,7 +3646,7 @@ int main(int argc, char **argv) {
     // query of the instrumented program replaces the one made after
     // sea-unroll; the instrumentation keeps the cuts, so the list is the
     // same (checked)
-    if (unrollOptions.checkCuts && checkInb) {
+    if (unrollOptions.checkCuts && checksOptions.inb) {
       jo.cutQuery = [&](sea::ProgramOp p) -> LogicalResult {
         OwningOpRef<ModuleOp> q = ModuleOp::create(p.getLoc());
         sea::copyFpEnv(p, *q);
@@ -3934,7 +3713,7 @@ int main(int argc, char **argv) {
     sea::tagBlockIds(*module);
   // --reach-keep-sites: read by the canonicalizer (kKeepReachSitesAttr)
   for (auto p : module->getOps<sea::ProgramOp>()) {
-    if (reachKeepSites)
+    if (reachOptions.keepSites)
       p->setAttr(sea::kKeepReachSitesAttr, UnitAttr::get(&context));
     if (reachKinds.failures)
       p->setAttr(sea::kReachFailuresAttr, UnitAttr::get(&context));
@@ -3946,7 +3725,7 @@ int main(int argc, char **argv) {
   if (seamOptions.seam && seamOptions.premises && abstract &&
       lowerOptions.lower)
     abstractModule = module->clone();
-  if (!abstractIn.empty()) {
+  if (!checksOptions.abstractIn.empty()) {
     auto refuseAbstractIn = [&](const Twine &why) {
       sea::diag::error("vc.abstract-in", "--abstract-in: " + why);
       return 1;
@@ -3958,14 +3737,14 @@ int main(int argc, char **argv) {
     if (!seamOptions.seam || !seamOptions.premises)
       return refuseAbstractIn("only with --seam and its premises on (the "
                               "replay failure it classifies is theirs)");
-    if (!llvm::sys::fs::exists(abstractIn))
-      return refuseAbstractIn("no such file: " + abstractIn);
-    abstractModule = sea::parseInputFile(abstractIn, &context);
+    if (!llvm::sys::fs::exists(checksOptions.abstractIn))
+      return refuseAbstractIn("no such file: " + checksOptions.abstractIn);
+    abstractModule = sea::parseInputFile(checksOptions.abstractIn, &context);
     if (!abstractModule)
-      return refuseAbstractIn("cannot parse " + abstractIn);
+      return refuseAbstractIn("cannot parse " + checksOptions.abstractIn);
     auto ps = abstractModule->getOps<sea::ProgramOp>();
     if (std::distance(ps.begin(), ps.end()) != 1)
-      return refuseAbstractIn(abstractIn +
+      return refuseAbstractIn(checksOptions.abstractIn +
                               " must hold exactly one sea.program");
     abstractProgram = *ps.begin();
     // the part of program @p is @p.assert<i> (sea-split-asserts)
@@ -3975,8 +3754,8 @@ int main(int argc, char **argv) {
     if (base == partName || index.empty() ||
         !llvm::all_of(index, llvm::isDigit) ||
         base != abstractProgram.getSymName())
-      return refuseAbstractIn("the program of " + abstractIn + ", @" +
-                              abstractProgram.getSymName() +
+      return refuseAbstractIn("the program of " + checksOptions.abstractIn +
+                              ", @" + abstractProgram.getSymName() +
                               ", is not the one part @" + partName +
                               " was split from (@<name>.assert<i>)");
   } else if (abstractModule) {
@@ -4013,23 +3792,26 @@ int main(int argc, char **argv) {
                     "still identifies null with address 0 (placement puts "
                     "the null object there; assume.addr0-is-null: vc)");
   if (lowerOptions.rangeFold == sea::RangeFoldMode::Check &&
-      (checkAlign || checkPtrIndex || checkShadowStart)) {
+      (checksOptions.align || checksOptions.ptrIndex ||
+       checksOptions.shadowStart)) {
     sea::diag::error("vc.check-jobs",
                      "--range-fold=check is a job of its own (each check "
                      "job drops the program's asserts): run one at a time");
     return 1;
   }
-  if (int(checkAlign) + int(checkPtrIndex) + int(checkShadowStart) > 1) {
+  if (int(checksOptions.align) + int(checksOptions.ptrIndex) +
+          int(checksOptions.shadowStart) >
+      1) {
     sea::diag::error("vc.check-jobs",
                      "--check-align, --check-ptr-index and "
                      "--check-shadow-start are separate jobs (each drops the "
                      "program's asserts): run one at a time");
     return 1;
   }
-  if (checkShadowStart && !lowerOptions.lower)
+  if (checksOptions.shadowStart && !lowerOptions.lower)
     return fail("--check-shadow-start needs --lower (the job instruments the "
                 "program in the lowering)");
-  if (checkShadowStart && !sea::isAbstract(program)) {
+  if (checksOptions.shadowStart && !sea::isAbstract(program)) {
     sea::diag::error("vc.check-shadow-start-config",
                      "--check-shadow-start needs an abstract program "
                      "(pointers with their objects)",
@@ -4077,8 +3859,10 @@ int main(int argc, char **argv) {
         /*fold=*/true, lowerOptions.widenMemory,
         /*expandMemSet=*/!seamOptions.seam && !lambdaMem,
         lowerOptions.widenMemoryReport,
-        /*keepByteWide=*/seamOptions.seam && seamOptions.wide, checkAlign,
-        checkPtrIndex ? (checkPtrIndexAssumeAsserts ? 2u : 1u) : 0u,
+        /*keepByteWide=*/seamOptions.seam && seamOptions.wide,
+        checksOptions.align,
+        checksOptions.ptrIndex ? (checksOptions.ptrIndexAssumeAsserts ? 2u : 1u)
+                               : 0u,
         lowerOptions.opt, lowerOptions.memhavocNull == MemhavocNull::Noop,
         lowerDisableMask,
         sea::PlaceFiles{lowerOptions.placeIn, lowerOptions.placeOut,
@@ -4094,7 +3878,7 @@ int main(int argc, char **argv) {
             : unsigned(lowerOptions.boxAllExpand),
         lowerOptions.widenMemoryPerClass, /*expandByteFills=*/!seamOptions.seam,
         memoryOptions.ptrMetaAddr, memoryOptions.ptrMetaRoot, boxSetKeep,
-        mergeWitnesses, checkShadowStart);
+        mergeWitnesses, checksOptions.shadowStart);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -4551,10 +4335,10 @@ int main(int argc, char **argv) {
     reachTargets = sea::collectReachTargets(program, reachKinds);
     // --reach-only: the selected targets only (neither queried nor
     // reported otherwise)
-    if (!reachOnly.empty()) {
+    if (!reachOptions.only.empty()) {
       reachAll = reachTargets.size();
       std::vector<sea::checkinb::AssertSelector> sels;
-      for (const std::string &text : reachOnly) {
+      for (const std::string &text : reachOptions.only) {
         sea::checkinb::AssertSelector sel;
         std::string why;
         if (!sea::checkinb::parseAssertSelector(
@@ -4587,8 +4371,9 @@ int main(int argc, char **argv) {
           selected.push_back(t);
       reachTargets = std::move(selected);
     }
-    if (!reachPrograms.empty())
-      return writeReachPrograms(*module, program, reachTargets);
+    if (!reachOptions.programs.empty())
+      return writeReachPrograms(*module, program, reachTargets,
+                                reachOptions.programs, reachKinds);
     // blocks: each block split at its front first; then each check site
     // (of the checks, the failures and the covers) starts a block of its own
     PassManager pm(&context, sea::ProgramOp::getOperationName());
@@ -4621,13 +4406,13 @@ int main(int argc, char **argv) {
   // --reach-corpus / --reach-fuzz: concrete runs on the program the queries
   // are about, before any query (lib/VC/Reach.cpp)
   std::optional<sea::ReachRuns> reachRuns;
-  if (reach && (!reachCorpusEntries.empty() || reachFuzz)) {
+  if (reach && (!reachCorpusEntries.empty() || reachOptions.fuzz)) {
     sea::ReachRunOptions rro;
     rro.corpus = std::move(reachCorpusEntries);
-    rro.fuzzTrials = reachFuzz;
-    rro.seed = reachSeed;
+    rro.fuzzTrials = reachOptions.fuzz;
+    rro.seed = reachOptions.seed;
     sea::ReachOptions ropts;
-    ropts.witnessDir = reachWitness;
+    ropts.witnessDir = reachOptions.witness;
     ropts.programPath = inputOptions.file;
     ropts.linkFiles.assign(inputOptions.link.begin(), inputOptions.link.end());
     ropts.linkOverrideUf = inputOptions.linkOverrideUf;
@@ -4679,11 +4464,11 @@ int main(int argc, char **argv) {
   if (splitOn) {
     std::string error;
     if (failed(sea::resolveSplitTargets(
-            program, splitBool, sea::SplitTarget::Kind::Bool, splitTargets,
-            error, /*namesSelectable=*/true, &splitInputNames)) ||
+            program, splitOptions.values, sea::SplitTarget::Kind::Bool,
+            splitTargets, error, /*namesSelectable=*/true, &splitInputNames)) ||
         failed(sea::resolveSplitTargets(
-            program, splitLeaves, sea::SplitTarget::Kind::Leaves, splitTargets,
-            error, /*namesSelectable=*/true, &splitInputNames))) {
+            program, splitOptions.leaves, sea::SplitTarget::Kind::Leaves,
+            splitTargets, error, /*namesSelectable=*/true, &splitInputNames))) {
       sea::diag::error("vc.split-target", error);
       return 1;
     }
@@ -4767,7 +4552,8 @@ int main(int argc, char **argv) {
     const char *skip = nullptr;
     if (!lowerOptions.lower && !lowerOptions.sinkAssumes)
       skip = "no lowering: the same program";
-    else if (checkAlign || checkPtrIndex || checkShadowStart)
+    else if (checksOptions.align || checksOptions.ptrIndex ||
+             checksOptions.shadowStart)
       skip = "a check job: its assertions are not the program's";
     else if (ptrIntCheck)
       skip = "--ptr-companion=check: the property is A-PTRINT";
@@ -5203,15 +4989,15 @@ int main(int argc, char **argv) {
     if (pickRun) {
       // the Boolean candidates only for --split-candidates (--split-auto's
       // pick run installs no guard hook)
-      census = std::make_unique<sea::SplitCensus>(splitCandidatesOpt);
+      census = std::make_unique<sea::SplitCensus>(splitOptions.candidates);
       census->install(sem, ctx);
     } else if (!splitTargets.empty()) {
       splitRun = std::make_unique<sea::SplitRun>(splitTargets, splitPrefix,
-                                                 splitMaxPaths);
+                                                 splitOptions.maxPaths);
       splitRun->install(sem, ctx);
-      if (splitPlant == "drop-case")
+      if (splitOptions.plant == "drop-case")
         splitRun->setPlant(sea::SplitRun::Plant::DropCase);
-      else if (splitPlant == "wrong-value")
+      else if (splitOptions.plant == "wrong-value")
         splitRun->setPlant(sea::SplitRun::Plant::WrongValue);
     }
     // --ite-stats: after the hooks above (it chains to them)
@@ -5363,7 +5149,7 @@ int main(int argc, char **argv) {
     if (splitRun)
       if (expr::Expr c = splitRun->partCondition(efac))
         query = expr::op::boolop::land(query, c);
-    if (reach && reachPlant == "skip-assumes") {
+    if (reach && reachOptions.plant == "skip-assumes") {
       const auto &ap = sem.assumeSidePositions();
       std::set<size_t> skip(ap.begin(), ap.end());
       expr::ExprVector kept;
@@ -5372,7 +5158,7 @@ int main(int argc, char **argv) {
           kept.push_back(side[x]);
       query = expr::op::boolop::land(kept, efac);
     }
-    if (reach && reachPlant == "block-last" && !reachTargets.empty())
+    if (reach && reachOptions.plant == "block-last" && !reachTargets.empty())
       if (Block *b = reachTargets.back().op->getBlock()->getSinglePredecessor())
         if (expr::Expr g = vcgen.guard(b))
           query = expr::mk<expr::AND>(query, expr::op::boolop::lneg(g));
@@ -5810,17 +5596,17 @@ int main(int argc, char **argv) {
     // the open alias questions whose pointers contain its term; no solver
     // (sea/VC/Split.h, SplitCensus)
     if (pickRun) {
-      census->attribute(sem, openOverlaps, splitMaxPaths);
+      census->attribute(sem, openOverlaps, splitOptions.maxPaths);
       // --split-candidates: the array reads of the query at the solver
       // boundary (Ackermann pairs their indices), by the candidates in
       // their indices
-      if (splitCandidatesOpt) {
+      if (splitOptions.candidates) {
         expr::Expr solverQuery = sem.solverTerm(query);
         if (!solverQuery)
           return Status::Error; // vc.memop-term-at-boundary
         splitReads = census->attributeReads(sem, solverQuery);
         splitArithNodes =
-            census->attributeArith(sem, solverQuery, splitMaxPaths);
+            census->attributeArith(sem, solverQuery, splitOptions.maxPaths);
         splitMemopOpen = memOpOpen["all"];
       }
       sea::ValueNames vn(program);
@@ -5970,7 +5756,7 @@ int main(int argc, char **argv) {
           });
       splitOpenAliases = openOverlaps.size();
       splitPickSeconds = vcClock.seconds();
-      if (!splitCandidatesOpt)
+      if (!splitOptions.candidates)
         printStats([&](sea::stats::Report &r) {
           r.line("split.auto")
               .kv("open-aliases", openOverlaps.size())
@@ -6706,14 +6492,14 @@ int main(int argc, char **argv) {
     // --split-check: the construction of each level, by z3 (rlimit), on the
     // solver's terms (the boundary of the query): its case conditions are
     // exhaustive, and the chosen case's condition implies term = value
-    if (splitRun && splitCheck) {
+    if (splitRun && splitOptions.check) {
       using SR = sea::solver::SolverResult;
       auto unsatOf = [&](expr::Expr f, std::string &why) -> SR {
         expr::Expr g = sem.solverTerm(f, why);
         if (!g)
           return SR::UNKNOWN;
         sea::solver::Limits sl;
-        sl.rlimit = splitCheckRlimit;
+        sl.rlimit = splitOptions.checkRlimit;
         auto z = sea::solver::makeSolver(efac, Backend::Z3, sl);
         return z->add(g) ? z->check() : SR::UNKNOWN;
       };
@@ -6807,7 +6593,7 @@ int main(int argc, char **argv) {
       return Status::Error;
     // --split-smt2: the part's query (the solver's SMT-LIB), also without a
     // solver of the verdict (--vcgen-only)
-    if (!splitSmt2.empty()) {
+    if (!splitOptions.smt2.empty()) {
       std::unique_ptr<sea::solver::Solver> printer;
       sea::solver::Solver *ps = solver.get();
       if (!ps) {
@@ -6817,7 +6603,7 @@ int main(int argc, char **argv) {
         ps = printer.get();
       }
       std::string path =
-          splitSmt2 + ".part" + std::to_string(splitPartId) + ".smt2";
+          splitOptions.smt2 + ".part" + std::to_string(splitPartId) + ".smt2";
       if (failed(sea::writeFileAtomic(
               path,
               [&](llvm::raw_ostream &os) {
@@ -7701,10 +7487,10 @@ int main(int argc, char **argv) {
       // the reach queries (lib/VC/Reach.cpp); the solver above holds the
       // query. --reach-rlimit is z3's (refused for other backends)
       auto limitSolver = [&](sea::solver::Solver &s) {
-        if (!reachRlimit)
+        if (!reachOptions.rlimit)
           return;
         sea::solver::Limits rl;
-        rl.rlimit = reachRlimit;
+        rl.rlimit = reachOptions.rlimit;
         rl.timeoutMs = solveOptions.timeout * 1000;
         sea::solver::setLimits(s, rl, solverConfig);
       };
@@ -7787,29 +7573,30 @@ int main(int argc, char **argv) {
       if (solveOptions.z3Family())
         hooks.reasonUnknown = [](sea::solver::Solver &s,
                                  double sec) -> std::string {
-          if (hitRlimit(s, reachRlimit, solveOptions.timeout, sec))
+          if (hitRlimit(s, reachOptions.rlimit, solveOptions.timeout, sec))
             return "rlimit";
           return s.reason_unknown();
         };
       sea::ReachOptions ropts;
       // concrete runs first leave mostly unreachable targets, which a
       // fresh solver per target proves faster; =true still applies
-      const bool incremental = reachIncremental.getNumOccurrences() ||
-                                       (reachCorpus.empty() && !reachFuzz)
-                                   ? bool(reachIncremental)
-                                   : false;
+      const bool incremental =
+          reachOptions.incremental.getNumOccurrences() ||
+                  (reachOptions.corpus.empty() && !reachOptions.fuzz)
+              ? bool(reachOptions.incremental)
+              : false;
       ropts.incremental = incremental;
-      ropts.modelRuns = reachModelRuns;
-      ropts.order = reachOrder;
-      ropts.witnessDir = reachWitness;
+      ropts.modelRuns = reachOptions.modelRuns;
+      ropts.order = reachOptions.order;
+      ropts.witnessDir = reachOptions.witness;
       ropts.programPath = inputOptions.file;
       ropts.linkFiles.assign(inputOptions.link.begin(),
                              inputOptions.link.end());
       ropts.linkOverrideUf = inputOptions.linkOverrideUf;
       ropts.lowered = lowerOptions.lower;
       ropts.lemmas = loweredLemmas;
-      ropts.plantMismatch = reachPlant == "mismatch";
-      ropts.query = reachQuery;
+      ropts.plantMismatch = reachOptions.plant == "mismatch";
+      ropts.query = reachOptions.query;
       ropts.addr0IsNull = lowerOptions.addr0IsNull;
       ropts.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
       if (inb && abstractModule)
@@ -7824,16 +7611,17 @@ int main(int argc, char **argv) {
         shown.covers = false;
       vout() << "reach.config: kind=" << shown.text()
              << " solver=" << (incremental ? "incremental" : "separate")
-             << " rlimit=" << reachRlimit << " splits=" << reachSplits
-             << " model-runs=" << (reachModelRuns ? 1 : 0) << " order="
-             << (reachOrder == sea::ReachOrder::Deepest ? "deepest"
-                                                        : "program");
-      if (!reachQuery)
+             << " rlimit=" << reachOptions.rlimit << " splits=" << reachSplits
+             << " model-runs=" << (reachOptions.modelRuns ? 1 : 0) << " order="
+             << (reachOptions.order == sea::ReachOrder::Deepest ? "deepest"
+                                                                : "program");
+      if (!reachOptions.query)
         vout() << " query=0";
       if (reachAll)
         vout() << " only=" << reachTargets.size() << "/" << *reachAll;
       if (reachRuns)
-        vout() << " corpus=" << reachRuns->seedTrials << " fuzz=" << reachFuzz;
+        vout() << " corpus=" << reachRuns->seedTrials
+               << " fuzz=" << reachOptions.fuzz;
       vout() << "\n";
       std::vector<std::string> reachVerdicts;
       std::vector<bool> reachUfModel;
@@ -9057,7 +8845,7 @@ int main(int argc, char **argv) {
   startMode.stride = ackOpts->stride;
   startMode.companion = memoryOptions.ptrCompanion;
   Status status = Status::Ok;
-  if (splitCandidatesOpt) {
+  if (splitOptions.candidates) {
     // --split-candidates: the pick run of --split-auto, listed; no split,
     // no solver
     status = [&]() -> Status {
@@ -9074,9 +8862,10 @@ int main(int argc, char **argv) {
                                                      : a.leaves > b.leaves;
                          });
       const size_t nBool = splitBoolCandidates.size();
-      const size_t listed = splitCandidatesMax
-                                ? std::min<size_t>(nBool, splitCandidatesMax)
-                                : nBool;
+      const size_t listed =
+          splitOptions.candidatesMax
+              ? std::min<size_t>(nBool, splitOptions.candidatesMax)
+              : nBool;
       {
         std::string t = llvm::formatv("{0:f3}", splitPickSeconds).str();
         sea::out::Record rec("split-candidates");
@@ -9170,8 +8959,9 @@ int main(int argc, char **argv) {
       }
       const size_t nArith = splitArithCandidates.size();
       const size_t arithListed =
-          splitCandidatesMax ? std::min<size_t>(nArith, splitCandidatesMax)
-                             : nArith;
+          splitOptions.candidatesMax
+              ? std::min<size_t>(nArith, splitOptions.candidatesMax)
+              : nArith;
       {
         sea::out::Record rec("split-arith-candidates");
         rec.num("arith_nodes", splitArithNodes)
@@ -9226,7 +9016,7 @@ int main(int argc, char **argv) {
   } else {
     status = [&]() -> Status {
       // --split-auto: the pick run, then the leaves of the top candidate
-      if (splitAuto) {
+      if (splitOptions.pick) {
         Status prc = runToEnd(startMode.as(RunKind::SplitPick));
         if (prc != Status::Ok)
           return prc;
@@ -9361,17 +9151,18 @@ int main(int argc, char **argv) {
         nCheckUnknown += splitPart.checkUnknown;
         nLeafStructural += splitPart.leafStructural;
         ++splitPartId;
-        if (nSat && splitStopOnSat) {
+        if (nSat && splitOptions.stopOnSat) {
           stopped = !todo.empty();
           break;
         }
-        if (splitPartId + todo.size() > splitMaxParts) {
-          sea::diag::error(
-              "vc.split-max-parts",
-              "the split has more than " + Twine(unsigned(splitMaxParts)) +
-                  " parts (--split-max-parts); " + Twine(splitPartId) +
-                  " run, " + Twine(unsigned(todo.size())) +
-                  " known left: no verdict");
+        if (splitPartId + todo.size() > splitOptions.maxParts) {
+          sea::diag::error("vc.split-max-parts",
+                           "the split has more than " +
+                               Twine(unsigned(splitOptions.maxParts)) +
+                               " parts (--split-max-parts); " +
+                               Twine(splitPartId) + " run, " +
+                               Twine(unsigned(todo.size())) +
+                               " known left: no verdict");
           return Status::Error;
         }
       }
@@ -9391,7 +9182,7 @@ int main(int argc, char **argv) {
             .set("hardest_solve_time",
                  llvm::formatv("{0:f3}", std::max(hardest, 0.0)).str())
             .num("check_unknown", nCheckUnknown)
-            .str("check", splitCheck ? "on" : "off")
+            .str("check", splitOptions.check ? "on" : "off")
             .num("leaf_structural", nLeafStructural);
         if (stopped)
           rec.str("stopped", "first-sat");
@@ -9405,7 +9196,7 @@ int main(int argc, char **argv) {
                    " hardest-solve-time=" +
                    llvm::formatv("{0:f3}", std::max(hardest, 0.0)).str() +
                    " check-unknown=" + std::to_string(nCheckUnknown) +
-                   " check=" + (splitCheck ? "on" : "off") +
+                   " check=" + (splitOptions.check ? "on" : "off") +
                    " leaf-structural=" + std::to_string(nLeafStructural) +
                    (stopped ? " stopped=first-sat" : "");
         gOut->emit(rec);
