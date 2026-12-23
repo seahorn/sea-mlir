@@ -1,6 +1,7 @@
 // An exit status that sea-vc or sea-run does not document is a failure in
-// output-diff.py, fuzz-vc.py and bench.py, whatever the run printed and also
-// when two builds agree on it; so is a kill by a signal in output-diff.py.
+// output-diff.py, fuzz-vc.py, fuzz-seam.py and bench.py, whatever the
+// run printed and also when two builds agree on it; so is a kill by a signal
+// in output-diff.py and fuzz-seam.py.
 // Documented statuses and memouts keep their handling.
 // Inputs/fake-sea-vc.py stands in for the tools: a job file scripts how the
 // run ends.
@@ -95,6 +96,27 @@ RUN: not %{fuzz} --sea-vc %sea_bin/sea-vc --sea-run %t/oddrun.sh | FileCheck %s 
 FSR: FAIL program 0: undocumented exit status 253 of sea-run:
 FSR: failures: 2
 
+// fuzz-seam: the byte form of --accesses=addr-forms, held to the verdict
+// only, that prints it and ends in 253 or by a signal; and the same of
+// sea-run on a counterexample that may leave an object.
+DEFINE: %{fseam} = %python %sea_src_root/utils/fuzz-seam.py -j 4 --solver=z3
+RUN: sed 's|@BIN@|%sea_bin|' %t/bytes.sh > %t/oddbytes.sh && chmod +x %t/oddbytes.sh
+RUN: sed 's|exit 253|kill -SEGV $$|' %t/oddbytes.sh > %t/sigbytes.sh && chmod +x %t/sigbytes.sh
+RUN: sed 's|exit 253|kill -ABRT $$|' %t/oddrun.sh > %t/sigrun.sh && chmod +x %t/sigrun.sh
+RUN: not %{fseam} --sea-vc %t/oddbytes.sh --accesses=addr-forms --seed 1 -n 1 --keep %t/keep | FileCheck %s --check-prefix=SVC
+SVC: FAIL {{.*}}: bytes exit=0->253
+SVC: failures: 1
+RUN: not %{fseam} --sea-vc %t/sigbytes.sh --accesses=addr-forms --seed 1 -n 1 --keep %t/keep | FileCheck %s --check-prefix=SVCSIG
+SVCSIG: FAIL {{.*}}: bytes exit=0->-11
+SVCSIG: failures: 1
+RUN: %{fseam} --sea-vc %sea_bin/sea-vc --sea-run %sea_bin/sea-run --accesses=circular --seed 0 -n 4 | FileCheck %s --check-prefix=SOK
+SOK: oob-confirmed: {{[1-9]}}
+SOK: failures: 0
+RUN: not %{fseam} --sea-vc %sea_bin/sea-vc --sea-run %t/oddrun.sh --accesses=circular --seed 0 -n 4 | FileCheck %s --check-prefix=SSR
+SSR: FAIL {{.*}}undocumented exit status 253 of sea-run
+RUN: not %{fseam} --sea-vc %sea_bin/sea-vc --sea-run %t/sigrun.sh --accesses=circular --seed 0 -n 4 | FileCheck %s --check-prefix=SSRSIG
+SSRSIG: FAIL {{.*}}SIGABRT ended sea-run
+
 //--- vc.matrix
 plain sea-vc:
 //--- run.matrix
@@ -127,8 +149,16 @@ exit 0
 //--- odd.sh
 #!/bin/sh
 exit 253
+//--- bytes.sh
+#!/bin/sh
+ulimit -c 0
+"@BIN@/sea-vc" "$@"
+rc=$?
+case "$1" in *-bytes.mlir) exit 253 ;; esac
+exit $rc
 //--- run.sh
 #!/bin/sh
+ulimit -c 0
 "@BIN@/sea-run" "$@"
 exit 253
 

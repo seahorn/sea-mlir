@@ -21,7 +21,6 @@ import glob
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -724,14 +723,6 @@ def run_side(bindir, tool, path, args, timeout):
     return p.returncode, p.stdout, p.stderr, time.monotonic() - t
 
 
-def signal_name(rc):
-    """The signal of a return code rc < 0: SIGSEGV for -11."""
-    try:
-        return signal.Signals(-rc).name
-    except ValueError:  # a real-time signal has no name
-        return f"SIG{-rc}"
-
-
 def one(task, a):
     (job, path, program), entry, fmt = task
     args = entry.args + a.common[entry.tool] + [f"--format={fmt}"]
@@ -757,7 +748,7 @@ def one(task, a):
     # an end that is a failure even when both sides agree on it
     ended = [(s, rc) for s, rc in (("old", rc_o), ("new", rc_n)) if type(rc) is int]
     undoc = [f"{s}:{rc}" for s, rc in ended if exit_status.undocumented(entry.tool, rc)]
-    sigs = [f"{s}:{signal_name(rc)}" for s, rc in ended if rc < 0]
+    sigs = [f"{s}:{exit_status.signal_name(rc)}" for s, rc in ended if rc < 0]
     r["undocumented"], r["signal"] = bool(undoc), bool(sigs)
     odd = ["undocumented-status=" + ",".join(undoc)] if undoc else []
     odd += ["signal=" + ",".join(sigs)] if sigs else []

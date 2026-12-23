@@ -122,6 +122,10 @@
 
 ### Changes
 
+- `utils/fuzz-seam.py`: a run of `sea-vc` or `sea-run` that ends with an exit
+  status it does not document, or that a signal ends, fails the program. Two
+  cases passed: the byte form of `--accesses=addr-forms`, and the `sea-run`
+  check of a counterexample.
 - `utils/cover-diff.py`, `query-diff.py`, `encoding-diff.py` and
   `fuzz-seam.py`: a run that reaches its time limit ends with its child
   processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The

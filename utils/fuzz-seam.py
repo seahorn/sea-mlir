@@ -153,6 +153,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exit_status  # noqa: E402
 import run_group  # noqa: E402
 
 
@@ -1357,13 +1358,18 @@ def inb_state(out):
 def leaves_object(sea_run, path, plain_out):
     """Does the counterexample of the plain VC (its nondet values) make the
     abstract program access memory outside an object? True / False / None
-    (undetermined: the run stops for another reason)."""
+    (undetermined: the run stops for another reason); how the run
+    ended instead, when a signal ended it or sea-run does not document its exit
+    status."""
     # --missing=error: only the scalar nondets of the counterexample are known;
     # a run that needs a memory cell is not that witness (undetermined)
     args = [sea_run, path, "--missing=error"]
     for m in re.finditer(r"^nondet: site=(\d+) .* value=(\d+)", plain_out, re.M):
         args.append(f"--input={m.group(1)}={m.group(2)}")
     r = run_group.run(args, 120)
+    bad_end = exit_status.bad_end("sea-run", r.returncode)
+    if bad_end:
+        return bad_end
     if "memory access out of bounds" in r.stdout + r.stderr:
         return True
     st = re.search(r"^status: (\S+)", r.stdout, re.M)
@@ -1467,7 +1473,13 @@ def forms_main(args):
                         fewer.append(i)
                 except ValueError:
                     pass
-            if st["exit"] not in (0,) and name != "bytes" and "exit" not in d:
+            # bytes: another program, held to the verdict and to an end that
+            # sea-vc documents (a timeout, exit -1, is a verdict of run())
+            if (
+                st["result"] != "timeout" and exit_status.bad_end("sea-vc", st["exit"])
+                if name == "bytes"
+                else st["exit"] != 0 and "exit" not in d
+            ):
                 d.append("exit")
             if d:
                 probs.append((name, path, fl, st, d))
@@ -1790,7 +1802,10 @@ def main():
                 differs += 1
             if verdicts["seam"] == "unsat" and verdicts["plain"] == "sat":
                 leaves = leaves_object(args.sea_run, path, res["plain"][3])
-                oob[leaves] += 1
+                if isinstance(leaves, str):
+                    problems.append(leaves)
+                else:
+                    oob[leaves] += 1
                 if leaves is False:
                     problems.append(
                         "--seam unsat, plain sat, and the "
