@@ -25,6 +25,11 @@ option counts, so a later profile overrides an earlier one and the command
 line overrides every profile. List options, such as `--z3-param` and
 `--log`, accumulate.
 
+An option that acts only with another one is an error without it: a profile
+with `--seam-check-timeout=30` needs `--seam-check`, in a profile or on the
+command line. At a value that asks for nothing (`0`, empty, the default of a
+flag) it is accepted.
+
 `sea-vc` prints `vc.config: <resolved path>` for each profile it loads, in
 order (on stderr with `--smt2`).
 

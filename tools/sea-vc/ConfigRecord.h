@@ -194,11 +194,13 @@ public:
   };
   std::vector<Option> options;
 
-  /// The lines; with \p dropWrites, the options that write files as comments.
+  /// The lines; with \p dropWrites, the options that write files, and those
+  /// of \p ofFiles, which need one of them, as comments.
   /// The options without a line (their value has no form in a config file) go
   /// to \p unprintable.
-  std::vector<out::Record> lines(bool dropWrites,
-                                 std::vector<std::string> &unprintable) const {
+  std::vector<out::Record>
+  lines(bool dropWrites, std::vector<std::string> &unprintable,
+        llvm::ArrayRef<const llvm::cl::Option *> ofFiles = {}) const {
     // a flag without a value: the value it has
     std::vector<const llvm::cl::Option *> flags;
     for (const Option &o : options)
@@ -225,7 +227,8 @@ public:
       if (o.overridden)
         rec.set("overridden", out::jbool(true));
       const std::optional<std::string> line = configLine(o.token());
-      if (dropWrites && writesFile.on(*o.option)) {
+      if (dropWrites &&
+          (writesFile.on(*o.option) || llvm::is_contained(ofFiles, o.option))) {
         rec.text = configComment("not replayed (writes files): " + o.token());
       } else if (!line) {
         unprintable.push_back(o.token());
@@ -367,12 +370,13 @@ class ReplayRecord {
 public:
   /// \p argv: the command line as typed, without argv[0]; \p solvers: lines
   /// with the solvers' versions; \p configs: the config and response files
-  /// read; \p refused: the options break a rule, and
-  /// nothing runs. False after an error: the record cannot be written.
+  /// read; \p refused: the options break a rule, and nothing runs;
+  /// \p ofFiles: GivenLines::lines. False after an error: the record cannot
+  /// be written.
   bool start(llvm::StringRef file, llvm::StringRef input,
              llvm::ArrayRef<const char *> argv, const GivenLines &given,
              llvm::ArrayRef<std::string> configs, llvm::StringRef solvers,
-             bool refused) {
+             bool refused, llvm::ArrayRef<const llvm::cl::Option *> ofFiles) {
     path = file.str();
     std::vector<std::pair<std::string, std::string>> files = given.inputs();
     files.insert(files.begin(), {"input", input.str()});
@@ -433,7 +437,7 @@ public:
     }
     std::vector<std::string> unprintable;
     for (const out::Record &rec :
-         given.lines(/*dropWrites=*/!refused, unprintable))
+         given.lines(/*dropWrites=*/!refused, unprintable, ofFiles))
       os << rec.text << "\n";
     for (const std::string &token : unprintable)
       diag::error("vc.config-value",

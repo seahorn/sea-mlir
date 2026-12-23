@@ -198,6 +198,14 @@ inline constexpr OptionRule jobRules[] = {
                      "one of its parts)");
      },
      "vc.split-asserts-config"},
+    {"split-asserts-options",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.checks.splitAsserts, "--split-asserts",
+                        {used(g.checks.splitAssertsDir),
+                         used(g.checks.splitAssertsLog),
+                         used(g.checks.splitAssertsMaxTime)});
+     },
+     "vc.split-asserts-config"},
     {"split-asserts-only-syntax",
      [](const GivenOptions &g) {
        checkinb::AssertSelector selector;
@@ -323,6 +331,14 @@ inline constexpr OptionRule jobRules[] = {
                      "program's asserts): run one at a time");
      },
      "vc.check-jobs"},
+    // without the lowering the answer would be that of the program's asserts
+    {"check-jobs-need-lower",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.lower.lower,
+                        "--lower (the job instruments the program in the "
+                        "lowering)",
+                        {used(g.checks.align), used(g.checks.ptrIndex)});
+     }},
     {"check-shadow-start-needs-lower",
      [](const GivenOptions &g) {
        return refuse(

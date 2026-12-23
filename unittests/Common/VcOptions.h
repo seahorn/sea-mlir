@@ -34,11 +34,13 @@ struct VcOptions {
   sea::vcrun::ChecksOptions checks{category};
   sea::vcrun::SplitOptions split{category};
   sea::vcrun::ReachOptions reach{category};
+  sea::vcrun::InputOptions input{category, category};
+  sea::vcrun::UfOptions uf{category};
 
-  sea::vcrun::GivenOptions given(bool memWatch = false) const {
+  sea::vcrun::GivenOptions given() const {
     return {config, solve,  smt2,   memLimit, watch, slow,      lower,
             unroll, memory, encode, replay,   seam,  seamCheck, seamReport,
-            ack,    narrow, checks, split,    reach, memWatch};
+            ack,    narrow, checks, split,    reach, input,     uf};
   }
 };
 

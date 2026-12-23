@@ -1950,15 +1950,13 @@ int main(int argc, char **argv) {
   };
   // the rules between the options (OptionRules.h): every violated one is
   // reported, before the input is read
-  const bool memWatchOn = logMem.on(sea::log::Flow) || watchOptions.maxNodes ||
-                          watchOptions.maxRss || !watchOptions.testHit.empty();
   const sea::vcrun::GivenOptions given{
-      configOptions,          solveOptions,      smt2Options,   memLimitOptions,
-      watchOptions,           slowOptions,       lowerOptions,  unrollOptions,
-      memoryOptions,          encodeOptions,     replayOptions, seamOptions,
-      seamCheckOptions,       seamReportOptions, ackOptions,    narrowOptions,
-      checksOptions,          splitOptions,      reachOptions,
-      /*memWatch=*/memWatchOn};
+      configOptions,    solveOptions,      smt2Options,   memLimitOptions,
+      watchOptions,     slowOptions,       lowerOptions,  unrollOptions,
+      memoryOptions,    encodeOptions,     replayOptions, seamOptions,
+      seamCheckOptions, seamReportOptions, ackOptions,    narrowOptions,
+      checksOptions,    splitOptions,      reachOptions,  inputOptions,
+      ufOptions};
   const sea::vcrun::OptionCheck optionCheck(given);
   auto reportViolations = [&]() {
     for (const auto &violation : optionCheck.violations()) {
@@ -1993,11 +1991,16 @@ int main(int argc, char **argv) {
     std::string solvers;
     raw_string_ostream solverStream(solvers);
     printSolverVersions(solverStream);
+    // it needs the files, which a replay does not write
+    SmallVector<const cl::Option *, 1> ofFiles;
+    if (smt2Options.dialectOfFiles())
+      ofFiles.push_back(&smt2Options.dialect);
     if (!replayRecord.start(configOptions.out, inputOptions.file,
                             ArrayRef<const char *>(argv + 1, argv + argc),
                             sea::vcrun::GivenLines(expanded, configsLoaded),
                             configFiles.names, solvers,
-                            /*refused=*/!optionCheck.violations().empty()))
+                            /*refused=*/!optionCheck.violations().empty(),
+                            ofFiles))
       return 1;
     replayRecord.chose(optionChoices(given, optionCheck, startMode));
     gReplayRecord = &replayRecord;
@@ -2078,7 +2081,8 @@ int main(int argc, char **argv) {
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
-  if (memWatchOn) {
+  if (logMem.on(sea::log::Flow) || watchOptions.maxNodes ||
+      watchOptions.maxRss || !watchOptions.testHit.empty()) {
     sea::MemWatchOptions mo;
     mo.interval = watchOptions.traceInterval;
     mo.top = watchOptions.top;

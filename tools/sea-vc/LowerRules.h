@@ -36,6 +36,22 @@ inline bool checksCuts(const GivenOptions &g) {
 }
 
 inline constexpr OptionRule lowerRules[] = {
+    {"link-override-uf-needs-link",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.input.link.empty(), "--link",
+                        {used(g.input.linkOverrideUf)});
+     }},
+    {"lower-options-need-lower",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.lower.lower, "--lower",
+                        {used(g.lower.opt), used(g.lower.widenMemory)});
+     }},
+    {"widen-options-need-widen",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.lower.widenMemory, "--widen-memory",
+                        {used(g.lower.widenMemoryPerClass),
+                         used(g.lower.widenMemoryReport)});
+     }},
     {"lower-disable-pass",
      [](const GivenOptions &g) {
        RuleErrors errors;
@@ -184,6 +200,18 @@ inline constexpr OptionRule lowerRules[] = {
        return refuse(g.unroll.checkCuts && !given(g.unroll.bound),
                      "--unroll-check-cuts needs --unroll");
      }},
+    {"cut-query-arg-needs-check-cuts",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.unroll.checkCuts, "--unroll-check-cuts",
+                        {anyValue(g.unroll.cutQueryArgs)});
+     }},
+    // under --reach, cut-query-options-reach
+    {"cut-query-from-round-needs-arg",
+     [](const GivenOptions &g) {
+       return eachNeeds(
+           !g.unroll.cutQueryArgs.empty() || (checksCuts(g) && g.reach.on()),
+           "--x-cut-query-arg", {used(g.unroll.cutQueryFromRound)});
+     }},
     {"unroll-bounds-need-unroll",
      [](const GivenOptions &g) {
        return refuse(
@@ -216,6 +244,12 @@ inline constexpr OptionRule lowerRules[] = {
                "check to extend past the bound"));
      },
      "unroll.cut-check-job"},
+    // --unroll-check-cuts refuses it itself, the rule above
+    {"assume-asserts-needs-check-ptr-index",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.checks.ptrIndex || checksCuts(g), "--check-ptr-index",
+                        {used(g.checks.ptrIndexAssumeAsserts)});
+     }},
     {"cut-check-range-fold",
      [](const GivenOptions &g) {
        return refuse(
@@ -284,6 +318,7 @@ inline constexpr OptionRule lowerRules[] = {
        const std::pair<bool, const char *> options[] = {
            {g.smt2.vcgenOnly, "--vcgen-only"},
            {g.smt2.smt2, "--smt2"},
+           {g.smt2.terms, "--terms"},
            {g.split.parts() || g.split.candidates, "--split*"}};
        for (auto [on, name] : options)
          if (checksCuts(g) && on)

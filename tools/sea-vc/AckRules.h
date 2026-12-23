@@ -21,6 +21,33 @@ inline constexpr OptionRule ackRules[] = {
      [](const GivenOptions &g) {
        return needs(g.narrow.check, g.narrow.offsets);
      }},
+    // --seam-check checks the narrowed indices too
+    {"narrow-check-rlimit",
+     [](const GivenOptions &g) {
+       return eachNeeds(
+           g.narrow.check || (g.narrow.offsets && g.seamCheck.checkOn()),
+           "--narrow-check (or --narrow-offsets with --seam-check)",
+           {used(g.narrow.checkRlimit)});
+     }},
+    {"decider-limits",
+     [](const GivenOptions &g) {
+       return eachNeeds(
+           g.ack.decider, "--ack-decider",
+           {used(g.ack.deciderLeaves), used(g.ack.deciderLeafPairs)});
+     }},
+    // lowersQuery (AckLowering.h) on what the command line decides. The parts
+    // of a job have a rule of their own, sharedOutputs
+    {"dump-pairs-lowering",
+     [](const GivenOptions &g) {
+       const bool never = g.ack.lower == AckMode::Off ||
+                          (g.ack.lower == AckMode::Auto &&
+                           g.solve.backend == solver::Backend::Bitwuzla);
+       return eachNeeds(!never || !g.partsJob().empty(),
+                        "the Ackermann lowering, which does not run with "
+                        "--ackermannize=off, nor by default with "
+                        "--solver=bitwuzla",
+                        {used(g.ack.dumpPairs)});
+     }},
     {"own-needs-seam",
      [](const GivenOptions &g) {
        return needs(g.ack.own, g.seam.seam,
@@ -68,6 +95,11 @@ inline constexpr OptionRule ackRules[] = {
                           !g.ack.relaxSmt2.empty() || given(g.ack.relaxMode)),
                      "--ack-relax-rounds, --ack-relax-mode and "
                      "--ack-relax-smt2 need --ack-relax");
+     }},
+    {"relax-test-expire-needs-relax",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.ack.relaxGiven(), "--ack-relax",
+                        {used(g.ack.relaxTestExpire)});
      }},
     {"narrow-needs-seam",
      [](const GivenOptions &g) {

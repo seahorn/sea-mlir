@@ -45,6 +45,18 @@ inline constexpr OptionRule reachRules[] = {
                      "--reach-query, --reach-keep-sites, --reach-failures and "
                      "--reach-fold-facts need --reach");
      }},
+    {"reach-plant-needs-reach",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.reach.on(), "--reach", {used(g.reach.plant)});
+     }},
+    {"reach-plant-value",
+     [](const GivenOptions &g) {
+       return refuse(g.reach.on() && !g.reach.plant.empty() &&
+                         g.reach.plant != "skip-assumes" &&
+                         g.reach.plant != "block-last" &&
+                         g.reach.plant != "mismatch",
+                     "--x-reach-plant: skip-assumes, block-last or mismatch");
+     }},
     {"reach-fold-facts-needs-lower",
      [](const GivenOptions &g) {
        return refuse(g.reach.on() && g.reach.foldFacts && !g.lower.lower,

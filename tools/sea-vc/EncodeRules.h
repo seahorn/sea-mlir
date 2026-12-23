@@ -86,6 +86,21 @@ inline constexpr OptionRule encodeRules[] = {
            "--seam-simplify need "
            "--seam");
      }},
+    {"seam-terms-need-seam",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.seam.seam, "--seam",
+                        {anyValue(g.seam.boxSet), used(g.seam.stride)});
+     }},
+    {"seam-wide-ite-open-needs-wide",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.seam.seam || g.seam.wide, "--seam-wide",
+                        {used(g.seam.wideIteOpen)});
+     }},
+    {"seam-leaf-split-partial-needs-split",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.seam.seam || g.seam.leafSplit, "--seam-leaf-split",
+                        {used(g.seam.leafSplitPartial)});
+     }},
     {"seam-words-needs-seam",
      [](const GivenOptions &g) {
        return refuse(g.seam.words != WordsMode::Off && !g.seam.seam,
@@ -95,6 +110,12 @@ inline constexpr OptionRule encodeRules[] = {
      [](const GivenOptions &g) {
        return refuse(g.seamCheck.wordsCheck && g.seam.words == WordsMode::Off,
                      "--words-check needs --seam-words");
+     }},
+    {"words-check-limits",
+     [](const GivenOptions &g) {
+       return eachNeeds(
+           g.seamCheck.wordsCheck, "--words-check",
+           {used(g.seamCheck.wordsTimeout), used(g.seamCheck.wordsRlimit)});
      }},
     // the rewriter normalizes under --simplify, and under --seam unless
     // --seam-simplify=0 (--simplify with --seam would be ignored)
@@ -129,6 +150,23 @@ inline constexpr OptionRule encodeRules[] = {
            g.encode.simplifyFixpointCheck && !g.normalizes(),
            "--simplify-fixpoint-check needs --simplify (or --seam with "
            "its simplification)");
+     }},
+    {"lambda-options-need-lambda",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.memory.lambda(), "--mem=lambda",
+                        {{g.memory.lambdaSimplify,
+                          given(g.memory.lambdaSimplify) &&
+                              g.memory.lambdaSimplify != LambdaSimplify::None},
+                         anyValue(g.memory.lambdaSimplifyEvery),
+                         used(g.memory.lambdaCheckScopes),
+                         used(g.memory.lambdaFinalSimplify)});
+     }},
+    {"lambda-simplify-every-simplify",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.memory.lambda() ||
+                            g.memory.lambdaSimplify != LambdaSimplify::None,
+                        "--lambda-simplify=z3",
+                        {anyValue(g.memory.lambdaSimplifyEvery)});
      }},
     {"lambda-seam",
      [](const GivenOptions &g) {
@@ -168,6 +206,15 @@ inline constexpr OptionRule encodeRules[] = {
                      "--vc-fold-top-eqs needs --simplify (on under --seam): "
                      "the substituted query is simplified again");
      }},
+    {"fold-test-hooks",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.foldsTopEqs(),
+                        llvm::Twine("the fold of --vc-fold-top-eqs "
+                                    "(vc.fold-top-eqs-status: ") +
+                            g.foldTopEqsStatus() + ")",
+                        {used(g.encode.foldTopEqsNoBaseSkip),
+                         used(g.encode.modelTrailPlantSkip)});
+     }},
     {"model-trail-out-fold",
      [](const GivenOptions &g) {
        return refuse(
@@ -195,6 +242,13 @@ inline constexpr OptionRule encodeRules[] = {
        return refuse(!SeamCheckOptions::parseSample(g.seamCheck.eqAudit, n),
                      "--eq-audit=N needs a number");
      }},
+    {"eq-audit-options",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.seamCheck.auditOn(), "--eq-audit",
+                        {used(g.seamCheck.eqAuditTimeout),
+                         used(g.seamCheck.eqAuditRlimit),
+                         used(g.seamCheck.eqAuditShapes)});
+     }},
     {"eq-audit-needs-seam",
      [](const GivenOptions &g) {
        return refuse(g.seamCheck.auditOn() && !g.seam.seam,
@@ -215,6 +269,11 @@ inline constexpr OptionRule encodeRules[] = {
                          (g.seam.seam || !g.encode.simplify),
                      "--rewrite-log needs --simplify without --seam (SeaM's "
                      "rewriting keeps its own trail, --seam-trail)");
+     }},
+    {"rewrite-log-arrays-needs-log",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.seamReport.rewriteLog.empty(), "--rewrite-log",
+                        {used(g.seamReport.rewriteLogArrays)});
      }},
     {"rewrite-log-one-query",
      [](const GivenOptions &g) {
@@ -237,6 +296,29 @@ inline constexpr OptionRule encodeRules[] = {
        return refuse(g.seamCheck.cost && !g.seamCheck.checkOn(),
                      "--seam-check-cost needs --seam-check");
      }},
+    {"seam-check-limits",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.seamCheck.checkOn(), "--seam-check",
+                        {used(g.seamCheck.timeout), used(g.seamCheck.rlimit)});
+     }},
+    {"rewriter-test-hooks",
+     [](const GivenOptions &g) {
+       return eachNeeds(
+           g.seam.seam || g.encode.simplify, "--seam or --simplify",
+           {used(g.seamCheck.plantBug), used(g.seamCheck.ruleLimit)});
+     }},
+    {"print-options",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.replay.print != PrintMode::Off,
+                        "--print=lines or tree",
+                        {used(g.replay.printLimit), used(g.replay.printLocs)});
+     }},
+    {"uf-instance-warnings",
+     [](const GivenOptions &g) {
+       return eachNeeds(
+           g.uf.instantiate != UfInstantiate::None, "--uf-instantiate=unary",
+           {used(g.uf.instancesWarn), used(g.uf.instanceSizeWarn)});
+     }},
     {"seam-check-value",
      [](const GivenOptions &g) {
        unsigned n = 0;
@@ -245,7 +327,8 @@ inline constexpr OptionRule encodeRules[] = {
      }},
     {"seam-plant-bug-value",
      [](const GivenOptions &g) {
-       return refuse(!g.seamCheck.plantBug.empty() &&
+       return refuse((g.seam.seam || g.encode.simplify) &&
+                         !g.seamCheck.plantBug.empty() &&
                          g.seamCheck.plantBug != "sub.const" &&
                          g.seamCheck.plantBug != "row.store-hit",
                      "--seam-plant-bug: sub.const or row.store-hit");

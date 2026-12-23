@@ -66,6 +66,17 @@ inline constexpr OptionRule solveRules[] = {
                      "--smt2-dialect needs --solver=z3 or arena (z3's printer; "
                      "Bitwuzla prints its own query)");
      }},
+    {"smt2-dialect-needs-query",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.smt2.smt2 || !g.split.smt2.empty() ||
+                            !g.ack.relaxSmt2.empty(),
+                        "--smt2, --split-smt2 or --ack-relax-smt2",
+                        {anyValue(g.smt2.dialect)});
+     }},
+    {"terms-arrays-needs-terms",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.smt2.terms, "--terms", {used(g.smt2.termsArrays)});
+     }},
     {"vcgen-only-query",
      [](const GivenOptions &g) {
        return refuse(g.smt2.vcgenOnly && g.smt2.queryOut(),
@@ -119,6 +130,20 @@ inline constexpr OptionRule solveRules[] = {
        return refuse(!g.memLimit.plantPhase.empty() && !g.memLimit.limit,
                      "--mem-limit-plant-phase needs --mem-limit");
      }},
+    {"mem-limit-plant-kind",
+     [](const GivenOptions &g) {
+       return eachNeeds(
+           g.memLimit.plant || !g.memLimit.plantPhase.empty(),
+           "--mem-limit-plant or --mem-limit-plant-phase",
+           {used(g.memLimit.plantLlvm), used(g.memLimit.plantFault),
+            used(g.memLimit.plantFaultLeft), used(g.memLimit.plantYices),
+            used(g.memLimit.plantCrash)});
+     }},
+    {"mem-limit-plant-replay",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.memLimit.limit, "--mem-limit",
+                        {used(g.memLimit.plantReplay)});
+     }},
     // the report is entered again through the fault handler only when it
     // runs outside it (Yices's callback): inside it SIGSEGV is blocked
     // (--mem-limit-plant-fault), and with address space left the fault is a
@@ -130,15 +155,17 @@ inline constexpr OptionRule solveRules[] = {
                      "--mem-limit-plant-hit-fault needs --mem-limit and "
                      "--mem-limit-plant-yices");
      }},
+    // --mem-trace-interval, --mem-top, --mem-watch-step and --progress-interval
+    // are not refused without --mem-trace, a budget or --progress: SEA_LOG
+    // turns their logs on too, and the rules do not read it
     {"mem-trace-interval-value",
      [](const GivenOptions &g) {
-       return refuse(g.memWatch && g.watch.traceInterval < 0,
+       return refuse(g.watch.traceInterval < 0,
                      "--mem-trace-interval: a number of seconds >= 0");
      }},
     {"mem-watch-step-value",
      [](const GivenOptions &g) {
-       return refuse(g.memWatch && g.watch.step == 0,
-                     "--mem-watch-step: a number > 0");
+       return refuse(g.watch.step == 0, "--mem-watch-step: a number > 0");
      }},
     {"ite-stats-split",
      [](const GivenOptions &g) {
@@ -198,6 +225,11 @@ inline constexpr OptionRule solveRules[] = {
      [](const GivenOptions &g) {
        return refuse(given(g.slow.arenaPolicy) && !g.slow.arenaCompare,
                      "--x-arena-policy needs --x-arena-compare");
+     }},
+    {"arena-ties-dag",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.slow.arenaCompare || g.slow.arenaPolicy == "dag",
+                        "--x-arena-policy=dag", {anyValue(g.slow.arenaTies)});
      }},
     {"arena-tuning-compare",
      [](const GivenOptions &g) {

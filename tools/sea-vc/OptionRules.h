@@ -14,6 +14,11 @@
 // applies: a rule between the options of a feature asks first whether the
 // feature is on, so that a missing --reach is one error.
 //
+// An option that acts only with another one is refused without it (eachNeeds):
+// a new such option needs an entry. So do the lists of options that a job's
+// processes do not get (partArguments, cutcheck::jobArguments) when they drop
+// the other one; sea-option-rules-test checks them against the tables.
+//
 // What is enforced: the headers that use the Ackermann and narrowing options
 // (AckPlan.h, AckLowering.h, RelaxStep.h) take an OptionCheck or a Checked<T>,
 // and an OptionCheck gives a Checked<T> only when no rule is violated (else it

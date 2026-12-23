@@ -53,6 +53,57 @@
   it on one part. The parts run in the job's directory and each wrote the
   same files: a relative prefix left no log (or one in a kept directory), an
   absolute one the log of a single part, and nothing said so.
+- `sea-vc`: a negative `--mem-trace-interval` and `--mem-watch-step=0` are
+  errors also when no memory log or budget is on.
+- `sea-vc`: an option given without the option that makes it act is an error
+  (`--<x> needs --<y>`), with exit status 1; it was ignored without a word.
+  At a value that asks for nothing (`0`, empty, the default of a flag) it is
+  accepted as before. A profile that sets such an option must set the other
+  one too.
+  Newly refused:
+  - `--check-align`, `--check-ptr-index`, `--lower-opt=false`,
+    `--widen-memory` without `--lower` (a check job answered for the
+    program's own asserts);
+    `--widen-memory-per-class=false`, `--widen-memory-report` without
+    `--widen-memory`; `--check-ptr-index-assume-asserts` without
+    `--check-ptr-index`;
+  - `--split-asserts-dir`, `--split-asserts-log`, `--split-asserts-max-time`
+    without `--split-asserts`; `--link-override-uf` without `--link`;
+  - `--seam-box-set`, `--seam-stride` without `--seam`;
+    `--seam-wide-ite-open` without `--seam-wide`;
+    `--seam-leaf-split-partial` with `--seam-leaf-split=false`;
+  - `--seam-check-timeout`, `--seam-check-rlimit` without `--seam-check`
+    (under `--check-inb` the second made z3 the solver of the parts: give
+    `--solver=z3`); `--words-check-timeout`, `--words-check-rlimit` without
+    `--words-check`;
+    `--eq-audit-timeout`, `--eq-audit-rlimit`, `--eq-audit-shapes` without
+    `--eq-audit`; `--narrow-check-rlimit` without `--narrow-check`, or
+    `--narrow-offsets` with `--seam-check`; `--split-check-rlimit` with
+    `--split-check=false`;
+  - `--ack-dump-pairs` with `--ackermannize=off`, and with
+    `--solver=bitwuzla` unless `--ackermannize=on` (no file was written);
+    `--ack-decider-leaves`, `--ack-decider-leaf-pairs` with
+    `--ack-decider=false`; `--rewrite-log-arrays` without `--rewrite-log`;
+  - `--lambda-simplify=z3`, `--lambda-simplify-every`,
+    `--lambda-check-scopes`, `--lambda-final-simplify` without
+    `--mem=lambda`, and `--lambda-simplify-every` with
+    `--lambda-simplify=none`;
+  - `--smt2-dialect` without `--smt2`, `--split-smt2` or `--ack-relax-smt2`;
+    `--terms-arrays` without `--terms`;
+  - `--print-limit`, `--print-locs` with `--print=off`;
+    `--uf-instances-warn`, `--uf-instance-size-warn` with
+    `--uf-instantiate=none`;
+  - `--unroll-check-cuts` with `--terms`, which printed the query and
+    checked no cut;
+  - of the options for tests and measurements: `--mem-limit-plant-llvm`,
+    `--mem-limit-plant-fault`,
+    `--mem-limit-plant-fault-left`, `--mem-limit-plant-yices`,
+    `--mem-limit-plant-crash`, `--x-mem-limit-plant-replay`,
+    `--seam-plant-bug`, `--seam-rule-limit`, `--ack-relax-test-expire`,
+    `--x-arena-ties` (needs `--x-arena-policy=dag`), `--x-cut-query-arg`,
+    `--x-cut-query-from-round`, `--x-fold-top-eqs-no-base-skip`,
+    `--x-model-trail-plant-skip`, `--x-split-plant`, and `--x-reach-plant`,
+    also with a value it does not know.
 
 ### Changes
 

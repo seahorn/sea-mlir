@@ -77,9 +77,21 @@ inline constexpr OptionRule splitRules[] = {
            "--split, --split-leaves and --split-auto: not with --smt2 "
            "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
      }},
+    {"split-check-rlimit-needs-check",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.split.parts() || g.split.check, "--split-check",
+                        {used(g.split.checkRlimit)});
+     }},
+    {"split-plant-needs-split",
+     [](const GivenOptions &g) {
+       return eachNeeds(g.split.parts(),
+                        "--split, --split-leaves or --split-auto",
+                        {used(g.split.plant)});
+     }},
     {"split-plant-value",
      [](const GivenOptions &g) {
-       return refuse(!g.split.plant.empty() && g.split.plant != "drop-case" &&
+       return refuse(g.split.parts() && !g.split.plant.empty() &&
+                         g.split.plant != "drop-case" &&
                          g.split.plant != "wrong-value",
                      "--x-split-plant: drop-case or wrong-value");
      }},

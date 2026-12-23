@@ -40,8 +40,6 @@ static NarrowOptions &narrow = options.narrow;
 // only an OptionCheck makes one
 static_assert(!std::is_constructible_v<Checked<AckOptions>, AckOptions &>);
 static_assert(!std::is_default_constructible_v<Checked<AckOptions>>);
-// a flag that is left out does not compile
-static_assert(!std::is_default_constructible_v<Given>);
 
 static unsigned failures = 0;
 

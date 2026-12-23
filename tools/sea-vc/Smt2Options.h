@@ -64,6 +64,12 @@ struct Smt2Options {
 
   /// --smt2 or --terms: stdout is the query, the statistics go to stderr
   bool queryOut() const { return smt2 || terms; }
+
+  /// --smt2-dialect is that of the files of --split-smt2 or --ack-relax-smt2,
+  /// not of the query on stdout.
+  bool dialectOfFiles() const {
+    return dialect.getNumOccurrences() > 0 && !smt2;
+  }
 };
 
 } // namespace sea::vcrun

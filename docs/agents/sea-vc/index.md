@@ -6,6 +6,8 @@ sea-vc verifies a sea.program with a SeaHorn-style verification condition: symbo
 
 Compared with testing by hand, the VC is exhaustive over all nondet values; the replay turns a solver model into a concrete run you can trust (or exposes a VC bug).
 
+An option that acts only with another one is an error without it (`--seam-check-timeout needs --seam-check`), with exit status 1; at a value that asks for nothing (`0`, empty, the default of a flag) it is accepted. So is an option that has no effect because of the input program (`--uf-instances-warn` for a program without axioms). The errors about a command line are reported together, before the input is read.
+
 
 | `--help` category | Page |
 |---|---|

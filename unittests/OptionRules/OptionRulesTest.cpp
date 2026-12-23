@@ -10,6 +10,8 @@
 //         mistake fixed, that violates none, and none either without the
 //         options that write files, as a replay runs it
 //  alternatives  the same for each option and value a rule lists
+//  dependents  an option that acts only with another one is refused without
+//         it, and is not at a value that turns it off
 //  children  the options a job passes to its children (partArguments,
 //         jobArguments) keep the rules when the job's do, on the lines above
 //  lists  a command line gets every error: of several rules in the order of
@@ -72,9 +74,7 @@ static OptionCheck check(llvm::StringRef line) {
   llvm::raw_string_ostream os(error);
   expect(cl::ParseCommandLineOptions(argv.size(), argv.data(), "", &os),
          "'" + line + "' does not parse: " + error);
-  // as sea-vc.cpp, without the log
-  return OptionCheck(
-      options.given(options.watch.maxNodes || options.watch.maxRss));
+  return OptionCheck(options.given());
 }
 
 static std::string names(const OptionCheck &check) {
@@ -126,8 +126,8 @@ static const Case cases[] = {
     {"z3-aig-max-memory-twice",
      "--z3-aig-max-memory=5 --z3-param=tactic.QFBV.aig.max-memory=6",
      "--z3-aig-max-memory=5"},
-    {"smt2-dialect-solver", "--smt2-dialect=z3 --solver=yices",
-     "--smt2-dialect=z3 --solver=arena"},
+    {"smt2-dialect-solver", "--smt2-dialect=z3 --smt2 --solver=yices",
+     "--smt2-dialect=z3 --smt2 --solver=arena"},
     {"vcgen-only-query", "--vcgen-only --smt2", "--vcgen-only"},
     {"smt2-terms", "--smt2 --terms", "--smt2 --terms=false"},
     {"z3-logic-solver", "--z3-logic=QF_BV --solver=yices", "--z3-logic=QF_BV"},
@@ -141,17 +141,18 @@ static const Case cases[] = {
     {"mem-limit-plant-phase", "--mem-limit-plant-phase=x",
      "--mem-limit-plant-phase=x --mem-limit=1"},
     {"mem-limit-plant-hit-fault", "--mem-limit-plant-hit-fault --mem-limit=1",
-     "--mem-limit-plant-hit-fault --mem-limit=1 --mem-limit-plant-yices"},
-    {"mem-trace-interval-value", "--mem-trace-interval=-1 --max-nodes=1",
-     "--mem-trace-interval=-1"},
-    {"mem-watch-step-value", "--mem-watch-step=0 --max-rss=1",
-     "--mem-watch-step=0"},
+     "--mem-limit-plant-hit-fault --mem-limit=1 --mem-limit-plant-yices "
+     "--mem-limit-plant=1"},
+    {"mem-trace-interval-value", "--mem-trace-interval=-1",
+     "--mem-trace-interval=0"},
+    {"mem-watch-step-value", "--mem-watch-step=0", "--mem-watch-step=1"},
     {"ite-stats-split", "--ite-stats --split=x", "--ite-stats"},
     {"ite-stats-max", "--ite-stats-max=1", "--ite-stats-max=1 --ite-stats"},
     {"arena-policy-value", "--x-arena-policy=x --x-arena-compare",
      "--x-arena-policy=dag --x-arena-compare"},
-    {"arena-ties-value", "--x-arena-ties=x --x-arena-compare",
-     "--x-arena-compare"},
+    {"arena-ties-value",
+     "--x-arena-ties=x --x-arena-policy=dag --x-arena-compare",
+     "--x-arena-ties=id --x-arena-policy=dag --x-arena-compare"},
     {"arena-dumps-value", "--x-arena-dumps=x --x-arena-log=f --x-arena-compare",
      "--x-arena-dumps=smt2 --x-arena-log=f --x-arena-compare"},
     {"arena-log-input-ref-terms",
@@ -330,8 +331,8 @@ static const Case cases[] = {
     {"seam-check-cost", "--seam-check-cost --seam",
      "--seam-check-cost --seam-check --seam"},
     {"seam-check-value", "--seam-check=x --seam", "--seam-check=3 --seam"},
-    {"seam-plant-bug-value", "--seam-plant-bug=x",
-     "--seam-plant-bug=sub.const"},
+    {"seam-plant-bug-value", "--seam-plant-bug=x --seam",
+     "--seam-plant-bug=sub.const --seam"},
     {"narrow-check-needs-offsets", "--narrow-check",
      "--narrow-check --narrow-offsets --seam"},
     {"own-needs-seam", "--ack-own", "--ack-own --seam"},
@@ -365,7 +366,8 @@ static const Case cases[] = {
     {"split-options-need-split", "--split-max-paths=1",
      "--split-max-paths=1 --split-leaves=x"},
     {"split-query", "--split=x --smt2", "--split=x --split-smt2=f"},
-    {"split-plant-value", "--x-split-plant=x", "--x-split-plant=drop-case"},
+    {"split-plant-value", "--x-split-plant=x --split=x",
+     "--x-split-plant=drop-case --split=x"},
     {"split-auto-needs-seam", "--split-auto", "--split-auto --seam"},
     {"split-max-parts-value", "--split-max-parts=0 --split=x",
      "--split-max-parts=1 --split=x"},
@@ -387,9 +389,187 @@ static const Case cases[] = {
      "--reach --seam --ptr-companion=exact"},
     {"reach-rlimit-solver", "--reach-rlimit=1 --reach --solver=yices",
      "--reach-rlimit=1 --reach --solver=arena"},
+    {"reach-plant-value", "--x-reach-plant=x --reach",
+     "--x-reach-plant=mismatch --reach"},
     {"reach-only-syntax", "--reach-only=site=x --reach",
      "--reach-only=site=1 --reach"},
 };
+
+/// Options that act only with another one: \p context with each of \p options
+/// (separated by `|`) breaks \p rule and no other; with each of \p others
+/// besides, or with each of \p off (the values that turn them off) instead, no
+/// rule.
+struct Dependents {
+  const char *rule;
+  const char *context;
+  const char *options;
+  const char *others;
+  const char *off;
+};
+
+static const Dependents dependents[] = {
+    {"smt2-dialect-needs-query", "", "--smt2-dialect=z3",
+     "--smt2|--split-smt2=f --split=nd.1|--ack-relax-smt2=f --ack-relax=all",
+     ""},
+    {"terms-arrays-needs-terms", "", "--terms-arrays", "--terms",
+     "--terms-arrays=false"},
+    {"mem-limit-plant-kind", "--mem-limit=1 ",
+     "--mem-limit-plant-llvm|--mem-limit-plant-fault|"
+     "--mem-limit-plant-fault-left=1|--mem-limit-plant-yices|"
+     "--mem-limit-plant-crash",
+     "--mem-limit-plant=1|--mem-limit-plant-phase=x",
+     "--mem-limit-plant-llvm=false|--mem-limit-plant-fault-left=0"},
+    {"mem-limit-plant-replay", "", "--x-mem-limit-plant-replay",
+     "--mem-limit=1", "--x-mem-limit-plant-replay=false"},
+    {"arena-ties-dag", "--x-arena-compare ", "--x-arena-ties=id",
+     "--x-arena-policy=dag", ""},
+    {"link-override-uf-needs-link", "", "--link-override-uf", "--link=f",
+     "--link-override-uf=false"},
+    {"lower-options-need-lower", "", "--lower-opt=false|--widen-memory=8",
+     "--lower",
+     // on by default: =true asks for nothing
+     "--lower-opt|--widen-memory=0"},
+    {"widen-options-need-widen", "--lower ",
+     "--widen-memory-per-class=false|--widen-memory-report", "--widen-memory=8",
+     "--widen-memory-per-class|--widen-memory-report=false"},
+    {"cut-query-arg-needs-check-cuts", "--unroll=3 --lower ",
+     "--x-cut-query-arg=--seam", "--unroll-check-cuts", ""},
+    {"cut-query-from-round-needs-arg", CUTS, "--x-cut-query-from-round=2",
+     "--x-cut-query-arg=--seam", "--x-cut-query-from-round=0"},
+    {"split-asserts-options", "--lower ",
+     "--split-asserts-dir=d|--split-asserts-log|--split-asserts-max-time=1",
+     "--split-asserts",
+     "--split-asserts-dir=|--split-asserts-log=false|"
+     "--split-asserts-max-time=0"},
+    {"assume-asserts-needs-check-ptr-index", "--lower ",
+     "--check-ptr-index-assume-asserts", "--check-ptr-index",
+     "--check-ptr-index-assume-asserts=false"},
+    {"check-jobs-need-lower", "", "--check-align|--check-ptr-index", "--lower",
+     "--check-align=false"},
+    {"seam-wide-ite-open-needs-wide", "--seam ", "--seam-wide-ite-open",
+     "--seam-wide", "--seam-wide-ite-open=false"},
+    {"seam-leaf-split-partial-needs-split", "--seam --seam-leaf-split=false ",
+     "--seam-leaf-split-partial", "--seam-leaf-split",
+     "--seam-leaf-split-partial=false"},
+    {"words-check-limits", "--seam --seam-words=all ",
+     "--words-check-timeout=5|--words-check-rlimit=5", "--words-check",
+     "--words-check-timeout=0|--words-check-rlimit=0"},
+    {"lambda-options-need-lambda", "",
+     "--lambda-simplify=z3|--lambda-simplify-every=2|--lambda-check-scopes|"
+     "--lambda-final-simplify",
+     "--mem=lambda",
+     "--lambda-simplify=none|--lambda-check-scopes=false|"
+     "--lambda-final-simplify=false"},
+    {"lambda-simplify-every-simplify", "--mem=lambda --lambda-simplify=none ",
+     "--lambda-simplify-every=2", "--lambda-simplify=z3", ""},
+    {"fold-test-hooks", "",
+     "--x-fold-top-eqs-no-base-skip|--x-model-trail-plant-skip",
+     "--simplify|--seam",
+     "--x-fold-top-eqs-no-base-skip=false|--x-model-trail-plant-skip=false"},
+    {"fold-test-hooks", "--simplify --vc-fold-top-eqs=false ",
+     "--x-fold-top-eqs-no-base-skip|--x-model-trail-plant-skip",
+     "--vc-fold-top-eqs", ""},
+    {"fold-test-hooks", "--simplify --reach ",
+     "--x-fold-top-eqs-no-base-skip|--x-model-trail-plant-skip", "--reach=off",
+     ""},
+    {"seam-terms-need-seam", "",
+     "--seam-box-set=all|--seam-box-set=symbolic|--seam-stride", "--seam",
+     "--seam-stride=false"},
+    {"reach-plant-needs-reach", "",
+     "--x-reach-plant=mismatch|--x-reach-plant=x", "", "--x-reach-plant="},
+    {"reach-plant-needs-reach", "", "--x-reach-plant=mismatch", "--reach", ""},
+    {"relax-test-expire-needs-relax", "", "--ack-relax-test-expire=1",
+     "--ack-relax=all", "--ack-relax-test-expire=0"},
+    {"eq-audit-options", "--seam ",
+     "--eq-audit-timeout=1|--eq-audit-rlimit=1|--eq-audit-shapes=1",
+     "--eq-audit",
+     "--eq-audit-timeout=0|--eq-audit-rlimit=0|--eq-audit-shapes=0"},
+    {"rewrite-log-arrays-needs-log", "--simplify ", "--rewrite-log-arrays",
+     "--rewrite-log=f", "--rewrite-log-arrays=false"},
+    {"seam-check-limits", "--seam ",
+     "--seam-check-timeout=1|--seam-check-rlimit=1", "--seam-check",
+     "--seam-check-timeout=0|--seam-check-rlimit=0"},
+    {"rewriter-test-hooks", "",
+     "--seam-plant-bug=sub.const|--seam-rule-limit=1", "--seam|--simplify",
+     "--seam-plant-bug=|--seam-rule-limit=0"},
+    {"print-options", "--print=off ", "--print-limit=1|--print-locs",
+     "--print=lines|--print=tree", "--print-limit=0|--print-locs=false"},
+    {"uf-instance-warnings", "--uf-instantiate=none ",
+     "--uf-instances-warn=1|--uf-instance-size-warn=1",
+     "--uf-instantiate=unary",
+     "--uf-instances-warn=0|--uf-instance-size-warn=0"},
+    {"narrow-check-rlimit", "--seam ", "--narrow-check-rlimit=1",
+     "--narrow-offsets --narrow-check|--narrow-offsets --seam-check",
+     "--narrow-check-rlimit=0"},
+    {"narrow-check-rlimit", "--seam ",
+     "--narrow-check-rlimit=1 --narrow-offsets|"
+     "--narrow-check-rlimit=1 --seam-check",
+     "--narrow-offsets --seam-check", ""},
+    {"decider-limits", "--ack-decider=false ",
+     "--ack-decider-leaves=1|--ack-decider-leaf-pairs=1", "--ack-decider",
+     "--ack-decider-leaves=0|--ack-decider-leaf-pairs=0"},
+    {"dump-pairs-lowering", "--ackermannize=off ", "--ack-dump-pairs=f",
+     "--ackermannize=on|--ackermannize=auto", "--ack-dump-pairs="},
+    {"dump-pairs-lowering", "--solver=bitwuzla ", "--ack-dump-pairs=f",
+     "--ackermannize=on|--solver=z3|--solver=yices", ""},
+    {"split-check-rlimit-needs-check", "--split=nd.1 --split-check=false ",
+     "--split-check-rlimit=1", "--split-check", ""},
+    {"split-plant-needs-split", "", "--x-split-plant=drop-case",
+     "--split=nd.1|--split-leaves=nd.1|--split-auto --seam", ""},
+};
+
+static llvm::SmallVector<llvm::StringRef> alternativesOf(const char *list) {
+  llvm::SmallVector<llvm::StringRef> options;
+  llvm::StringRef(list).split(options, '|', -1, /*KeepEmpty=*/false);
+  return options;
+}
+
+/// The replay of \p line, which keeps the rules, does too: it leaves out the
+/// options that write files (ConfigRecord.h).
+static void checkReplay(llvm::StringRef line) {
+  (void)check(line);
+  const bool dialectOfFiles = options.smt2.dialectOfFiles();
+  std::string replay;
+  for (llvm::StringRef word : llvm::split(line, ' ')) {
+    if (word.empty())
+      continue;
+    const cl::Option *option = cl::getRegisteredOptions()
+                                   .find(word.ltrim('-').split('=').first)
+                                   ->second;
+    if (!writesFile.on(*option) &&
+        !(dialectOfFiles && option == &options.smt2.dialect))
+      replay += (word + " ").str();
+  }
+  const std::string got = names(check(replay));
+  expect(got.empty(), "'" + replay + "', a replay, violates '" + got + "'");
+}
+
+static void testDependents() {
+  const unsigned before = failures;
+  auto want = [](const std::string &line, llvm::StringRef rules) {
+    const std::string got = names(check(line));
+    expect(got == rules,
+           "'" + line + "' violates '" + got + "', not '" + rules + "'");
+  };
+  for (const Dependents &d : dependents) {
+    for (llvm::StringRef option : alternativesOf(d.options)) {
+      const std::string line = d.context + option.str();
+      want(line, d.rule);
+      const OptionCheck alone = check(line);
+      for (const OptionCheck::Violation &v : alone.violations())
+        expect(namesWord(v.error, option.split('=').first),
+               d.rule + (" does not name " + option) + ": " + v.error);
+      for (llvm::StringRef other : alternativesOf(d.others)) {
+        const std::string both = line + " " + other.str();
+        want(both, "");
+        checkReplay(both);
+      }
+    }
+    for (llvm::StringRef off : alternativesOf(d.off))
+      want(d.context + off.str(), "");
+  }
+  section("dependents", before);
+}
 
 static void testRules() {
   const unsigned before = failures;
@@ -407,17 +587,10 @@ static void testRules() {
     const std::string fixed = names(check(c.fixed));
     expect(fixed.empty(),
            "'" + llvm::Twine(c.fixed) + "' violates '" + fixed + "'");
-    // its replay (ConfigRecord.h) leaves out the options that write files
-    std::string replay;
-    for (llvm::StringRef word : llvm::split(c.fixed, ' ')) {
-      auto option =
-          cl::getRegisteredOptions().find(word.ltrim('-').split('=').first);
-      if (!word.empty() && !writesFile.on(*option->second))
-        replay += (word + " ").str();
-    }
-    const std::string left = names(check(replay));
-    expect(left.empty(), "'" + replay + "', a replay, violates '" + left + "'");
+    checkReplay(c.fixed);
   }
+  for (const Dependents &d : dependents)
+    covered.insert(d.rule);
   for (llvm::ArrayRef<OptionRule> group : ruleGroups)
     for (const OptionRule &rule : group)
       expect(covered.count(rule.name), "no case for " + llvm::Twine(rule.name));
@@ -442,7 +615,7 @@ static const Alternatives alternatives[] = {
     {"yices-key-value", "",
      "--yices-param=x|--yices-config=x|--yices-param==x"},
     {"vcgen-only-query", "--vcgen-only ", "--smt2|--terms"},
-    {"smt2-dialect-solver", "--smt2-dialect=z3 ",
+    {"smt2-dialect-solver", "--smt2-dialect=z3 --smt2 ",
      "--solver=yices|--solver=bitwuzla"},
     {"z3-logic-solver", "--z3-logic=QF_BV ",
      "--solver=yices|--solver=bitwuzla|--solver=arena"},
@@ -450,7 +623,10 @@ static const Alternatives alternatives[] = {
      "--arena-effort=fast|--arena-drop-defs|--arena-log=f"},
     {nullptr, "--solver=arena ", "--arena-effort=full|--arena-effort=fast"},
     {"mem-limit-plant-hit-fault", "--mem-limit-plant-hit-fault ",
-     "--mem-limit=1|--mem-limit-plant-yices"},
+     "--mem-limit=1"},
+    {"mem-limit-plant mem-limit-plant-hit-fault",
+     "--mem-limit-plant-hit-fault --mem-limit-plant=1 ",
+     "--mem-limit-plant-yices"},
     {"ite-stats-split", "--ite-stats ",
      "--split=x|--split-leaves=x|--split-auto --seam"},
     {"arena-dumps-log", "--x-arena-compare ",
@@ -474,7 +650,8 @@ static const Alternatives alternatives[] = {
     {"cut-check-reach-kinds", CUTS,
      "--reach=blocks|--reach=failures|--reach=covers"},
     {"cut-check-no-answer", CUTS,
-     "--vcgen-only|--smt2|--split=x|--split-leaves=x|--split-auto --seam|"
+     "--vcgen-only|--smt2|--terms|--split=x|--split-leaves=x|--split-auto "
+     "--seam|"
      "--split-candidates --seam"},
     {"cut-query-options-reach", CUTS "--reach ",
      "--x-cut-query-arg=--seam|--x-cut-query-from-round=2"},
@@ -578,9 +755,12 @@ static const Alternatives alternatives[] = {
      "--ro-arrays=uf"},
     {"lambda-seam rewrite-log-one-query", "--rewrite-log=f --simplify ",
      "--mem=lambda"},
-    {nullptr, "",
+    {nullptr, "--split=x --simplify ",
      "--seam-plant-bug=sub.const|--seam-plant-bug=row.store-hit|"
      "--x-split-plant=drop-case|--x-split-plant=wrong-value"},
+    {nullptr, REACH,
+     "--x-reach-plant=skip-assumes|--x-reach-plant=block-last|"
+     "--x-reach-plant=mismatch"},
     {"relax-solves", "--ack-relax=all ", "--smt2|--terms|--vcgen-only|--reach"},
     {"relax-parameters", "",
      "--ack-relax-rounds=50|--ack-relax-mode=fresh|--ack-relax-smt2=f"},
@@ -621,8 +801,8 @@ static const Alternatives alternatives[] = {
      "--z3-logic=NONE|--z3-logic=QF_BV " INB},
     {"split-asserts-only-config", "", "--split-asserts-only=part=x"},
     {nullptr, "--unroll=3 --lower ",
-     "--check-align|--check-ptr-index-assume-asserts|--reach=blocks|"
-     "--reach --x-cut-query-arg=--seam|--x-cut-query-arg=--check-align"},
+     "--check-align|--check-ptr-index --check-ptr-index-assume-asserts|"
+     "--reach=blocks"},
     {"cut-query-options-reach", CUTS "--reach ",
      "--x-cut-query-arg=--check-align"},
     {"reach-only-needs-reach", CUTS, "--reach-only=x"},
@@ -633,6 +813,24 @@ static const Alternatives alternatives[] = {
     {"split-candidates-parts", "--split-candidates --seam --split=x ",
      "--split-check=0"},
     {"split-options-need-split", "", "--split-max-parts=0"},
+    {"cut-query-arg-needs-check-cuts", "--unroll=3 --lower ",
+     "--reach --x-cut-query-arg=--seam|--x-cut-query-arg=--check-align"},
+    {"cut-query-from-round-needs-arg", "--reach ",
+     "--x-cut-query-from-round=2"},
+    {"seam-options-need-seam", "--seam-leaf-split-partial ",
+     "--seam-leaf-split=false"},
+    {"lambda-options-need-lambda", "--lambda-simplify=none ",
+     "--lambda-simplify-every=2"},
+    {"split-options-need-split", "--split-check=false ",
+     "--split-check-rlimit=1"},
+    // a value is checked where the option acts
+    {"rewriter-test-hooks", "", "--seam-plant-bug=x"},
+    {"seam-plant-bug-value", "--simplify ", "--seam-plant-bug=x"},
+    // SEA_LOG can make them act (SolveRules.h)
+    {nullptr, "",
+     "--mem-trace-interval=5|--mem-top=3|--mem-watch-step=1|"
+     "--progress-interval=5"},
+    {"split-plant-needs-split", "", "--x-split-plant=x"},
 };
 
 static void testAlternatives() {
@@ -690,6 +888,10 @@ static void testChildren() {
     for (llvm::StringRef option : options)
       lines.push_back(a.prefix + option.str());
   }
+  for (const Dependents &d : dependents)
+    for (llvm::StringRef option : alternativesOf(d.options))
+      for (llvm::StringRef other : alternativesOf(d.others))
+        lines.push_back(d.context + option.str() + " " + other.str());
   unsigned taken[3] = {};
   for (const std::string &line : lines) {
     taken[0] += checkChild(INB, line, sea::checkinb::partArguments);
@@ -717,6 +919,8 @@ static void testLists() {
        PARTS "--check-align --replay-original", ""},
       {"split-asserts-shared-output split-asserts-shared-output",
        PARTS "--smt2 --print-lowered=f", ""},
+      {"split-asserts-options split-asserts-options",
+       "--split-asserts-dir=d --split-asserts-log", ""},
       // an option whose feature is off: no rule between the feature's options
       {"reach-options-need-reach", "--reach-seed=1 --reach-query=false", ""},
       {"unroll-check-cuts-needs-unroll", "--unroll-check-cuts --smt2", ""},
@@ -731,10 +935,6 @@ static void testLists() {
   }
   // the last value of an option counts
   expect(names(check(INB "--smt2 --smt2=false")).empty(), "--smt2=false");
-  // the watch is on by SEA_LOG too
-  (void)check("--mem-trace-interval=-1");
-  expect(names(OptionCheck(options.given(true))) == "mem-trace-interval-value",
-         "the interval of a watch that the log turns on");
   section("lists", before);
 }
 
@@ -770,6 +970,7 @@ int main() {
   testNames();
   testRules();
   testAlternatives();
+  testDependents();
   testChildren();
   testLists();
   testLines();

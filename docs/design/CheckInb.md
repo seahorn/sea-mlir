@@ -203,7 +203,8 @@ The job's own options go to every part, with two defaults of the job:
   `result=error`). The job's lowering was made for Yices (mul overflow
   expanded): exact under z3 too.
 - A z3-only option (`--z3-tactic`, `--z3-logic`, `--z3-param`,
-  `--z3-aig-max-memory`, `--z3-plant-error`, `--seam-check-rlimit`)
+  `--z3-aig-max-memory`, `--z3-plant-error`, `--seam-check-rlimit` (with
+  `--seam-check`))
   without `--solver` keeps z3 for the parts (a neutral value does not
   count: `--z3-tactic=default`, an empty `--z3-logic=` or `--z3-param=`,
   `--z3-plant-error=false`, `--seam-check-rlimit=0`); the line gives the

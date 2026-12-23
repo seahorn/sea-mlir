@@ -15,6 +15,7 @@
 #include "ChecksOptions.h"
 #include "ConfigOptions.h"
 #include "EncodeOptions.h"
+#include "InputOptions.h"
 #include "LowerOptions.h"
 #include "MemLimitOptions.h"
 #include "MemoryOptions.h"
@@ -28,6 +29,7 @@
 #include "Smt2Options.h"
 #include "SolveOptions.h"
 #include "SplitOptions.h"
+#include "UfOptions.h"
 #include "UnrollOptions.h"
 #include "WatchOptions.h"
 
@@ -36,22 +38,13 @@
 #include "llvm/Support/CommandLine.h"
 
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace sea::vcrun {
 
-/// A bool without a default: an aggregate with such a member does not compile
-/// when its initializer leaves the member out.
-class Given {
-public:
-  Given(bool value) : value(value) {}
-  operator bool() const { return value; }
-
-private:
-  bool value;
-};
-
-/// What the rules read.
+/// What the rules read: the command line, with its profiles, and not the
+/// environment, which neither a replay (ConfigRecord.h) nor a part has.
 struct GivenOptions {
   const ConfigOptions &config;
   const SolveOptions &solve;
@@ -72,10 +65,8 @@ struct GivenOptions {
   const ChecksOptions &checks;
   const SplitOptions &split;
   const ReachOptions &reach;
-  /// the memory watch runs: a budget is given, or the log vc.mem is on (which
-  /// SEA_LOG can do too)
-  Given memWatch;
-
+  const InputOptions &input;
+  const UfOptions &uf;
   /// The VC terms are normalized: --simplify, or --seam unless
   /// --seam-simplify=0.
   bool normalizes() const {
@@ -139,6 +130,41 @@ inline RuleErrors needs(const llvm::cl::opt<bool> &option,
 /// \p option is on the command line, with whatever value.
 inline bool given(const llvm::cl::Option &option) {
   return option.getNumOccurrences() > 0;
+}
+
+/// An option that acts only with another one.
+struct Dependent {
+  const llvm::cl::Option &option;
+  /// the command line asks for what the option does
+  bool asked;
+};
+
+/// \p option is given, at a value that asks for something: not its default for
+/// a flag, else not 0 or empty.
+template <typename T>
+Dependent used(const llvm::cl::opt<T> &option) {
+  T off = T();
+  if constexpr (std::is_same_v<T, bool>)
+    if (option.getDefault().hasValue())
+      off = option.getDefault().getValue();
+  return {option, given(option) && !(option.getValue() == off)};
+}
+
+/// \p option is given; no value of it means off.
+inline Dependent anyValue(const llvm::cl::Option &option) {
+  return {option, given(option)};
+}
+
+/// The rule "each of \p options needs \p other", which holds iff \p on: an
+/// error for each that is asked for, since the run would ignore it.
+inline RuleErrors eachNeeds(bool on, const llvm::Twine &other,
+                            std::initializer_list<Dependent> options) {
+  RuleErrors errors;
+  if (!on)
+    for (const Dependent &d : options)
+      if (d.asked)
+        errors.push_back(("--" + d.option.ArgStr + " needs " + other).str());
+  return errors;
 }
 
 } // namespace sea::vcrun

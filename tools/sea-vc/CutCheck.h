@@ -92,8 +92,9 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "check-inb-max-time", "check-inb-range-fold", "program", "format",
       "replay-original", "smt2", "print-lowered", "seam-trail",
       "seam-trail-text", "ack-dump-pairs", "ack-relax-smt2", "split-smt2",
-      "model-trail-out", "place-out", "log-file", "info-output-file",
-      "brunch-stats", "mlir-pass-pipeline-crash-reproducer",
+      // of --ack-relax-smt2
+      "smt2-dialect", "model-trail-out", "place-out", "log-file",
+      "info-output-file", "brunch-stats", "mlir-pass-pipeline-crash-reproducer",
       "mlir-print-ir-tree-dir", "crash-diagnostics-dir"};
   forEachOption(args,
                 [&](llvm::StringRef name, bool hasValue, const std::string &v) {

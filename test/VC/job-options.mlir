@@ -23,12 +23,12 @@
 // PARTS-NEXT: --mem-limit=4000
 // PARTS-NEXT: --max-nodes=9000000
 // PARTS-NEXT: --uf-pairs-warn=7
-// PARTS-NEXT: --smt2-dialect=z3
+// PARTS-NEXT: --terms=false
 // PARTS-NEXT: --ite-stats
 // PARTS-NEXT: --x-diag-kind-prefix=p.
 // PARTS-NEXT: --addr0-is-null
 // PARTS-NEXT: --sink-assumes
-// PARTS-NEXT: --lambda-simplify-every=7
+// PARTS-NEXT: --mem=array
 // PARTS-NEXT: --vc-defs=nest
 // PARTS-NEXT: --print-limit=7
 // PARTS-NEXT: --seam-stride
@@ -38,7 +38,7 @@
 // PARTS-NEXT: --split-auto=false
 // PARTS-NEXT: --reach=off
 // PARTS-NEXT: --ack-decider-leaves=7
-// PARTS-NEXT: --narrow-check-rlimit=7
+// PARTS-NEXT: --narrow-check=false
 // INB-NEXT: --ackermannize=off
 // INB-NEXT: --solver=z3
 // INB-NEXT: --ro-arrays=uf
