@@ -130,6 +130,8 @@
   `fuzz-seam.py`: a run that reaches its time limit ends with its child
   processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The
   children were left running.
+- `sea-vc`'s exit status 16 is documented: Yices ran out of memory without
+  `--mem-limit` and ended the process (docs/agents/sea-vc/status.md).
 - Fix: the tests pass in a build without Yices (`-DSEA_ENABLE_YICES=OFF`):
   one ran `--solver=yices`, one had Yices's bound on the undecided miters.
 - `sea-vc` reads response files (`@file`) once, before it looks for

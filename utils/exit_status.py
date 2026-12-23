@@ -12,7 +12,8 @@ sets against docs/agents/sea-vc/status.md and docs/agents/sea-run/status.md.
 import signal
 
 DOCUMENTED = {
-    "sea-vc": frozenset(range(11)),
+    # 16: Yices out of memory without --mem-limit
+    "sea-vc": frozenset((*range(11), 16)),
     "sea-run": frozenset((0, 1, 4)),
 }
 
