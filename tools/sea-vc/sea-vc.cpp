@@ -407,9 +407,8 @@ static void warnSolveLimit(const sea::ArithStats::Brief &shape,
   msg += "\n  try: sea-vc --agent=slow (size or search; --arith-stats by "
          "source line)";
   const bool intBlast = llvm::any_of(z3Params, [](const std::string &kv) {
-    auto [key, val] = StringRef(kv).split('=');
-    // z3 reads the name case-insensitively
-    return key.equals_insensitive("smt.bv.solver") && val == "2";
+    return sea::vcrun::z3ParamName(kv) == "smt.bv.solver" &&
+           StringRef(kv).split('=').second == "2";
   });
   if (nonconst && backend == Backend::Z3 && !intBlast)
     msg += "\n  try: --config=nla (nonconst mul/div/rem: z3 int-blasting; "
@@ -827,6 +826,15 @@ static volatile sig_atomic_t gMemLimitHitStatus = 3;
 /// write is a volatile store, so it is never dropped.
 static volatile int *volatile gPlantNull = nullptr;
 
+/// Where the limit handlers write their lines: stderr when stdout is the query
+/// (--smt2 and --terms in text), as the emitter does.
+static int limitLinesFd() {
+  return smt2Options.queryOut() &&
+                 outputOptions.format == sea::out::Format::Text
+             ? 2
+             : 1;
+}
+
 /// --mem-limit: an allocation that fails (operator new; Bitwuzla, the VC)
 /// ends the run as unknown (LLVM containers fail through
 /// llvm::report_bad_alloc_error: memLimitHitLlvm; an unchecked malloc that
@@ -859,34 +867,35 @@ static volatile int *volatile gPlantNull = nullptr;
       "{\"kind\":\"stat\",\"key\":\"result\",\"value\":\"unknown\","
       "\"brunch\":true,\"text\":\"BRUNCH_STAT result unknown\"}\n";
   const bool jsonl = outputOptions.format == sea::out::Format::Jsonl;
+  const int fd = limitLinesFd();
   if (step(2) && !gResultPrinted) {
     gResultPrinted = true;
     if (jsonl)
       (void)!::write(1, jres, sizeof(jres) - 1);
     else
-      (void)!::write(1, res, sizeof(res) - 1);
+      (void)!::write(fd, res, sizeof(res) - 1);
     if (outputOptions.brunchStats && !gSplitRun) {
       if (jsonl)
         (void)!::write(1, jbres, sizeof(jbres) - 1);
       else
-        (void)!::write(1, bres, sizeof(bres) - 1);
+        (void)!::write(fd, bres, sizeof(bres) - 1);
     }
   }
   if (step(3)) {
     if (jsonl)
       (void)!::write(1, jmsg, sizeof(jmsg) - 1);
     else
-      (void)!::write(1, msg, sizeof(msg) - 1);
+      (void)!::write(fd, msg, sizeof(msg) - 1);
   }
   // where: the phase in progress, and the last progress tick of encode
   if (step(4))
-    memPhaseNote.write(1);
+    memPhaseNote.write(fd);
   if (step(5) && memLimitOptions.plantHitFault)
     gPlantNull[1024] = 1;
   if (step(6))
-    memProgressNote.write(1);
+    memProgressNote.write(fd);
   if (step(7))
-    writeMemCurOp(1);
+    writeMemCurOp(fd);
   if (step(8) && gMemLimitFault) {
     static const char fault[] = "mem-limit-fault: SIGSEGV\n";
     static const char jfault[] =
@@ -895,7 +904,7 @@ static volatile int *volatile gPlantNull = nullptr;
     if (jsonl)
       (void)!::write(1, jfault, sizeof(jfault) - 1);
     else
-      (void)!::write(1, fault, sizeof(fault) - 1);
+      (void)!::write(fd, fault, sizeof(fault) - 1);
   }
   if (step(9) && gMemLimitYices) {
     static const char ys[] = "mem-limit-solver: yices\n";
@@ -905,7 +914,7 @@ static volatile int *volatile gPlantNull = nullptr;
     if (jsonl)
       (void)!::write(1, jys, sizeof(jys) - 1);
     else
-      (void)!::write(1, ys, sizeof(ys) - 1);
+      (void)!::write(fd, ys, sizeof(ys) - 1);
   }
   static const char err[] =
       "Error: memory limit (--mem-limit) hit [vc.mem-limit]\n";
@@ -943,7 +952,7 @@ static volatile int *volatile gPlantNull = nullptr;
     if (outputOptions.format == sea::out::Format::Jsonl)
       (void)!::write(1, jmsg, sizeof(jmsg) - 1);
     else
-      (void)!::write(1, msg, sizeof(msg) - 1);
+      (void)!::write(limitLinesFd(), msg, sizeof(msg) - 1);
   }
   static const char err[] =
       "Warning: the solver returned unknown (memout) [vc.unknown]\n";
@@ -1487,16 +1496,12 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach,
                       "they have no effect on its query");
     return success();
   }
-  // z3 reads a name case-insensitively, `-` as `_`
-  auto key = [](StringRef kv) {
-    std::string k = kv.split('=').first.trim().lower();
-    llvm::replace(k, '-', '_');
-    return k;
-  };
+  using sea::vcrun::z3ParamName;
   std::vector<std::string> merged;
   for (const std::string &kv : z3Params)
-    if (llvm::none_of(lemmaParams,
-                      [&](const std::string &l) { return key(l) == key(kv); }))
+    if (llvm::none_of(lemmaParams, [&](const std::string &l) {
+          return z3ParamName(l) == z3ParamName(kv);
+        }))
       merged.push_back(kv);
   for (const std::string &kv : lemmaParams) {
     auto [k, v] = StringRef(kv).split('=');
@@ -1511,6 +1516,38 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach,
   }
   z3Params = std::move(merged);
   return success();
+}
+
+/// The options given that belong to a solver this run does not start
+/// (vc.solver-option-ignored), named once and added to \p ignored. Not in a
+/// process a job started, nor for --check-inb, whose parts have a solver of
+/// their own: the job warns.
+static void warnSolverOptions(sea::ProgramOp program,
+                              const sea::vcrun::GivenOptions &g,
+                              std::vector<std::string> &ignored) {
+  // no solve: every solver option is without effect
+  if (g.smt2.vcgenOnly || g.smt2.queryOut() || g.checks.inb ||
+      program->hasAttr(sea::kSplitAssertAttr) ||
+      !g.unroll.diagKindPrefix.empty())
+    return;
+  // the solvers that parts of --split-asserts run for their lemma's engine
+  bool z3 = g.solve.z3Family(), yices = g.solve.backend == Backend::Yices;
+  if (g.checks.splitAsserts)
+    program.walk([&](sea::AssertOp a) {
+      if (auto e = a->getAttrOfType<StringAttr>(sea::kLemmaEngineAttr)) {
+        z3 |= e.getValue() == "z3";
+        yices |= e.getValue() == "yices";
+      }
+    });
+  if (!z3)
+    ignored = g.solve.z3Given(/*verdictOnly=*/g.z3Checks());
+  if (!yices)
+    llvm::append_range(ignored, g.solve.yicesGiven());
+  if (!ignored.empty())
+    sea::diag::warn("vc.solver-option-ignored",
+                    "the solver is " +
+                        Twine(sea::solver::backendName(g.solve.backend)) +
+                        ", which ignores " + llvm::join(ignored, ", "));
 }
 
 static void printValue(raw_ostream &os, Value v) {
@@ -1956,7 +1993,7 @@ int main(int argc, char **argv) {
       memoryOptions,    encodeOptions,     replayOptions, seamOptions,
       seamCheckOptions, seamReportOptions, ackOptions,    narrowOptions,
       checksOptions,    splitOptions,      reachOptions,  inputOptions,
-      ufOptions};
+      ufOptions,        outputOptions};
   const sea::vcrun::OptionCheck optionCheck(given);
   auto reportViolations = [&]() {
     for (const auto &violation : optionCheck.violations()) {
@@ -2133,7 +2170,7 @@ int main(int argc, char **argv) {
     // z3's own accounting (MB), before any z3 context exists; an explicit
     // --z3-param=memory_max_size=<MB> wins
     if (llvm::none_of(solveOptions.z3Params, [](const std::string &kv) {
-          return StringRef(kv).starts_with("memory_max_size=");
+          return sea::vcrun::z3ParamName(kv) == "memory_max_size";
         }))
       Z3_global_param_set(
           "memory_max_size",
@@ -2802,6 +2839,9 @@ int main(int argc, char **argv) {
   if (program && failed(lemmaEngines(program, reach, checksOptions.splitAsserts,
                                      solveOptions, z3Params)))
     return 1;
+  std::vector<std::string> ignoredOptions;
+  if (program)
+    warnSolverOptions(program, given, ignoredOptions);
   const bool simplify = given.normalizes();
   const bool lambdaMem = memoryOptions.lambda();
   // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
@@ -3007,11 +3047,19 @@ int main(int argc, char **argv) {
       if (gReplayRecord && checksOptions.inb)
         gReplayRecord->chose(
             {{"check-inb.solver", sea::checkinb::solverText(jo)}});
+      if (given.z3Checks()) // they act there, in the parts
+        llvm::erase_if(ignored, sea::vcrun::SolveOptions::z3Global);
       // once, at the job: z3-only options given with another solver
       if (!ignored.empty())
         sea::diag::warn("check-inb.z3-option-ignored",
                         "the parts' verdict solver is " + jo.solverName +
                             ", which ignores " + llvm::join(ignored, ", "));
+      if (checksOptions.inb && jo.solverName != "yices")
+        if (auto yicesOnly = solveOptions.yicesGiven(); !yicesOnly.empty())
+          sea::diag::warn("check-inb.yices-option-ignored",
+                          "the parts' verdict solver is " + jo.solverName +
+                              ", which ignores " + llvm::join(yicesOnly, ", "));
+      jo.ignoredOptions = ignoredOptions;
     }
     // the lowering's options, as the --lower below would take them; the
     // job runs its stages (docs/design/CheckInb.md)

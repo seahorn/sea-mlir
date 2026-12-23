@@ -81,6 +81,12 @@
 // RUN: not sea-vc %s --program=free --lower --symbolic-size=refuse 2>&1 | FileCheck %s --check-prefix=REFUSE
 // REFUSE: Error: an allocation of non-constant size (symbolic-size=refuse) {{.*}}[place.symbolic-size-refused]
 //
+// with refuse no such allocation gets a room
+// RUN: not sea-vc %s --program=free --lower --symbolic-size=refuse --max-symbolic-size=64 2>&1 | FileCheck %s --check-prefix=NOROOM
+// NOROOM: --max-symbolic-size needs --symbolic-size=assume or assert
+// without --lower: that error alone
+// RUN: not sea-vc %s --program=free --symbolic-size=refuse --max-symbolic-size=64 2>&1 | FileCheck %s --check-prefix=NOLOWER --implicit-check-not="needs --symbolic-size"
+//
 // the options need --lower; a mode is one of three
 // RUN: not sea-vc %s --program=free --symbolic-size=assert 2>&1 | FileCheck %s --check-prefix=NOLOWER
 // NOLOWER: --symbolic-size and --max-symbolic-size need --lower

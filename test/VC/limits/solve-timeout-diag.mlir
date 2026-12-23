@@ -6,6 +6,7 @@
 // RUN: not sea-vc %s --program=factor --z3-param=rlimit=100000 --format=jsonl 2>/dev/null | FileCheck %s --check-prefix=JSONL
 // RUN: not sea-vc %s --program=merged --z3-param=rlimit=100000 2>&1 | FileCheck %s --check-prefix=ITE
 // RUN: not sea-vc %s --program=factor --z3-param=rlimit=100000 --z3-param=smt.bv.solver=2 2>&1 | FileCheck %s --check-prefix=IB
+// RUN: not sea-vc %s --program=factor --z3-param=rlimit=100000 --z3-param=:smt.bv.solver=2 2>&1 | FileCheck %s --check-prefix=IB
 // z3 int-blasting given in another spelling (upper case): still on.
 // RUN: not sea-vc %s --program=factor --z3-param=rlimit=100000 --z3-param=SMT.BV.SOLVER=2 2>&1 | FileCheck %s --check-prefix=IB
 // An unknown that is no limit (the sat tactic cannot run a query with arrays
@@ -33,6 +34,9 @@
 // ITE-NOT: --config=nla
 
 // Int-blasting already on: no pointer to the nla profile.
+// The notes come before the kind.
+// IB: Warning: the solve stopped at its limit
+// IB-NOT: --config=nla
 // IB: [vc.solve-timeout]
 // IB-NOT: --config=nla
 

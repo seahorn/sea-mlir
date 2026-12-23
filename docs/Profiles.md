@@ -87,3 +87,8 @@ uninterpreted functions (`--ro-arrays=uf`), z3 cannot run it: `sea-vc`
 prints `solver-answer: unknown`, `result: unknown`, the warning
 `vc.unknown` and exits with status 3. It does not give a wrong answer.
 Drop the tactic there (`--z3-tactic=smtfd`, or a different solver).
+With `--solver=yices` or `bitwuzla` the z3 options of a profile (the tactic
+here, the tactic and the parameters of `nla`) do nothing, and `sea-vc` says
+so: warning `vc.solver-option-ignored`, `check-inb.z3-option-ignored` in a
+`--check-inb` job. The verdict and the exit status are unchanged;
+`--z3-tactic=default` on the command line drops the tactic.

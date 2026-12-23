@@ -209,13 +209,15 @@ The job's own options go to every part, with two defaults of the job:
   count: `--z3-tactic=default`, an empty `--z3-logic=` or `--z3-param=`,
   `--z3-plant-error=false`, `--seam-check-rlimit=0`); the line gives the
   option as the reason (`z3 (--z3-tactic)`). With an explicit `--solver=yices` or `bitwuzla` the
-  option is ignored by the parts' verdict solver (`--z3-param` sets global
-  z3 parameters, which the auxiliary z3 checks of a part may still see),
-  and the job warns once
+  option is ignored by the parts' verdict solver, and the job warns once
   (`check-inb.z3-option-ignored`; `--z3-logic` with another solver is an
-  error of sea-vc as everywhere). A `--yices-param`, `--yices-config` or
+  error of sea-vc as everywhere). `--z3-param` and `--z3-aig-max-memory` set
+  global z3 parameters: with a check that runs z3 in the parts
+  (`--eq-audit`, `--words-check`, `--split-check`) they act there and are
+  not named. A `--yices-param`, `--yices-config` or
   `--yices-logic` on the command line does not reach a part that runs z3
-  for FP terms: the job warns once (`check-inb.yices-option-ignored`).
+  for FP terms, nor any part when the parts run another solver: the job
+  warns once (`check-inb.yices-option-ignored`).
 - The job's lowering follows the parts' solver, not the job's own: the
   choice that depends on the solver is mul overflow (`sea.umulo` /
   `sea.smulo` stay for z3 and Bitwuzla, are expanded for Yices), decided

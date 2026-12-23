@@ -1,0 +1,53 @@
+// The child processes of a sea-vc run end with it on a timeout, in the scripts
+// that take a time limit (utils/run_group.py; output-diff.test has the case of
+// output-diff.py). sea-vc is a script that starts a child process, as
+// --split-asserts does, and waits; the child ignores SIGTERM.
+RUN: rm -rf %t && split-file %s %t
+RUN: chmod +x %t/sea-vc
+
+RUN: not %python %sea_src_root/utils/cover-diff.py --sea-vc %t/sea-vc --z3 %z3 --par 1 --a= --b= --timeout 1 %sea_src_root/test/VC/abs.mlir | FileCheck %s --check-prefix=COVER
+COVER: timeout
+RUN: %python %t/ended.py %t/child.pids
+
+RUN: not %python %sea_src_root/utils/query-diff.py --old %t/sea-vc --new %t/sea-vc --z3 %z3 --par 1 --timeout 1 %sea_src_root/test/VC/abs.mlir | FileCheck %s --check-prefix=QUERY
+QUERY: abs error reason=sea-vc
+RUN: %python %t/ended.py %t/child.pids
+
+RUN: not %python %sea_src_root/utils/encoding-diff.py --sea-vc %t/sea-vc --z3 %z3 --timeout 1 %sea_src_root/test/VC/abs.mlir %sea_src_root/test/VC/abs.mlir 2>&1 | FileCheck %s --check-prefix=ENC
+ENC: sea-vc timed out
+RUN: %python %t/ended.py %t/child.pids
+
+RUN: not %python %sea_src_root/utils/fuzz-seam.py --sea-vc %t/sea-vc --accesses=addr-forms -n 1 -j 4 --run-timeout 1 --keep %t/keep | FileCheck %s --check-prefix=FUZZ
+FUZZ: failures: 1
+RUN: %python %t/ended.py %t/child.pids
+
+//--- ended.py
+# Fails when a process of the file is running (Linux only), or when there is
+# none; empties the file. A zombie has ended.
+import os
+import sys
+
+
+def running(pid):
+    try:
+        stat = open(f"/proc/{pid}/stat").read()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] not in "ZX"
+
+
+pids = open(sys.argv[1]).read().split()
+os.remove(sys.argv[1])
+left = [p for p in pids if sys.platform == "linux" and running(p)]
+print(f"children: {len(pids)} running: {len(left)}")
+sys.exit(0 if pids and not left else 1)
+//--- sea-vc
+#!/bin/sh
+case " $* " in *--help-hidden*) echo '  --vc-fold-top-eqs'; exit 0 ;; esac
+(trap '' TERM; exec sleep 30) > /dev/null 2>&1 &
+echo $! >> "$(dirname "$0")/child.pids"
+wait
+exit 0
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

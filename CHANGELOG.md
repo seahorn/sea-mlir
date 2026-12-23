@@ -1,9 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
+
+A minor release with the pins of 0.14.0 (docs/Release.md, "Version numbers
+of the 0.x preview"). Breaking: `sea-vc` refuses an option given without the
+option that makes it act, which it ignored before; drop the option or add
+the other one, also in profiles. New: `--show-config` prints the options
+given and where each comes from, `--config-out=<file>` writes a record from
+which `--config` replays the run (docs/agents/sea-vc/config.md), a command
+line that breaks several rules gets an error for each, and an option of a
+solver that does not run gets a warning. The pass
+`sea-drop-fresh-memhavoc` is no longer quadratic on a program with many
+memhavocs and no loops. Fixes: a run that is repeated without a
+premise no longer counts the unproven checks of the abandoned run, and
+`--mem-limit` keeps a z3 memory limit given in another spelling. Some output
+formats change; the entries under "Changes that affect parsers of the
+output" list them.
 
 ### Changes that affect parsers of the output
 
+- `sea-vc`: with `--seam-words`, `vc.ackermann-stride: off-seam-words`
+  replaces the six `vc.ackermann-stride-*` counters of `--ack-stride` (on by
+  default), `vc.ackermann-model` has no `stride-broken=`, and `--eq-audit`
+  does not print `eq-audit.ack-stride-dropped`. The rule needs the addresses
+  of the reads, which that boundary does not record: it did not run, and its
+  counters were all 0, also `-not-eligible`. The query and the answer are the
+  same.
+- `sea-vc`: with `--smt2` and `--terms`, a run that `--mem-limit` or z3's
+  memory limit ends prints `result: unknown`, `BRUNCH_STAT result`,
+  `mem-limit: hit` and the `mem-limit-*` lines on stderr, as its statistics.
+  They were on stdout, in the text of the query. jsonl records, exit statuses
+  and other runs are as before (`--vcgen-only`: on stdout).
+- `sea-vc --format=jsonl` refuses `-` (stdout) as the file of `--place-out`,
+  `--unroll-loops-out`, `--seam-trail`, `--ack-dump-pairs`,
+  `--ack-relax-smt2` and `--log-file`, with exit status 1: the file's lines
+  went between the records or into one. With `SEA_LOG_FILE=-`, and in
+  `sea-run`, it is the warning `log.file` and the events go to stderr. The
+  text format still writes them to stdout. `--smt2` and
+  `--terms` print the query as a record, as before.
 - `sea-vc`: the note of `seam.premises: off (fallback: ...)` names every
   retry before the run, in order, separated by `; `, not only the last
   (`(fallback: an access leaves its object; sat under A-PTRINT)`). A run
@@ -96,6 +130,7 @@
   - `--print-limit`, `--print-locs` with `--print=off`;
     `--uf-instances-warn`, `--uf-instance-size-warn` with
     `--uf-instantiate=none`;
+  - `--max-symbolic-size` with `--symbolic-size=refuse`;
   - `--unroll-check-cuts` with `--terms`, which printed the query and
     checked no cut;
   - of the options for tests and measurements: `--mem-limit-plant-llvm`,
@@ -110,6 +145,33 @@
 
 ### Changes
 
+- `utils/fuzz-seam.py`: a run of `sea-vc` or `sea-run` that ends with an exit
+  status it does not document, or that a signal ends, fails the program. Two
+  cases passed: the byte form of `--accesses=addr-forms`, and the `sea-run`
+  check of a counterexample.
+- `utils/cover-diff.py`, `query-diff.py`, `encoding-diff.py` and
+  `fuzz-seam.py`: a run that reaches its time limit ends with its child
+  processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The
+  children were left running.
+- New: `sea-vc` warns once about an option of a solver that does not run
+  (`vc.solver-option-ignored`): `--z3-tactic`, `--z3-param` and
+  `--z3-aig-max-memory` with `--solver=yices` or `bitwuzla`, `--yices-param`,
+  `--yices-config` and `--yices-logic` with another solver than Yices. They
+  were ignored without a word. No warning for z3's global parameters when a
+  check runs z3 beside the solver (`--split-check`, `--words-check`,
+  `--eq-audit`). `--check-inb` warns about the Yices options too
+  (`check-inb.yices-option-ignored`). The verdict and the exit status are as
+  before.
+- `sea-vc --config-out=<file>` takes an empty file that is there, such as the
+  one `mktemp` makes.
+- Fix: `sea-vc --mem-limit` keeps a z3 memory limit given in another spelling
+  that z3 takes (`--z3-param=memory-max-size=<MB>`); it replaced the value by
+  its own. z3 reads `-` as `_` in a parameter name, any case, and a leading
+  `:`; `sea-vc` compares the names in the same way everywhere.
+- `sea-vc`'s exit status 16 is documented: Yices ran out of memory without
+  `--mem-limit` and ended the process (docs/agents/sea-vc/status.md).
+- Fix: the tests pass in a build without Yices (`-DSEA_ENABLE_YICES=OFF`):
+  one ran `--solver=yices`, one had Yices's bound on the undecided miters.
 - `sea-vc` reads response files (`@file`) once, before it looks for
   `--config`: a `--config` in one is now read, and was ignored without a word
   before. A `--config <file>` with a blank inside a config file, also ignored
@@ -189,6 +251,15 @@
   run too. It killed only `sea-vc`, and the parts of `--split-asserts`,
   `--check-inb` and `--unroll-check-cuts` ran on until they were done. The
   same for a run that crashes and leaves its parts.
+- `sea-drop-fresh-memhavoc` (in `sea-vc --lower` of an abstract program) is
+  no longer quadratic in the number of memhavocs times the size of the
+  program, in time, nor in the number of blocks, in memory: 27,000 memhavocs
+  of 10,000 objects took 30 s, and 4 minutes and 3 GB with a branch per
+  object, now well under a second. It drops the same memhavocs, with the same
+  `assume.a-sep` and `assume.memhavoc-null-noop` counts and warnings. A
+  memhavoc in a program with a loop, or of a memory with two roots or with
+  an earlier version used after an update, still costs a walk of the program;
+  the new pass statistic `walks` (`--mlir-pass-statistics`) counts them.
 - `utils/bench.py establish` writes no provenance on a job whose run it does
   not record (an unsat of a `premise-class: B` job, an undocumented exit
   status).

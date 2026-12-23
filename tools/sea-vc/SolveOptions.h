@@ -15,11 +15,24 @@
 #include "sea/Expr/Smt/SolverFactory.h"
 #include "sea/Support/HelpPages.h"
 
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
 
 #include <string>
+#include <vector>
 
 namespace sea::vcrun {
+
+/// The parameter that \p kv, a `name=value`, sets, as z3 reads its name:
+/// case-insensitively, `-` as `_`, without a leading `:`.
+inline std::string z3ParamName(llvm::StringRef kv) {
+  llvm::StringRef name = kv.split('=').first.trim();
+  name.consume_front(":");
+  std::string key = name.lower();
+  llvm::replace(key, '-', '_');
+  return key;
+}
 
 struct SolveOptions {
   /// the help category (and page) of the options below
@@ -137,6 +150,37 @@ struct SolveOptions {
           "built (lemma.engine-unavailable)"),
       llvm::cl::cat(category)};
 
+  /// The options given, at a value that asks for something, that only a z3
+  /// solve reads; \p verdictOnly: not those an auxiliary z3 check reads too
+  /// (z3's global parameters). --z3-logic: an error with another solver.
+  std::vector<std::string> z3Given(bool verdictOnly) const {
+    std::vector<std::string> names;
+    if (z3Tactic.getNumOccurrences() && !z3Tactic.empty() &&
+        z3Tactic != "default")
+      names.push_back("--z3-tactic");
+    if (!verdictOnly && llvm::any_of(z3Params, notEmpty))
+      names.push_back("--z3-param");
+    if (!verdictOnly && z3AigMaxMemory.getNumOccurrences())
+      names.push_back("--z3-aig-max-memory");
+    return names;
+  }
+  /// Whether \p name (with its dashes) sets global z3 parameters, which the
+  /// checks that run z3 beside another solver read too.
+  static bool z3Global(llvm::StringRef name) {
+    return name == "--z3-param" || name == "--z3-aig-max-memory";
+  }
+  /// The same of Yices. No auxiliary check of another solver's run is Yices's.
+  std::vector<std::string> yicesGiven() const {
+    std::vector<std::string> names;
+    if (llvm::any_of(yicesParams, notEmpty))
+      names.push_back("--yices-param");
+    if (llvm::any_of(yicesConfig, notEmpty))
+      names.push_back("--yices-config");
+    if (!yicesLogic.empty())
+      names.push_back("--yices-logic");
+    return names;
+  }
+
   /// z3 or the arena backend (z3 behind the rewrite): the z3 limits and
   /// settings apply
   bool z3Family() const {
@@ -147,6 +191,9 @@ struct SolveOptions {
   solver::Backend auxBackend() const {
     return backend == solver::Backend::Arena ? solver::Backend::Z3 : backend;
   }
+
+private:
+  static bool notEmpty(const std::string &s) { return !s.empty(); }
 };
 
 } // namespace sea::vcrun

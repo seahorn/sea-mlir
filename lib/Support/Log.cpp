@@ -42,6 +42,13 @@ struct Registry {
 
   /// The stream of events. Caller holds outLock.
   raw_ostream &sink() {
+    if (!fileTried && filePath == "-" && format == out::Format::Jsonl) {
+      // a second stream on stdout would break the records of the first
+      fileTried = true;
+      diag::warn("log.file", fileSource +
+                                 "=- with --format=jsonl: stdout is the jsonl "
+                                 "output; logs go to stderr");
+    }
     if (!fileTried && !filePath.empty()) {
       fileTried = true;
       std::error_code ec;
@@ -273,6 +280,8 @@ void select(StringRef spec, StringRef source) {
   init();
   addSpec(spec, source);
 }
+
+StringRef optionFile() { return logFileOpt.getValue(); }
 
 void setFormat(out::Format f) {
   Registry &r = Registry::get();

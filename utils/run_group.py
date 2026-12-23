@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""The process groups of the runs that bench.py and output-diff.py start, and
-how a timeout or a signal ends them with their child processes. Standard
-library only: output-diff.py runs where bench.py's yaml is not installed."""
+"""The process groups of the runs that the harnesses (bench.py, output-diff.py,
+cover-diff.py, query-diff.py, encoding-diff.py, fuzz-seam.py) start, and how a
+timeout or a signal ends them with their child processes. Standard library
+only: output-diff.py runs where bench.py's yaml is not installed."""
 
 import os
 import signal
+import subprocess
 import sys
 import threading
 
@@ -41,6 +43,44 @@ def kill_group(pid, sig):
             if sys.platform != "darwin":
                 raise
         return True
+
+
+def run(cmd, timeout, **popen):
+    """subprocess.run(cmd, capture_output=True, text=True, timeout=timeout) in a
+    session of its own: its child processes (the sea-vc runs of --split-asserts,
+    --check-inb, --unroll-check-cuts) end with it, on a timeout (then
+    TimeoutExpired) and when it crashed and left them running. The caller's
+    main calls forward_signals()."""
+    with LIVE_LOCK:
+        p = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+            **popen,
+        )
+        LIVE_GROUPS.add(p.pid)
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        # SIGTERM first: sea-vc's handler removes its job directories
+        kill_group(p.pid, signal.SIGTERM)
+        try:
+            p.communicate(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            pass
+        kill_group(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    finally:
+        # the children that are left; none in a run that ended as it should.
+        # The leader is reaped already (communicate), so in theory its pid can
+        # be reused and the signal reach another group: the small window above
+        kill_group(p.pid, signal.SIGKILL)
+        with LIVE_LOCK:
+            LIVE_GROUPS.discard(p.pid)
 
 
 def forward_signals():

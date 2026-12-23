@@ -1,5 +1,20 @@
 // RUN: sea-vc %s --program=apart --lower --seam --seam-stats --ack-stride | FileCheck %s --check-prefix=APART
 // RUN: sea-vc %s --program=apart --lower --seam --seam-stats --ack-stride=false | FileCheck %s --check-prefix=OFF
+// The words boundary (--seam-words) records no read addresses: the rule does
+// not run, and no counter says that it did.
+// RUN: sea-vc %s --program=apart --lower --seam --seam-words=all --ack-stride | FileCheck %s --check-prefix=WORDS
+// RUN: sea-vc %s --program=apart --lower --seam --seam-words=auto --ack-stride | FileCheck %s --check-prefix=WORDS
+// WORDS-NOT: vc.ackermann-stride-
+// WORDS: vc.ackermann-stride: off-seam-words
+// WORDS-NOT: vc.ackermann-stride
+// WORDS: vc.ackermann-constraints: 1
+// WORDS: vc.ackermann-model: defaulted={{[0-9]+}} inconsistent=0{{$}}
+// WORDS: result: sat
+// RUN: sea-vc %s --program=apart --lower --seam --seam-words=all --eq-audit | FileCheck %s --check-prefix=WORDSAUDIT --implicit-check-not=ack-stride-dropped
+// WORDSAUDIT: eq-audit: source=ack items=1
+// RUN: sea-vc %s --program=apart --lower --seam --seam-words=all --ack-stride=false | FileCheck %s --check-prefix=WORDSOFF
+// WORDSOFF-NOT: vc.ackermann-stride
+// WORDSOFF: result: sat
 // RUN: bash -c 'sea-vc %s --program=wrap --lower --seam --seam-stats --ack-stride --log=vc.phase > %t.wrap 2>&1; test $? -eq 4'
 // RUN: FileCheck %s --check-prefix=WRAP < %t.wrap
 // RUN: bash -c 'sea-vc %s --program=wrapmem --lower --seam --ack-stride > %t.wrapmem 2>&1; test $? -eq 4'

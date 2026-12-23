@@ -398,8 +398,10 @@ public:
       }
     if (llvm::sys::fs::is_regular_file(path)) {
       auto old = llvm::MemoryBuffer::getFile(path);
+      // an empty one (mktemp makes it) has nothing to lose
       if (!old ||
-          (*old)->getBuffer().split('\n').first != configComment(kRecordTitle))
+          ((*old)->getBufferSize() && (*old)->getBuffer().split('\n').first !=
+                                          configComment(kRecordTitle)))
         return refuse("the file is there and is not a record of --config-out");
     }
     llvm::raw_string_ostream os(head);

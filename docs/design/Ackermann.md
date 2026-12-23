@@ -187,6 +187,8 @@ executed), and `vc.ackermann-stride-exec-overflow`, the indices with more
 than 16 conditions.
 Counted `vc.ackermann-stride-pairs` (of them `-stride-a-null-pairs`, `-stride-a-nowrap-pairs`) and
 why the rest were not (`-stride-not-eligible`, `-other-base`, `-divides`).
+With `--seam-words` the reads have no recorded addresses: the rule does not
+run, and `vc.ackermann-stride: off-seam-words` stands for the counters.
 On vcc hash_table_eq (seam-wide, yices): 95104 -> 43712 constraints, solve
 54 -> 26 s.
 

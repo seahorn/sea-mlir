@@ -71,9 +71,10 @@ inline void applyStride(Reason planned, const expr::AccessOrigins &reads,
 /// What the counters of the lowering say of the stride rule.
 inline expr::Ackermannizer::Stats::Stride strideReport(Reason planned) {
   using Stride = expr::Ackermannizer::Stats::Stride;
-  return on(planned)      ? Stride::On
-         : asked(planned) ? Stride::Fallback
-                          : Stride::Off;
+  return on(planned)                    ? Stride::On
+         : planned == Reason::SeamWords ? Stride::SeamWords
+         : asked(planned)               ? Stride::Fallback
+                                        : Stride::Off;
 }
 
 /// The file of --ack-dump-pairs: the lowered reads and the constrained pairs

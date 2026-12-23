@@ -166,6 +166,8 @@ struct JobOptions {
   /// the parts' solver and why (`check-inb.solver:`), and the read-only
   /// array mode when the job chose it (partDefaults)
   std::string solverName, solverReason, roArraysNote;
+  /// options no part takes, warned about already (vc.solver-option-ignored)
+  std::vector<std::string> ignoredOptions;
   /// the job's answer (`none`, its verdict): sea-vc holds it and prints the
   /// run's one `result:` line once the status is final (a verdict only with
   /// status 0); unset: a `result:` record on the emitter at once
@@ -1810,23 +1812,20 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
       if (any && !llvm::is_contained(engines, e.str()))
         engines.push_back(e.str());
     }
+    llvm::erase_if(ignored, [&](const std::string &name) {
+      return llvm::is_contained(o.ignoredOptions, name);
+    });
     if (!ignored.empty())
       diag::warn(
           "lemma.engine-option-ignored",
           "the parts of lemmas with engine " + llvm::join(engines, ", ") +
               " run that solver, which ignores " + llvm::join(ignored, ", "));
   }
-  // z3 reads a name case-insensitively, `-` as `_`
-  auto z3Key = [](llvm::StringRef kv) {
-    std::string k = kv.split('=').first.trim().lower();
-    llvm::replace(k, '-', '_');
-    return k;
-  };
   auto partZ3 = [&](const std::vector<std::string> &lemma) {
     std::vector<std::string> out;
     for (const std::string &kv : cmdZ3)
       if (llvm::none_of(lemma, [&](const std::string &l) {
-            return z3Key(l) == z3Key(kv);
+            return vcrun::z3ParamName(l) == vcrun::z3ParamName(kv);
           }))
         out.push_back(kv);
     out.insert(out.end(), lemma.begin(), lemma.end());

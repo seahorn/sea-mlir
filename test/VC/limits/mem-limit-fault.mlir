@@ -51,6 +51,26 @@
 // JSONL: {"kind":"stat","key":"mem-limit","value":"hit","text":"mem-limit: hit"}
 // JSONL: {"kind":"stat","key":"mem-limit-fault","value":"SIGSEGV","text":"mem-limit-fault: SIGSEGV"}
 
+// --smt2 and --terms: stdout is the query, so the lines go to stderr; under
+// jsonl they are records on stdout. --vcgen-only: on stdout, as its other lines.
+// RUN: not sea-vc %s --lower --smt2 --brunch-stats --mem-limit=64 --mem-limit-plant=2 --mem-limit-plant-fault >%t.out 2>%t.err
+// RUN: count 0 < %t.out
+// RUN: FileCheck %s --check-prefix=QUERY < %t.err
+// RUN: not sea-vc %s --lower --terms --brunch-stats --mem-limit=64 --mem-limit-plant=2 --mem-limit-plant-fault >%t.out 2>%t.err
+// RUN: count 0 < %t.out
+// RUN: FileCheck %s --check-prefix=QUERY < %t.err
+// QUERY: {{^}}result: unknown
+// QUERY-NEXT: BRUNCH_STAT result unknown
+// QUERY-NEXT: mem-limit: hit
+// QUERY-NEXT: mem-limit-phase: encode run=1
+// QUERY-NEXT: mem-limit-op: {{.*}} ops=2
+// QUERY-NEXT: mem-limit-fault: SIGSEGV
+// QUERY-NEXT: Error: memory limit (--mem-limit) hit [vc.mem-limit]
+// RUN: not sea-vc %s --lower --smt2 --mem-limit=64 --mem-limit-plant=2 --mem-limit-plant-fault --format=jsonl 2>/dev/null | FileCheck %s --check-prefix=JSONL
+// RUN: not sea-vc %s --lower --vcgen-only --mem-limit=64 --mem-limit-plant=2 2>/dev/null | FileCheck %s --check-prefix=VCGEN
+// VCGEN: {{^}}result: unknown
+// VCGEN-NEXT: mem-limit: hit
+
 // A write through null with address space left is a crash, under
 // --mem-limit too: LLVM's report, no mem-limit lines.
 // RUN: not --crash sea-vc %s --check-inb --lower --seam --ackermannize=off --mem-limit=64 --mem-limit-plant-phase=check-inb --mem-limit-plant-crash 2>&1 | FileCheck %s --check-prefix=CRASH

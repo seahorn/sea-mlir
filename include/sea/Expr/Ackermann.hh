@@ -510,8 +510,9 @@ public:
 
     /// What report() says of the stride rule: not asked (no line), used
     /// (its counters), asked but not used by this lowering (`stride:
-    /// fallback`: the --reach rerun).
-    enum class Stride { Off, On, Fallback };
+    /// fallback`: the --reach rerun), asked but without the addresses of
+    /// the reads (`stride: off-seam-words`).
+    enum class Stride { Off, On, Fallback, SeamWords };
     /// The `<prefix><counter>: <n>` lines of a lowering (sea-vc
     /// `vc.ackermann-`): arrays (= lowered), kept, reads, pairs, the
     /// dropped pairs by reason, the stride rule (\p stride), constraints.
@@ -548,6 +549,8 @@ public:
         line("stride-divides").value(strideDivides);
       } else if (stride == Stride::Fallback)
         line("stride").value("fallback");
+      else if (stride == Stride::SeamWords)
+        line("stride").value("off-seam-words");
       if (own) {
         line("own-reads").value(ownReads);
         line("own-pairs").value(ownPairs);

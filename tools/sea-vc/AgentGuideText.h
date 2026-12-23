@@ -1194,6 +1194,11 @@ STATUS (code: condition -> meaning -> next step):
      ops' declarations allow) does not fail the assert (uf-cex:
      unconfirmed; uf.value: lines)
      -> inconclusive: the ops are abstract; the property may hold
+  16 (Yices) it ran out of memory without --mem-limit: it prints "Out of
+     memory" and ends the process, no result: line; in a parts job the
+     part has status=16, the job result: unknown and status 16
+     -> no verdict; not a bug of the encoding
+     -> --mem-limit=<GB> makes it 3 with the phase; --agent=slow
   Split (--split*): the verdict's status (0, 3); a part's status 1, 2,
   4, 5 or 6 stops the split with it.
 

@@ -21,7 +21,6 @@ import glob
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -707,54 +706,21 @@ def programs_of(path, sides, timeout):
 
 # --------------------------------------------------------------------- jobs
 def run_side(bindir, tool, path, args, timeout):
-    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout. The run is a
-    session of its own: its child sea-vc processes (--split-asserts,
-    --check-inb, --unroll-check-cuts) end with it, on a timeout and when it
-    crashed and left them running."""
+    """(rc, stdout, stderr, seconds) or (None, ..) on a timeout. Its child
+    processes end with it (run_group.run)."""
     t = time.monotonic()
     try:
-        with run_group.LIVE_LOCK:
-            p = subprocess.Popen(
-                [os.path.join(bindir, tool), path] + args,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                errors="replace",
-                start_new_session=True,
-            )
-            run_group.LIVE_GROUPS.add(p.pid)
+        p = run_group.run(
+            [os.path.join(bindir, tool), path] + args,
+            timeout,
+            stdin=subprocess.DEVNULL,
+            errors="replace",
+        )
     except OSError as e:
         return "error", "", str(e), time.monotonic() - t
-    try:
-        out, err = p.communicate(timeout=timeout)
-        return p.returncode, out, err, time.monotonic() - t
     except subprocess.TimeoutExpired:
-        # SIGTERM first: sea-vc's handler removes its job directories
-        run_group.kill_group(p.pid, signal.SIGTERM)
-        try:
-            p.communicate(timeout=run_group.KILL_GRACE)
-        except subprocess.TimeoutExpired:
-            pass
-        run_group.kill_group(p.pid, signal.SIGKILL)
-        p.communicate()
         return None, "", "", time.monotonic() - t
-    finally:
-        # the children that are left; none in a run that ended as it should.
-        # The leader is reaped already (communicate), so in theory its pid can
-        # be reused and the signal reach another group: the small window that
-        # run_group.py describes
-        run_group.kill_group(p.pid, signal.SIGKILL)
-        with run_group.LIVE_LOCK:
-            run_group.LIVE_GROUPS.discard(p.pid)
-
-
-def signal_name(rc):
-    """The signal of a return code rc < 0: SIGSEGV for -11."""
-    try:
-        return signal.Signals(-rc).name
-    except ValueError:  # a real-time signal has no name
-        return f"SIG{-rc}"
+    return p.returncode, p.stdout, p.stderr, time.monotonic() - t
 
 
 def one(task, a):
@@ -782,7 +748,7 @@ def one(task, a):
     # an end that is a failure even when both sides agree on it
     ended = [(s, rc) for s, rc in (("old", rc_o), ("new", rc_n)) if type(rc) is int]
     undoc = [f"{s}:{rc}" for s, rc in ended if exit_status.undocumented(entry.tool, rc)]
-    sigs = [f"{s}:{signal_name(rc)}" for s, rc in ended if rc < 0]
+    sigs = [f"{s}:{exit_status.signal_name(rc)}" for s, rc in ended if rc < 0]
     r["undocumented"], r["signal"] = bool(undoc), bool(sigs)
     odd = ["undocumented-status=" + ",".join(undoc)] if undoc else []
     odd += ["signal=" + ",".join(sigs)] if sigs else []

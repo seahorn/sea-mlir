@@ -27,6 +27,22 @@
 // pipe behind /dev/stdout) is written directly, with no temporary.
 // RUN: sea-vc %{in} --ack-dump-pairs=- | FileCheck %s --check-prefix=OK-PAIRS
 // RUN: sea-vc %{in} --ack-dump-pairs=/dev/stdout | FileCheck %s --check-prefix=OK-PAIRS
+// Not under --format=jsonl, where stdout holds records only; --smt2 prints its
+// query as one.
+// RUN: not sea-vc %{in} --ack-dump-pairs=- --place-out=- --format=jsonl | FileCheck %s --check-prefix=JSONL --implicit-check-not="array 0"
+// JSONL-DAG: {"kind":"diag","level":"error",{{.*}}--ack-dump-pairs=- with --format=jsonl: stdout is the jsonl output; name a file
+// JSONL-DAG: {"kind":"diag","level":"error",{{.*}}--place-out=- with --format=jsonl
+// The log is a second stream on stdout: its events landed inside records. From
+// the environment: a warning, the events go to stderr.
+// RUN: not sea-vc %{in} --log-file=- '--log=*' --format=jsonl | FileCheck %s --check-prefix=LOGOPT
+// LOGOPT: {"kind":"diag","level":"error",{{.*}}--log-file=- with --format=jsonl: stdout is the jsonl output; name a file
+// RUN: env SEA_LOG_FILE=- sea-vc %{in} --log=vc.phase --format=jsonl > %t/log.out 2> %t/log.err
+// RUN: %python -c "import json,sys; [json.loads(l) for l in open(sys.argv[1])]" %t/log.out
+// RUN: FileCheck %s --check-prefix=LOGENV --implicit-check-not='"tag":"vc.phase"' < %t/log.out
+// LOGENV: {"kind":"diag","level":"warning","tag":"log.file","message":"SEA_LOG_FILE=- with --format=jsonl: stdout is the jsonl output; logs go to stderr"
+// RUN: FileCheck %s --check-prefix=LOGERR < %t/log.err
+// LOGERR: vc.phase
+// RUN: env SEA_LOG_FILE=- sea-vc %{in} --log=vc.phase | FileCheck %s --check-prefix=LOGERR
 // OK-LOWERED: // sea-vc --print-lowered:
 // OK-LOWERED: sea.program @reads
 // OK-PAIRS: array 0

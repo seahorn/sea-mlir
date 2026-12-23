@@ -135,6 +135,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_group  # noqa: E402
 import seavc_flags  # noqa: E402
 
 AGENT = """\
@@ -317,7 +318,7 @@ def run_sea_vc(a, argv, timeout, ok=(0, 3, 4)):
     """The JSON records of a sea-vc run (--format=jsonl)."""
     cmd = [a.sea_vc] + argv + ["--format=jsonl"]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = run_group.run(cmd, timeout)
     except subprocess.TimeoutExpired:
         raise SeaVcError("timeout") from None
     # --reach: 0 decided; 3 some target unknown; 4 a replay at a memory error
@@ -498,7 +499,7 @@ def smt2(a, rt):
     """(query, None) or (None, why) for R_T."""
     cmd = [a.sea_vc, rt] + seavc_flags.no_fold(a.sea_vc) + a.rt_args + ["--smt2"]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=a.timeout)
+        p = run_group.run(cmd, a.timeout)
     except subprocess.TimeoutExpired:
         return None, "timeout"
     if p.returncode == 0 and p.stdout:
@@ -513,7 +514,7 @@ def safety_verdict(a, f, side_args, place=()):
     rewrite) is an error."""
     cmd = [a.sea_vc, f] + a.common + side_args + list(place) + ["--format=jsonl"]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=a.timeout)
+        p = run_group.run(cmd, a.timeout)
     except subprocess.TimeoutExpired:
         raise SeaVcError("verdict-timeout") from None
     if p.returncode not in (0, 3, 4):
@@ -906,6 +907,7 @@ def main():
     }
     l1t = dict.fromkeys(L1_KEYS, 0)
     untagged = [0, 0]
+    run_group.forward_signals()
     with cf.ThreadPoolExecutor(a.par) as ex:
         for lines, verdict, counts, l1, ut in ex.map(lambda f: one(f, a), files):
             for line in lines:

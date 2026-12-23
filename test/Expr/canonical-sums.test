@@ -3,7 +3,12 @@
 // random linear terms at widths 1 to 64, each equivalent to its rewrite (a
 // miter, unknowns within its limit shown) and equal at random ground points.
 // unittests/CanonicalSums.
-RUN: sea-canonical-sums-test 200 | FileCheck %s
+RUN: sea-canonical-sums-test 200 > %t
+RUN: FileCheck %s < %t
+// Yices decides almost every miter within the limit. Bitwuzla, which runs in a
+// build without Yices, leaves more undecided: up to a fifth here. z3 (a build
+// without both) has no bound; ground points decide those cases.
+RUN: %if yices %{ FileCheck %s --check-prefix=YICES < %t %} %else %{ %if bitwuzla %{ FileCheck %s --check-prefix=BITWUZLA < %t %} %}
 CHECK: test: shape ok
 CHECK: test: order ok
 CHECK: test: eq ok
@@ -13,17 +18,27 @@ CHECK: test: image ok
 CHECK: test: sub ok
 CHECK: test: eq-modes ok
 CHECK: test: inner ok
-CHECK: random: neg=bvnot eq=balance inner=flatten terms=200 {{.*}} unknown={{[0-9]$}}
+CHECK: random: neg=bvnot eq=balance inner=flatten terms=200 {{.*}} unknown=
 CHECK: test: random ok
-CHECK: random: neg=sub eq=balance inner=flatten terms=100 {{.*}} unknown={{[0-9]$}}
+CHECK: random: neg=sub eq=balance inner=flatten terms=100 {{.*}} unknown=
 CHECK: test: random-sub ok
-CHECK: random: neg=bvnot eq=unshared inner=flatten terms=50 {{.*}} unknown={{[0-9]$}}
+CHECK: random: neg=bvnot eq=unshared inner=flatten terms=50 {{.*}} unknown=
 CHECK: test: random-unshared ok
-CHECK: random: neg=bvnot eq=keep inner=flatten terms=50 {{.*}} unknown={{[0-9]$}}
+CHECK: random: neg=bvnot eq=keep inner=flatten terms=50 {{.*}} unknown=
 CHECK: test: random-keep ok
-CHECK: random: neg=bvnot eq=balance inner=shared-leaf terms=50 {{.*}} unknown={{[0-9]$}}
+CHECK: random: neg=bvnot eq=balance inner=shared-leaf terms=50 {{.*}} unknown=
 CHECK: test: random-shared-leaf ok
 CHECK: failures: 0
+YICES: random: neg=bvnot eq=balance inner=flatten terms=200 {{.*}} miter=yices unknown={{[0-9]$}}
+YICES: random: neg=sub eq=balance inner=flatten terms=100 {{.*}} miter=yices unknown={{[0-9]$}}
+YICES: random: neg=bvnot eq=unshared inner=flatten terms=50 {{.*}} miter=yices unknown={{[0-9]$}}
+YICES: random: neg=bvnot eq=keep inner=flatten terms=50 {{.*}} miter=yices unknown={{[0-9]$}}
+YICES: random: neg=bvnot eq=balance inner=shared-leaf terms=50 {{.*}} miter=yices unknown={{[0-9]$}}
+BITWUZLA: random: neg=bvnot eq=balance inner=flatten terms=200 {{.*}} miter=bitwuzla unknown={{[0-3]?[0-9]$}}
+BITWUZLA: random: neg=sub eq=balance inner=flatten terms=100 {{.*}} miter=bitwuzla unknown={{1?[0-9]$}}
+BITWUZLA: random: neg=bvnot eq=unshared inner=flatten terms=50 {{.*}} miter=bitwuzla unknown={{[0-9]$}}
+BITWUZLA: random: neg=bvnot eq=keep inner=flatten terms=50 {{.*}} miter=bitwuzla unknown={{[0-9]$}}
+BITWUZLA: random: neg=bvnot eq=balance inner=shared-leaf terms=50 {{.*}} miter=bitwuzla unknown={{[0-9]$}}
 
 RUN: not --crash sea-canonical-sums-test reuse 2>&1 | FileCheck %s --check-prefix=REUSE
 REUSE: twice on one object {{.*}}[expr.canonical-sums-reused]

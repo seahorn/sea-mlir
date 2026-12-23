@@ -1,6 +1,7 @@
 // An exit status that sea-vc or sea-run does not document is a failure in
-// output-diff.py, fuzz-vc.py and bench.py, whatever the run printed and also
-// when two builds agree on it; so is a kill by a signal in output-diff.py.
+// output-diff.py, fuzz-vc.py, fuzz-seam.py and bench.py, whatever the
+// run printed and also when two builds agree on it; so is a kill by a signal
+// in output-diff.py and fuzz-seam.py.
 // Documented statuses and memouts keep their handling.
 // Inputs/fake-sea-vc.py stands in for the tools: a job file scripts how the
 // run ends.
@@ -8,7 +9,7 @@ RUN: rm -rf %t && split-file %s %t
 
 // The one definition is that of the status pages.
 RUN: %python %S/Inputs/exit-status.py %sea_src_root | FileCheck %s --check-prefix=DOC
-DOC: sea-vc: match 0 1 2 3 4 5 6 7 8 9 10
+DOC: sea-vc: match 0 1 2 3 4 5 6 7 8 9 10 16
 DOC: sea-run: match 0 1 4
 
 // output-diff: every documented status compares identical.
@@ -16,9 +17,9 @@ DEFINE: %{od} = %python %sea_src_root/utils/output-diff.py --formats text --vc-c
 RUN: mkdir -p %t/fake %t/fixed %t/slow %t/vc %t/run
 RUN: cp %S/Inputs/fake-sea-vc.py %t/fake/sea-vc && cp %S/Inputs/fake-sea-vc.py %t/fake/sea-run
 RUN: chmod +x %t/fake/sea-vc %t/fake/sea-run
-RUN: %python -c "import sys; [open(f'{sys.argv[1]}/{d}/s{i}.mlir', 'w').write(f'rc: {i}') for d, r in (('vc', range(11)), ('run', (0, 1, 4))) for i in r]" %t
-RUN: %{od} %t/fake --matrix %t/vc.matrix %t/vc/s0.mlir %t/vc/s1.mlir %t/vc/s2.mlir %t/vc/s3.mlir %t/vc/s4.mlir %t/vc/s5.mlir %t/vc/s6.mlir %t/vc/s7.mlir %t/vc/s8.mlir %t/vc/s9.mlir %t/vc/s10.mlir | FileCheck %s --check-prefix=OK
-OK: total: jobs=11 identical=11 {{.*}} undocumented=0 signal=0
+RUN: %python -c "import sys; [open(f'{sys.argv[1]}/{d}/s{i}.mlir', 'w').write(f'rc: {i}') for d, r in (('vc', (*range(11), 16)), ('run', (0, 1, 4))) for i in r]" %t
+RUN: %{od} %t/fake --matrix %t/vc.matrix %t/vc/s0.mlir %t/vc/s1.mlir %t/vc/s2.mlir %t/vc/s3.mlir %t/vc/s4.mlir %t/vc/s5.mlir %t/vc/s6.mlir %t/vc/s7.mlir %t/vc/s8.mlir %t/vc/s9.mlir %t/vc/s10.mlir %t/vc/s16.mlir | FileCheck %s --check-prefix=OK
+OK: total: jobs=12 identical=12 {{.*}} undocumented=0 signal=0
 OK: status: pass
 RUN: %{od} %t/fake --matrix %t/run.matrix %t/run/s0.mlir %t/run/s1.mlir %t/run/s4.mlir | FileCheck %s --check-prefix=OKSR
 OKSR: total: jobs=3 identical=3 {{.*}} undocumented=0
@@ -95,6 +96,27 @@ RUN: not %{fuzz} --sea-vc %sea_bin/sea-vc --sea-run %t/oddrun.sh | FileCheck %s 
 FSR: FAIL program 0: undocumented exit status 253 of sea-run:
 FSR: failures: 2
 
+// fuzz-seam: the byte form of --accesses=addr-forms, held to the verdict
+// only, that prints it and ends in 253 or by a signal; and the same of
+// sea-run on a counterexample that may leave an object.
+DEFINE: %{fseam} = %python %sea_src_root/utils/fuzz-seam.py -j 4 --solver=z3
+RUN: sed 's|@BIN@|%sea_bin|' %t/bytes.sh > %t/oddbytes.sh && chmod +x %t/oddbytes.sh
+RUN: sed 's|exit 253|kill -SEGV $$|' %t/oddbytes.sh > %t/sigbytes.sh && chmod +x %t/sigbytes.sh
+RUN: sed 's|exit 253|kill -ABRT $$|' %t/oddrun.sh > %t/sigrun.sh && chmod +x %t/sigrun.sh
+RUN: not %{fseam} --sea-vc %t/oddbytes.sh --accesses=addr-forms --seed 1 -n 1 --keep %t/keep | FileCheck %s --check-prefix=SVC
+SVC: FAIL {{.*}}: bytes exit=0->253
+SVC: failures: 1
+RUN: not %{fseam} --sea-vc %t/sigbytes.sh --accesses=addr-forms --seed 1 -n 1 --keep %t/keep | FileCheck %s --check-prefix=SVCSIG
+SVCSIG: FAIL {{.*}}: bytes exit=0->-11
+SVCSIG: failures: 1
+RUN: %{fseam} --sea-vc %sea_bin/sea-vc --sea-run %sea_bin/sea-run --accesses=circular --seed 0 -n 4 | FileCheck %s --check-prefix=SOK
+SOK: oob-confirmed: {{[1-9]}}
+SOK: failures: 0
+RUN: not %{fseam} --sea-vc %sea_bin/sea-vc --sea-run %t/oddrun.sh --accesses=circular --seed 0 -n 4 | FileCheck %s --check-prefix=SSR
+SSR: FAIL {{.*}}undocumented exit status 253 of sea-run
+RUN: not %{fseam} --sea-vc %sea_bin/sea-vc --sea-run %t/sigrun.sh --accesses=circular --seed 0 -n 4 | FileCheck %s --check-prefix=SSRSIG
+SSRSIG: FAIL {{.*}}SIGABRT ended sea-run
+
 //--- vc.matrix
 plain sea-vc:
 //--- run.matrix
@@ -127,8 +149,16 @@ exit 0
 //--- odd.sh
 #!/bin/sh
 exit 253
+//--- bytes.sh
+#!/bin/sh
+ulimit -c 0
+"@BIN@/sea-vc" "$@"
+rc=$?
+case "$1" in *-bytes.mlir) exit 253 ;; esac
+exit $rc
 //--- run.sh
 #!/bin/sh
+ulimit -c 0
 "@BIN@/sea-run" "$@"
 exit 253
 

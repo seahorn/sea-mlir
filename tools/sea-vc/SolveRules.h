@@ -14,6 +14,7 @@
 #include "sea/Expr/Arena/ArenaCompare.hh"
 #include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Expr/Smt/LogicGuard.h"
+#include "sea/Support/Log.h"
 
 #include "llvm/ADT/STLExtras.h"
 
@@ -32,6 +33,28 @@ inline RuleErrors wantKeyValue(llvm::ArrayRef<std::string> entries,
 }
 
 inline constexpr OptionRule solveRules[] = {
+    // files written as they are: their lines are no records, or (the log, a
+    // stream of its own) land inside one. The other files refuse `-` in every
+    // format, or are names made from a prefix
+    {"output-file-stdout-jsonl",
+     [](const GivenOptions &g) {
+       RuleErrors errors;
+       if (g.output.format != out::Format::Jsonl)
+         return errors;
+       auto refuseStdout = [&](llvm::StringRef name, llvm::StringRef file) {
+         if (file == "-")
+           errors.push_back(("--" + name +
+                             "=- with --format=jsonl: stdout is the jsonl "
+                             "output; name a file")
+                                .str());
+       };
+       for (const llvm::cl::opt<std::string> *file :
+            {&g.lower.placeOut, &g.unroll.loopsOut, &g.seamReport.trail,
+             &g.ack.dumpPairs, &g.ack.relaxSmt2})
+         refuseStdout(file->ArgStr, file->getValue());
+       refuseStdout("log-file", log::optionFile());
+       return errors;
+     }},
     {"yices-key-value",
      [](const GivenOptions &g) {
        RuleErrors errors =
@@ -46,13 +69,10 @@ inline constexpr OptionRule solveRules[] = {
        return wantKeyValue(g.solve.z3Params, "--z3-param");
      }},
     {"z3-aig-max-memory-twice",
-     [](const GivenOptions
-            &g) { // z3 reads a name case-insensitively, `-` as `_`
+     [](const GivenOptions &g) {
        const bool twice =
            llvm::any_of(g.solve.z3Params, [](const std::string &kv) {
-             std::string k = llvm::StringRef(kv).split('=').first.lower();
-             llvm::replace(k, '-', '_');
-             return k == "tactic.qfbv.aig.max_memory";
+             return z3ParamName(kv) == "tactic.qfbv.aig.max_memory";
            });
        return refuse(given(g.solve.z3AigMaxMemory) && twice,
                      "--z3-aig-max-memory and --z3-param="
