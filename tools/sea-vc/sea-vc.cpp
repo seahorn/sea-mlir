@@ -17,6 +17,7 @@
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "InputOptions.h"
+#include "MemLimitOptions.h"
 #include "MemWatch.h"
 #include "NarrowCheck.h"
 #include "NarrowStep.h"
@@ -25,9 +26,11 @@
 #include "OwnStep.h"
 #include "RelaxStep.h"
 #include "RunMode.h"
+#include "SlowOptions.h"
 #include "Smt2Options.h"
 #include "SolveOptions.h"
 #include "UfOptions.h"
+#include "WatchOptions.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
@@ -198,6 +201,9 @@ static sea::vcrun::OutputOptions outputOptions{catOutput};
 static sea::vcrun::SolveOptions solveOptions{catSolve};
 static sea::vcrun::UfOptions ufOptions{catUf};
 static sea::vcrun::Smt2Options smt2Options{catSmt2};
+static sea::vcrun::MemLimitOptions memLimitOptions{catSolve, catSlow};
+static sea::vcrun::WatchOptions watchOptions{catSlow};
+static sea::vcrun::SlowOptions slowOptions{catSlow};
 
 using sea::solver::Backend;
 
@@ -761,11 +767,6 @@ static cl::opt<bool> foldNoBaseSkip(
         "Test only: the fold also substitutes facts that mention an object"),
     cl::init(false), cl::cat(catEncode));
 
-static cl::opt<bool> memLimitPlantReplay(
-    "x-mem-limit-plant-replay", cl::Hidden,
-    cl::desc("Test only: the replay hits the memory limit as it starts"),
-    cl::init(false), cl::cat(catSlow));
-
 static cl::opt<std::string> replayPerturb(
     "x-replay-perturb", cl::Hidden,
     cl::desc("Test only: the replay's validation flips the low bit of the "
@@ -868,81 +869,6 @@ static cl::opt<expr::CanonicalSums::InnerForm> vcCanonicalSumsInner(
                           "its parents")),
     cl::init(expr::CanonicalSums::InnerForm::Flatten), cl::cat(catEncode),
     sea::helpPageOnly);
-
-static cl::opt<bool> dagStats(
-    "dag-stats",
-    cl::desc("Print the query's DAG size and nodes per operator; default off"),
-    cl::init(false), cl::cat(catSlow));
-
-static cl::opt<unsigned>
-    rewriteBench("x-rewrite-bench", cl::Hidden,
-                 cl::desc("Measurement only: rewrite the query N times with "
-                          "the --simplify rules (rwbench.*)"),
-                 cl::cat(catSlow), cl::init(0));
-
-static cl::opt<bool>
-    arenaCompare("x-arena-compare", cl::Hidden,
-                 cl::desc("Measurement only: the arena BV slice against the "
-                          "--simplify rewriter (arena.*)"),
-                 cl::cat(catSlow), cl::init(false));
-
-static cl::opt<std::string> arenaPolicy(
-    "x-arena-policy", cl::Hidden,
-    cl::desc("With --x-arena-compare: policy port (default), dag or reject"),
-    cl::cat(catSlow), cl::init("port"));
-
-static cl::opt<bool> arenaNoRevisit(
-    "x-arena-no-revisit", cl::Hidden,
-    cl::desc(
-        "With --x-arena-compare: no wake of rejected candidates on new nodes"),
-    cl::cat(catSlow), cl::init(false));
-
-static cl::opt<bool>
-    arenaNoFanoutRevisit("x-arena-no-fanout-revisit", cl::Hidden,
-                         cl::desc("With --x-arena-compare: no wake of rejected "
-                                  "candidates on fanout changes"),
-                         cl::cat(catSlow), cl::init(false));
-
-static cl::opt<bool>
-    arenaNoLookahead("x-arena-no-lookahead", cl::Hidden,
-                     cl::desc("With --x-arena-compare: cost every step alone"),
-                     cl::cat(catSlow), cl::init(false));
-
-static cl::opt<std::string> arenaTies(
-    "x-arena-ties", cl::Hidden,
-    cl::desc("With --x-arena-policy=dag: tie order id, term or walk"),
-    cl::cat(catSlow),
-    cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies)));
-
-static cl::opt<std::string> arenaLog(
-    "x-arena-log", cl::Hidden,
-    cl::desc("With --x-arena-compare: write the certificate log (<prefix>.*)"),
-    cl::cat(catSlow), cl::init(""));
-
-static cl::opt<std::string> arenaDumps(
-    "x-arena-dumps", cl::Hidden,
-    cl::desc("With --x-arena-log: query files, terms (default) and / or smt2"),
-    cl::cat(catSlow), cl::init("terms"));
-
-static cl::opt<bool> arenaLogInputRef(
-    "x-arena-log-input-ref", cl::Hidden,
-    cl::desc(
-        "With --x-arena-log: name the input terms file instead of defining it"),
-    cl::cat(catSlow), cl::init(false));
-
-static cl::opt<bool>
-    arithStats("arith-stats",
-               cl::desc("Print mul / div / rem of the query by operator, "
-                        "width, location; default off"),
-               cl::init(false), cl::cat(catSlow));
-static cl::opt<bool> iteStats("ite-stats",
-                              cl::desc("Report ite-tree values and non-ground "
-                                       "loads per location; default off"),
-                              cl::init(false), cl::cat(catSlow));
-static cl::opt<unsigned>
-    iteStatsMax("ite-stats-max",
-                cl::desc("--ite-stats: lines per kind; default 40 (0: all)"),
-                cl::init(40), cl::cat(catSlow), sea::helpPageOnly);
 
 static cl::opt<bool> seamStats("seam-stats",
                                cl::desc("With --seam or --simplify: print the "
@@ -1348,11 +1274,6 @@ static void warnSolveLimit(const sea::ArithStats::Brief &shape,
   sea::diag::warn("vc.solve-timeout", msg);
 }
 
-static cl::opt<unsigned> memLimit(
-    "mem-limit",
-    cl::desc("Memory limit, GB (RLIMIT_AS + solver limits); 0 (default): none"),
-    cl::init(0), cl::value_desc("GB"), sea::helpMain, cl::cat(catSolve));
-
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
 // the safety query
 static cl::opt<std::string> reachOpt(
@@ -1460,107 +1381,6 @@ static sea::log::Tag logMem(
     "a memory heartbeat (--mem-trace): every --mem-trace-interval seconds "
     "while Expr nodes are made, and at the end of each phase: memory, live "
     "nodes, the top operators, rules and sea ops (docs/agents/blowups.md)");
-
-static cl::opt<bool> memTrace(
-    "mem-trace",
-    cl::desc("Memory heartbeat on stderr (alias of --log=vc.mem); default off"),
-    cl::init(false), cl::cb<void, bool>([](bool on) {
-      sea::log::select(on ? "vc.mem" : "vc.mem:0", "--mem-trace");
-    }),
-    cl::cat(catSlow));
-
-static cl::opt<double>
-    memTraceInterval("mem-trace-interval",
-                     cl::desc("Seconds between vc.mem beats; default 10"),
-                     cl::init(10.0), cl::value_desc("seconds"),
-                     cl::cat(catSlow), sea::helpPageOnly);
-
-static cl::opt<unsigned> memTop(
-    "mem-top",
-    cl::desc(
-        "Length of the top lists of vc.mem and a budget census; default 8"),
-    cl::init(8), cl::value_desc("n"), cl::cat(catSlow), sea::helpPageOnly);
-
-static cl::opt<unsigned> memWatchStep(
-    "mem-watch-step",
-    cl::desc("Test only: memory checks every <n> nodes; default 4096"),
-    cl::init(4096), cl::value_desc("n"), cl::Hidden, cl::cat(catSlow));
-
-static cl::opt<std::string> budgetTestHit(
-    "budget-test-hit",
-    cl::desc("Test only: report a budget hit at the end of this phase"),
-    cl::init(""), cl::value_desc("phase"), cl::Hidden, cl::cat(catSlow));
-
-static cl::opt<uint64_t> maxNodes(
-    "max-nodes",
-    cl::desc("Budget of live Expr nodes; 0 (default): none; hit: exit 8"),
-    cl::init(0), cl::value_desc("n"), cl::cat(catSlow));
-
-static cl::opt<uint64_t> maxRss(
-    "max-rss",
-    cl::desc("Budget of resident memory, MiB; 0 (default): none; hit: exit 8"),
-    cl::init(0), cl::value_desc("MiB"), cl::cat(catSlow));
-
-static cl::opt<bool> progress("progress",
-                              cl::desc("Log each phase's start and end (alias "
-                                       "of --log=vc.phase); default off"),
-                              cl::init(false), cl::cb<void, bool>([](bool on) {
-                                sea::log::select(on ? "vc.phase" : "vc.phase:0",
-                                                 "--progress");
-                              }),
-                              cl::cat(catSlow));
-
-static cl::opt<double> progressInterval(
-    "progress-interval",
-    cl::desc("vc.phase progress lines inside encode, s; default 10"),
-    cl::init(10.0), cl::value_desc("seconds"), cl::cat(catSlow),
-    sea::helpPageOnly);
-
-static cl::opt<uint64_t> memLimitPlant(
-    "mem-limit-plant",
-    cl::desc(
-        "Test only: fail allocation before encode op <n>; 0 (default): off"),
-    cl::init(0), cl::value_desc("n"), cl::Hidden, cl::cat(catSolve));
-
-static cl::opt<bool> memLimitPlantLlvm(
-    "mem-limit-plant-llvm",
-    cl::desc("Test only: --mem-limit-plant through LLVM's bad-alloc path"),
-    cl::init(false), cl::Hidden, cl::cat(catSolve));
-
-static cl::opt<std::string> memLimitPlantPhase(
-    "mem-limit-plant-phase",
-    cl::desc("Test only: fail allocation as phase <name> starts"), cl::init(""),
-    cl::value_desc("name"), cl::Hidden, cl::cat(catSolve));
-
-static cl::opt<bool> memLimitPlantFault(
-    "mem-limit-plant-fault",
-    cl::desc("Test only: the planted failure is a null write after the "
-             "address space is used up"),
-    cl::init(false), cl::Hidden, cl::cat(catSolve));
-
-static cl::opt<unsigned> memLimitPlantFaultLeft(
-    "mem-limit-plant-fault-left",
-    cl::desc("Test only: --mem-limit-plant-fault leaves this much address "
-             "space, MiB; default 0"),
-    cl::init(0), cl::value_desc("MiB"), cl::Hidden, cl::cat(catSolve));
-
-static cl::opt<bool> memLimitPlantYices(
-    "mem-limit-plant-yices",
-    cl::desc("Test only: the planted failure is a Yices allocation after the "
-             "address space is used up"),
-    cl::init(false), cl::Hidden, cl::cat(catSolve));
-
-static cl::opt<bool> memLimitPlantCrash(
-    "mem-limit-plant-crash",
-    cl::desc("Test only: the planted failure is a null write with address "
-             "space left (a crash)"),
-    cl::init(false), cl::Hidden, cl::cat(catSolve));
-
-static cl::opt<bool> memLimitPlantHitFault(
-    "mem-limit-plant-hit-fault",
-    cl::desc("Test only: with --mem-limit-plant-yices, the --mem-limit report "
-             "faults (a null write) after its phase line"),
-    cl::init(false), cl::Hidden, cl::cat(catSolve));
 
 namespace {
 /// A line the --mem-limit handler writes as is (no allocation there):
@@ -1744,13 +1564,13 @@ struct Phase {
   sea::Timer timer;
   std::optional<sea::TimeScope> scope;
   explicit Phase(const char *name, unsigned run = 0) : name(name), timer(name) {
-    if (memLimit) {
+    if (memLimitOptions.limit) {
       std::string t = std::string("mem-limit-phase: ") + name;
       if (run)
         t += " run=" + std::to_string(run);
       memPhaseNote.set(t);
       memProgressNote.clear();
-      if (memLimitPlantPhase == name)
+      if (memLimitOptions.plantPhase == name)
         memLimitPlantNow();
     }
     if (gMemWatch)
@@ -1814,18 +1634,21 @@ class EncodeMeter {
   using TimePoint = sea::SteadyClock::time_point;
 
 public:
-  EncodeMeter(expr::ExprFactory &efac, unsigned run)
-      : efac(efac), run(run), t0(sea::wallNow()), lastTick(t0) {}
+  /// \p interval: --progress-interval
+  EncodeMeter(expr::ExprFactory &efac, unsigned run,
+              const sea::vcrun::MemLimitOptions &memLimit, double interval)
+      : efac(efac), run(run), memLimit(memLimit), interval(interval),
+        t0(sea::wallNow()), lastTick(t0) {}
 
   ~EncodeMeter() { memCurOp.store(nullptr, std::memory_order_release); }
 
   void operator()(const sea::EncodeProgress &p) {
     if (gMemWatch)
       gMemWatch->opStart(p.op, efac.nodesMade());
-    if (memLimit) {
+    if (memLimit.limit) {
       memCurOpIndex.store(p.ops, std::memory_order_relaxed);
       memCurOp.store(p.op, std::memory_order_release);
-      if (memLimitPlant && p.op && p.ops == memLimitPlant)
+      if (memLimit.plant && p.op && p.ops == memLimit.plant)
         memLimitPlantNow();
     }
     // one clock read per op: the op's start, and the end of the one before
@@ -1842,10 +1665,9 @@ public:
     prevOp = p.op;
     prevStart = now;
     prevNodes = nodes;
-    const bool due =
-        progressInterval <= 0
-            ? p.op == nullptr
-            : sea::secondsBetween(lastTick, now) >= progressInterval;
+    const bool due = interval <= 0
+                         ? p.op == nullptr
+                         : sea::secondsBetween(lastTick, now) >= interval;
     if (!due)
       return;
     lastTick = now;
@@ -1909,13 +1731,15 @@ private:
             .kv("biggest-op-nodes", uint64_t(biggest.amount))
             .kv("biggest-op-at", where(biggest.op));
     }
-    if (memLimit) {
+    if (memLimit.limit) {
       memProgressNote.set("mem-limit-progress: " + s);
     }
   }
 
   expr::ExprFactory &efac;
   unsigned run;
+  const sea::vcrun::MemLimitOptions &memLimit;
+  double interval;
   TimePoint t0, lastTick, prevStart;
   Operation *prevOp = nullptr;
   uint64_t prevNodes = 0;
@@ -1999,7 +1823,7 @@ static volatile int *volatile gPlantNull = nullptr;
   // where: the phase in progress, and the last progress tick of encode
   if (step(4))
     memPhaseNote.write(1);
-  if (step(5) && memLimitPlantHitFault)
+  if (step(5) && memLimitOptions.plantHitFault)
     gPlantNull[1024] = 1;
   if (step(6))
     memProgressNote.write(1);
@@ -2049,7 +1873,7 @@ static volatile int *volatile gPlantNull = nullptr;
 /// that is memLimitHit's; else unknown, with the reason a check gives
 /// (memout). Writes without allocating.
 [[noreturn]] static void z3MemoutHit() {
-  if (memLimit)
+  if (memLimitOptions.limit)
     memLimitHit();
   outs().flush();
   static const char msg[] = "result: unknown\n";
@@ -2187,7 +2011,7 @@ static constexpr size_t kPlantStackRoom = size_t(64) << 10;
 }
 static void memLimitExhaustAddressSpace() {
   memLimitPlantGrowStack();
-  const size_t left = size_t(memLimitPlantFaultLeft) << 20;
+  const size_t left = size_t(memLimitOptions.plantFaultLeft) << 20;
   void *reserve = MAP_FAILED;
   if (left)
     reserve = ::mmap(nullptr, left, PROT_NONE,
@@ -2203,7 +2027,7 @@ static void memLimitExhaustAddressSpace() {
 
 [[noreturn]] static void memLimitPlantNow() {
 #ifdef WITH_YICES2
-  if (memLimitPlantYices) {
+  if (memLimitOptions.plantYices) {
     // a Yices allocation of 32 MiB (the largest bit-vector constant's
     // buffer) fails; the small ones glibc may still serve from free chunks
     yices_init();
@@ -2211,13 +2035,13 @@ static void memLimitExhaustAddressSpace() {
     (void)yices_bvconst_zero(YICES_MAX_BVSIZE);
   }
 #endif
-  if (memLimitPlantFault || memLimitPlantCrash) {
-    if (memLimitPlantFault)
+  if (memLimitOptions.plantFault || memLimitOptions.plantCrash) {
+    if (memLimitOptions.plantFault)
       memLimitExhaustAddressSpace();
     // a null result plus an offset, as a field of a failed allocation
     gPlantNull[1024] = 1;
   }
-  if (memLimitPlantLlvm)
+  if (memLimitOptions.plantLlvm)
     llvm::report_bad_alloc_error("planted", false);
   memLimitHit();
 }
@@ -2228,8 +2052,11 @@ static void memLimitExhaustAddressSpace() {
 /// vc.node-budget / vc.rss-budget; exit 8 (a status of its own: not a verdict,
 /// and not the unknown 3 of a timeout or --mem-limit). The
 /// run is inside Expr construction: it ends here, without unwinding.
+/// \p top: at most this many rules (--mem-top); \p seamStats: the rewriter's
+/// counters are printed; \p queryOut: stdout is the query.
 [[noreturn]] static void budgetHit(sea::MemWatch::Budget b, uint64_t limit,
-                                   const sea::MemWatch::Census &c) {
+                                   const sea::MemWatch::Census &c, unsigned top,
+                                   bool seamStats, bool queryOut) {
   // the rewriter's counters of the moment, nested scratch counts included
   const expr::RewriteStats *rw = c.stats ? &*c.stats : nullptr;
   const bool nodes = b == sea::MemWatch::Budget::Nodes;
@@ -2243,7 +2070,7 @@ static void memLimitExhaustAddressSpace() {
     gOut->emit(res);
     gResultPrinted = true;
   }
-  raw_ostream &os = smt2Options.queryOut() && !gOut->jsonl() ? errs() : vout();
+  raw_ostream &os = queryOut && !gOut->jsonl() ? errs() : vout();
   printStats(os, [&](sea::stats::Report &r) {
     sea::stats::Line &l = r.line("budget")
                               .value("hit")
@@ -2272,8 +2099,8 @@ static void memLimitExhaustAddressSpace() {
     std::sort(rules.begin(), rules.end(), [](const auto &x, const auto &y) {
       return x.total != y.total ? x.total > y.total : x.rule < y.rule;
     });
-    if (rules.size() > memTop)
-      rules.resize(memTop);
+    if (rules.size() > top)
+      rules.resize(top);
     for (const auto &ru : rules)
       r.line("budget.rule")
           .value(ru.rule)
@@ -2844,9 +2671,9 @@ static int writeReachPrograms(ModuleOp module, sea::ProgramOp program,
 // --ite-stats: the census of one encoding (sea::IteCensus), by kind and
 // source location
 // (toStderr: under --smt2 in text, where stdout is the query, the lines go
-// to stderr, as the other statistics)
+// to stderr, as the other statistics; maxLines: per kind, 0: all)
 static void printIteStats(const sea::IteCensus &c, sea::ProgramOp program,
-                          bool toStderr) {
+                          bool toStderr, unsigned maxLines) {
   auto emit = [&](const sea::out::Record &rec) {
     if (toStderr)
       errs() << rec.text << "\n";
@@ -2854,7 +2681,7 @@ static void printIteStats(const sea::IteCensus &c, sea::ProgramOp program,
       gOut->emit(rec);
   };
   sea::ValueNames vn(program);
-  const size_t cap = iteStatsMax ? size_t(iteStatsMax) : SIZE_MAX;
+  const size_t cap = maxLines ? size_t(maxLines) : SIZE_MAX;
   auto locOf = [](Value v) {
     std::string l = sea::formatLoc(v.getLoc());
     // a join's block argument without a position: its block's first op's
@@ -3154,7 +2981,7 @@ int main(int argc, char **argv) {
   // from v0.5.0 link it (docs/Release.md)
   if (solveOptions.backend == Backend::Yices ||
       !solveOptions.yicesParams.empty() || !solveOptions.yicesConfig.empty() ||
-      !solveOptions.yicesLogic.empty() || memLimitPlantYices)
+      !solveOptions.yicesLogic.empty() || memLimitOptions.plantYices)
     return fail("this sea-vc was built without Yices: --solver=yices and "
                 "--yices-* are unavailable (configure with "
                 "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>)");
@@ -3326,51 +3153,54 @@ int main(int argc, char **argv) {
   if (solveOptions.arenaEffort != "full" && solveOptions.arenaEffort != "fast")
     return fail("--arena-effort: full or fast, not '" +
                 solveOptions.arenaEffort + "'");
-  if (memLimitPlant && !memLimit)
+  if (memLimitOptions.plant && !memLimitOptions.limit)
     return fail("--mem-limit-plant needs --mem-limit");
-  if (!memLimitPlantPhase.empty() && !memLimit)
+  if (!memLimitOptions.plantPhase.empty() && !memLimitOptions.limit)
     return fail("--mem-limit-plant-phase needs --mem-limit");
   // the report is entered again through the fault handler only when it
   // runs outside it (Yices's callback): inside it SIGSEGV is blocked
   // (--mem-limit-plant-fault), and with address space left the fault is a
   // crash
-  if (memLimitPlantHitFault && (!memLimit || !memLimitPlantYices))
+  if (memLimitOptions.plantHitFault &&
+      (!memLimitOptions.limit || !memLimitOptions.plantYices))
     return fail("--mem-limit-plant-hit-fault needs --mem-limit and "
                 "--mem-limit-plant-yices");
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
-  if (logMem.on(sea::log::Flow) || maxNodes || maxRss ||
-      !budgetTestHit.empty()) {
-    if (memTraceInterval < 0)
+  if (logMem.on(sea::log::Flow) || watchOptions.maxNodes ||
+      watchOptions.maxRss || !watchOptions.testHit.empty()) {
+    if (watchOptions.traceInterval < 0)
       return fail("--mem-trace-interval: a number of seconds >= 0");
     sea::MemWatchOptions mo;
-    mo.interval = memTraceInterval;
-    mo.top = memTop;
-    mo.maxNodes = maxNodes;
-    mo.maxRssMB = maxRss;
-    mo.testHitPhase = budgetTestHit;
-    if (maxRss && !sea::readProcMem().hasCurrent) {
+    mo.interval = watchOptions.traceInterval;
+    mo.top = watchOptions.top;
+    mo.maxNodes = watchOptions.maxNodes;
+    mo.maxRssMB = watchOptions.maxRss;
+    mo.testHitPhase = watchOptions.testHit;
+    if (watchOptions.maxRss && !sea::readProcMem().hasCurrent) {
       sea::diag::error("vc.rss-budget-unsupported",
                        "--max-rss needs the process's resident size "
                        "(/proc/self/statm), which cannot be read here");
       return 1;
     }
-    if (memWatchStep == 0)
+    if (watchOptions.step == 0)
       return fail("--mem-watch-step: a number > 0");
-    mo.step = memWatchStep;
-    memWatch.emplace(
-        logMem, mo,
-        [](sea::MemWatch::Budget b, uint64_t limit,
-           const sea::MemWatch::Census &c) { budgetHit(b, limit, c); });
+    mo.step = watchOptions.step;
+    memWatch.emplace(logMem, mo,
+                     [&](sea::MemWatch::Budget b, uint64_t limit,
+                         const sea::MemWatch::Census &c) {
+                       budgetHit(b, limit, c, watchOptions.top, seamStats,
+                                 smt2Options.queryOut());
+                     });
     gMemWatch = &*memWatch;
   }
   struct ClearWatch {
     ~ClearWatch() { gMemWatch = nullptr; }
   } clearWatch;
-  if (memLimit) {
+  if (memLimitOptions.limit) {
     memPhaseNote.set("mem-limit-phase: none");
-    rlim_t bytes = rlim_t(memLimit) << 30;
+    rlim_t bytes = rlim_t(memLimitOptions.limit) << 30;
     struct rlimit rl;
     if (getrlimit(RLIMIT_AS, &rl) == 0 &&
         (rl.rlim_max == RLIM_INFINITY || bytes <= rl.rlim_max)) {
@@ -3396,8 +3226,9 @@ int main(int argc, char **argv) {
     if (llvm::none_of(solveOptions.z3Params, [](const std::string &kv) {
           return StringRef(kv).starts_with("memory_max_size=");
         }))
-      Z3_global_param_set("memory_max_size",
-                          std::to_string(uint64_t(memLimit) * 1024).c_str());
+      Z3_global_param_set(
+          "memory_max_size",
+          std::to_string(uint64_t(memLimitOptions.limit) * 1024).c_str());
     std::set_new_handler(memLimitHit);
     llvm::install_bad_alloc_error_handler(memLimitHitLlvm);
     // in front of LLVM's crash handler (InitLLVM), which it calls for a
@@ -4339,10 +4170,10 @@ int main(int argc, char **argv) {
                 "--split-check-rlimit, --split-stop-on-sat and --split-smt2 "
                 "need --split, --split-leaves or --split-auto "
                 "(--split-max-paths: or --split-candidates)");
-  if (iteStats && splitOn)
+  if (slowOptions.iteStats && splitOn)
     return fail("--ite-stats reports one encoding: not with --split, "
                 "--split-leaves or --split-auto (each part is an encoding)");
-  if (!iteStats && iteStatsMax.getNumOccurrences())
+  if (!slowOptions.iteStats && slowOptions.iteStatsMax.getNumOccurrences())
     return fail("--ite-stats-max needs --ite-stats");
   if (vcFoldTopEqs && ackOpts->relaxGiven())
     return fail("--vc-fold-top-eqs: not with --ack-relax (its rounds "
@@ -5992,7 +5823,8 @@ int main(int argc, char **argv) {
     // --ack-dump-pairs; sea/VC/Origins.h), followed through the stages
     // below; declared before sem, which holds it
     sea::ExprOrigins origins;
-    const bool originsOn = arithStats || !ackOpts->dumpPairs.empty();
+    const bool originsOn =
+        slowOptions.arithStats || !ackOpts->dumpPairs.empty();
     sea::SeaOpSem sem(efac, names, nativeMulOverflow, seam, &seamOpts);
     if (originsOn)
       sem.setOrigins(&origins);
@@ -6139,7 +5971,7 @@ int main(int argc, char **argv) {
     }
     // --ite-stats: after the hooks above (it chains to them)
     std::unique_ptr<sea::IteCensus> iteCensus;
-    if (iteStats && !iteStatsDone) {
+    if (slowOptions.iteStats && !iteStatsDone) {
       iteCensus = std::make_unique<sea::IteCensus>(program);
       iteCensus->install(sem, ctx);
     }
@@ -6149,8 +5981,9 @@ int main(int argc, char **argv) {
     lap("setup");
     Phase encodePhase("encode", vcRuns);
     std::optional<EncodeMeter> meter;
-    if (logPhase.on(sea::log::Flow) || memLimit || gMemWatch) {
-      meter.emplace(efac, vcRuns);
+    if (logPhase.on(sea::log::Flow) || memLimitOptions.limit || gMemWatch) {
+      meter.emplace(efac, vcRuns, memLimitOptions,
+                    watchOptions.progressInterval);
       vcgen.setProgress(
           [&meter](const sea::EncodeProgress &p) { (*meter)(p); });
     }
@@ -6183,7 +6016,8 @@ int main(int argc, char **argv) {
     }
     if (iteCensus) {
       printIteStats(*iteCensus, program,
-                    smt2Options.queryOut() && !gOut->jsonl());
+                    smt2Options.queryOut() && !gOut->jsonl(),
+                    slowOptions.iteStatsMax);
       iteStatsDone = true;
     }
     SEA_PHASE_END(encodePhase)
@@ -7335,7 +7169,7 @@ int main(int argc, char **argv) {
     }
     // --x-rewrite-bench: the baseline of a rewriter at this point
     // (docs/design/Arena.md, "Measurement drivers"); the query is not changed
-    if (rewriteBench) {
+    if (slowOptions.rewriteBench) {
       raw_ostream &os = statOut();
       const expr::BaseRegistry &bases = vcgen.baseRegistry();
       size_t basesIn = 0;
@@ -7355,48 +7189,53 @@ int main(int argc, char **argv) {
       os << "rwbench.bases: registered=" << bases.size()
          << " in-query=" << basesIn << "\n";
       expr::rwbench::print(
-          os, expr::rwbench::run(efac, bases, query, rewriteBench, nullptr,
-                                 expr::plainSimplifyOptions(seamOpts)));
+          os,
+          expr::rwbench::run(efac, bases, query, slowOptions.rewriteBench,
+                             nullptr, expr::plainSimplifyOptions(seamOpts)));
     }
     // --x-arena-compare: the arena BV slice against the current rewriter at
     // the same point (docs/design/Arena.md, "The BV slice"); the query is
     // not changed
     expr::arena::rw::Policy policy;
-    if (!expr::arena::rw::parsePolicy(arenaPolicy, policy))
-      return fail("--x-arena-policy: unknown policy '" + arenaPolicy + "'");
+    if (!expr::arena::rw::parsePolicy(slowOptions.arenaPolicy, policy))
+      return fail("--x-arena-policy: unknown policy '" +
+                  slowOptions.arenaPolicy + "'");
     expr::arena::rw::SchedTuning arenaTune;
-    arenaTune.revisit = !arenaNoRevisit;
-    arenaTune.fanoutRevisit = !arenaNoFanoutRevisit;
-    arenaTune.lookahead = !arenaNoLookahead;
-    if (!expr::arena::rw::parseTies(arenaTies, arenaTune.ties))
-      return fail("--x-arena-ties: unknown order '" + arenaTies + "'");
-    expr::arena::LogFiles arenaFiles(arenaLog);
-    if (!expr::arena::parseLogDumps(arenaDumps, arenaFiles))
+    arenaTune.revisit = !slowOptions.arenaNoRevisit;
+    arenaTune.fanoutRevisit = !slowOptions.arenaNoFanoutRevisit;
+    arenaTune.lookahead = !slowOptions.arenaNoLookahead;
+    if (!expr::arena::rw::parseTies(slowOptions.arenaTies, arenaTune.ties))
+      return fail("--x-arena-ties: unknown order '" + slowOptions.arenaTies +
+                  "'");
+    expr::arena::LogFiles arenaFiles(slowOptions.arenaLog);
+    if (!expr::arena::parseLogDumps(slowOptions.arenaDumps, arenaFiles))
       return fail("--x-arena-dumps: a list of terms and smt2, not '" +
-                  arenaDumps + "'");
-    arenaFiles.inputByRef = arenaLogInputRef;
-    if (arenaLogInputRef && !arenaFiles.terms)
+                  slowOptions.arenaDumps + "'");
+    arenaFiles.inputByRef = slowOptions.arenaLogInputRef;
+    if (slowOptions.arenaLogInputRef && !arenaFiles.terms)
       return fail("--x-arena-log-input-ref needs --x-arena-dumps with terms");
-    if ((arenaDumps.getNumOccurrences() || arenaLogInputRef) &&
-        arenaLog.empty())
+    if ((slowOptions.arenaDumps.getNumOccurrences() ||
+         slowOptions.arenaLogInputRef) &&
+        slowOptions.arenaLog.empty())
       return fail("--x-arena-dumps and --x-arena-log-input-ref need "
                   "--x-arena-log");
-    if (arenaCompare) {
+    if (slowOptions.arenaCompare) {
       expr::arena::Comparison cmp =
           expr::arena::compare(efac, vcgen.baseRegistry(), query,
                                expr::plainSimplifyOptions(seamOpts), arenaFiles,
                                policy, false, arenaTune);
       expr::arena::print(statOut(), cmp);
       if (cmp.verdict == "log-error")
-        return fail("--x-arena-log: cannot write the files of " + arenaLog);
-    } else if (!arenaLog.empty()) {
+        return fail("--x-arena-log: cannot write the files of " +
+                    slowOptions.arenaLog);
+    } else if (!slowOptions.arenaLog.empty()) {
       return fail("--x-arena-log needs --x-arena-compare");
-    } else if (arenaPolicy.getNumOccurrences()) {
+    } else if (slowOptions.arenaPolicy.getNumOccurrences()) {
       return fail("--x-arena-policy needs --x-arena-compare");
-    } else if (arenaNoRevisit.getNumOccurrences() ||
-               arenaNoFanoutRevisit.getNumOccurrences() ||
-               arenaNoLookahead.getNumOccurrences() ||
-               arenaTies.getNumOccurrences()) {
+    } else if (slowOptions.arenaNoRevisit.getNumOccurrences() ||
+               slowOptions.arenaNoFanoutRevisit.getNumOccurrences() ||
+               slowOptions.arenaNoLookahead.getNumOccurrences() ||
+               slowOptions.arenaTies.getNumOccurrences()) {
       return fail("--x-arena-no-revisit, --x-arena-no-fanout-revisit, "
                   "--x-arena-no-lookahead and --x-arena-ties need "
                   "--x-arena-compare");
@@ -7432,7 +7271,7 @@ int main(int argc, char **argv) {
                   "whole query (a bug)");
     // the size of what the solver gets: distinct nodes (shared subterms
     // once), per operator
-    if (dagStats) {
+    if (slowOptions.dagStats) {
       raw_ostream &os = statOut();
       os << "vc.dag-size: " << expr::dagSize(query) << "\n";
       std::map<std::string, size_t> perOp;
@@ -7451,7 +7290,7 @@ int main(int argc, char **argv) {
     }
     // the multiplications, divisions and remainders of what the solver
     // gets, by operand shape and source location (tools/sea-vc/ArithStats.h)
-    if (arithStats) {
+    if (slowOptions.arithStats) {
       sea::ArithStats census(query, origins);
       census.emit([&](const sea::out::Record &rec) {
         // with --smt2 (text) the statistics go to stderr
@@ -7542,7 +7381,7 @@ int main(int argc, char **argv) {
         // z3 and Yices: the process limit only (RLIMIT_AS; z3's global
         // memory_max_size, set at start-up)
         if (solveOptions.backend == Backend::Bitwuzla)
-          l.memMB = uint64_t(memLimit) * 1024;
+          l.memMB = uint64_t(memLimitOptions.limit) * 1024;
       }
       return sea::solver::makeSolver(efac, solveOptions.backend, l, config);
     };
@@ -8894,7 +8733,7 @@ int main(int argc, char **argv) {
            (why == "timeout" ||
             decidingSec.value_or(solveSec) >= solveOptions.timeout));
       const bool memHit =
-          memLimit && !timedOut &&
+          memLimitOptions.limit && !timedOut &&
           (why == "memout" || solveOptions.backend == Backend::Bitwuzla);
       {
         // each line's BRUNCH_STAT line right after it
@@ -9068,7 +8907,7 @@ int main(int argc, char **argv) {
     sea::solver::Model &replayModel =
         ufModel ? static_cast<sea::solver::Model &>(*ufModel) : wordsOrSolved;
     Phase replayPhase("replay");
-    if (memLimitPlantReplay && memLimit)
+    if (memLimitOptions.plantReplay && memLimitOptions.limit)
       memLimitHit();
     sea::ReplayResult replay = sea::replayAndValidate(
         program, replayModel, sem, ctx, addr0IsNull,
