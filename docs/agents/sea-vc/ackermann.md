@@ -93,7 +93,7 @@ The details behind the `sea-vc --help` category `ackermann` and the workflow top
                                  #   run, warning vc.ack-own-collision-
                                  #   excused). No premise line: an
                                  #   unsat needs none; vc.ackermann-own-*;
-                                 #   needs the premises
+                                 #   needs the premises, no --seam-words
                                  #   (else vc.ack-own: off-...).
                                  #   docs/design/Ackermann.md
   sea-vc p.mlir --seam --ack-arm  # (off by default) ARM separation in

@@ -708,8 +708,9 @@ def programs_of(path, sides, timeout):
 # --------------------------------------------------------------------- jobs
 def run_side(bindir, tool, path, args, timeout):
     """(rc, stdout, stderr, seconds) or (None, ..) on a timeout. The run is a
-    session of its own, so that a timeout also ends the child sea-vc
-    processes of --split-asserts, --check-inb and --unroll-check-cuts."""
+    session of its own: its child sea-vc processes (--split-asserts,
+    --check-inb, --unroll-check-cuts) end with it, on a timeout and when it
+    crashed and left them running."""
     t = time.monotonic()
     try:
         with run_group.LIVE_LOCK:
@@ -739,6 +740,11 @@ def run_side(bindir, tool, path, args, timeout):
         p.communicate()
         return None, "", "", time.monotonic() - t
     finally:
+        # the children that are left; none in a run that ended as it should.
+        # The leader is reaped already (communicate), so in theory its pid can
+        # be reused and the signal reach another group: the small window that
+        # run_group.py describes
+        run_group.kill_group(p.pid, signal.SIGKILL)
         with run_group.LIVE_LOCK:
             run_group.LIVE_GROUPS.discard(p.pid)
 

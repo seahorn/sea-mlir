@@ -13,9 +13,25 @@
   `narrow-check*` lines of a retried run are printed only when it has an
   invalid check, between `check-retried-run: begin (<reason>)` and
   `check-retried-run: end`.
+- `sea-vc`: a command line that violates several of the conditions on
+  `--ack-own`, `--ack-arm`, `--ack-cells-plan`, `--ack-relax*`,
+  `--narrow-offsets` and `--narrow-check` gets an error for each (with
+  `--format=jsonl`, a record), no longer for the first one only. Those of
+  `--narrow-offsets`, and `--ack-relax` with a split, are now reported before
+  the errors about `--z3-logic`, `--vc-join-cases`, `--mem=lambda`,
+  `--split-candidates` and the other options checked after `--ack-*`. The
+  exit status is 1, as before.
+- `sea-vc`: `--ack-own` with `--seam-words` prints `vc.ack-own:
+  off-seam-words`, as `--ack-arm` does (see the fix below), and no
+  `vc.ackermann-own-*`, `vc.ack-own-indices`, `vc.ack-own-boundary-indices`,
+  `own-broken=` or `own-excused=`. It printed `on`, or `off-no-premises`
+  without the premises.
 
 ### Changes
 
+- Fix: `sea-vc --ack-own` with `--seam-words` no longer reports `vc.ack-own:
+  on`. The words boundary records no read addresses, so the rule dropped no
+  pair; no query and no verdict changes.
 - Fix: `sea-vc` no longer counts the unproven checks of a run it retries. With
   `--ptr-companion=assume` and `--narrow-check`, a confirmed counterexample
   ended in `result: unknown` and exit status 7 when a narrowed index of the
@@ -68,7 +84,8 @@
   same output differed in them.
 - Fix: a timeout of `utils/output-diff.py` ends the child processes of the
   run too. It killed only `sea-vc`, and the parts of `--split-asserts`,
-  `--check-inb` and `--unroll-check-cuts` ran on until they were done.
+  `--check-inb` and `--unroll-check-cuts` ran on until they were done. The
+  same for a run that crashes and leaves its parts.
 - `utils/bench.py establish` writes no provenance on a job whose run it does
   not record (an unsat of a `premise-class: B` job, an undocumented exit
   status).

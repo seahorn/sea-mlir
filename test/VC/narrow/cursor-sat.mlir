@@ -50,6 +50,8 @@
 // NOPREM-NOT: assume.a-inb
 // RUN: not sea-vc %s --lower --narrow-offsets 2>&1 | FileCheck %s --check-prefix=NOSEAM
 // NOSEAM: --narrow-offsets needs --seam
+// RUN: not sea-vc %s --lower --seam --seam-words=all --narrow-offsets 2>&1 | FileCheck %s --check-prefix=WORDS
+// WORDS: --narrow-offsets {{.*}}--seam-words
 !m = !sea.mem<!sea.ptr<64>, i8>
 sea.program @cursor {
   %m = sea.mem.nondet "m" [0] : !m

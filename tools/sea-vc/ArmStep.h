@@ -20,7 +20,7 @@
 #ifndef SEA_VC_TOOL_ARMSTEP_H
 #define SEA_VC_TOOL_ARMSTEP_H
 
-#include "AckOptions.h"
+#include "AckPlan.h"
 #include "sea/Expr/Ackermann.hh"
 #include "sea/Expr/AddrRangeMap.hh"
 #include "sea/Expr/BaseRegistry.hh"
@@ -66,14 +66,16 @@ private:
 
 class ArmStep {
 public:
-  explicit ArmStep(ArmGate gate) : gate(gate) {}
+  /// \p planned: AckPlan::arm.
+  explicit ArmStep(Reason planned) : planned(planned) {}
   // the Ackermannizers hold a pointer to the table
   ArmStep(const ArmStep &) = delete;
   ArmStep &operator=(const ArmStep &) = delete;
 
-  /// Fills the table from the reads of the query; nothing with the gate off.
+  /// Fills the table from the reads of the query; nothing with the step
+  /// off.
   void build(const expr::AccessOrigins &reads, ReadArmMaps &maps) {
-    if (!gate.on())
+    if (!on(planned))
       return;
     for (const auto &[index, read] : reads.byIndex)
       if (auto e = maps.of(read))
@@ -83,26 +85,23 @@ public:
     table.nonZero = [&bases = maps.bases](unsigned key) {
       return key < bases.size() && !bases.objects()[key].size.isZero();
     };
-    table.premises = gate.premiseClasses();
+    table.premises = planned == Reason::On;
   }
 
   /// Makes \p ack drop the pairs ARM separates. The step outlives \p ack.
   void apply(expr::Ackermannizer &ack) const {
-    if (gate.on())
+    if (on(planned))
       ack.setArm(&table);
   }
 
-  /// `vc.ack-arm`: whether ARM ran, and why not. \p ackOn: the query was
-  /// lowered, which --ackermannize=auto decides after the gate is made.
-  void report(stats::Report &r, bool ackOn) const {
-    if (!gate.asked())
-      return;
-    r.line("vc.ack-arm")
-        .value(gate.on() && !ackOn ? "off-no-ackermann" : gate.status());
+  /// `vc.ack-arm`: whether ARM ran, and why not.
+  void report(stats::Report &r, Lowered lowered) const {
+    if (asked(planned))
+      r.line("vc.ack-arm").value(text(settled(planned, lowered)));
   }
 
 private:
-  const ArmGate gate;
+  const Reason planned;
   expr::ArmTable table;
 };
 

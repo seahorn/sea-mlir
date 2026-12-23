@@ -1,11 +1,17 @@
-// The Ackermann options of sea-vc (tools/sea-vc/AckOptions.h): the check of
-// --ack-arm, and its gate: the reason, for every combination of its inputs,
-// and in the run after a fallback.
+// The Ackermann and narrowing options of sea-vc: the table of the rules
+// between them (tools/sea-vc/OptionRules.h), over every combination of what it
+// reads, with the options the error of each rule names; the abort of a use of
+// options that violate a rule; and the plan of a run (AckPlan.h): whether each
+// feature runs and why not, for every combination of its inputs and after each
+// retry.
 RUN: sea-ack-options-test | FileCheck %s
-CHECK: check: ok
-CHECK: gate: ok
+CHECK: rules: ok
+CHECK: reports: ok
+CHECK: plan: ok
 CHECK: retry: ok
 CHECK: failures: 0
+RUN: not --crash sea-ack-options-test unchecked 2>&1 | FileCheck %s --check-prefix=UNCHECKED
+UNCHECKED: own-needs-seam
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
