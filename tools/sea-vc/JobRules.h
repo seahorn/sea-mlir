@@ -245,6 +245,19 @@ inline constexpr OptionRule jobRules[] = {
        return errors;
      },
      "vc.split-asserts-job"},
+    // as check-inb-terms and check-inb-split-candidates
+    {"split-asserts-terms",
+     [](const GivenOptions &g) {
+       return refuse(g.checks.splitAsserts && g.smt2.terms,
+                     "--split-asserts: not with --terms (run it on a part: "
+                     "--split-asserts-dir, the manifest's argv)");
+     }},
+    {"split-asserts-split-candidates",
+     [](const GivenOptions &g) {
+       return refuse(g.checks.splitAsserts && g.split.candidates,
+                     "--split-asserts: not with --split-candidates (run it on "
+                     "a part: --split-asserts-dir, the manifest's argv)");
+     }},
     // an output of the whole run: every part would write it
     {"check-inb-shared-output",
      [](const GivenOptions &g) { return sharedOutputs(g, "check-inb"); },

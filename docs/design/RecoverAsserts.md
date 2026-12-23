@@ -454,7 +454,8 @@ refused with `--check-inb`, `--check-align`, `--check-ptr-index`,
 is not the program's asserts, checks the parts do not compose yet, or
 options the split would ignore. It is also refused with an option that
 writes one output every part would share (`split-asserts.unsupported`; the
-list is in CheckInb.md) and with `--split` / `--split-leaves` by a value or
+list is in CheckInb.md), with `--terms` and `--split-candidates` (a part
+would give no answer), and with `--split` / `--split-leaves` by a value or
 block name (`vc.split-job-name`). `--split-asserts-dir`
 keeps the parts and the manifest, as `--check-inb-dir` does.
 

@@ -8,6 +8,9 @@
 // RUN: not sea-vc %s --lower --split-asserts --check-inb-max-time=5 2>&1 | FileCheck %s --check-prefix=INBTIME
 // RUN: not sea-vc %s --recover-asserts 2>&1 | FileCheck %s --check-prefix=RNOLOWER
 // RUN: not sea-vc %s --lower --recover-asserts --check-align 2>&1 | FileCheck %s --check-prefix=RJOB
+// RUN: not sea-vc %s --lower --split-asserts --terms 2>&1 | FileCheck %s --check-prefix=TERMS --implicit-check-not=split-asserts. --implicit-check-not=result:
+// RUN: not sea-vc %s --lower --seam --split-asserts --vcgen-only --split-candidates 2>&1 | FileCheck %s --check-prefix=CAND --implicit-check-not=split-asserts.
+// RUN: not sea-vc %s --lower --seam --split-asserts --split-candidates 2>&1 | FileCheck %s --check-prefix=CAND --implicit-check-not=split-asserts. --implicit-check-not=result:
 
 // The combinations --split-asserts and --recover-asserts refuse, by name.
 // NOLOWER: --split-asserts needs --lower {{.*}}[vc.split-asserts-config]
@@ -19,6 +22,9 @@
 // INBKEEP: --split-asserts is not with --check-inb-keep{{.*}}[vc.split-asserts-job]
 // INBSTATIC: --split-asserts is not with --check-inb-static{{.*}}[vc.split-asserts-job]
 // INBTIME: --split-asserts is not with --check-inb-max-time{{.*}}[vc.split-asserts-job]
+// A part would print its query or its candidates and give no answer.
+// TERMS: --split-asserts: not with --terms
+// CAND: --split-asserts: not with --split-candidates
 // RNOLOWER: --recover-asserts needs --lower
 // RJOB: --recover-asserts is not with --check-inb, --check-align, --check-ptr-index or --check-shadow-start{{.*}}[vc.recover-asserts-job]
 sea.program @main {

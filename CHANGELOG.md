@@ -43,6 +43,11 @@
   them, and a job with a part to solve ended with `result: unknown` and exit
   status 3 without a reason. `--check-inb --vcgen-only --split-candidates`,
   which wrote the parts and ended with exit status 0, is refused too.
+- `sea-vc`: `--split-asserts` with `--terms` or `--split-candidates` is an
+  error in the same way. A job with a part to solve ended with
+  `result: unknown` and exit status 3 without a reason; one with none gave
+  its verdict. `--split-asserts --vcgen-only --split-candidates`, which
+  wrote the parts and ended with exit status 0, is refused too.
 
 ### Changes
 
