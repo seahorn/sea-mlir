@@ -719,7 +719,7 @@ inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
       hasRo = true;
     } else if (r.starts_with("--")) {
       auto [name, value] = r.drop_front(2).split('=');
-      // a value that leaves the option off (its default, as in sea-vc.cpp)
+      // a value that leaves the option off (its default, SolveOptions.h)
       // does not count: --z3-tactic=default, --z3-logic=, --z3-param=,
       // --z3-plant-error=false|0, --seam-check-rlimit=0
       bool neutral = false;

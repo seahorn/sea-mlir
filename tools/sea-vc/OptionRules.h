@@ -3,9 +3,10 @@
 
 //===- OptionRules.h - the rules between sea-vc's options -------*- C++ -*-===//
 //
-// optionRules is the table of the conditions on the options that live in a
-// struct (AckOptions.h, NarrowOptions.h), among them and with the rest of the
-// command line (GivenOptions); OptionCheck evaluates it.
+// optionRules is the table of the conditions on the options of AckOptions.h
+// and NarrowOptions.h, among them and with the rest of the command line
+// (GivenOptions), and of what --check-inb refuses; OptionCheck evaluates it.
+// main checks the conditions between the options of the other groups.
 //
 // What is enforced: the headers that use the options (AckPlan.h, AckLowering.h,
 // RelaxStep.h) take an OptionCheck or a Checked<T>, and an OptionCheck gives
