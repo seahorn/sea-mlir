@@ -17,8 +17,10 @@
 #include "CheckInbJob.h"
 #include "EqAudit.h"
 #include "InputOptions.h"
+#include "LowerOptions.h"
 #include "MemLimitOptions.h"
 #include "MemWatch.h"
+#include "MemoryOptions.h"
 #include "NarrowCheck.h"
 #include "NarrowStep.h"
 #include "OptionRules.h"
@@ -30,6 +32,7 @@
 #include "Smt2Options.h"
 #include "SolveOptions.h"
 #include "UfOptions.h"
+#include "UnrollOptions.h"
 #include "WatchOptions.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
@@ -147,6 +150,10 @@ using namespace llvm;
 using sea::vcrun::Answer;
 using sea::vcrun::CompanionMode;
 using sea::vcrun::FpMath;
+using sea::vcrun::LambdaSimplify;
+using sea::vcrun::MemEncoding;
+using sea::vcrun::MemhavocNull;
+using sea::vcrun::PtrMode;
 using sea::vcrun::RetryReason;
 using sea::vcrun::RunKind;
 using sea::vcrun::RunMode;
@@ -204,235 +211,17 @@ static sea::vcrun::Smt2Options smt2Options{catSmt2};
 static sea::vcrun::MemLimitOptions memLimitOptions{catSolve, catSlow};
 static sea::vcrun::WatchOptions watchOptions{catSlow};
 static sea::vcrun::SlowOptions slowOptions{catSlow};
+static sea::vcrun::LowerOptions lowerOptions{catLower};
+static sea::vcrun::UnrollOptions unrollOptions{catUnroll};
+static sea::vcrun::MemoryOptions memoryOptions{catMemory};
 
 using sea::solver::Backend;
-
-static cl::opt<unsigned>
-    unrollBound("unroll",
-                cl::desc("With --lower: unroll loops to k head executions "
-                         "(loops need it); default none"),
-                cl::value_desc("k"), cl::init(0), sea::helpMain,
-                cl::cat(catUnroll));
-
-static cl::list<std::string>
-    unrollAt("unroll-at",
-             cl::desc("With --unroll: bound of one loop, <head id>=<k> "
-                      "(repeatable); default none"),
-             cl::value_desc("head=k"), cl::cat(catUnroll));
-
-static cl::opt<std::string> unrollBoundsFile(
-    "unroll-bounds",
-    cl::desc("With --unroll: per-loop bounds from a loops file; default none"),
-    cl::value_desc("file"), cl::cat(catUnroll));
-
-static cl::opt<std::string>
-    unrollLoopsOut("unroll-loops-out",
-                   cl::desc("Write the loops file (heads, bounds; reached cuts "
-                            "after a cut check); default none"),
-                   cl::value_desc("file"), cl::cat(catUnroll));
-
-static cl::list<std::string>
-    cutQueryArgs("x-cut-query-arg", cl::Hidden,
-                 cl::desc("Test only: an option for the cut query's job only"),
-                 cl::cat(catUnroll));
-
-static cl::opt<std::string> diagKindPrefix(
-    "x-diag-kind-prefix", cl::Hidden,
-    cl::desc("Internal: prefix every diagnostic kind (the cut query's job)"),
-    cl::cat(catUnroll));
-
-static cl::opt<unsigned>
-    cutQueryFromRound("x-cut-query-from-round", cl::Hidden,
-                      cl::desc("Test only: --x-cut-query-arg from this round; "
-                               "default 0 (every round)"),
-                      cl::init(0), cl::cat(catUnroll));
-
-static cl::opt<bool>
-    unrollCheckCuts("unroll-check-cuts",
-                    cl::desc("With --unroll: after unsat, is a cut reachable? "
-                             "(exit 9 if so); default off"),
-                    cl::init(false), cl::cat(catUnroll));
-
-static cl::opt<bool>
-    summarizeLoopsOpt("summarize-loops",
-                      cl::desc("With --lower: summarized loops become their "
-                               "obligations; default off"),
-                      cl::init(false), cl::cat(catUnroll));
-
-static cl::opt<bool> lower(
-    "lower",
-    cl::desc("Run the VC lowering first (sea-opt --sea-vc-lower); default off"),
-    cl::init(false), sea::helpMain, cl::cat(catLower));
-
-static cl::opt<bool>
-    lowerOpt("lower-opt",
-             cl::desc("With --lower: cse / canonicalize; default on"),
-             cl::init(true), cl::cat(catLower), sea::helpPageOnly);
-
-static cl::opt<sea::RangeFoldMode> rangeFoldOpt(
-    "range-fold",
-    cl::desc(
-        "With --lower: fold conditions settled by integer ranges; default off"),
-    cl::values(
-        clEnumValN(sea::RangeFoldMode::Off, "off", "not run (default)"),
-        clEnumValN(sea::RangeFoldMode::Fold, "on", "fold"),
-        clEnumValN(sea::RangeFoldMode::Check, "check",
-                   "the paranoid job: assert every fold, drop the asserts")),
-    cl::init(sea::RangeFoldMode::Off), cl::cat(catLower));
-
-static cl::opt<unsigned>
-    expandMemMoveOpt("expand-memmove",
-                     cl::desc("With --lower: memmove of constant length <= K "
-                              "as loads + stores; default 0"),
-                     cl::value_desc("K"), cl::init(0), cl::cat(catLower));
-
-static cl::opt<unsigned>
-    boxAllExpandOpt("box-all-expand",
-                    cl::desc("With --lower: expand a constant sea.box.all of "
-                             "<= K indices; default 16"),
-                    cl::value_desc("K"), cl::init(sea::kBoxAllExpandDefault),
-                    cl::cat(catLower), sea::helpPageOnly);
-
-static cl::opt<bool> mergeWitnessesOpt(
-    "merge-witnesses",
-    cl::desc("With --lower: box.all indices share one nondet; sets "
-             "--box-all-expand=0 unless given; default off"),
-    cl::init(false), cl::cat(catLower));
-
-static cl::list<std::string>
-    lowerDisable("lower-disable",
-                 cl::desc("With --lower: leave out passes (sccp,cse,"
-                          "canonicalize,assume-fold,prune-edges,"
-                          "normalize-bool)"),
-                 cl::value_desc("pass,..."), cl::CommaSeparated,
-                 cl::cat(catLower), sea::helpPageOnly);
-
-static cl::opt<std::string> placeOut(
-    "place-out",
-    cl::desc("With --lower: write the placement of the objects to this file"),
-    cl::value_desc("file"), cl::cat(catLower), sea::helpPageOnly);
-
-static cl::opt<std::string>
-    printLowered("print-lowered",
-                 cl::desc("Write the program the VC encodes (VC names) to this "
-                          "file; default none"),
-                 cl::value_desc("file"), sea::helpMain, cl::cat(catLower));
-
-static cl::opt<std::string>
-    placeIn("place-in",
-            cl::desc("With --lower: place the objects at this file's bases"),
-            cl::value_desc("file"), cl::cat(catLower), sea::helpPageOnly);
-
-static cl::opt<std::string>
-    symbolicSizeOpt("symbolic-size",
-                    cl::desc("With --lower: symbolic-size room: assume "
-                             "(default), assert, refuse"),
-                    cl::value_desc("mode"), cl::init("assume"),
-                    cl::cat(catLower));
-
-static cl::opt<uint64_t>
-    maxSymbolicSizeOpt("max-symbolic-size",
-                       cl::desc("With --lower: room of a symbolic-size "
-                                "allocation, units; default 4096"),
-                       cl::value_desc("N"),
-                       cl::init(sea::kPlaceMaxSymbolicSize), cl::cat(catLower),
-                       sea::helpPageOnly);
-
-static cl::opt<std::string> placeSlotsOpt(
-    "place-slots",
-    cl::desc(
-        "With --lower: object placement aligned (default) or none (packed)"),
-    cl::value_desc("aligned|none"), cl::init("aligned"), cl::cat(catLower),
-    sea::helpPageOnly);
-
-static cl::opt<uint64_t> placeRedzoneOpt(
-    "place-redzone",
-    cl::desc(
-        "With --lower: free units after every object; default 1 (at least 1)"),
-    cl::value_desc("units"), cl::init(sea::kPlaceRedzoneDefault),
-    cl::cat(catLower), sea::helpPageOnly);
-
-static cl::opt<sea::PtrMetaAddr> ptrMetaAddrOpt(
-    "ptr-meta-addr",
-    cl::desc(
-        "With --lower: address companion of pointer metadata; default off"),
-    cl::values(
-        clEnumValN(sea::PtrMetaAddr::Off, "off",
-                   "no address companion (default): the queries of a pointer "
-                   "loaded from memory rest on the named assumption "
-                   "ptr-meta-intact (the cell holds the bytes of the pointer "
-                   "whose metadata it holds; an integer store or a partial "
-                   "pointer store over a pointer leaves the old metadata, "
-                   "with --ptr-meta-root=free a cell no pointer was stored "
-                   "to has free metadata), "
-                   "`assume.ptr-meta-intact: unchecked=<n> loads=<n>`, and "
-                   "--check-inb lists it in under="),
-        clEnumValN(sea::PtrMetaAddr::Check, "check",
-                   "a third companion, the address the metadata belongs "
-                   "to, stored and copied with the others; every bounds "
-                   "check of --check-inb also requires that the pointer's "
-                   "address is that one (a stale metadata fails the check); "
-                   "the checks rest on ptr-int-copy-inb (pointer bytes that "
-                   "reach another pointer's cell other than whole come from "
-                   "pointers in their object or one past their end) when "
-                   "the program has an integer load and an integer write of "
-                   "a pointer-holding memory, or a pointer store / memmove "
-                   "into one that may cover part of a stored pointer (no "
-                   "align or align below the pointer's size, or a memmove "
-                   "length that is not a constant multiple of it), "
-                   "`assume.ptr-int-copy-inb: checked=<n> int-loads=<n> "
-                   "partial-ptr-writes=<n>`")),
-    cl::init(sea::PtrMetaAddr::Off), cl::cat(catMemory), sea::helpPageOnly);
-
-static cl::opt<sea::PtrMetaRoot> ptrMetaRootOpt(
-    "ptr-meta-root",
-    cl::desc(
-        "With --lower: metadata of never-written pointer cells; default zero"),
-    cl::values(
-        clEnumValN(sea::PtrMetaRoot::Zero, "zero",
-                   "constant 0 (default), the metadata of a pointer made "
-                   "from an integer: a pointer loaded from a never-written "
-                   "cell has size 0 and is not dereferenceable (an assume "
-                   "that it is blocks; warning fat.ptr-load-unwritten); "
-                   "without integer writes and partial pointer writes into "
-                   "a pointer-holding memory, the queries of loaded "
-                   "pointers need no ptr-meta-intact"),
-        clEnumValN(sea::PtrMetaRoot::Free, "free",
-                   "unconstrained: the program's own assumes about such a "
-                   "pointer constrain them, and the queries of loaded "
-                   "pointers rest on ptr-meta-intact")),
-    cl::init(sea::PtrMetaRoot::Zero), cl::cat(catMemory), sea::helpPageOnly);
-
-static cl::opt<bool> addr0IsNull(
-    "addr0-is-null",
-    cl::desc("In replays: address 0 is null (named assumption); default on"),
-    cl::init(true), cl::cat(catLower), sea::helpPageOnly);
-
-enum class MemhavocNull { Noop, Error };
-static cl::opt<MemhavocNull> memhavocNull(
-    "memhavoc-null", cl::desc("sea.memhavoc of null: noop (default) or error"),
-    cl::values(clEnumValN(MemhavocNull::Noop, "noop", "a no-op"),
-               clEnumValN(MemhavocNull::Error, "error",
-                          "a memory-safety error")),
-    cl::init(MemhavocNull::Noop), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<bool>
     replayOriginalOpt("replay-original",
                       cl::desc("On sat: also replay the input program "
                                "(exit 6 if it differs); default off"),
                       cl::init(false), cl::cat(catReplay));
-
-static cl::opt<unsigned>
-    widenMemory("widen-memory",
-                cl::desc("With --lower: byte memories -> aligned words of <= k "
-                         "bytes; 0 (default): off"),
-                cl::init(0), cl::cat(catLower));
-
-static cl::opt<bool>
-    widenMemoryPerClass("widen-memory-per-class",
-                        cl::desc("With --widen-memory: word size per memory; "
-                                 "default true (false: k only)"),
-                        cl::init(true), cl::cat(catLower), sea::helpPageOnly);
 
 static cl::opt<sea::JoinEncoding> joinEncoding(
     "vc-join", cl::desc("How joins define block arguments; default ite"),
@@ -608,24 +397,6 @@ static cl::opt<bool>
                          "vc.ill-typed); default on"),
                 cl::init(true), cl::cat(catEncode), sea::helpPageOnly);
 
-enum class PtrMode { Auto, Opaque, Address };
-static cl::opt<PtrMode> ptrMode(
-    "ptr-mode", cl::desc("Pointer model; default auto"),
-    cl::values(
-        clEnumValN(PtrMode::Auto, "auto",
-                   "address mode iff the program has an int-to-ptr (default)"),
-        clEnumValN(PtrMode::Opaque, "opaque",
-                   "opaque pointers; an int-to-ptr is the error "
-                   "vc.int-to-ptr"),
-        clEnumValN(PtrMode::Address, "address", "address mode")),
-    cl::init(PtrMode::Auto), cl::cat(catMemory));
-
-static cl::opt<bool>
-    ptrIntIdiom("ptr-int-idiom",
-                cl::desc("Rewrite pointer-or-null integer idioms (assume "
-                         "ptrint-provenance); default off"),
-                cl::init(false), cl::cat(catLower), sea::helpPageOnly);
-
 static cl::opt<bool> vcTypecheckPlant(
     "vc-typecheck-plant", cl::Hidden,
     cl::desc("Test only: conjoin an ill-typed term to the query"),
@@ -635,56 +406,6 @@ static cl::opt<bool> checkPtrIndexAssumeAsserts(
     "check-ptr-index-assume-asserts", sea::helpPageOnly,
     cl::desc("Diagnostic for --check-ptr-index: asserts become assumes"),
     cl::init(false), cl::cat(catChecks));
-
-static cl::opt<bool> widenMemoryReport(
-    "widen-memory-report",
-    cl::desc(
-        "With --widen-memory: a remark per memory, widened or not and why"),
-    cl::init(false), cl::cat(catLower), sea::helpPageOnly);
-
-static cl::opt<bool>
-    sinkAssumes("sink-assumes",
-                cl::desc("One assume of the path's assumes before the assert "
-                         "(exact); default off"),
-                cl::init(false), cl::cat(catLower));
-
-enum class MemEncoding { Array, Lambda };
-static cl::opt<MemEncoding> memEncoding(
-    "mem", cl::desc("Memory encoding: array (default) or lambda"),
-    cl::values(
-        clEnumValN(MemEncoding::Array, "array",
-                   "SMT arrays (default; --seam rewrites them)"),
-        clEnumValN(
-            MemEncoding::Lambda, "lambda",
-            "SeaHorn's lambda encoding (z3 only; docs/design/Lambda.md)")),
-    cl::init(MemEncoding::Array), cl::cat(catMemory));
-
-enum class LambdaSimplify { Z3, None };
-static cl::opt<LambdaSimplify> lambdaSimplify(
-    "lambda-simplify",
-    cl::desc("--mem=lambda: simplifier of written values; default z3"),
-    cl::values(clEnumValN(LambdaSimplify::Z3, "z3",
-                          "z3's simplifier, one cache per VC (SeaHorn's "
-                          "--horn-bv2-simplify; default)"),
-               clEnumValN(LambdaSimplify::None, "none", "none")),
-    cl::init(LambdaSimplify::Z3), cl::cat(catMemory), sea::helpPageOnly);
-
-static cl::opt<unsigned> lambdaSimplifyEvery(
-    "lambda-simplify-every",
-    cl::desc("--mem=lambda: simplify every k-th write; default 1"), cl::init(1),
-    cl::cat(catMemory), sea::helpPageOnly);
-
-static cl::opt<bool>
-    lambdaCheckScopes("lambda-check-scopes",
-                      cl::desc("--mem=lambda: check written values for free "
-                               "bound variables; default off"),
-                      cl::init(false), cl::cat(catMemory), cl::Hidden);
-
-static cl::opt<bool> lambdaFinalSimplify(
-    "lambda-final-simplify",
-    cl::desc(
-        "--mem=lambda: also simplify the whole query with z3; default off"),
-    cl::init(false), cl::cat(catMemory), sea::helpPageOnly);
 
 static cl::opt<bool>
     seam("seam",
@@ -993,20 +714,6 @@ static cl::opt<bool> seamLeafSplitPartial(
     "seam-leaf-split-partial",
     cl::desc("With --seam: R-LEAVES with undecided leaves too; default off"),
     cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<CompanionMode> ptrCompanion(
-    "ptr-companion",
-    cl::desc(
-        "With --seam, opaque pointers: pointer companion memory; default off"),
-    cl::values(
-        clEnumValN(CompanionMode::Off, "off", "no companion (default)"),
-        clEnumValN(CompanionMode::Exact, "exact",
-                   "split pointer loads read the companion (value-exact)"),
-        clEnumValN(CompanionMode::Check, "check",
-                   "the discharge job of A-PTRINT"),
-        clEnumValN(CompanionMode::Assume, "assume",
-                   "assume A-PTRINT (reported as seam.ptrint)")),
-    cl::init(CompanionMode::Off), cl::cat(catMemory));
 
 static cl::opt<bool>
     seamArm("seam-arm",
@@ -2892,8 +2599,8 @@ int main(int argc, char **argv) {
     return 1;
   // the parsed --format (the pre-scan's choice, unless it misread one)
   sea::diag::setFormat(outputOptions.format);
-  if (!diagKindPrefix.empty())
-    sea::diag::setKindPrefix(diagKindPrefix);
+  if (!unrollOptions.diagKindPrefix.empty())
+    sea::diag::setKindPrefix(unrollOptions.diagKindPrefix);
   for (const std::string &kv : llvm::concat<std::string>(
            solveOptions.yicesParams, solveOptions.yicesConfig)) {
     auto [k, v] = StringRef(kv).split('=');
@@ -3019,13 +2726,13 @@ int main(int argc, char **argv) {
                 "--reach-fuzz, --reach-seed, --reach-programs, "
                 "--reach-query, --reach-keep-sites, --reach-failures and "
                 "--reach-fold-facts need --reach");
-  if (reachFoldFacts && !lower)
+  if (reachFoldFacts && !lowerOptions.lower)
     return fail("--reach-fold-facts needs --lower");
   if (!reachQuery && reachCorpus.empty() && !reachFuzz)
     return fail("--reach-query=false decides by runs only: give "
                 "--reach-corpus or --reach-fuzz");
   unsigned lowerDisableMask = 0;
-  for (const std::string &p : lowerDisable) {
+  for (const std::string &p : lowerOptions.disable) {
     unsigned bit = llvm::StringSwitch<unsigned>(p)
                        .Case("sccp", sea::LowerDisableSccp)
                        .Case("cse", sea::LowerDisableCse)
@@ -3045,7 +2752,7 @@ int main(int argc, char **argv) {
                   "prune-edges, normalize-bool");
     lowerDisableMask |= bit;
   }
-  if (!lowerDisable.empty() && !lower)
+  if (!lowerOptions.disable.empty() && !lowerOptions.lower)
     return fail("--lower-disable needs --lower");
   // --reach: everything visible by default (vacuity-safe); the fold of
   // facts can erase checks and blocks, and sea-prune-edges removes the
@@ -3054,7 +2761,7 @@ int main(int argc, char **argv) {
   if (reach && !reachFoldFacts)
     lowerDisableMask |=
         sea::LowerDisableAssumeFold | sea::LowerDisablePruneEdges;
-  if (rangeFoldOpt != sea::RangeFoldMode::Off && !lower)
+  if (lowerOptions.rangeFold != sea::RangeFoldMode::Off && !lowerOptions.lower)
     return fail("--range-fold needs --lower");
   // the --check-inb job's own options (--split-asserts refuses them below,
   // vc.split-asserts-job)
@@ -3064,46 +2771,49 @@ int main(int argc, char **argv) {
              &checkInbRangeFold})
       if (opt->getNumOccurrences())
         return fail("--" + opt->ArgStr + " needs --check-inb");
-  if (expandMemMoveOpt && !lower)
+  if (lowerOptions.expandMemMove && !lowerOptions.lower)
     return fail("--expand-memmove needs --lower");
-  if (boxAllExpandOpt.getNumOccurrences() && !lower)
+  if (lowerOptions.boxAllExpand.getNumOccurrences() && !lowerOptions.lower)
     return fail("--box-all-expand needs --lower");
-  if (mergeWitnessesOpt && !lower)
+  if (lowerOptions.mergeWitnesses && !lowerOptions.lower)
     return fail("--merge-witnesses needs --lower");
-  if (boxAllExpandOpt > sea::kMaxBoxAllExpand)
-    return fail("--box-all-expand=" + Twine(boxAllExpandOpt) +
+  if (lowerOptions.boxAllExpand > sea::kMaxBoxAllExpand)
+    return fail("--box-all-expand=" + Twine(lowerOptions.boxAllExpand) +
                 " is above the limit (" + Twine(sea::kMaxBoxAllExpand) + ")");
-  if (expandMemMoveOpt > sea::kMaxExpandMemMoveBytes)
-    return fail("--expand-memmove=" + Twine(expandMemMoveOpt) +
+  if (lowerOptions.expandMemMove > sea::kMaxExpandMemMoveBytes)
+    return fail("--expand-memmove=" + Twine(lowerOptions.expandMemMove) +
                 " is above the limit (" + Twine(sea::kMaxExpandMemMoveBytes) +
                 ")");
-  if ((!placeIn.empty() || !placeOut.empty()) && !lower)
+  if ((!lowerOptions.placeIn.empty() || !lowerOptions.placeOut.empty()) &&
+      !lowerOptions.lower)
     return fail("--place-in and --place-out need --lower");
-  if (symbolicSizeOpt != "assume" && symbolicSizeOpt != "assert" &&
-      symbolicSizeOpt != "refuse")
+  if (lowerOptions.symbolicSize != "assume" &&
+      lowerOptions.symbolicSize != "assert" &&
+      lowerOptions.symbolicSize != "refuse")
     return fail("--symbolic-size must be assume, assert or refuse");
-  if ((symbolicSizeOpt.getNumOccurrences() ||
-       maxSymbolicSizeOpt.getNumOccurrences()) &&
-      !lower)
+  if ((lowerOptions.symbolicSize.getNumOccurrences() ||
+       lowerOptions.maxSymbolicSize.getNumOccurrences()) &&
+      !lowerOptions.lower)
     return fail("--symbolic-size and --max-symbolic-size need --lower");
-  if (placeSlotsOpt != "none" && placeSlotsOpt != "aligned")
+  if (lowerOptions.placeSlots != "none" && lowerOptions.placeSlots != "aligned")
     return fail("--place-slots must be none or aligned");
-  if (placeSlotsOpt.getNumOccurrences() && !lower)
+  if (lowerOptions.placeSlots.getNumOccurrences() && !lowerOptions.lower)
     return fail("--place-slots needs --lower");
-  if (placeRedzoneOpt.getNumOccurrences() && !lower)
+  if (lowerOptions.placeRedzone.getNumOccurrences() && !lowerOptions.lower)
     return fail("--place-redzone needs --lower");
-  if (placeRedzoneOpt == 0)
+  if (lowerOptions.placeRedzone == 0)
     return fail("--place-redzone must be at least 1");
-  if (ptrMetaAddrOpt.getNumOccurrences() && !lower)
+  if (memoryOptions.ptrMetaAddr.getNumOccurrences() && !lowerOptions.lower)
     return fail("--ptr-meta-addr needs --lower");
-  if (ptrMetaRootOpt.getNumOccurrences() && !lower)
+  if (memoryOptions.ptrMetaRoot.getNumOccurrences() && !lowerOptions.lower)
     return fail("--ptr-meta-root needs --lower");
-  if (placeSlotsOpt.getNumOccurrences() && !placeIn.empty())
+  if (lowerOptions.placeSlots.getNumOccurrences() &&
+      !lowerOptions.placeIn.empty())
     return fail("--place-slots and --place-in exclude each other (the file "
                 "gives the bases)");
-  if (!placeIn.empty() && !placeOut.empty())
+  if (!lowerOptions.placeIn.empty() && !lowerOptions.placeOut.empty())
     return fail("--place-in and --place-out exclude each other");
-  if (printLowered == "-")
+  if (lowerOptions.printLowered == "-")
     return fail("--print-lowered needs a file (stdout is the report)");
   if (modelTrailOut == "-")
     return fail("--model-trail-out needs a file (stdout is the report)");
@@ -3135,11 +2845,11 @@ int main(int argc, char **argv) {
     return fail("--vc-canonical-sums-eq needs --vc-canonical-sums");
   if (vcCanonicalSumsInner.getNumOccurrences() && !vcCanonicalSums)
     return fail("--vc-canonical-sums-inner needs --vc-canonical-sums");
-  if (reach && sinkAssumes)
+  if (reach && lowerOptions.sinkAssumes)
     return fail("--reach: --sink-assumes moves every assume before the "
                 "assertion, which changes what reaches a target");
-  if (reach && (ptrCompanion == CompanionMode::Assume ||
-                ptrCompanion == CompanionMode::Check))
+  if (reach && (memoryOptions.ptrCompanion == CompanionMode::Assume ||
+                memoryOptions.ptrCompanion == CompanionMode::Check))
     return fail("--reach: --ptr-companion=assume|check is not supported "
                 "(use exact or off)");
   if (reach && reachRlimit && !solveOptions.z3Family())
@@ -3254,7 +2964,7 @@ int main(int argc, char **argv) {
   // other diagnostics go to the default handler
   // under --format=jsonl, the errors it prints are diag records
   sea::diag::handleMlirDiagnostics(context);
-  if (widenMemoryReport)
+  if (lowerOptions.widenMemoryReport)
     context.getDiagEngine().registerHandler([](Diagnostic &d) {
       if (d.getSeverity() != DiagnosticSeverity::Remark)
         return failure();
@@ -3482,7 +3192,7 @@ int main(int argc, char **argv) {
     if (lc->lemmas) {
       // each obligation is a branch ending in its own sea.halt: only the
       // lowering gives the BMC form
-      if (!lower && lc->axioms == lc->lemmas) {
+      if (!lowerOptions.lower && lc->axioms == lc->lemmas) {
         sea::diag::error("lemma.lower",
                          "the input has axioms: add --lower, which turns each "
                          "axiom application (a sea.apply, or a trigger's "
@@ -3490,7 +3200,7 @@ int main(int argc, char **argv) {
                          "(docs/design/UninterpretedFunctions.md, section 9)");
         return 1;
       }
-      if (!lower) {
+      if (!lowerOptions.lower) {
         sea::diag::error("lemma.lower",
                          "the input has lemmas: they need --lower (each "
                          "lemma's obligation is a branch of the program "
@@ -3543,7 +3253,7 @@ int main(int argc, char **argv) {
   auto writeLoops = [&]() {
     json::Value file = sea::loopsFile(loopsPrograms);
     return sea::writeFileAtomic(
-        unrollLoopsOut,
+        unrollOptions.loopsOut,
         [&](raw_ostream &os) {
           os << llvm::formatv("{0:2}", file) << "\n";
           return success();
@@ -3553,7 +3263,7 @@ int main(int argc, char **argv) {
   // --unroll-loops-out after the cut check: the reached cuts, per loop;
   // the status \p rc, 1 if the file cannot be written
   auto writeReachedCuts = [&](int rc) {
-    if (!unrollLoopsOut.empty())
+    if (!unrollOptions.loopsOut.empty())
       if (json::Object *o = loopsPrograms.getObject(cutProgram)) {
         sea::addReachedCuts(*o, cutAnswer);
         if (failed(writeLoops()) && !rc)
@@ -3572,7 +3282,7 @@ int main(int argc, char **argv) {
         argv[0], reinterpret_cast<void *>(&printSolverVersions));
     job.args = cutArgs;
     job.lateArgs = cutLateArgs;
-    job.lateFrom = cutQueryFromRound;
+    job.lateFrom = unrollOptions.cutQueryFromRound;
     job.query = *cutModule;
     job.cuts = cutList;
     job.emitResult = [printResult](StringRef v, int status) {
@@ -3586,9 +3296,9 @@ int main(int argc, char **argv) {
   // per-loop bounds: --unroll-bounds (by program), then --unroll-at
   std::map<std::string, sea::UnrollHeadBounds> fileBounds;
   sea::UnrollHeadBounds cliBounds;
-  if (unrollBound.getNumOccurrences()) {
-    if (!unrollBoundsFile.empty()) {
-      if (failed(sea::readUnrollBounds(unrollBoundsFile, fileBounds)))
+  if (unrollOptions.bound.getNumOccurrences()) {
+    if (!unrollOptions.boundsFile.empty()) {
+      if (failed(sea::readUnrollBounds(unrollOptions.boundsFile, fileBounds)))
         return 1;
       for (const auto &[name, b] : fileBounds) {
         bool found = false;
@@ -3599,14 +3309,14 @@ int main(int argc, char **argv) {
         }
         if (!found) {
           sea::diag::error("unroll.bounds-file",
-                           "--unroll-bounds '" + unrollBoundsFile +
+                           "--unroll-bounds '" + unrollOptions.boundsFile +
                                "': no program '" + name +
                                "' in the input; its programs are: " + known);
           return 1;
         }
       }
     }
-    for (const std::string &t : unrollAt)
+    for (const std::string &t : unrollOptions.at)
       if (failed(sea::parseUnrollAt(t, "--unroll-at", cliBounds)))
         return 1;
   }
@@ -3619,7 +3329,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (recoverAsserts) {
-    if (!lower)
+    if (!lowerOptions.lower)
       return fail("--recover-asserts needs --lower (the recovered program "
                   "has one assert per site, not the BMC form)");
     if (checkInb || checkAlign || checkPtrIndex || checkShadowStart) {
@@ -3666,8 +3376,8 @@ int main(int argc, char **argv) {
   }
   // --summarize-loops: summarized loops first, before the loops file and
   // the unrolling see them (docs/design/PureLoops.md); refused ones stay
-  if (summarizeLoopsOpt) {
-    if (!lower) {
+  if (unrollOptions.summarizeLoops) {
+    if (!lowerOptions.lower) {
       sea::diag::error("vc.summarize-loops-config",
                        "--summarize-loops needs --lower (the summarized "
                        "program is lowered like any other)");
@@ -3716,7 +3426,7 @@ int main(int argc, char **argv) {
       r.line("summarize").kv("loops", summarized).kv("refused", refused);
     });
   }
-  if (!unrollLoopsOut.empty()) {
+  if (!unrollOptions.loopsOut.empty()) {
     for (auto p : module->getOps<sea::ProgramOp>())
       if ((inputOptions.program.empty() ||
            p.getSymName() == inputOptions.program) &&
@@ -3725,8 +3435,8 @@ int main(int argc, char **argv) {
         for (const auto &[h, k] : cliBounds)
           at[h] = k;
         std::optional<unsigned> k;
-        if (unrollBound.getNumOccurrences())
-          k = unrollBound;
+        if (unrollOptions.bound.getNumOccurrences())
+          k = unrollOptions.bound;
         // a sea.loop counts as its CFG form (loopsOf inlines a copy)
         mlir::FailureOr<llvm::json::Object> loops = sea::loopsOf(p, k, at);
         if (failed(loops))
@@ -3740,13 +3450,13 @@ int main(int argc, char **argv) {
   // --program does not select get their sea.loop ops inlined (their CFG
   // loops stay, as those of a CFG program do; they are not verified), so
   // no pass of the lowering meets a sea.loop
-  if (lower && !inputOptions.program.empty())
+  if (lowerOptions.lower && !inputOptions.program.empty())
     for (auto p : module->getOps<sea::ProgramOp>())
       if (p.getSymName() != inputOptions.program && sea::findLoopOp(p) &&
           failed(sea::inlineLoops(p)))
         return 1;
-  if (unrollBound.getNumOccurrences()) {
-    if (!lower)
+  if (unrollOptions.bound.getNumOccurrences()) {
+    if (!lowerOptions.lower)
       return fail("--unroll needs --lower (the unrolled program is not in "
                   "BMC form)");
     if (replayOriginalOpt) {
@@ -3759,7 +3469,7 @@ int main(int argc, char **argv) {
     // reaches a cut. --check-inb: the cut query of its instrumented
     // program; --reach (=checks): the cuts are targets of the run. Every
     // other job is refused, with its reason.
-    if (unrollCheckCuts) {
+    if (unrollOptions.checkCuts) {
       std::string with, why;
       if (checkAlign || checkPtrIndex || checkShadowStart) {
         with = checkAlign      ? "--check-align"
@@ -3773,13 +3483,13 @@ int main(int argc, char **argv) {
         why = "a diagnostic, never a discharge: no answer for the cut "
               "check to extend past the bound";
       }
-      if (rangeFoldOpt == sea::RangeFoldMode::Check) {
+      if (lowerOptions.rangeFold == sea::RangeFoldMode::Check) {
         with = "--range-fold=check";
         why = "its answer is about the folds of the unrolled program's own "
               "lowering, not about executions past the bound: nothing rests "
               "on the bound";
       }
-      if (ptrCompanion == CompanionMode::Check) {
+      if (memoryOptions.ptrCompanion == CompanionMode::Check) {
         with = "--ptr-companion=check";
         why = "its property is in the encoding (the split pointer loads), "
               "not in a program a cut query can be made of";
@@ -3832,7 +3542,7 @@ int main(int argc, char **argv) {
       // sea.loop -> CFG loops first (docs/design/PureLoops.md, section 3)
       pm.addPass(sea::createInlineLoopsPass());
       pm.addPass(sea::createLcssaPass());
-      pm.addPass(sea::createUnrollPass(unrollBound, at));
+      pm.addPass(sea::createUnrollPass(unrollOptions.bound, at));
       if (failed(configurePM(pm)))
         return 1;
       if (failed(pm.run(p)))
@@ -3843,8 +3553,9 @@ int main(int argc, char **argv) {
     // do not survive the lowering; Unroll.md, "The cut")
     // --reach: only the list of cuts (they are targets of the run; no cut
     // query, no job; Unroll.md, "Composition with a job")
-    if (unrollCheckCuts && reach) {
-      if (!cutQueryArgs.empty() || cutQueryFromRound.getNumOccurrences())
+    if (unrollOptions.checkCuts && reach) {
+      if (!unrollOptions.cutQueryArgs.empty() ||
+          unrollOptions.cutQueryFromRound.getNumOccurrences())
         return fail("--x-cut-query-arg / --x-cut-query-from-round: under "
                     "--reach there is no cut query job");
       for (auto p : module->getOps<sea::ProgramOp>())
@@ -3857,7 +3568,7 @@ int main(int argc, char **argv) {
           cutList = std::move(*cs);
           break;
         }
-    } else if (unrollCheckCuts) {
+    } else if (unrollOptions.checkCuts) {
       cutModule = ModuleOp::create(module->getLoc());
       sea::copyFpEnv(*module, *cutModule);
       sea::copyUfDecls(*module, *cutModule);
@@ -3887,8 +3598,9 @@ int main(int argc, char **argv) {
       }
       sea::cutcheck::jobArguments(ArrayRef<const char *>(expanded).drop_front(),
                                   cutArgs);
-      cutLateArgs.assign(cutQueryArgs.begin(), cutQueryArgs.end());
-      if (!cutQueryArgs.empty())
+      cutLateArgs.assign(unrollOptions.cutQueryArgs.begin(),
+                         unrollOptions.cutQueryArgs.end());
+      if (!unrollOptions.cutQueryArgs.empty())
         sea::diag::warn("vc.test-hook", "--x-cut-query-arg: options passed to "
                                         "the cut query only (test hook)");
       // the cut query's job is a safety job: no job of its own (the test
@@ -3908,9 +3620,9 @@ int main(int argc, char **argv) {
                         t + "' would replace its cut asserts");
       }
     }
-  } else if (unrollCheckCuts) {
+  } else if (unrollOptions.checkCuts) {
     return fail("--unroll-check-cuts needs --unroll");
-  } else if (!unrollAt.empty() || !unrollBoundsFile.empty()) {
+  } else if (!unrollOptions.at.empty() || !unrollOptions.boundsFile.empty()) {
     return fail("--unroll-at and --unroll-bounds need --unroll (the bound of "
                 "the loops they do not name; there is no default)");
   } else if (Operation *loop = [&]() -> Operation * {
@@ -3934,7 +3646,7 @@ int main(int argc, char **argv) {
   // anything reads the program (the copies kept for replay must be sea);
   // the lowering pipeline's own sea-lower-seaimp then finds nothing
   if (Operation *imp = sea::imp::findSeaImpOp(*module)) {
-    if (!lower) {
+    if (!lowerOptions.lower) {
       sea::diag::error("vc.seaimp",
                        "seaimp ops have meaning only through their lowering: "
                        "run with --lower, or sea-opt --sea-lower-seaimp first",
@@ -4047,7 +3759,8 @@ int main(int argc, char **argv) {
        seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
        seamResolveIteNodes || seamPullConcat ||
        seamCongruence.getNumOccurrences() ||
-       ptrCompanion != CompanionMode::Off || !seamStoreMap || !seamSimplify) &&
+       memoryOptions.ptrCompanion != CompanionMode::Off || !seamStoreMap ||
+       !seamSimplify) &&
       !seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
                 "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
@@ -4119,7 +3832,7 @@ int main(int argc, char **argv) {
   if (simplifyFixpointCheck && !simplify)
     return fail("--simplify-fixpoint-check needs --simplify (or --seam with "
                 "its simplification)");
-  const bool lambdaMem = memEncoding == MemEncoding::Lambda;
+  const bool lambdaMem = memoryOptions.encoding == MemEncoding::Lambda;
   // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
   const sea::BoxSetKeep boxSetKeep =
       lambdaMem ? sea::BoxSetKeep::All
@@ -4235,8 +3948,8 @@ int main(int argc, char **argv) {
     if (seam || !simplifyOpt)
       return fail("--rewrite-log needs --simplify without --seam (SeaM's "
                   "rewriting keeps its own trail, --seam-trail)");
-    if (reach || splitOn || splitCandidatesOpt || checkInb || unrollCheckCuts ||
-        lambdaMem)
+    if (reach || splitOn || splitCandidatesOpt || checkInb ||
+        unrollOptions.checkCuts || lambdaMem)
       return fail("--rewrite-log writes one log per process: not with "
                   "--reach, --split*, --check-inb, --unroll-check-cuts or "
                   "--mem=lambda");
@@ -4313,7 +4026,7 @@ int main(int argc, char **argv) {
   // --place-slots places objects: a placed program (its sea.segment ops
   // fix the bases) has none left; a program without pointers has nothing
   // to place either way
-  if (placeSlotsOpt.getNumOccurrences() && !abstract &&
+  if (lowerOptions.placeSlots.getNumOccurrences() && !abstract &&
       program.walk([](sea::SegmentOp) { return WalkResult::interrupt(); })
           .wasInterrupted()) {
     sea::diag::error("vc.place-slots-placed",
@@ -4325,7 +4038,7 @@ int main(int argc, char **argv) {
   // --ptr-int-idiom: before everything else reads the program (the pointer
   // mode, the copies of the input, --check-inb's parts): the program
   // verified is the rewritten one, under ptrint-provenance
-  if (ptrIntIdiom) {
+  if (lowerOptions.ptrIntIdiom) {
     PassManager pm(&context);
     pm.nest<sea::ProgramOp>().addPass(sea::createPtrIntIdiomPass());
     if (failed(configurePM(pm)) || failed(pm.run(*module)))
@@ -4355,7 +4068,7 @@ int main(int argc, char **argv) {
       return fail(inputOptions.program.empty()
                       ? "no sea.program in input"
                       : "no program named '" + inputOptions.program + "'");
-    if (!lower) {
+    if (!lowerOptions.lower) {
       sea::diag::error("vc.split-asserts-config",
                        "--split-asserts needs --lower (each part is "
                        "lowered, then checked as its own query)");
@@ -4372,11 +4085,11 @@ int main(int argc, char **argv) {
       with = "--check-shadow-start";
     else if (reach)
       with = "--reach";
-    else if (rangeFoldOpt == sea::RangeFoldMode::Check)
+    else if (lowerOptions.rangeFold == sea::RangeFoldMode::Check)
       with = "--range-fold=check";
-    else if (ptrCompanion == CompanionMode::Check)
+    else if (memoryOptions.ptrCompanion == CompanionMode::Check)
       with = "--ptr-companion=check";
-    else if (unrollCheckCuts)
+    else if (unrollOptions.checkCuts)
       with = "--unroll-check-cuts";
     else if (replayOriginalOpt)
       with = "--replay-original";
@@ -4407,19 +4120,20 @@ int main(int argc, char **argv) {
   // the addresses of SeaM's decisions (--seam-check-inb-premise: a merged
   // load outside its box would fail it) or asks for reachability (--reach)
   // runs without (docs/design/WitnessMerge.md, "Assumed asserts and jobs")
-  bool mergeWitnesses = mergeWitnessesOpt;
-  if (mergeWitnessesOpt) {
-    const char *job =
-        splitAssertsOpt                             ? "--split-asserts"
-        : checkInb                                  ? "--check-inb"
-        : checkAlign                                ? "--check-align"
-        : checkPtrIndex                             ? "--check-ptr-index"
-        : checkShadowStart                          ? "--check-shadow-start"
-        : rangeFoldOpt == sea::RangeFoldMode::Check ? "--range-fold=check"
-        : ptrCompanion == CompanionMode::Check      ? "--ptr-companion=check"
-        : seamCheckInbPremise                       ? "--seam-check-inb-premise"
-        : reachKinds.any()                          ? "--reach"
-                                                    : nullptr;
+  bool mergeWitnesses = lowerOptions.mergeWitnesses;
+  if (lowerOptions.mergeWitnesses) {
+    const char *job = splitAssertsOpt    ? "--split-asserts"
+                      : checkInb         ? "--check-inb"
+                      : checkAlign       ? "--check-align"
+                      : checkPtrIndex    ? "--check-ptr-index"
+                      : checkShadowStart ? "--check-shadow-start"
+                      : lowerOptions.rangeFold == sea::RangeFoldMode::Check
+                          ? "--range-fold=check"
+                      : memoryOptions.ptrCompanion == CompanionMode::Check
+                          ? "--ptr-companion=check"
+                      : seamCheckInbPremise ? "--seam-check-inb-premise"
+                      : reachKinds.any()    ? "--reach"
+                                            : nullptr;
     if (job) {
       mergeWitnesses = false;
       sea::diag::warn("vc.merge-witnesses-job",
@@ -4432,8 +4146,8 @@ int main(int argc, char **argv) {
       return fail(inputOptions.program.empty()
                       ? "no sea.program in input"
                       : "no program named '" + inputOptions.program + "'");
-    if (checkInb &&
-        (!lower || !seam || ackOpts->lower != sea::vcrun::AckMode::Off)) {
+    if (checkInb && (!lowerOptions.lower || !seam ||
+                     ackOpts->lower != sea::vcrun::AckMode::Off)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb runs with --lower --seam "
                        "--ackermannize=off (the premises of each check's "
@@ -4445,8 +4159,8 @@ int main(int argc, char **argv) {
     // split pointer load's guard, not the program's assertions): in a
     // part it would drop the part's bounds check
     if (checkInb && (checkAlign || checkPtrIndex || checkShadowStart || reach ||
-                     rangeFoldOpt == sea::RangeFoldMode::Check ||
-                     ptrCompanion == CompanionMode::Check)) {
+                     lowerOptions.rangeFold == sea::RangeFoldMode::Check ||
+                     memoryOptions.ptrCompanion == CompanionMode::Check)) {
       sea::diag::error("vc.check-jobs",
                        "--check-inb is a job of its own: not with "
                        "--check-align, --check-ptr-index, "
@@ -4491,7 +4205,7 @@ int main(int argc, char **argv) {
     // --split-asserts: not run (its parts' queries stay as they were)
     jo.rangeFold = splitAssertsOpt ? sea::RangeFoldMode::Off
                                    : checkInbRangeFold.getValue();
-    jo.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
+    jo.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
     jo.maxSeconds = splitAssertsOpt ? splitAssertsMaxTime : checkInbMaxTime;
     jo.logAssumed = splitAssertsLog;
     if (splitAssertsOnly.getNumOccurrences()) {
@@ -4510,7 +4224,7 @@ int main(int argc, char **argv) {
     // into its directory
     jo.writeAbstract =
         splitAssertsOpt && seam && seamPremises && sea::isAbstract(program);
-    jo.boxAllExpand = boxAllExpandOpt;
+    jo.boxAllExpand = lowerOptions.boxAllExpand;
     // the part's options and solver, before the lowering below: the
     // lowering follows the parts' solver (mul overflow). The EXPANDED command
     // line (--config files and response files read, every option one
@@ -4574,23 +4288,24 @@ int main(int argc, char **argv) {
             jo.lower.nativeMulOverflow = true;
       });
     jo.lower.fold = true;
-    jo.lower.widenMemory = widenMemory;
+    jo.lower.widenMemory = lowerOptions.widenMemory;
     jo.lower.expandMemSet = !seam && !lambdaMem;
-    jo.lower.widenReport = widenMemoryReport;
+    jo.lower.widenReport = lowerOptions.widenMemoryReport;
     jo.lower.keepByteWide = seam && seamWide;
-    jo.lower.opt = lowerOpt;
-    jo.lower.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
+    jo.lower.opt = lowerOptions.opt;
+    jo.lower.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
     jo.lower.disable = lowerDisableMask;
-    jo.lower.place = sea::PlaceFiles{placeIn,         placeOut,
-                                     symbolicSizeOpt, maxSymbolicSizeOpt,
-                                     placeSlotsOpt,   placeRedzoneOpt};
-    jo.lower.ptrMetaAddr = ptrMetaAddrOpt;
-    jo.lower.ptrMetaRoot = ptrMetaRootOpt;
-    jo.lower.rangeFold = rangeFoldOpt;
-    jo.lower.expandMemMove = expandMemMoveOpt;
-    jo.lower.ptrCompanion = ptrCompanion != CompanionMode::Off;
-    jo.lower.boxAllExpand = boxAllExpandOpt;
-    jo.lower.widenPerClass = widenMemoryPerClass;
+    jo.lower.place =
+        sea::PlaceFiles{lowerOptions.placeIn,      lowerOptions.placeOut,
+                        lowerOptions.symbolicSize, lowerOptions.maxSymbolicSize,
+                        lowerOptions.placeSlots,   lowerOptions.placeRedzone};
+    jo.lower.ptrMetaAddr = memoryOptions.ptrMetaAddr;
+    jo.lower.ptrMetaRoot = memoryOptions.ptrMetaRoot;
+    jo.lower.rangeFold = lowerOptions.rangeFold;
+    jo.lower.expandMemMove = lowerOptions.expandMemMove;
+    jo.lower.ptrCompanion = memoryOptions.ptrCompanion != CompanionMode::Off;
+    jo.lower.boxAllExpand = lowerOptions.boxAllExpand;
+    jo.lower.widenPerClass = lowerOptions.widenMemoryPerClass;
     jo.lower.expandByteFills = !seam;
     jo.lower.keepBoxSet = boxSetKeep;
     // the pointer mode of the input (the parts are lowered programs)
@@ -4599,20 +4314,20 @@ int main(int argc, char **argv) {
       program.walk([&](Operation *op) {
         intToPtr |= isa<sea::PtrFromIntOp, sea::AddrFromIntOp>(op);
       });
-      if (ptrMode == PtrMode::Opaque && intToPtr) {
+      if (memoryOptions.ptrMode == PtrMode::Opaque && intToPtr) {
         sea::diag::error("vc.int-to-ptr",
                          "--ptr-mode=opaque: the program converts an integer "
                          "to a pointer (use --ptr-mode=address)");
         return 1;
       }
-      jo.ptrMode =
-          ptrMode == PtrMode::Address || (ptrMode == PtrMode::Auto && intToPtr)
-              ? "address"
-              : "opaque";
+      jo.ptrMode = memoryOptions.ptrMode == PtrMode::Address ||
+                           (memoryOptions.ptrMode == PtrMode::Auto && intToPtr)
+                       ? "address"
+                       : "opaque";
     }
     jo.splitBool = splitBool;
     jo.splitLeaves = splitLeaves;
-    jo.sinkAssumes = sinkAssumes;
+    jo.sinkAssumes = lowerOptions.sinkAssumes;
     jo.printRefs = printRefs;
     jo.keep = checkInb && checkInbKeep;
     // --vcgen-only: the parts and the manifest, no part run
@@ -4632,7 +4347,7 @@ int main(int argc, char **argv) {
     // query of the instrumented program replaces the one made after
     // sea-unroll; the instrumentation keeps the cuts, so the list is the
     // same (checked)
-    if (unrollCheckCuts && checkInb) {
+    if (unrollOptions.checkCuts && checkInb) {
       jo.cutQuery = [&](sea::ProgramOp p) -> LogicalResult {
         OwningOpRef<ModuleOp> q = ModuleOp::create(p.getLoc());
         sea::copyFpEnv(p, *q);
@@ -4708,14 +4423,14 @@ int main(int argc, char **argv) {
   // the program a SeaM replay failure is classified on: here the input's,
   // in a --split-asserts part the job's (--abstract-in; one program)
   sea::ProgramOp abstractProgram;
-  if (seam && seamPremises && abstract && lower)
+  if (seam && seamPremises && abstract && lowerOptions.lower)
     abstractModule = module->clone();
   if (!abstractIn.empty()) {
     auto refuseAbstractIn = [&](const Twine &why) {
       sea::diag::error("vc.abstract-in", "--abstract-in: " + why);
       return 1;
     };
-    if (lower)
+    if (lowerOptions.lower)
       return refuseAbstractIn("for a --split-asserts part, a lowered "
                               "program (not with --lower)");
     // the classification it serves is --seam's with its premises
@@ -4761,7 +4476,7 @@ int main(int argc, char **argv) {
         firstIntToPtr = op;
     }
   });
-  if (ptrMode == PtrMode::Opaque && intToPtr) {
+  if (memoryOptions.ptrMode == PtrMode::Opaque && intToPtr) {
     sea::diag::error("vc.int-to-ptr",
                      "--ptr-mode=opaque: the program converts an integer to a "
                      "pointer (opaque pointers have no int-to-ptr; use "
@@ -4769,14 +4484,14 @@ int main(int argc, char **argv) {
                      firstIntToPtr->getLoc());
     return 1;
   }
-  const bool addressMode =
-      ptrMode == PtrMode::Address || (ptrMode == PtrMode::Auto && intToPtr);
-  if (!addr0IsNull)
+  const bool addressMode = memoryOptions.ptrMode == PtrMode::Address ||
+                           (memoryOptions.ptrMode == PtrMode::Auto && intToPtr);
+  if (!lowerOptions.addr0IsNull)
     sea::diag::warn("vc.addr0-is-null-off",
                     "--addr0-is-null=false changes the replays only: the VC "
                     "still identifies null with address 0 (placement puts "
                     "the null object there; assume.addr0-is-null: vc)");
-  if (rangeFoldOpt == sea::RangeFoldMode::Check &&
+  if (lowerOptions.rangeFold == sea::RangeFoldMode::Check &&
       (checkAlign || checkPtrIndex || checkShadowStart)) {
     sea::diag::error("vc.check-jobs",
                      "--range-fold=check is a job of its own (each check "
@@ -4790,7 +4505,7 @@ int main(int argc, char **argv) {
                      "program's asserts): run one at a time");
     return 1;
   }
-  if (checkShadowStart && !lower)
+  if (checkShadowStart && !lowerOptions.lower)
     return fail("--check-shadow-start needs --lower (the job instruments the "
                 "program in the lowering)");
   if (checkShadowStart && !sea::isAbstract(program)) {
@@ -4812,7 +4527,7 @@ int main(int argc, char **argv) {
     // as in the unrolled program), and --ptr-int-idiom
     PassManager pm(&context);
     pm.nest<sea::ProgramOp>().addPass(sea::createLowerSeaImpPass());
-    if (ptrIntIdiom)
+    if (lowerOptions.ptrIntIdiom)
       pm.nest<sea::ProgramOp>().addPass(sea::createPtrIntIdiomPass());
     if (failed(configurePM(pm)) || failed(pm.run(*loopedOriginal)))
       return 1;
@@ -4828,7 +4543,7 @@ int main(int argc, char **argv) {
     if (failed(configurePM(pm)) || failed(pm.run(*module)))
       return 1;
   }
-  if (lower) {
+  if (lowerOptions.lower) {
     Phase lowerPhase("lower");
     const uint64_t opsBefore =
         logPhase.on(sea::log::Flow) ? countOps(*module) : 0;
@@ -4838,22 +4553,26 @@ int main(int argc, char **argv) {
     // byte memories (MemFill.md)
     sea::buildVCLoweringPipeline(
         pm, abstract, nativeMulOverflow,
-        /*fold=*/true, widenMemory,
-        /*expandMemSet=*/!seam && !lambdaMem, widenMemoryReport,
+        /*fold=*/true, lowerOptions.widenMemory,
+        /*expandMemSet=*/!seam && !lambdaMem, lowerOptions.widenMemoryReport,
         /*keepByteWide=*/seam && seamWide, checkAlign,
-        checkPtrIndex ? (checkPtrIndexAssumeAsserts ? 2u : 1u) : 0u, lowerOpt,
-        memhavocNull == MemhavocNull::Noop, lowerDisableMask,
-        sea::PlaceFiles{placeIn, placeOut, symbolicSizeOpt, maxSymbolicSizeOpt,
-                        placeSlotsOpt, placeRedzoneOpt},
-        rangeFoldOpt, expandMemMoveOpt, ptrCompanion != CompanionMode::Off,
+        checkPtrIndex ? (checkPtrIndexAssumeAsserts ? 2u : 1u) : 0u,
+        lowerOptions.opt, lowerOptions.memhavocNull == MemhavocNull::Noop,
+        lowerDisableMask,
+        sea::PlaceFiles{lowerOptions.placeIn, lowerOptions.placeOut,
+                        lowerOptions.symbolicSize, lowerOptions.maxSymbolicSize,
+                        lowerOptions.placeSlots, lowerOptions.placeRedzone},
+        lowerOptions.rangeFold, lowerOptions.expandMemMove,
+        memoryOptions.ptrCompanion != CompanionMode::Off,
         // --merge-witnesses: no expansion unless --box-all-expand is
         // given (an expanded claim leaves no witness to merge;
         // docs/design/WitnessMerge.md, "Default")
-        mergeWitnesses && !boxAllExpandOpt.getNumOccurrences()
+        mergeWitnesses && !lowerOptions.boxAllExpand.getNumOccurrences()
             ? 0u
-            : unsigned(boxAllExpandOpt),
-        widenMemoryPerClass, /*expandByteFills=*/!seam, ptrMetaAddrOpt,
-        ptrMetaRootOpt, boxSetKeep, mergeWitnesses, checkShadowStart);
+            : unsigned(lowerOptions.boxAllExpand),
+        lowerOptions.widenMemoryPerClass, /*expandByteFills=*/!seam,
+        memoryOptions.ptrMetaAddr, memoryOptions.ptrMetaRoot, boxSetKeep,
+        mergeWitnesses, checkShadowStart);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
     // pm.run, and the reference is not used after that
     if (failed(configurePM(pm, lowerPhase.timing())) || failed(pm.run(*module)))
@@ -5078,9 +4797,9 @@ int main(int argc, char **argv) {
     unrollK = u->bound;
     unrollAtText = sea::unrollAtText(u->at);
   }
-  if (unrollBound.getNumOccurrences()) {
+  if (unrollOptions.bound.getNumOccurrences()) {
     sea::stats::Line &l =
-        lowerStats.line("unroll").kv("bound", unrollBound.getValue());
+        lowerStats.line("unroll").kv("bound", unrollOptions.bound.getValue());
     auto d = program->getAttrOfType<DictionaryAttr>(sea::kUnrollStatsAttr);
     for (StringRef key : {"copies", "cuts", "loops"}) {
       auto i = d ? d.getAs<IntegerAttr>(key) : IntegerAttr();
@@ -5093,8 +4812,9 @@ int main(int argc, char **argv) {
           program->getAttrOfType<DictionaryAttr>(sea::kRangeFoldStatsAttr)) {
     sea::stats::Line &l =
         lowerStats.line("vc.range-fold")
-            .kv("mode",
-                rangeFoldOpt == sea::RangeFoldMode::Check ? "check" : "on");
+            .kv("mode", lowerOptions.rangeFold == sea::RangeFoldMode::Check
+                            ? "check"
+                            : "on");
     for (NamedAttribute a : d)
       if (auto i = dyn_cast<IntegerAttr>(a.getValue()))
         l.kv(a.getName().getValue(), i.getInt());
@@ -5186,13 +4906,13 @@ int main(int argc, char **argv) {
   // (only when this run placed it: a printed lowered program keeps the
   // attribute)
   if (auto d = program->getAttrOfType<DictionaryAttr>(sea::kPlaceStatsAttr);
-      d && lower && abstract) {
+      d && lowerOptions.lower && abstract) {
     using sea::stats::Brunch;
     // the rule is this run's option (the program records only numbers)
-    std::string rule = !placeIn.empty() ? std::string("file")
+    std::string rule = !lowerOptions.placeIn.empty() ? std::string("file")
                        : sea::diag::count("place.slots-fallback")
                            ? std::string("fallback")
-                           : std::string(placeSlotsOpt);
+                           : std::string(lowerOptions.placeSlots);
     lowerStats.line("place.slots").value(rule);
     for (StringRef key :
          {"objects", "slot-bits-max", "span-up", "span-stack", "over-aligned"})
@@ -5219,7 +4939,7 @@ int main(int argc, char **argv) {
   // --ptr-meta-root=zero (default): the pointer loads no pointer store,
   // memset or fill reaches, each warned fat.ptr-load-unwritten (the loaded
   // pointer has size 0; an assume that it is dereferenceable blocks)
-  if (lower)
+  if (lowerOptions.lower)
     if (uint64_t n = sea::readPtrMetaCounts(program).unwrittenLoads)
       lowerStats.line("vc.ptr-load-unwritten").value(n);
   uint64_t dropFreshInb = 0;
@@ -5259,7 +4979,7 @@ int main(int argc, char **argv) {
   // --sink-assumes: the pass erases assumes; the ledger above was counted
   // where they were made
   unsigned sunkAssumes = 0;
-  if (sinkAssumes) {
+  if (lowerOptions.sinkAssumes) {
     // the chosen program only (a file may hold several)
     PassManager pm(&context, sea::ProgramOp::getOperationName());
     pm.addPass(sea::createSinkAssumesPass(&sunkAssumes));
@@ -5389,10 +5109,10 @@ int main(int argc, char **argv) {
     ropts.programPath = inputOptions.file;
     ropts.linkFiles.assign(inputOptions.link.begin(), inputOptions.link.end());
     ropts.linkOverrideUf = inputOptions.linkOverrideUf;
-    ropts.lowered = lower;
+    ropts.lowered = lowerOptions.lower;
     ropts.lemmas = loweredLemmas;
-    ropts.addr0IsNull = addr0IsNull;
-    ropts.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
+    ropts.addr0IsNull = lowerOptions.addr0IsNull;
+    ropts.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
     if (seam && seamPremises && abstractModule)
       for (auto p : abstractModule->getOps<sea::ProgramOp>())
         if (p.getSymName() == program.getSymName())
@@ -5413,7 +5133,7 @@ int main(int argc, char **argv) {
 
   // --print-lowered: the program the VC encodes, named as sea::ValueNames
   // names it (AsmState of the module, NameLocs as name prefixes)
-  if (!printLowered.empty()) {
+  if (!lowerOptions.printLowered.empty()) {
     auto body = [&](raw_ostream &os) {
       os << "// sea-vc --print-lowered: the program the VC encodes, named as "
             "the VC names it\n// (split selectors, split.* lines); a nondet "
@@ -5427,8 +5147,8 @@ int main(int argc, char **argv) {
       os << "\n";
       return success();
     };
-    if (failed(sea::writeFileAtomic(printLowered, body, "vc.print-lowered",
-                                    "--print-lowered")))
+    if (failed(sea::writeFileAtomic(lowerOptions.printLowered, body,
+                                    "vc.print-lowered", "--print-lowered")))
       return 1;
   }
   // case splitting (sea/VC/Split.h): the targets, on the program the VC
@@ -5523,7 +5243,7 @@ int main(int argc, char **argv) {
                               const sea::RunResult &lowRun,
                               bool ptrIntCheck) -> Status {
     const char *skip = nullptr;
-    if (!lower && !sinkAssumes)
+    if (!lowerOptions.lower && !lowerOptions.sinkAssumes)
       skip = "no lowering: the same program";
     else if (checkAlign || checkPtrIndex || checkShadowStart)
       skip = "a check job: its assertions are not the program's";
@@ -5548,9 +5268,9 @@ int main(int argc, char **argv) {
       return Status::Error;
     }
     Phase phase("replay-original");
-    sea::OriginalReplay o =
-        sea::replayOriginal(orig, program, replayModel, sem, ctx, addr0IsNull,
-                            memhavocNull == MemhavocNull::Noop);
+    sea::OriginalReplay o = sea::replayOriginal(
+        orig, program, replayModel, sem, ctx, lowerOptions.addr0IsNull,
+        lowerOptions.memhavocNull == MemhavocNull::Noop);
     std::optional<Location> origLoc =
         o.run.status == sea::RunStatus::MemoryError &&
                 o.run.reachedStatus == sea::RunStatus::AssertFailed
@@ -5885,7 +5605,7 @@ int main(int argc, char **argv) {
     } lstats;
     std::unique_ptr<sea::EZ3> lz3;
     std::unique_ptr<sea::ZSimplifier<sea::EZ3>> lsimp;
-    if (lambdaMem && lambdaSimplify == LambdaSimplify::Z3) {
+    if (lambdaMem && memoryOptions.lambdaSimplify == LambdaSimplify::Z3) {
       lz3 = std::make_unique<sea::EZ3>(efac);
       lsimp = std::make_unique<sea::ZSimplifier<sea::EZ3>>(*lz3);
       lsimp->params().set("ctrl_c", true);
@@ -5919,7 +5639,8 @@ int main(int argc, char **argv) {
           if (expr::Expr f = sem.coerceMemory(val, reg))
             val = f;
         if (lsimp) {
-          unsigned k = std::max(1u, (unsigned)lambdaSimplifyEvery);
+          unsigned k =
+              std::max(1u, (unsigned)memoryOptions.lambdaSimplifyEvery);
           if ((lstats.writes - 1) % k == 0) {
             {
               sea::TimeScope ts(lstats.simplify);
@@ -5932,7 +5653,8 @@ int main(int argc, char **argv) {
         }
         // well-scoped terms (Lambda.md): no free bound variable in a
         // written value
-        if (lambdaCheckScopes && sea::SeaOpSem::hasFreeBoundVar(val)) {
+        if (memoryOptions.lambdaCheckScopes &&
+            sea::SeaOpSem::hasFreeBoundVar(val)) {
           std::ostringstream os;
           os << *reg;
           sea::diag::error("vc.lambda-free-bvar",
@@ -6129,7 +5851,7 @@ int main(int argc, char **argv) {
       if (Block *b = reachTargets.back().op->getBlock()->getSinglePredecessor())
         if (expr::Expr g = vcgen.guard(b))
           query = expr::mk<expr::AND>(query, expr::op::boolop::lneg(g));
-    if (lambdaMem && lambdaFinalSimplify) {
+    if (lambdaMem && memoryOptions.lambdaFinalSimplify) {
       // the context's teardown is not counted
       lstats.finalSimplify.start();
       sea::EZ3 fz3(efac);
@@ -6471,7 +6193,7 @@ int main(int argc, char **argv) {
       r.line("vc.ptr-from-int-opaque")
           .value(sem.ptrFromIntOpaque())
           .brunch(Brunch::Value);
-      if (sinkAssumes)
+      if (lowerOptions.sinkAssumes)
         r.line("vc.sink-assumes").value(sunkAssumes);
       r.append(lowerStats);
       if (rwLogLines)
@@ -7582,7 +7304,7 @@ int main(int argc, char **argv) {
     auto seamReport = [&](sea::stats::Report &r) {
       r.line("vc-time").seconds(vcSeconds);
       if (lambdaMem)
-        lstats.report(r, "lambda.", lambdaFinalSimplify,
+        lstats.report(r, "lambda.", memoryOptions.lambdaFinalSimplify,
                       lsimp ? lsimp->fpKept() : 0);
       if (words)
         words->report(r, "words.");
@@ -7687,7 +7409,7 @@ int main(int argc, char **argv) {
       }
       // --unroll-check-cuts: the cut check discharges it (or the answer is
       // not unsat)
-      if (unrollCuts && !unrollCheckCuts) {
+      if (unrollCuts && !unrollOptions.checkCuts) {
         vcAssumes.site(Name::UnrollBound, "cuts", unrollCuts);
         vcAssumes.site(Name::UnrollBound, "bound", unrollK);
         if (!unrollAtText.empty())
@@ -7714,7 +7436,7 @@ int main(int argc, char **argv) {
       // placement makes null address 0 (the segment "null"): every VC of a
       // lowered program identifies null with address 0 (a fact of the
       // target: no check discharges it)
-      if (lower)
+      if (lowerOptions.lower)
         vcAssumes.site(Name::Addr0IsNull, "null-uses", nullUses);
       // the open decision memhavoc(null) = no-op, in the VC: the memhavocs
       // whose pointer may be null run only when it is not
@@ -8363,7 +8085,7 @@ int main(int argc, char **argv) {
         v = "unknown";
       // --unroll-check-cuts: an unsat is settled by the cut check, at the
       // end of the run
-      if (v == "unsat" && unrollCheckCuts) {
+      if (v == "unsat" && unrollOptions.checkCuts) {
         cutCheckDue = true;
         return;
       }
@@ -8548,12 +8270,12 @@ int main(int argc, char **argv) {
       ropts.linkFiles.assign(inputOptions.link.begin(),
                              inputOptions.link.end());
       ropts.linkOverrideUf = inputOptions.linkOverrideUf;
-      ropts.lowered = lower;
+      ropts.lowered = lowerOptions.lower;
       ropts.lemmas = loweredLemmas;
       ropts.plantMismatch = reachPlant == "mismatch";
       ropts.query = reachQuery;
-      ropts.addr0IsNull = addr0IsNull;
-      ropts.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
+      ropts.addr0IsNull = lowerOptions.addr0IsNull;
+      ropts.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
       if (inb && abstractModule)
         for (auto p : abstractModule->getOps<sea::ProgramOp>())
           if (p.getSymName() == program.getSymName())
@@ -8579,7 +8301,7 @@ int main(int argc, char **argv) {
       vout() << "\n";
       std::vector<std::string> reachVerdicts;
       std::vector<bool> reachUfModel;
-      if (unrollCheckCuts) {
+      if (unrollOptions.checkCuts) {
         ropts.verdicts = &reachVerdicts;
         ropts.ufModel = &reachUfModel;
       }
@@ -8598,7 +8320,7 @@ int main(int argc, char **argv) {
         return RunOutcome::retry(*reachRetry);
       // --unroll-check-cuts: the cuts are targets of this run (Unroll.md,
       // "Composition with a job")
-      if (unrollCheckCuts)
+      if (unrollOptions.checkCuts)
         rc = writeReachedCuts(sea::cutcheck::reachAnswer(
             cutList, sea::reachTargetOps(reachTargets), reachVerdicts, rc,
             &cutAnswer, *gOut, reachUfModel));
@@ -8704,7 +8426,7 @@ int main(int argc, char **argv) {
       const char *skipped =
           !withInstances || !ufOptions.axiomsConsistency ? nullptr
           : splitOn                                      ? "split"
-          : unrollCheckCuts                              ? "unroll-check-cuts"
+          : unrollOptions.checkCuts                      ? "unroll-check-cuts"
           : checkOn || narrowOpts->check || auditOn      ? "check-mode"
                                                          : nullptr;
       const bool consistencyDue =
@@ -8910,8 +8632,8 @@ int main(int argc, char **argv) {
     if (memLimitOptions.plantReplay && memLimitOptions.limit)
       memLimitHit();
     sea::ReplayResult replay = sea::replayAndValidate(
-        program, replayModel, sem, ctx, addr0IsNull,
-        memhavocNull == MemhavocNull::Noop, replayPerturb);
+        program, replayModel, sem, ctx, lowerOptions.addr0IsNull,
+        lowerOptions.memhavocNull == MemhavocNull::Noop, replayPerturb);
     SEA_PHASE_END(replayPhase)
         .kv("status", sea::stringifyRunStatus(replay.run.status))
         .kv("checked", replay.checked)
@@ -9037,8 +8759,9 @@ int main(int argc, char **argv) {
     if (hasPrints && printMode != sea::PrintMode::Off) {
       sea::RunOptions printOptions;
       printOptions.printLimit = printLimit;
-      printOptions.addr0IsNull = addr0IsNull;
-      printOptions.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
+      printOptions.addr0IsNull = lowerOptions.addr0IsNull;
+      printOptions.memhavocNullNoop =
+          lowerOptions.memhavocNull == MemhavocNull::Noop;
       sea::RunResult printed =
           sea::replayPrints(program, replayModel, sem, ctx, printOptions);
       sea::printPrintRecords(*gOut, printed, printMode, printLocs);
@@ -9323,8 +9046,9 @@ int main(int argc, char **argv) {
       if (!replay.run.ufReads.empty())
         inputs.useUfTable(replay.run.ufReads);
       sea::RunOptions absOptions;
-      absOptions.addr0IsNull = addr0IsNull;
-      absOptions.memhavocNullNoop = memhavocNull == MemhavocNull::Noop;
+      absOptions.addr0IsNull = lowerOptions.addr0IsNull;
+      absOptions.memhavocNullNoop =
+          lowerOptions.memhavocNull == MemhavocNull::Noop;
       sea::RunResult abs = sea::interpret(absProg, inputs, absOptions);
       {
         sea::assume::Ledger used;
@@ -9511,9 +9235,9 @@ int main(int argc, char **argv) {
     // table values the declaration does not allow. Premise asserts are
     // judged on run B.
     if (ufModel && runAMath) {
-      sea::ReplayResult runB =
-          sea::replayReal(program, replayModel, sem, ctx, addr0IsNull,
-                          memhavocNull == MemhavocNull::Noop);
+      sea::ReplayResult runB = sea::replayReal(
+          program, replayModel, sem, ctx, lowerOptions.addr0IsNull,
+          lowerOptions.memhavocNull == MemhavocNull::Noop);
       // run A's applications whose model value the op's declaration does
       // not allow (outside its ulp bound of the reference; without one: not
       // the reference), once per (function, argument); run B took the
@@ -9794,7 +9518,7 @@ int main(int argc, char **argv) {
   RunMode startMode;
   startMode.premises = seamPremises;
   startMode.stride = ackOpts->stride;
-  startMode.companion = ptrCompanion;
+  startMode.companion = memoryOptions.ptrCompanion;
   Status status = Status::Ok;
   if (splitCandidatesOpt) {
     // --split-candidates: the pick run of --split-auto, listed; no split,
