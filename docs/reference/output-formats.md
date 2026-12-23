@@ -996,6 +996,7 @@ The record kinds of `sea-vc`:
 | `diag` | `level`, [`tag`], `message`, [`loc`], [`notes`], [`count`, `first`]: a diagnostic ([Diagnostics](#diagnostics)) |
 | `stat` | `key`, `value` (a number when the text is one), and one field per `k=v` of the line: every `key: value [k=v ...]` line that has no kind of its own (`vc-time`, `seam.*`, `vc.ackermann-*`, `seam.premises: value=assumed accesses= conditions=`, `seam.out-of-object: accesses= object= ...`, `seam-check: firings= ...`, `vc.ptr-companion: loads= ...`); a field named `kind`, `text` or `value` twice gets a `_` suffix; `BRUNCH_STAT` lines have `"brunch": true` |
 | `line` | `text` only: a line not of the form `key: ...` |
+| `config`, `config.source`, `config.option`, `config.choice` | `--show-config` only, which prints no other record but `diag`: [Config files](../agents/sea-vc/config.md#output) |
 | `lemmas` | `count`, `applies`, [`axioms`, `instances`, `scope` (`module`)] ([Lemmas.md](../design/Lemmas.md)) |
 | `program` | `name` |
 | `object` | `id` (the segment name, `<seg>`), `symbol` (the query constant, `obj.<id>`: the text's `name=`), `order`, `objkind`, `base`, `size`, `align` |

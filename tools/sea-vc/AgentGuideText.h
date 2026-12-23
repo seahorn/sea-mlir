@@ -130,7 +130,7 @@ DECIDE (goal -> start with):
                               --split-asserts (--agent=checks)
   pointers, objects (SeaM)    sea-vc p.mlir --lower --seam     (--agent=seam)
   is the assertion reachable  sea-vc p.mlir --lower --reach    (--agent=reach)
-  script the output           --format=jsonl                   (--agent=output)
+  script output, options  --format=jsonl, --show-config (--agent=output)
 
 STATUS (exit code; full list: --agent=status):
   0 unsat, or sat confirmed by replay: read `result:`, not only the code
@@ -1047,7 +1047,7 @@ MORE: docs/agents/sea-vc/smt2.md, docs/agents/slow-vc.md section 1,
 docs/agents/gates.md; sea-vc --help-page=smt2, =encode, =ackermann and
 =split.
 )"},
-    {"output", "jsonl and jq, BRUNCH stats, logs",
+    {"output", "jsonl and jq, BRUNCH stats, logs, options",
      R"(INTENT: drive sea-vc from a script: one JSON object per stdout line, a
 stable field order, the verdict and counters selected by kind and key.
 
@@ -1100,6 +1100,19 @@ LOGS (stderr, or --log-file=<path> / SEA_LOG_FILE; off by default):
   {"log":"<tag>","level":L,...,"text":...}.
   MLIR's options apply to the lowering: --mlir-print-ir-after-all,
   --mlir-timing (also times sea-vc's phases), ... (sea-vc --help-hidden).
+
+CONFIGURATION (docs/agents/sea-vc/config.md):
+  an option seems to have no effect, or a rule refuses the command line:
+    add --show-config: the options given, from which --config file or the
+    command line, `# overridden below`, and `# chosen:` lines (why a feature
+    is off); nothing runs. =all: the defaults too. Status 1: a rule is
+    broken, the errors are on stderr.
+  to report a problem: rerun with --config-out=run.cfg (written also when the
+    run fails or is killed) and send run.cfg with the input files. It holds
+    paths and the command line; no environment (SEA_LOG).
+  to replay: the record's `# replay:` line, sea-vc --config=./run.cfg p.mlir,
+    from the same directory; check the sha256 of the inputs first. Options
+    that write files are comments there: give them again with new names.
 
 FOOT-GUNS:
   - Under --smt2 stdout is the query; the statistics go to stderr (unless

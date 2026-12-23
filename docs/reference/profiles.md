@@ -50,6 +50,22 @@ with status 1.
 A `--config` inside a profile is handled by LLVM itself and is not printed
 as `vc.config`; include other files with `@file` instead.
 
+## Showing and replaying a configuration
+
+`--show-config` prints the options given, each under the profile or the
+command line it comes from, and exits. `--config-out=<file>` writes them to
+a file that `--config` reads, with the replay command, the versions and the
+hashes of the inputs as comments:
+
+```bash
+sea-vc p.mlir --config=seam --timeout=60 --show-config
+sea-vc p.mlir --config=seam --timeout=60 --config-out=run.cfg
+sea-vc p.mlir --config=./run.cfg   # the same run
+```
+
+[Config files](../agents/sea-vc/config.md#show-config) has both formats and
+what a replay does not reproduce.
+
 ## Shipped profiles
 
 `profiles/` is installed to `share/sea-mlir/profiles`. Its files are
