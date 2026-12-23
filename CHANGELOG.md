@@ -108,6 +108,7 @@
   - `--print-limit`, `--print-locs` with `--print=off`;
     `--uf-instances-warn`, `--uf-instance-size-warn` with
     `--uf-instantiate=none`;
+  - `--max-symbolic-size` with `--symbolic-size=refuse`;
   - `--unroll-check-cuts` with `--terms`, which printed the query and
     checked no cut;
   - of the options for tests and measurements: `--mem-limit-plant-llvm`,

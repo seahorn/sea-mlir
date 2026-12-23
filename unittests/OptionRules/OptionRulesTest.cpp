@@ -429,6 +429,9 @@ static const Dependents dependents[] = {
      "--lower",
      // on by default: =true asks for nothing
      "--lower-opt|--widen-memory=0"},
+    {"max-symbolic-size-refuse", "--lower --symbolic-size=refuse ",
+     "--max-symbolic-size=64", "--symbolic-size=assume|--symbolic-size=assert",
+     ""},
     {"widen-options-need-widen", "--lower ",
      "--widen-memory-per-class=false|--widen-memory-report", "--widen-memory=8",
      "--widen-memory-per-class|--widen-memory-report=false"},

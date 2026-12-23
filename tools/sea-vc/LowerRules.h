@@ -128,6 +128,13 @@ inline constexpr OptionRule lowerRules[] = {
                !g.lower.lower,
            "--symbolic-size and --max-symbolic-size need --lower");
      }},
+    // refuse: such an allocation is an error, whatever the room
+    {"max-symbolic-size-refuse",
+     [](const GivenOptions &g) {
+       return eachNeeds(!g.lower.lower || g.lower.symbolicSize != "refuse",
+                        "--symbolic-size=assume or assert",
+                        {anyValue(g.lower.maxSymbolicSize)});
+     }},
     {"place-slots-value",
      [](const GivenOptions &g) {
        return refuse(g.lower.placeSlots != "none" &&
