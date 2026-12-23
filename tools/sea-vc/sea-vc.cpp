@@ -25,6 +25,9 @@
 #include "OwnStep.h"
 #include "RelaxStep.h"
 #include "RunMode.h"
+#include "Smt2Options.h"
+#include "SolveOptions.h"
+#include "UfOptions.h"
 #include "sea/Dialect/Sea/FloatingPoint.h"
 #include "sea/Dialect/Sea/FpOps.h"
 #include "sea/Dialect/Sea/SeaDialect.h"
@@ -140,11 +143,13 @@ using namespace mlir;
 using namespace llvm;
 using sea::vcrun::Answer;
 using sea::vcrun::CompanionMode;
+using sea::vcrun::FpMath;
 using sea::vcrun::RetryReason;
 using sea::vcrun::RunKind;
 using sea::vcrun::RunMode;
 using sea::vcrun::RunOutcome;
 using sea::vcrun::Status;
+using sea::vcrun::UfInstantiate;
 
 // The --help categories: one per docs page docs/agents/sea-vc/<name>.md
 // (the option details); --agent gives the workflows.
@@ -190,84 +195,11 @@ static cl::OptionCategory *const helpPageCategories[] = {
 // the options, one struct per group (<Group>Options.h)
 static sea::vcrun::InputOptions inputOptions{catSolve, catUf, catConfig};
 static sea::vcrun::OutputOptions outputOptions{catOutput};
+static sea::vcrun::SolveOptions solveOptions{catSolve};
+static sea::vcrun::UfOptions ufOptions{catUf};
+static sea::vcrun::Smt2Options smt2Options{catSmt2};
 
 using sea::solver::Backend;
-static cl::opt<Backend>
-    backend("solver", cl::desc("Backend of the verdict; default z3"),
-            cl::init(Backend::Z3),
-            cl::values(clEnumValN(Backend::Z3, "z3", "z3 (default)"),
-                       clEnumValN(Backend::Yices, "yices", "Yices 2"),
-                       clEnumValN(Backend::Bitwuzla, "bitwuzla",
-                                  "Bitwuzla (if built with BITWUZLA_ROOT)"),
-                       clEnumValN(Backend::Arena, "arena",
-                                  "arena rewrite, then z3 (experiment; "
-                                  "docs/design/QfbvDriver.md)")),
-            sea::helpMain, cl::cat(catSolve));
-
-/// --solver=arena: the solver of the verdict and of the reach, --ack-relax
-/// and --split part checks; z3 for the auxiliary checks
-static cl::opt<std::string> arenaEffort(
-    "arena-effort",
-    cl::desc("With --solver=arena: rewrite effort, full (default) or fast"),
-    cl::init("full"), cl::cat(catSolve), sea::helpPageOnly);
-
-static cl::opt<bool> arenaDropDefs(
-    "arena-drop-defs",
-    cl::desc("With --solver=arena: drop unused definitions last; default off"),
-    cl::init(false), cl::cat(catSolve), sea::helpPageOnly);
-
-static cl::opt<std::string>
-    arenaSolverLog("arena-log",
-                   cl::desc("With --solver=arena: write each rewrite's "
-                            "certificate log (<prefix>.*)"),
-                   cl::value_desc("prefix"), cl::init(""), cl::cat(catSolve),
-                   sea::helpPageOnly);
-
-/// z3 or the arena backend (z3 behind the rewrite): the z3 limits and
-/// settings apply
-static bool z3Family() {
-  return backend == Backend::Z3 || backend == Backend::Arena;
-}
-
-/// The backend of the auxiliary checks (--seam-check, --narrow-check, ...):
-/// the verdict's, but z3 for --solver=arena
-static Backend auxBackend() {
-  return backend == Backend::Arena ? Backend::Z3 : backend;
-}
-
-static cl::opt<bool> smt2(
-    "smt2",
-    cl::desc("Print the query as SMT-LIB and exit (no solver); default off"),
-    cl::init(false), sea::helpMain, cl::cat(catSmt2));
-
-static cl::opt<bool>
-    terms("terms",
-          cl::desc("Print the query in the arena term format and exit; "
-                   "default off"),
-          cl::cat(catSmt2), cl::init(false));
-
-static cl::opt<bool> termsArrays(
-    "terms-arrays",
-    cl::desc("With --terms: select, store and const-array of bit-vector "
-             "arrays in the arrays layer (`sea-terms 2 bv arrays`, "
-             "docs/design/ArenaFormat.md); default off"),
-    cl::cat(catSmt2), cl::init(false), sea::helpPageOnly);
-
-/// --smt2 or --terms: stdout is the query, the statistics go to stderr
-static bool queryOut() { return smt2 || terms; }
-
-static cl::opt<sea::solver::Smt2Dialect> smt2Dialect(
-    "smt2-dialect",
-    cl::desc("SMT-LIB of --smt2 / --split-smt2 / --ack-relax-smt2; default z3"),
-    cl::init(sea::solver::Smt2Dialect::Native),
-    cl::values(
-        clEnumValN(
-            sea::solver::Smt2Dialect::Native, "z3",
-            "z3's query and names (default); non-portable constructs warned"),
-        clEnumValN(
-            sea::solver::Smt2Dialect::Portable, "portable",
-            "z3-only predicates expanded exactly (z3, Yices, Bitwuzla)")),
-    cl::cat(catSmt2));
 
 static cl::opt<unsigned>
     unrollBound("unroll",
@@ -704,58 +636,11 @@ static cl::opt<bool> widenMemoryReport(
         "With --widen-memory: a remark per memory, widened or not and why"),
     cl::init(false), cl::cat(catLower), sea::helpPageOnly);
 
-static cl::opt<std::string> z3Tactic(
-    "z3-tactic",
-    cl::desc("z3 tactic of the verdict; default z3's own (--solver=arena: "
-             "postblast)"),
-    cl::init("default"), cl::cat(catSolve));
-
-static cl::opt<std::string> z3Logic(
-    "z3-logic",
-    cl::desc(
-        "z3 solver for this SMT-LIB logic (e.g. QF_BV); default: z3's probe"),
-    cl::value_desc("logic"), cl::init(""), cl::cat(catSolve));
-
-static cl::opt<bool> z3PlantError(
-    "z3-plant-error",
-    cl::desc("Test only: an invalid z3 API call when a z3 solver is made"),
-    cl::init(false), cl::Hidden, cl::cat(catSolve));
-
-static cl::list<std::string>
-    z3Params("z3-param",
-             cl::desc("Global z3 parameter key=value (repeatable or "
-                      "comma-separated); default none"),
-             cl::CommaSeparated, cl::value_desc("key=value"), sea::helpMain,
-             cl::cat(catSolve));
-
-static cl::opt<unsigned> z3AigMaxMemory(
-    "z3-aig-max-memory",
-    cl::desc("z3 tactic.qfbv.aig.max_memory, MB; default z3's 300"),
-    cl::value_desc("MB"), cl::cat(catSolve));
-
 static cl::opt<bool>
     sinkAssumes("sink-assumes",
                 cl::desc("One assume of the path's assumes before the assert "
                          "(exact); default off"),
                 cl::init(false), cl::cat(catLower));
-
-static cl::list<std::string> yicesParams(
-    "yices-param",
-    cl::desc("With --solver=yices: search parameter key=value; default Yices'"),
-    cl::CommaSeparated, cl::value_desc("key=value"), cl::cat(catSolve),
-    sea::helpPageOnly);
-
-static cl::list<std::string>
-    yicesConfig("yices-config",
-                cl::desc("With --solver=yices: context config key=value; "
-                         "default general context"),
-                cl::CommaSeparated, cl::value_desc("key=value"),
-                cl::cat(catSolve), sea::helpPageOnly);
-
-static cl::opt<std::string> yicesLogic(
-    "yices-logic",
-    cl::desc("With --solver=yices: context for this logic; default none"),
-    cl::init(""), cl::cat(catSolve), sea::helpPageOnly);
 
 enum class MemEncoding { Array, Lambda };
 static cl::opt<MemEncoding> memEncoding(
@@ -849,55 +734,8 @@ static cl::opt<bool>
                         "promises; default off"),
                cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
 
-// sea.fp.exp (docs/design/UninterpretedFunctions.md, section 5)
-static cl::opt<unsigned> ufPairsWarn(
-    "uf-pairs-warn",
-    cl::desc("Warn vc.uf-pairs-large above this many functional-consistency "
-             "constraints of uninterpreted functions; default 10000 "
-             "(untuned)"),
-    cl::init(10000), sea::helpPageOnly, cl::cat(catUf));
-enum class FpMath { Refuse, Uf };
-static cl::opt<FpMath>
-    fpMath("fp-math",
-           cl::desc("The sea.fp math ops without an exact encoding (exp, "
-                    "log, rsqrt; sqrt / reciprocal with `ulp n`); default "
-                    "refuse"),
-           cl::values(clEnumValN(FpMath::Refuse, "refuse",
-                                 "error vc.fp-op-unsupported (default)"),
-                      clEnumValN(FpMath::Uf, "uf",
-                                 "an uninterpreted function per (op, type, "
-                                 "mode, n): bound and special values not "
-                                 "encoded; a sat is replayed with the "
-                                 "model's values and with run B (uf-cex:)")),
-           cl::init(FpMath::Refuse), sea::helpMain, cl::cat(catUf));
-// axioms over uninterpreted functions (UninterpretedFunctions.md, 9.6)
-static cl::opt<bool> ufAxiomsConsistency(
-    "uf-axioms-consistency",
-    cl::desc("After an unsat with axiom instances: check the axioms "
-             "satisfiable there (uf.axioms-vacuous); default on"),
-    cl::init(true), sea::helpPageOnly, cl::cat(catUf));
 // unary triggers (UninterpretedFunctions.md, 9.4): the instances of the
 // axioms marked `trigger`, inserted before sea-lower-lemmas
-enum class UfInstantiate { None, Unary };
-static cl::opt<UfInstantiate> ufInstantiate(
-    "uf-instantiate",
-    cl::desc("Instances of axioms marked `trigger`: unary (default: one "
-             "after each application of the trigger function) or none"),
-    cl::values(clEnumValN(UfInstantiate::Unary, "unary",
-                          "after each application (default)"),
-               clEnumValN(UfInstantiate::None, "none", "manual only")),
-    cl::init(UfInstantiate::Unary), sea::helpPageOnly, cl::cat(catUf));
-static cl::opt<uint64_t> ufInstancesWarn(
-    "uf-instances-warn",
-    cl::desc("Warn uf.instances-large above this many triggered instances; "
-             "0: never; default 1000 (untuned)"),
-    cl::init(1000), sea::helpPageOnly, cl::cat(catUf));
-static cl::opt<uint64_t> ufInstanceSizeWarn(
-    "uf-instance-size-warn",
-    cl::desc("Warn uf.instance-size-large for a triggered axiom with more "
-             "ops in requires / when / ensures; 0: never; default 64 "
-             "(untuned)"),
-    cl::init(64), sea::helpPageOnly, cl::cat(catUf));
 
 static cl::opt<bool>
     vcFoldTopEqs("vc-fold-top-eqs",
@@ -996,7 +834,7 @@ static expr::CanonicalSums::NegForm canonNegForm() {
   case CanonNeg::Sub:
     return NF::Sub;
   case CanonNeg::Auto:
-    return backend == Backend::Yices ? NF::Sub : NF::Bvnot;
+    return solveOptions.backend == Backend::Yices ? NF::Sub : NF::Bvnot;
   case CanonNeg::Bvnot:
     break;
   }
@@ -1463,21 +1301,16 @@ static void settleResult(int rc) {
     printResultNow("unknown", rc);
 }
 
-static cl::opt<unsigned>
-    solveTimeout("timeout",
-                 cl::desc("Solver check wall-clock limit, s (not VC "
-                          "generation; expiry: unknown); 0 (default): none"),
-                 cl::init(0), cl::value_desc("seconds"), sea::helpMain,
-                 cl::cat(catSolve));
-
 /// Warning vc.solve-timeout: the solve of the query ended at a limit
 /// (\p limit, as text). Says the backend and the limit, the query's size and
 /// arithmetic shape (\p shape: the census of --arith-stats, one walk of the
 /// query after the solve) and where to look next: the --agent topics, and the
 /// nla profile for nonlinear operations under z3 without int-blasting, and
 /// --ackermannize=off when the Ackermann lowering (\p ackOn) made the query.
+/// \p backend and \p z3Params are those of the solve.
 static void warnSolveLimit(const sea::ArithStats::Brief &shape,
-                           const std::string &limit, bool ackOn) {
+                           const std::string &limit, bool ackOn,
+                           Backend backend, ArrayRef<std::string> z3Params) {
   using K = sea::ArithStats;
   const uint64_t nonconst = shape.byKind[K::NonConst];
   const uint64_t ite = shape.byKind[K::IteNum] + shape.byKind[K::IteSym];
@@ -1519,12 +1352,6 @@ static cl::opt<unsigned> memLimit(
     "mem-limit",
     cl::desc("Memory limit, GB (RLIMIT_AS + solver limits); 0 (default): none"),
     cl::init(0), cl::value_desc("GB"), sea::helpMain, cl::cat(catSolve));
-
-static cl::opt<bool>
-    vcgenOnly("vcgen-only",
-              cl::desc("Generate and check the VC, print statistics; no "
-                       "solver; default off"),
-              cl::init(false), sea::helpMain, cl::cat(catSmt2));
 
 // --reach (lib/VC/Reach.cpp): reachability of check sites or blocks, not
 // the safety query
@@ -2416,7 +2243,7 @@ static void memLimitExhaustAddressSpace() {
     gOut->emit(res);
     gResultPrinted = true;
   }
-  raw_ostream &os = queryOut() && !gOut->jsonl() ? errs() : vout();
+  raw_ostream &os = smt2Options.queryOut() && !gOut->jsonl() ? errs() : vout();
   printStats(os, [&](sea::stats::Report &r) {
     sea::stats::Line &l = r.line("budget")
                               .value("hit")
@@ -2714,12 +2541,6 @@ static int fail(const Twine &msg) {
   return 1;
 }
 
-static cl::list<std::string> solverUnbuilt(
-    "x-solver-unbuilt", cl::Hidden, cl::CommaSeparated,
-    cl::desc("Test only: the lemma engine check takes these solvers as not "
-             "built (lemma.engine-unavailable)"),
-    cl::cat(catSolve));
-
 /// The engines and z3 parameters of the lemmas whose obligation asserts
 /// (sea.lemma) are in \p program (docs/design/LemmaJobs.md, section 5),
 /// before any pass. Under \p reach no assert is checked: nothing to do.
@@ -2732,7 +2553,12 @@ static cl::list<std::string> solverUnbuilt(
 ///    obligation), merged with --z3-param (the lemma's keys win); else
 ///    warnings lemma.z3-params-unused (one query) / lemma.z3-params-ignored
 ///    (--split-asserts, a part without engine under a solver not z3).
-static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
+/// \p z3Params: the z3 parameters of the run, those of --z3-param; the
+/// merged ones when the lemma's are applied.
+static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach,
+                                  bool splitAsserts,
+                                  const sea::vcrun::SolveOptions &solve,
+                                  std::vector<std::string> &z3Params) {
   struct Use {
     std::string engine;
     std::vector<std::string> z3Params;
@@ -2763,7 +2589,7 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
                       "line's solver options");
     return success();
   }
-  const std::string solver = sea::solver::backendName(backend);
+  const std::string solver = sea::solver::backendName(solve.backend);
   for (auto &[lemma, u] : uses) {
     if (u.engine.empty())
       continue;
@@ -2771,7 +2597,7 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
                 : u.engine == "bitwuzla" ? Backend::Bitwuzla
                                          : Backend::Z3;
     if (!sea::solver::available(b) ||
-        llvm::is_contained(solverUnbuilt, u.engine)) {
+        llvm::is_contained(solve.unbuilt, u.engine)) {
       sea::diag::error(
           "lemma.engine-unavailable",
           "lemma @" + lemma + " has engine " + u.engine +
@@ -2783,7 +2609,7 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
               "); no other solver proves its obligation");
       return failure();
     }
-    if (!splitAssertsOpt && u.engine != solver) {
+    if (!splitAsserts && u.engine != solver) {
       sea::diag::error(
           "lemma.engine-mismatch",
           "lemma @" + lemma + " has engine " + u.engine +
@@ -2804,9 +2630,9 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
   // a part of --split-asserts is one query of the job that made it, which
   // warned for all its parts and passed the lemma's parameters on argv
   const bool isPart = program->hasAttr(sea::kSplitAssertAttr);
-  if (splitAssertsOpt) {
+  if (splitAsserts) {
     // the parts of a lemma with engine z3 run z3 whatever the job's solver
-    if (!z3Family() && llvm::any_of(uses, [](auto &u) {
+    if (!solve.z3Family() && llvm::any_of(uses, [](auto &u) {
           return !u.second.z3Params.empty() && u.second.engine.empty();
         }))
       sea::diag::warn("lemma.z3-params-ignored",
@@ -2825,7 +2651,7 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
     return success();
   }
   const std::vector<std::string> &lemmaParams = uses.front().second.z3Params;
-  if (!z3Family()) {
+  if (!solve.z3Family()) {
     if (!isPart)
       sea::diag::warn("lemma.z3-params-ignored",
                       "a lemma has z3_params, but the solver is not z3: "
@@ -2854,9 +2680,7 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach) {
     }
     merged.push_back(kv);
   }
-  z3Params.clear();
-  for (std::string &kv : merged)
-    z3Params.push_back(std::move(kv));
+  z3Params = std::move(merged);
   return success();
 }
 
@@ -3243,8 +3067,8 @@ int main(int argc, char **argv) {
   sea::diag::setFormat(outputOptions.format);
   if (!diagKindPrefix.empty())
     sea::diag::setKindPrefix(diagKindPrefix);
-  for (const std::string &kv :
-       llvm::concat<std::string>(yicesParams, yicesConfig)) {
+  for (const std::string &kv : llvm::concat<std::string>(
+           solveOptions.yicesParams, solveOptions.yicesConfig)) {
     auto [k, v] = StringRef(kv).split('=');
     if (k.empty() || v.empty()) {
       return fail("--yices-param / --yices-config wants key=value, got '" + kv +
@@ -3257,7 +3081,7 @@ int main(int argc, char **argv) {
           gOut->flush();
       },
       z3MemoutHit);
-  for (const std::string &kv : z3Params) {
+  for (const std::string &kv : solveOptions.z3Params) {
     auto [k, v] = StringRef(kv).split('=');
     if (k.empty() || v.empty()) {
       return fail("--z3-param wants key=value, got '" + kv + "'");
@@ -3270,9 +3094,9 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  if (z3AigMaxMemory.getNumOccurrences()) {
+  if (solveOptions.z3AigMaxMemory.getNumOccurrences()) {
     // z3 reads a name case-insensitively, `-` as `_`
-    if (llvm::any_of(z3Params, [](const std::string &kv) {
+    if (llvm::any_of(solveOptions.z3Params, [](const std::string &kv) {
           std::string k = StringRef(kv).split('=').first.lower();
           llvm::replace(k, '-', '_');
           return k == "tactic.qfbv.aig.max_memory";
@@ -3285,10 +3109,12 @@ int main(int argc, char **argv) {
     }
     std::string perr;
     if (!sea::z3SetGlobalParam("tactic.qfbv.aig.max_memory",
-                               std::to_string(z3AigMaxMemory), perr)) {
-      sea::diag::error("smt.z3-param", "z3 rejects --z3-aig-max-memory=" +
-                                           std::to_string(z3AigMaxMemory) +
-                                           ": " + perr);
+                               std::to_string(solveOptions.z3AigMaxMemory),
+                               perr)) {
+      sea::diag::error("smt.z3-param",
+                       "z3 rejects --z3-aig-max-memory=" +
+                           std::to_string(solveOptions.z3AigMaxMemory) + ": " +
+                           perr);
       return 1;
     }
   }
@@ -3301,10 +3127,11 @@ int main(int argc, char **argv) {
   }
   // --smt2 / --terms in text: stdout is the query, so every statistic and
   // info line of the emitter goes to stderr (the query is written to outs())
-  sea::out::Emitter emitter(
-      queryOut() && outputOptions.format == sea::out::Format::Text ? errs()
-                                                                   : outs(),
-      outputOptions.format);
+  sea::out::Emitter emitter(smt2Options.queryOut() && outputOptions.format ==
+                                                          sea::out::Format::Text
+                                ? errs()
+                                : outs(),
+                            outputOptions.format);
   gOut = &emitter;
   sea::log::setFormat(outputOptions.format);
   // --mlir-timing: reported on stderr when main returns
@@ -3316,7 +3143,7 @@ int main(int argc, char **argv) {
   // statistics: stderr under --smt2 (stdout is the query), unless jsonl
   // (the query is a record then)
   auto statOut = [&]() -> raw_ostream & {
-    return queryOut() && !emitter.jsonl() ? errs() : vout();
+    return smt2Options.queryOut() && !emitter.jsonl() ? errs() : vout();
   };
   // the version first, so that every output (and bug report) carries it
   statOut() << "tool.version: " << sea::versionString() << "\n";
@@ -3325,19 +3152,20 @@ int main(int argc, char **argv) {
 #ifndef WITH_YICES2
   // Yices is optional at build time (SEA_ENABLE_YICES); release binaries
   // from v0.5.0 link it (docs/Release.md)
-  if (backend == Backend::Yices || !yicesParams.empty() ||
-      !yicesConfig.empty() || !yicesLogic.empty() || memLimitPlantYices)
+  if (solveOptions.backend == Backend::Yices ||
+      !solveOptions.yicesParams.empty() || !solveOptions.yicesConfig.empty() ||
+      !solveOptions.yicesLogic.empty() || memLimitPlantYices)
     return fail("this sea-vc was built without Yices: --solver=yices and "
                 "--yices-* are unavailable (configure with "
                 "-DSEA_ENABLE_YICES=ON -DYICES2_ROOT=<install>)");
 #endif
-  if (smt2Dialect.getNumOccurrences() && !z3Family())
+  if (smt2Options.dialect.getNumOccurrences() && !solveOptions.z3Family())
     return fail("--smt2-dialect needs --solver=z3 or arena (z3's printer; "
                 "Bitwuzla prints its own query)");
-  if (vcgenOnly && queryOut())
+  if (smt2Options.vcgenOnly && smt2Options.queryOut())
     return fail("--vcgen-only runs no solver; --smt2 / --terms print the "
                 "solver's query: use one");
-  if (smt2 && terms)
+  if (smt2Options.smt2 && smt2Options.terms)
     return fail("--smt2 and --terms both print the query: use one");
   if (reachOpt.getNumOccurrences() && reachOpt != "off") {
     std::string error;
@@ -3468,7 +3296,7 @@ int main(int argc, char **argv) {
     if (failed(sea::readCorpus(c, reachCorpusEntries, error)))
       return fail("--reach-corpus: " + error);
   }
-  if (reach && (queryOut() || vcgenOnly))
+  if (reach && (smt2Options.queryOut() || smt2Options.vcgenOnly))
     return fail("--reach runs its own queries: not with --smt2, --terms or "
                 "--vcgen-only");
   if (vcFoldTopEqs && reach)
@@ -3487,15 +3315,17 @@ int main(int argc, char **argv) {
                 ptrCompanion == CompanionMode::Check))
     return fail("--reach: --ptr-companion=assume|check is not supported "
                 "(use exact or off)");
-  if (reach && reachRlimit && !z3Family())
+  if (reach && reachRlimit && !solveOptions.z3Family())
     return fail("--reach-rlimit is a z3 limit (--solver=z3 or arena)");
-  if (backend != Backend::Arena &&
-      (arenaEffort.getNumOccurrences() || arenaDropDefs.getNumOccurrences() ||
-       !arenaSolverLog.empty()))
+  if (solveOptions.backend != Backend::Arena &&
+      (solveOptions.arenaEffort.getNumOccurrences() ||
+       solveOptions.arenaDropDefs.getNumOccurrences() ||
+       !solveOptions.arenaLog.empty()))
     return fail("--arena-effort, --arena-drop-defs and --arena-log need "
                 "--solver=arena");
-  if (arenaEffort != "full" && arenaEffort != "fast")
-    return fail("--arena-effort: full or fast, not '" + arenaEffort + "'");
+  if (solveOptions.arenaEffort != "full" && solveOptions.arenaEffort != "fast")
+    return fail("--arena-effort: full or fast, not '" +
+                solveOptions.arenaEffort + "'");
   if (memLimitPlant && !memLimit)
     return fail("--mem-limit-plant needs --mem-limit");
   if (!memLimitPlantPhase.empty() && !memLimit)
@@ -3563,7 +3393,7 @@ int main(int argc, char **argv) {
     }
     // z3's own accounting (MB), before any z3 context exists; an explicit
     // --z3-param=memory_max_size=<MB> wins
-    if (llvm::none_of(z3Params, [](const std::string &kv) {
+    if (llvm::none_of(solveOptions.z3Params, [](const std::string &kv) {
           return StringRef(kv).starts_with("memory_max_size=");
         }))
       Z3_global_param_set("memory_max_size",
@@ -3729,11 +3559,11 @@ int main(int argc, char **argv) {
     const bool hasTriggers =
         llvm::any_of(module->getOps<sea::LemmaOp>(),
                      [](sea::LemmaOp l) { return bool(l.getTrigger()); });
-    if (hasTriggers && ufInstantiate == UfInstantiate::None)
+    if (hasTriggers && ufOptions.instantiate == UfInstantiate::None)
       sea::diag::warn("uf.trigger-unused",
                       "axioms marked `trigger` and --uf-instantiate=none: "
                       "only their sea.apply instances are used");
-    if (hasTriggers && ufInstantiate == UfInstantiate::Unary) {
+    if (hasTriggers && ufOptions.instantiate == UfInstantiate::Unary) {
       // the calls of a trigger function with a linked body (a sea.uf
       // declaration --link-override-uf replaced) stay until after the
       // lowering of lemmas: they are applications for the triggers, whose
@@ -3752,8 +3582,8 @@ int main(int argc, char **argv) {
           })))
         return 1;
       sea::AxiomInstantiateOptions io;
-      io.maxInstances = ufInstancesWarn;
-      io.maxSize = ufInstanceSizeWarn;
+      io.maxInstances = ufOptions.instancesWarn;
+      io.maxSize = ufOptions.instanceSizeWarn;
       FailureOr<sea::AxiomInstanceCounts> n =
           sea::instantiateAxioms(*module, io);
       if (failed(n))
@@ -3769,9 +3599,10 @@ int main(int argc, char **argv) {
     // tag exists; an axiom has no obligation (its applications are
     // instances, 9.2)
     for (sea::LemmaOp lemma : module->getOps<sea::LemmaOp>())
-      if (Operation *e = lemma.isAxiom() ? nullptr
-                                         : sea::firstUfApplication(
-                                               lemma, fpMath == FpMath::Uf)) {
+      if (Operation *e = lemma.isAxiom()
+                             ? nullptr
+                             : sea::firstUfApplication(
+                                   lemma, ufOptions.fpMath == FpMath::Uf)) {
         sea::diag::error("lemma.uf", sea::lemmaUfMessage(lemma.getSymName(), e),
                          e->getLoc());
         return 1;
@@ -4142,9 +3973,11 @@ int main(int argc, char **argv) {
         with = "--reach-programs";
         why = "it writes programs and answers no target";
       }
-      if (vcgenOnly || smt2 || !splitBool.empty() || !splitLeaves.empty() ||
-          splitAuto || splitCandidatesOpt) {
-        with = vcgenOnly ? "--vcgen-only" : smt2 ? "--smt2" : "--split*";
+      if (smt2Options.vcgenOnly || smt2Options.smt2 || !splitBool.empty() ||
+          !splitLeaves.empty() || splitAuto || splitCandidatesOpt) {
+        with = smt2Options.vcgenOnly ? "--vcgen-only"
+               : smt2Options.smt2    ? "--smt2"
+                                     : "--split*";
         why = "no answer to check the cuts after";
       }
       if (!with.empty()) {
@@ -4370,7 +4203,10 @@ int main(int argc, char **argv) {
   // 5), read on the obligation asserts (sea.lemma) of the program before
   // any pass: the same for a module, a file lowered by sea-lower-lemmas and a
   // part
-  if (program && failed(lemmaEngines(program, reach)))
+  std::vector<std::string> z3Params(solveOptions.z3Params.begin(),
+                                    solveOptions.z3Params.end());
+  if (program && failed(lemmaEngines(program, reach, splitAssertsOpt,
+                                     solveOptions, z3Params)))
     return 1;
   if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
        !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
@@ -4401,13 +4237,14 @@ int main(int argc, char **argv) {
   // the rules of the Ackermann and narrowing options (OptionRules.h): every
   // violated one is reported
   const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
-  const bool yicesOneShot =
-      backend == Backend::Yices &&
-      llvm::is_contained(yicesConfig, std::string("mode=one-shot"));
+  const bool yicesOneShot = solveOptions.backend == Backend::Yices &&
+                            llvm::is_contained(solveOptions.yicesConfig,
+                                               std::string("mode=one-shot"));
   const sea::vcrun::OptionCheck optionCheck(
       {ackOptions, narrowOptions, seam,
        /*seamWords=*/seamWords != WordsMode::Off,
-       /*noSolve=*/queryOut() || vcgenOnly, /*reach=*/reach,
+       /*noSolve=*/smt2Options.queryOut() || smt2Options.vcgenOnly,
+       /*reach=*/reach,
        /*yicesOneShot=*/yicesOneShot,
        /*split=*/splitOn || splitCandidatesOpt});
   for (const auto &violation : optionCheck.violations())
@@ -4417,14 +4254,15 @@ int main(int argc, char **argv) {
   const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
   const sea::vcrun::Checked<sea::vcrun::NarrowOptions> narrowOpts =
       optionCheck.narrow();
-  if (!z3Logic.empty()) {
-    if (backend != Backend::Z3)
+  if (!solveOptions.z3Logic.empty()) {
+    if (solveOptions.backend != Backend::Z3)
       return fail("--z3-logic needs --solver=z3");
     // the names the logic guard has a table for (LogicGuard.h): any other
     // is refused, since the guard could not check the query against it
     std::string why;
-    if (!sea::solver::parseLogic(z3Logic, why))
-      return fail("--z3-logic: unknown logic '" + z3Logic + "': " + why);
+    if (!sea::solver::parseLogic(solveOptions.z3Logic, why))
+      return fail("--z3-logic: unknown logic '" + solveOptions.z3Logic +
+                  "': " + why);
   }
   if (vcJoinCases && joinEncoding != sea::JoinEncoding::Ite)
     return fail("--vc-join-cases builds the ite joins: needs --vc-join=ite");
@@ -4463,7 +4301,7 @@ int main(int argc, char **argv) {
   if (lambdaMem && joinEncoding != sea::JoinEncoding::Ite)
     return fail("vc.lambda-join: --mem=lambda needs --vc-join=ite (an "
                 "equality of memories is not specified for lambdas)");
-  if (lambdaMem && backend != Backend::Z3)
+  if (lambdaMem && solveOptions.backend != Backend::Z3)
     return fail("vc.lambda-unsupported: --mem=lambda needs --solver=z3 "
                 "(the Yices and Bitwuzla marshalers refuse lambdas; the "
                 "arena takes bit-vectors only)");
@@ -4473,7 +4311,7 @@ int main(int argc, char **argv) {
     if (splitOn)
       return fail("--split-candidates lists split targets without solving: "
                   "not with --split, --split-leaves or --split-auto");
-    if (queryOut() || reach || lambdaMem)
+    if (smt2Options.queryOut() || reach || lambdaMem)
       return fail("--split-candidates: not with --smt2, --terms, --reach or "
                   "--mem=lambda");
     if (!seam)
@@ -4536,7 +4374,7 @@ int main(int argc, char **argv) {
     return fail(std::string("--vc-fold-concat-ite needs the fold of "
                             "--vc-fold-top-eqs (vc.fold-top-eqs-status: ") +
                 foldTopEqsStatus + ")");
-  if (splitOn && (queryOut() || reach || lambdaMem))
+  if (splitOn && (smt2Options.queryOut() || reach || lambdaMem))
     return fail("--split, --split-leaves and --split-auto: not with --smt2 "
                 "(use --split-smt2), --reach or --mem=lambda (nor --terms)");
   if (!splitPlant.empty() && splitPlant != "drop-case" &&
@@ -4668,8 +4506,8 @@ int main(int argc, char **argv) {
   // expand those eagerly anyway).
   // The arena backend gets the expansion too: its term layer has no
   // overflow predicate (a query with one would be arena-unsupported).
-  bool nativeMulOverflow =
-      backend != Backend::Yices && backend != Backend::Arena;
+  bool nativeMulOverflow = solveOptions.backend != Backend::Yices &&
+                           solveOptions.backend != Backend::Arena;
   // --check-inb: instrument, split, and run each part as a job of its own;
   // --split-asserts: split the program's own asserts, the same way
   // --split-asserts-only selects a part of --split-asserts (this is the
@@ -4890,7 +4728,7 @@ int main(int argc, char **argv) {
     // --split-asserts: the parts run the command line's solver, a part of
     // a lemma with an engine its engine (docs/design/LemmaJobs.md)
     if (splitAssertsOpt)
-      jo.solverName = sea::solver::backendName(backend);
+      jo.solverName = sea::solver::backendName(solveOptions.backend);
     // the parts' solver, not the job's: Yices gets the mul overflow
     // expansion (--split-asserts: the command line's). A lemma's part with
     // an engine that has the predicate keeps it through the job's
@@ -4947,7 +4785,7 @@ int main(int argc, char **argv) {
     jo.printRefs = printRefs;
     jo.keep = checkInb && checkInbKeep;
     // --vcgen-only: the parts and the manifest, no part run
-    jo.prepareOnly = vcgenOnly;
+    jo.prepareOnly = smt2Options.vcgenOnly;
     jo.lemmaObligations = lemmaObligationsAssumed;
     jo.ufAxiomLemmas = axiomInstances.size();
     jo.ufAxiomInstances = axiomInstanceCount;
@@ -5230,10 +5068,11 @@ int main(int argc, char **argv) {
       return WalkResult::interrupt();
     });
     if (ufCall) {
-      const char *arena = terms                       ? "--terms"
-                          : !rewriteLog.empty()       ? "--rewrite-log"
-                          : backend == Backend::Arena ? "--solver=arena"
-                                                      : nullptr;
+      const char *arena = smt2Options.terms     ? "--terms"
+                          : !rewriteLog.empty() ? "--rewrite-log"
+                          : solveOptions.backend == Backend::Arena
+                              ? "--solver=arena"
+                              : nullptr;
       if (arena) {
         sea::diag::error(
             "vc.uf-arena",
@@ -5247,12 +5086,13 @@ int main(int argc, char **argv) {
         return 1;
       }
     }
-    if (mathOp && fpMath == FpMath::Uf) {
+    if (mathOp && ufOptions.fpMath == FpMath::Uf) {
       // the arena paths take no function application
-      const char *arena = terms                       ? "--terms"
-                          : !rewriteLog.empty()       ? "--rewrite-log"
-                          : backend == Backend::Arena ? "--solver=arena"
-                                                      : nullptr;
+      const char *arena = smt2Options.terms     ? "--terms"
+                          : !rewriteLog.empty() ? "--rewrite-log"
+                          : solveOptions.backend == Backend::Arena
+                              ? "--solver=arena"
+                              : nullptr;
       if (arena) {
         sea::diag::error(
             "vc.uf-arena",
@@ -5287,10 +5127,12 @@ int main(int argc, char **argv) {
     });
     if (fpOp) {
       std::string name = fpOp->getName().getStringRef().str();
-      if (terms || (backend != Backend::Z3 && backend != Backend::Bitwuzla)) {
-        std::string who = terms                       ? "--terms"
-                          : backend == Backend::Yices ? "--solver=yices"
-                                                      : "--solver=arena";
+      if (smt2Options.terms || (solveOptions.backend != Backend::Z3 &&
+                                solveOptions.backend != Backend::Bitwuzla)) {
+        std::string who = smt2Options.terms ? "--terms"
+                          : solveOptions.backend == Backend::Yices
+                              ? "--solver=yices"
+                              : "--solver=arena";
         sea::diag::error(
             "vc.fp-solver",
             name + " is encoded with floating-point terms, which " + who +
@@ -5301,7 +5143,7 @@ int main(int argc, char **argv) {
             fpOp->getLoc());
         return 1;
       }
-      if (backend == Backend::Bitwuzla && bf16Op) {
+      if (solveOptions.backend == Backend::Bitwuzla && bf16Op) {
         sea::diag::error(
             "vc.fp-solver",
             bf16Op->getName().getStringRef().str() +
@@ -5314,15 +5156,15 @@ int main(int argc, char **argv) {
         return 1;
       }
       std::string why;
-      if (!z3Logic.empty()) {
+      if (!solveOptions.z3Logic.empty()) {
         std::optional<sea::solver::LogicTheories> L =
-            sea::solver::parseLogic(z3Logic, why);
+            sea::solver::parseLogic(solveOptions.z3Logic, why);
         if (L && !L->fp) {
           sea::diag::error("vc.fp-logic",
                            name +
                                " is encoded with floating-point terms: "
                                "--z3-logic=" +
-                               z3Logic +
+                               solveOptions.z3Logic +
                                " has no FP theory (ALL, or a logic naming "
                                "FP: QF_FP, QF_BVFP, QF_ABVFP)",
                            fpOp->getLoc());
@@ -6174,7 +6016,7 @@ int main(int argc, char **argv) {
       }
     } watchRun(efac, sem);
     sem.setAddressMode(addressMode);
-    sem.setFpMathUf(fpMath == FpMath::Uf);
+    sem.setFpMathUf(ufOptions.fpMath == FpMath::Uf);
     sem.setUfCalls(program
                        .walk([](sea::CallOp c) {
                          return sea::ufCallee(c) ? WalkResult::interrupt()
@@ -6340,7 +6182,8 @@ int main(int argc, char **argv) {
                         "whole VC");
     }
     if (iteCensus) {
-      printIteStats(*iteCensus, program, queryOut() && !gOut->jsonl());
+      printIteStats(*iteCensus, program,
+                    smt2Options.queryOut() && !gOut->jsonl());
       iteStatsDone = true;
     }
     SEA_PHASE_END(encodePhase)
@@ -7301,13 +7144,13 @@ int main(int argc, char **argv) {
           }
         }
       const expr::UfAckermann::Stats t = ufAck.total();
-      if (t.constraints > ufPairsWarn)
+      if (t.constraints > ufOptions.pairsWarn)
         sea::diag::warn(
             "vc.uf-pairs-large",
             Twine(t.constraints) +
                 " functional-consistency constraints of uninterpreted "
                 "functions (vc.ackermann-uf), above --uf-pairs-warn=" +
-                Twine(unsigned(ufPairsWarn)) +
+                Twine(unsigned(ufOptions.pairsWarn)) +
                 " (--uf-pairs-warn): raise the option to silence this, or "
                 "reduce the number of distinct arguments the functions are "
                 "applied to (many distinct arguments make many pairs, each a "
@@ -7334,7 +7177,7 @@ int main(int argc, char **argv) {
     configure(ack);
     ack.analyze(query);
     const bool ackOn =
-        sea::vcrun::lowersQuery(ackOpts, ack.hasStore(), backend);
+        sea::vcrun::lowersQuery(ackOpts, ack.hasStore(), solveOptions.backend);
     // of this run, for the reports: its counters, or null
     const sea::vcrun::Lowered ackLowered = ackOn ? &ack.stats() : nullptr;
     // --eq-audit: the constrained pairs (of the lowering itself, or of a
@@ -7612,7 +7455,7 @@ int main(int argc, char **argv) {
       sea::ArithStats census(query, origins);
       census.emit([&](const sea::out::Record &rec) {
         // with --smt2 (text) the statistics go to stderr
-        if (queryOut() && !gOut->jsonl())
+        if (smt2Options.queryOut() && !gOut->jsonl())
           errs() << rec.text << "\n";
         else
           gOut->emit(rec);
@@ -7626,17 +7469,17 @@ int main(int argc, char **argv) {
     // ignore it)
     sea::solver::SolverConfig solverConfig;
     solverConfig.kindPrefix = "vc.";
-    solverConfig.yicesLogic = yicesLogic;
-    solverConfig.yicesConfig = yicesConfig;
-    solverConfig.yicesParams = yicesParams;
-    solverConfig.z3PlantError = z3PlantError;
+    solverConfig.yicesLogic = solveOptions.yicesLogic;
+    solverConfig.yicesConfig = solveOptions.yicesConfig;
+    solverConfig.yicesParams = solveOptions.yicesParams;
+    solverConfig.z3PlantError = solveOptions.z3PlantError;
     solverConfig.naryBv = solverNarySums;
     // --solver=arena: the rewrite's switches, and its counts over every
     // check of the run (printed after the solve or the reach targets)
-    solverConfig.arenaFast = arenaEffort == "fast";
-    solverConfig.arenaDropDefs = arenaDropDefs;
-    solverConfig.arenaLog = arenaSolverLog;
-    if (backend == Backend::Arena)
+    solverConfig.arenaFast = solveOptions.arenaEffort == "fast";
+    solverConfig.arenaDropDefs = solveOptions.arenaDropDefs;
+    solverConfig.arenaLog = solveOptions.arenaLog;
+    if (solveOptions.backend == Backend::Arena)
       solverConfig.arenaStats = std::make_shared<sea::solver::ArenaStats>();
     auto printArenaStats = [&]() {
       if (!solverConfig.arenaStats)
@@ -7644,8 +7487,8 @@ int main(int argc, char **argv) {
       const sea::solver::ArenaStats &a = *solverConfig.arenaStats;
       sea::stats::Report r;
       r.line("arena.config")
-          .kv("effort", arenaEffort.getValue())
-          .kv("drop-defs", arenaDropDefs ? 1 : 0)
+          .kv("effort", solveOptions.arenaEffort.getValue())
+          .kv("drop-defs", solveOptions.arenaDropDefs ? 1 : 0)
           .kv("tactic", a.tactic.empty() ? "none" : a.tactic);
       r.line("arena.checks").value(a.checks).brunch(sea::stats::Brunch::Value);
       r.line("arena.rewrite-time")
@@ -7679,28 +7522,29 @@ int main(int argc, char **argv) {
       if (limits) {
         // --z3-tactic: the solver of the verdict only (SeaHorn's BmcEngine,
         // Bmc.cc:38-43, set it globally)
-        config.z3Logic = z3Logic;
+        config.z3Logic = solveOptions.z3Logic;
         // --smt2 prints the query and never checks it (the z3 dialect
         // declares ALL, LogicGuard.h's wrong sat is a check's): no guard
-        config.z3LogicGuard = !smt2;
+        config.z3LogicGuard = !smt2Options.smt2;
         // --solver=arena: the tactic of the solve after the rewrite (postblast:
         // z3's qfbv stage after the bit-blast; --z3-tactic replaces it,
         // aig / bitblast / default or an expression)
-        if (backend == Backend::Arena)
-          config.arenaTactic =
-              z3Tactic.getNumOccurrences() ? z3Tactic.getValue() : "postblast";
-        else if (z3Tactic != "default") {
-          config.z3Tactic = z3Tactic;
-          config.z3SatEuf =
-              z3Tactic == "sat" || StringRef(z3Tactic).ends_with("sat)");
+        if (solveOptions.backend == Backend::Arena)
+          config.arenaTactic = solveOptions.z3Tactic.getNumOccurrences()
+                                   ? solveOptions.z3Tactic.getValue()
+                                   : "postblast";
+        else if (solveOptions.z3Tactic != "default") {
+          config.z3Tactic = solveOptions.z3Tactic;
+          config.z3SatEuf = solveOptions.z3Tactic == "sat" ||
+                            StringRef(solveOptions.z3Tactic).ends_with("sat)");
         }
-        l.timeoutMs = timeoutMs ? timeoutMs : solveTimeout * 1000;
+        l.timeoutMs = timeoutMs ? timeoutMs : solveOptions.timeout * 1000;
         // z3 and Yices: the process limit only (RLIMIT_AS; z3's global
         // memory_max_size, set at start-up)
-        if (backend == Backend::Bitwuzla)
+        if (solveOptions.backend == Backend::Bitwuzla)
           l.memMB = uint64_t(memLimit) * 1024;
       }
-      return sea::solver::makeSolver(efac, backend, l, config);
+      return sea::solver::makeSolver(efac, solveOptions.backend, l, config);
     };
     // The premises (A-SEP, A-NULL, A-NOWRAP) are assumed and reported, not
     // checked. A static out-of-object access (no alternative inside its
@@ -7836,7 +7680,7 @@ int main(int argc, char **argv) {
     // --vcgen-only: no solver at all
     std::unique_ptr<sea::solver::Solver> solver;
     // --terms: the query is written by the term writer, no solver
-    if (!vcgenOnly && !terms) {
+    if (!smt2Options.vcgenOnly && !smt2Options.terms) {
       solver = makeSolver(/*limits=*/true);
       if (!solver)
         return Status::Error;
@@ -7887,7 +7731,7 @@ int main(int argc, char **argv) {
               path,
               [&](llvm::raw_ostream &os) {
                 unrollBoundComment(os);
-                ps->to_smt_lib(os, smt2Dialect);
+                ps->to_smt_lib(os, smt2Options.dialect);
                 return success();
               },
               "vc.split-smt2", "--split-smt2")))
@@ -8320,14 +8164,14 @@ int main(int argc, char **argv) {
       // Yices runs its checks without a time limit (warned below)
       auto mkCheckSolver = [&]() -> std::unique_ptr<sea::solver::Solver> {
         sea::solver::Limits cl;
-        if (backend != Backend::Yices)
+        if (solveOptions.backend != Backend::Yices)
           cl.timeoutMs = ms;
         cl.rlimit = seamCheckRlimit;
         sea::solver::SolverConfig cc = solverConfig;
         cc.z3Relevancy0Push = true;
-        return sea::solver::makeSolver(efac, auxBackend(), cl, cc);
+        return sea::solver::makeSolver(efac, solveOptions.auxBackend(), cl, cc);
       };
-      if (backend == Backend::Yices && ms)
+      if (solveOptions.backend == Backend::Yices && ms)
         sea::diag::warn("seam.check-no-timeout",
                         "--seam-check-timeout is not supported for Yices: "
                         "its checks run without a time limit");
@@ -8391,7 +8235,7 @@ int main(int argc, char **argv) {
             // vacuous if the premise were unsat, so it is not run, and the
             // firing is never valid
             const bool viaRlimit =
-                auxBackend() == Backend::Z3 &&
+                solveOptions.auxBackend() == Backend::Z3 &&
                 hitRlimit(*cs, seamCheckRlimit, seamCheckTimeout,
                           pwatch.seconds());
             if (fillBytes) {
@@ -8476,7 +8320,7 @@ int main(int argc, char **argv) {
         }
         if (res != sea::solver::SolverResult::SAT) {
           ++unknown;
-          const bool viaRlimit = auxBackend() == Backend::Z3 &&
+          const bool viaRlimit = solveOptions.auxBackend() == Backend::Z3 &&
                                  hitRlimit(*cs, seamCheckRlimit,
                                            seamCheckTimeout, qwatch.seconds());
           if (viaRlimit)
@@ -8537,7 +8381,7 @@ int main(int argc, char **argv) {
         limits.rlimit = rlimit;
         // the solver's default configuration (no push): the obligations are
         // bit-vector arithmetic that its preprocessing settles
-        return sea::solver::makeSolver(efac, auxBackend(), limits,
+        return sea::solver::makeSolver(efac, solveOptions.auxBackend(), limits,
                                        solverConfig);
       };
       // no timeout is set: a canceled check ran out of the rlimit
@@ -8552,7 +8396,7 @@ int main(int argc, char **argv) {
         runChecks.narrowUnproven += check.unknown + check.unexpressible;
       return check.complete;
     };
-    if (terms) {
+    if (smt2Options.terms) {
       // the query of the solver, in the arena term format
       // (docs/design/ArenaFormat.md): z3's predicates outside the format
       // (mul overflow, bvredor / bvredand) in their exact portable form
@@ -8570,7 +8414,7 @@ int main(int argc, char **argv) {
       expr::arena::TermsError terr;
       expr::arena::TermsWritten tw;
       if (!expr::arena::writeExprTerms(ts, efac, {ps.front()}, true, terr, &tw,
-                                       termsArrays)) {
+                                       smt2Options.termsArrays)) {
         if (terr.kind == "terms.not-bv")
           sea::diag::error(
               "vc.terms-not-bv",
@@ -8614,7 +8458,7 @@ int main(int argc, char **argv) {
       runEqAudit();
       return Answer::None;
     }
-    if (smt2) {
+    if (smt2Options.smt2) {
       // the block ids of each guard (kBlockIdsAttr), as SMT-LIB comments:
       // `; sea.block-ids <guard> <id>,<id>...` (utils/query-diff.py's
       // Skolem hints); none for a program without them
@@ -8638,14 +8482,14 @@ int main(int argc, char **argv) {
         sea::out::Record rec("smt2");
         raw_string_ostream qs(rec.text);
         unrollBoundComment(qs);
-        solver->to_smt_lib(qs, smt2Dialect);
+        solver->to_smt_lib(qs, smt2Options.dialect);
         blockIdLines(qs);
         if (StringRef(rec.text).ends_with("\n"))
           rec.text.pop_back();
         gOut->emit(rec);
       } else {
         unrollBoundComment(outs());
-        solver->to_smt_lib(outs(), smt2Dialect);
+        solver->to_smt_lib(outs(), smt2Options.dialect);
         blockIdLines(outs());
       }
       gOut->flush();
@@ -8739,7 +8583,7 @@ int main(int argc, char **argv) {
       splitPart.ackConstraints = ack.stats().constraints;
       splitPart.dag = expr::dagSize(query);
     }
-    if (vcgenOnly) {
+    if (smt2Options.vcgenOnly) {
       // the VC is generated and checked; no solver of the query (and none
       // of the check on the run's solver: --seam-check). --eq-audit runs:
       // its checks are its own z3 instance with their own timeout, on terms
@@ -8764,7 +8608,7 @@ int main(int argc, char **argv) {
           return;
         sea::solver::Limits rl;
         rl.rlimit = reachRlimit;
-        rl.timeoutMs = solveTimeout * 1000;
+        rl.timeoutMs = solveOptions.timeout * 1000;
         sea::solver::setLimits(s, rl, solverConfig);
       };
       // a retry a model asked for (withModel returned kReachRerun)
@@ -8843,10 +8687,10 @@ int main(int argc, char **argv) {
       };
       // z3 says `canceled` for both limits: the rlimit unless the check took
       // the time of --timeout
-      if (z3Family())
+      if (solveOptions.z3Family())
         hooks.reasonUnknown = [](sea::solver::Solver &s,
                                  double sec) -> std::string {
-          if (hitRlimit(s, reachRlimit, solveTimeout, sec))
+          if (hitRlimit(s, reachRlimit, solveOptions.timeout, sec))
             return "rlimit";
           return s.reason_unknown();
         };
@@ -8929,7 +8773,7 @@ int main(int argc, char **argv) {
     bool relaxTimedOut = false; // --ack-relax: --timeout of the loop expired
     if (ran(plan.relax, ackLowered)) {
       std::optional<sea::vcrun::RelaxStep::Solved> solved = relaxStep.solve(
-          query, backend, solveTimeout, solveClock,
+          query, solveOptions.backend, solveOptions.timeout, solveClock,
           [&](unsigned timeoutMs) {
             return makeSolver(/*limits=*/true, timeoutMs);
           },
@@ -8942,7 +8786,8 @@ int main(int argc, char **argv) {
       sea::stats::Report r;
       relaxStep.reportRounds(r);
       r.print(vout(), outputOptions.brunchStats);
-      if (!consistencyRun && failed(relaxStep.writeQuery(*solver, smt2Dialect)))
+      if (!consistencyRun &&
+          failed(relaxStep.writeQuery(*solver, smt2Options.dialect)))
         return Status::Error;
     } else {
       res = solver->check();
@@ -8954,7 +8799,7 @@ int main(int argc, char **argv) {
     // read once: the log, solve-time and the split line show one value
     const double solveSec = solveClock.seconds();
     SEA_LOG(logSolve, sea::log::Flow)
-        .kv("backend", sea::solver::backendName(backend))
+        .kv("backend", sea::solver::backendName(solveOptions.backend))
         .kv("result", res == sea::solver::SolverResult::SAT     ? "sat"
                       : res == sea::solver::SolverResult::UNSAT ? "unsat"
                                                                 : "unknown")
@@ -8971,29 +8816,30 @@ int main(int argc, char **argv) {
       // the solver's lines; BRUNCH_STAT solve-time only
       sea::stats::Report r;
       r.line("solve-time").seconds(solveSec).brunch(sea::stats::Brunch::Value);
-      if (backend == Backend::Z3 && z3Tactic != "default")
-        r.line("solver.z3-tactic").value(z3Tactic);
-      if (backend == Backend::Z3 && !z3Logic.empty())
-        r.line("solver.z3-logic").value(z3Logic);
-      if (backend == Backend::Z3)
+      if (solveOptions.backend == Backend::Z3 &&
+          solveOptions.z3Tactic != "default")
+        r.line("solver.z3-tactic").value(solveOptions.z3Tactic);
+      if (solveOptions.backend == Backend::Z3 && !solveOptions.z3Logic.empty())
+        r.line("solver.z3-logic").value(solveOptions.z3Logic);
+      if (solveOptions.backend == Backend::Z3)
         for (const std::string &kv : z3Params)
           r.line("solver.z3-param").value(kv);
       // z3's peak allocation in this process (MB), and the limit of the
       // QF_BV tactic's steps after bit-blasting (warning
       // smt.aig-limit-exceeded, sea::z3NoteTacticSatCheck); not after a
       // memory-out (z3 is at its limit, and the outcome says so)
-      if (z3Family() && solver->reason_unknown() != "memout")
+      if (solveOptions.z3Family() && solver->reason_unknown() != "memout")
         if (std::optional<uint64_t> mb = solver->statistic("max memory")) {
           auto &l = r.line("smt.z3-max-memory-mb").value(*mb);
           if (std::optional<uint64_t> lim = sea::z3AigMaxMemory())
             l.kv("aig-max-memory", *lim);
         }
-      if (backend == Backend::Yices) {
-        if (!yicesLogic.empty())
-          r.line("solver.yices-logic").value(yicesLogic);
-        for (const std::string &kv : yicesConfig)
+      if (solveOptions.backend == Backend::Yices) {
+        if (!solveOptions.yicesLogic.empty())
+          r.line("solver.yices-logic").value(solveOptions.yicesLogic);
+        for (const std::string &kv : solveOptions.yicesConfig)
           r.line("solver.yices-config").value(kv);
-        for (const std::string &kv : yicesParams)
+        for (const std::string &kv : solveOptions.yicesParams)
           r.line("solver.yices-param").value(kv);
       }
       // the solver's answer; the run's `result:` is the settled one (a sat
@@ -9016,14 +8862,14 @@ int main(int argc, char **argv) {
       // consistency query (one query, not a split part, a --reach run or
       // a cut check, whose unsat answers are settled elsewhere)
       const bool withInstances = !sem.axiomSidePositions().empty();
-      const char *skipped = !withInstances || !ufAxiomsConsistency ? nullptr
-                            : splitOn                              ? "split"
-                            : unrollCheckCuts ? "unroll-check-cuts"
-                            : checkOn || narrowOpts->check || auditOn
-                                ? "check-mode"
-                                : nullptr;
+      const char *skipped =
+          !withInstances || !ufOptions.axiomsConsistency ? nullptr
+          : splitOn                                      ? "split"
+          : unrollCheckCuts                              ? "unroll-check-cuts"
+          : checkOn || narrowOpts->check || auditOn      ? "check-mode"
+                                                         : nullptr;
       const bool consistencyDue =
-          withInstances && ufAxiomsConsistency && !skipped;
+          withInstances && ufOptions.axiomsConsistency && !skipped;
       if (skipped)
         vout() << "uf.axioms-consistency: skipped reason=" << skipped << "\n";
       if (!consistencyDue)
@@ -9044,10 +8890,12 @@ int main(int argc, char **argv) {
       std::string why = solver->reason_unknown();
       const bool timedOut =
           relaxTimedOut ||
-          (solveTimeout && (why == "timeout" ||
-                            decidingSec.value_or(solveSec) >= solveTimeout));
-      const bool memHit = memLimit && !timedOut &&
-                          (why == "memout" || backend == Backend::Bitwuzla);
+          (solveOptions.timeout &&
+           (why == "timeout" ||
+            decidingSec.value_or(solveSec) >= solveOptions.timeout));
+      const bool memHit =
+          memLimit && !timedOut &&
+          (why == "memout" || solveOptions.backend == Backend::Bitwuzla);
       {
         // each line's BRUNCH_STAT line right after it
         sea::stats::Report r;
@@ -9106,7 +8954,7 @@ int main(int argc, char **argv) {
       if (limitHit) {
         std::string limit;
         if (timedOut)
-          limit = "--timeout=" + std::to_string(solveTimeout) + " s" +
+          limit = "--timeout=" + std::to_string(solveOptions.timeout) + " s" +
                   (relaxTimedOut ? " (the --ack-relax rounds)" : "");
         else if (why == "timeout")
           limit = "the solver's own time or resource limit (reason: timeout)";
@@ -9114,7 +8962,7 @@ int main(int argc, char **argv) {
           limit = "the solver's resource limit (reason: " + why + ")";
         warnSolveLimit(
             sea::ArithStats(query, origins, /*withConds=*/false).brief(), limit,
-            ackOn && ack.stats().lowered > 0);
+            ackOn && ack.stats().lowered > 0, solveOptions.backend, z3Params);
       } else if (!memHit) {
         sea::diag::warn("vc.unknown",
                         "the solver returned unknown" +
