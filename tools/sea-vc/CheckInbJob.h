@@ -513,12 +513,12 @@ inline void partArguments(llvm::ArrayRef<const char *> args,
       "split-asserts-dir", "split-asserts-max-time", "split-asserts-log",
       "split-asserts-only", "recover-asserts", "abstract-in",
       "recover-asserts-markers", "program", "format", "vcgen-only", "config",
-      "link", "link-override-uf", "lower", "lower-opt", "lower-disable",
-      "range-fold", "expand-memmove", "box-all-expand", "merge-witnesses",
-      "place-in", "place-out", "symbolic-size", "max-symbolic-size",
-      "place-slots", "place-redzone", "ptr-meta-addr", "ptr-meta-root",
-      "widen-memory", "widen-memory-report", "widen-memory-per-class",
-      "ptr-mode", "ptr-int-idiom",
+      "config-out", "show-config", "link", "link-override-uf", "lower",
+      "lower-opt", "lower-disable", "range-fold", "expand-memmove",
+      "box-all-expand", "merge-witnesses", "place-in", "place-out",
+      "symbolic-size", "max-symbolic-size", "place-slots", "place-redzone",
+      "ptr-meta-addr", "ptr-meta-root", "widen-memory", "widen-memory-report",
+      "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
@@ -675,6 +675,11 @@ inline llvm::StringRef fpPartSolver(llvm::StringRef solver,
 
 /// The manifest's format version: 1. Fields are only ever added.
 constexpr unsigned kManifestVersion = 1;
+
+/// The parts' solver and read-only arrays, with why: `check-inb.solver:`.
+inline std::string solverText(const JobOptions &o) {
+  return o.solverName + " (" + o.solverReason + ") ro-arrays=" + o.roArraysNote;
+}
 
 /// The job's answer \p v: to JobOptions::emitResult, else a `result:` record
 inline void emitJobResult(const JobOptions &o, out::Emitter &out,
@@ -1503,8 +1508,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .str(
             "ro_arrays_reason",
             llvm::StringRef(o.roArraysNote).split(' ').second.trim("()").str());
-    rec.text = ("check-inb.solver: " + o.solverName + " (" + o.solverReason +
-                ") ro-arrays=" + o.roArraysNote);
+    rec.text = "check-inb.solver: " + solverText(o);
     if (fpParts) {
       // the array mode of those parts: uf unless the command line gave one
       std::string fpRo = "uf";

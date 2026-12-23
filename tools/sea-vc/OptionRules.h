@@ -25,6 +25,7 @@
 #define SEA_VC_TOOL_OPTIONRULES_H
 
 #include "AckRules.h"
+#include "ConfigRules.h"
 #include "EncodeRules.h"
 #include "GivenOptions.h"
 #include "JobRules.h"
@@ -44,8 +45,8 @@ namespace sea::vcrun {
 
 /// In the order of the reports.
 inline constexpr llvm::ArrayRef<OptionRule> ruleGroups[] = {
-    solveRules,  lowerRules, reachRules, jobRules,
-    encodeRules, ackRules,   splitRules};
+    configRules, solveRules,  lowerRules, reachRules,
+    jobRules,    encodeRules, ackRules,   splitRules};
 
 /// Options of which every rule holds.
 template <typename Options>

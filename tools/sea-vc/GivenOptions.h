@@ -13,6 +13,7 @@
 
 #include "AckOptions.h"
 #include "ChecksOptions.h"
+#include "ConfigOptions.h"
 #include "EncodeOptions.h"
 #include "LowerOptions.h"
 #include "MemLimitOptions.h"
@@ -52,6 +53,7 @@ private:
 
 /// What the rules read.
 struct GivenOptions {
+  const ConfigOptions &config;
   const SolveOptions &solve;
   const Smt2Options &smt2;
   const MemLimitOptions &memLimit;

@@ -58,7 +58,17 @@
 
 - `sea-vc` reads response files (`@file`) once, before it looks for
   `--config`: a `--config` in one is now read, and was ignored without a word
-  before.
+  before. A `--config <file>` with a blank inside a config file, also ignored
+  before, is an error (write `@<file>`).
+- New: `sea-vc --show-config` prints the options given, where each comes from
+  (the command line or a `--config` file), which are overridden, and what
+  they decide, then exits; `=all` adds the defaults. When the options break a
+  rule it prints them before the errors.
+- New: `sea-vc --config-out=<file>` writes the record of a run: its options as
+  a file that `--config` reads, and as comments the replay command, the
+  versions, the hashes of the inputs and what the run chose. Options that
+  write files are comments, so that a replay keeps the results of the run
+  (docs/agents/sea-vc/config.md).
 - Fix: `sea-vc --check-inb` and `--split-asserts` refuse an option value with
   a newline or `<CFGDIR>` (`vc.config-value`). The parts read another value,
   or other options, from their `parts.cfg`.

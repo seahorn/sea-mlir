@@ -15,6 +15,7 @@
 
 struct VcOptions {
   llvm::cl::OptionCategory category{"sea-vc: test"};
+  sea::vcrun::ConfigOptions config{category};
   sea::vcrun::SolveOptions solve{category};
   sea::vcrun::Smt2Options smt2{category};
   sea::vcrun::MemLimitOptions memLimit{category, category};
@@ -35,9 +36,9 @@ struct VcOptions {
   sea::vcrun::ReachOptions reach{category};
 
   sea::vcrun::GivenOptions given(bool memWatch = false) const {
-    return {solve,  smt2,   memLimit, watch, slow,      lower,      unroll,
-            memory, encode, replay,   seam,  seamCheck, seamReport, ack,
-            narrow, checks, split,    reach, memWatch};
+    return {config, solve,  smt2,   memLimit, watch, slow,      lower,
+            unroll, memory, encode, replay,   seam,  seamCheck, seamReport,
+            ack,    narrow, checks, split,    reach, memWatch};
   }
 };
 

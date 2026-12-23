@@ -150,6 +150,7 @@
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include "ConfigRecord.h"
 #include "CutCheck.h"
 
 using namespace mlir;
@@ -215,7 +216,8 @@ static cl::OptionCategory *const helpPageCategories[] = {
     &catOutput, &catSlow,      &catConfig, &catUf};
 
 // the options, one struct per group (<Group>Options.h)
-static sea::vcrun::InputOptions inputOptions{catSolve, catUf, catConfig};
+static sea::vcrun::InputOptions inputOptions{catSolve, catUf};
+static sea::vcrun::ConfigOptions configOptions{catConfig};
 static sea::vcrun::OutputOptions outputOptions{catOutput};
 static sea::vcrun::SolveOptions solveOptions{catSolve};
 static sea::vcrun::UfOptions ufOptions{catUf};
@@ -278,6 +280,14 @@ static bool gSplitRun = false;
 /// text lines of stdout (stat records under --format=jsonl)
 static raw_ostream &vout() { return gOut->lines(); }
 
+/// --config-out: the record of the run; set in main
+static sea::vcrun::ReplayRecord *gReplayRecord = nullptr;
+/// The lines of \p r marked as choices go to the record.
+static void recordChoices(const sea::stats::Report &r) {
+  if (gReplayRecord)
+    gReplayRecord->chose(r);
+}
+
 /// The lines \p add adds to a report, on \p os (BRUNCH_STAT lines with
 /// --brunch-stats)
 static void printStats(raw_ostream &os,
@@ -285,6 +295,7 @@ static void printStats(raw_ostream &os,
   sea::stats::Report r;
   add(r);
   r.print(os, outputOptions.brunchStats);
+  recordChoices(r);
 }
 /// The same on vout(): the text lines, or the stat records of jsonl.
 static void printStats(llvm::function_ref<void(sea::stats::Report &)> add) {
@@ -1212,12 +1223,13 @@ static std::vector<std::string> profileDirs(const char *argv0) {
 /// --config: takes the --config options out of \p argv (response files read)
 /// and returns the arguments to parse: argv[0], each config's options in order,
 /// then the rest of the command line (cl::opt keeps the last value: later
-/// configs, then the command line, win). \p loaded gets the resolved paths.
-/// False (after a diagnostic) if a config cannot be found or read.
+/// configs, then the command line, win). \p loaded gets the configs; \p fs
+/// opens the files. False (after a diagnostic) if a config cannot be found or
+/// read.
 static bool expandConfigs(ArrayRef<const char *> argv, StringSaver &saver,
-                          BumpPtrAllocator &alloc,
+                          BumpPtrAllocator &alloc, vfs::FileSystem &fs,
                           SmallVectorImpl<const char *> &out,
-                          std::vector<std::string> &loaded) {
+                          std::vector<sea::vcrun::ConfigSource> &loaded) {
   SmallVector<StringRef> names;
   SmallVector<const char *> rest;
   bool positional = false;
@@ -1277,14 +1289,14 @@ static bool expandConfigs(ArrayRef<const char *> argv, StringSaver &saver,
     if (dirs.empty())
       dirs = profileDirs(argv[0]);
     SmallVector<StringRef> searchDirs(dirs.begin(), dirs.end());
-    cl::ExpansionContext ectx(alloc, cl::tokenizeConfigFile);
+    cl::ExpansionContext ectx(alloc, cl::tokenizeConfigFile, &fs);
     ectx.setSearchDirs(searchDirs);
     if (Error e = ectx.readConfigFile(saver.save(path.str()), out)) {
       sea::diag::error("vc.config-read",
                        "--config=" + name + ": " + toString(std::move(e)));
       return false;
     }
-    loaded.push_back(std::string(path));
+    loaded.push_back({name.str(), std::string(path), out.size() - 1});
     // a later error follows the last --format read so far: this config's
     // (and the earlier ones'), unless the command line has one
     SmallVector<const char *> known(std::next(out.begin()), out.end());
@@ -1322,6 +1334,35 @@ static void printSolverVersions(raw_ostream &os) {
 #else
   os << "  bitwuzla: not built (--solver=bitwuzla disabled)\n";
 #endif
+}
+
+/// What the options alone decide. The keys are those of the run's own lines,
+/// which replace these in the record once it prints them; only vc.simplify has
+/// none.
+static std::vector<sea::vcrun::Choice>
+optionChoices(const sea::vcrun::GivenOptions &given,
+              const sea::vcrun::OptionCheck &check, const RunMode &mode) {
+  std::vector<sea::vcrun::Choice> choices{
+      {"vc.simplify", given.normalizes() ? "on" : "off"},
+      {"vc.fold-top-eqs-status", given.foldTopEqsStatus()}};
+  if (!check.violations().empty())
+    return choices;
+  const sea::vcrun::AckPlan plan(check, mode);
+  const expr::Ackermannizer::Stats lowered;
+  const std::pair<const char *, sea::vcrun::Reason> features[] = {
+      {"vc.ack-own", plan.own},
+      {"vc.ack-arm", plan.arm},
+      {"vc.cells-plan", plan.cells},
+      {"vc.ack-relax", plan.relax},
+      {"vc.narrow", plan.narrow}};
+  for (auto [key, planned] : features)
+    if (sea::vcrun::asked(planned))
+      choices.emplace_back(
+          key, sea::vcrun::text(sea::vcrun::settled(
+                   planned, given.ack.lower == sea::vcrun::AckMode::Off
+                                ? nullptr
+                                : &lowered)));
+  return choices;
 }
 
 static int fail(const Twine &msg) {
@@ -1806,9 +1847,11 @@ int main(int argc, char **argv) {
   // they are: it meets the error too, and reports it.
   BumpPtrAllocator configAlloc;
   StringSaver configSaver(configAlloc);
+  sea::vcrun::ReadFiles configFiles;
   SmallVector<const char *> typed(argv, argv + argc);
   {
-    cl::ExpansionContext ectx(configAlloc, cl::TokenizeGNUCommandLine);
+    cl::ExpansionContext ectx(configAlloc, cl::TokenizeGNUCommandLine,
+                              &configFiles);
     if (Error e = ectx.expandResponseFiles(typed)) {
       consumeError(std::move(e));
       typed.assign(argv, argv + argc);
@@ -1822,8 +1865,9 @@ int main(int argc, char **argv) {
           .value_or(sea::out::Format::Text));
   // --config files: their options first, then the command line's
   SmallVector<const char *> args;
-  std::vector<std::string> configsLoaded;
-  if (!expandConfigs(typed, configSaver, configAlloc, args, configsLoaded))
+  std::vector<sea::vcrun::ConfigSource> configsLoaded;
+  if (!expandConfigs(typed, configSaver, configAlloc, configFiles, args,
+                     configsLoaded))
     return 1;
   sea::setVersionPrinter("sea-vc", printSolverVersions);
   // the library's options: --log / --log-file under output (--log with a
@@ -1836,6 +1880,10 @@ int main(int argc, char **argv) {
   for (auto &[name, opt] : cl::getRegisteredOptions()) {
     if (name == "log" || name == "log-file")
       opt->addCategory(catOutput);
+    if (name == "log-file" || name == "info-output-file" ||
+        name == "crash-diagnostics-dir" || name == "mlir-print-ir-tree-dir" ||
+        name.starts_with("mlir-pass-pipeline-")) // the crash reproducers
+      sea::vcrun::writesFile.apply(*opt);
     if (name == "log") // one line; the full text: docs/agents/sea-vc/output.md
       opt->setDescription("Select logs: <tag|prefix.*|*>[:level],... "
                           "(--log=help lists the tags); default none");
@@ -1900,29 +1948,64 @@ int main(int argc, char **argv) {
   auto statOut = [&]() -> raw_ostream & {
     return smt2Options.queryOut() && !emitter.jsonl() ? errs() : vout();
   };
-  // the version first, so that every output (and bug report) carries it
-  statOut() << "tool.version: " << sea::versionString() << "\n";
-  for (const std::string &p : configsLoaded)
-    statOut() << "vc.config: " << p << "\n";
   // the rules between the options (OptionRules.h): every violated one is
   // reported, before the input is read
   const bool memWatchOn = logMem.on(sea::log::Flow) || watchOptions.maxNodes ||
                           watchOptions.maxRss || !watchOptions.testHit.empty();
   const sea::vcrun::GivenOptions given{
-      solveOptions,           smt2Options,   memLimitOptions,
-      watchOptions,           slowOptions,   lowerOptions,
-      unrollOptions,          memoryOptions, encodeOptions,
-      replayOptions,          seamOptions,   seamCheckOptions,
-      seamReportOptions,      ackOptions,    narrowOptions,
-      checksOptions,          splitOptions,  reachOptions,
+      configOptions,          solveOptions,      smt2Options,   memLimitOptions,
+      watchOptions,           slowOptions,       lowerOptions,  unrollOptions,
+      memoryOptions,          encodeOptions,     replayOptions, seamOptions,
+      seamCheckOptions,       seamReportOptions, ackOptions,    narrowOptions,
+      checksOptions,          splitOptions,      reachOptions,
       /*memWatch=*/memWatchOn};
   const sea::vcrun::OptionCheck optionCheck(given);
-  for (const auto &violation : optionCheck.violations()) {
-    if (violation.rule->kind)
-      sea::diag::error(violation.rule->kind, violation.error);
-    else
-      (void)fail(violation.error);
+  auto reportViolations = [&]() {
+    for (const auto &violation : optionCheck.violations()) {
+      if (violation.rule->kind)
+        sea::diag::error(violation.rule->kind, violation.error);
+      else
+        (void)fail(violation.error);
+    }
+  };
+  // --config-out, --show-config: the options given, and what they decide
+  const ArrayRef<const char *> expanded = ArrayRef(args).drop_front();
+  sea::vcrun::RunMode startMode;
+  startMode.premises = seamOptions.premises;
+  startMode.stride = ackOptions.stride;
+  startMode.companion = memoryOptions.ptrCompanion;
+  if (configOptions.shows()) {
+    sea::out::Emitter config(outs(), outputOptions.format);
+    const bool shown = sea::vcrun::showConfig(
+        config, sea::vcrun::GivenLines(expanded, configsLoaded),
+        optionChoices(given, optionCheck, startMode),
+        configOptions.show == "all");
+    reportViolations();
+    return shown && optionCheck.violations().empty() ? 0 : 1;
   }
+  // the version first, so that every output (and bug report) carries it
+  statOut() << "tool.version: " << sea::versionString() << "\n";
+  for (const sea::vcrun::ConfigSource &c : configsLoaded)
+    statOut() << "vc.config: " << c.path << "\n";
+  // before the rules: a command line they refuse can be sent on too
+  sea::vcrun::ReplayRecord replayRecord;
+  if (configOptions.records()) {
+    std::string solvers;
+    raw_string_ostream solverStream(solvers);
+    printSolverVersions(solverStream);
+    if (!replayRecord.start(configOptions.out, inputOptions.file,
+                            ArrayRef<const char *>(argv + 1, argv + argc),
+                            sea::vcrun::GivenLines(expanded, configsLoaded),
+                            configFiles.names, solvers,
+                            /*refused=*/!optionCheck.violations().empty()))
+      return 1;
+    replayRecord.chose(optionChoices(given, optionCheck, startMode));
+    gReplayRecord = &replayRecord;
+  }
+  struct ClearRecord {
+    ~ClearRecord() { gReplayRecord = nullptr; }
+  } clearRecord;
+  reportViolations();
   if (!optionCheck.violations().empty())
     return 1;
   const sea::vcrun::Checked<sea::vcrun::AckOptions> ackOpts = optionCheck.ack();
@@ -2582,7 +2665,7 @@ int main(int argc, char **argv) {
           return 1;
         cutList = std::move(*cs);
       }
-      sea::cutcheck::jobArguments(ArrayRef(args).drop_front(), cutArgs);
+      sea::cutcheck::jobArguments(expanded, cutArgs);
       cutLateArgs.assign(unrollOptions.cutQueryArgs.begin(),
                          unrollOptions.cutQueryArgs.end());
       if (!unrollOptions.cutQueryArgs.empty())
@@ -2905,7 +2988,7 @@ int main(int argc, char **argv) {
     // options of the job itself, so a part runs the same from any directory and
     // with any profile path
     {
-      sea::checkinb::partArguments(ArrayRef(args).drop_front(), jo.partArgs);
+      sea::checkinb::partArguments(expanded, jo.partArgs);
 #ifdef WITH_YICES2
       constexpr bool haveYices = true;
 #else
@@ -2917,6 +3000,9 @@ int main(int argc, char **argv) {
       if (checksOptions.inb)
         sea::checkinb::partDefaults(jo.partArgs, haveYices, jo.solverName,
                                     jo.solverReason, jo.roArraysNote, ignored);
+      if (gReplayRecord && checksOptions.inb)
+        gReplayRecord->chose(
+            {{"check-inb.solver", sea::checkinb::solverText(jo)}});
       // once, at the job: z3-only options given with another solver
       if (!ignored.empty())
         sea::diag::warn("check-inb.z3-option-ignored",
@@ -4826,7 +4912,8 @@ int main(int argc, char **argv) {
       using sea::stats::Brunch;
       r.line("vc.ptr-mode")
           .value(addressMode ? "address" : "opaque")
-          .brunch(Brunch::Value);
+          .brunch(Brunch::Value)
+          .choice();
       r.line("vc.int-to-ptr").value(intToPtr).brunch(Brunch::Value);
       r.line("vc.ptr-from-int-opaque")
           .value(sem.ptrFromIntOpaque())
@@ -5922,7 +6009,7 @@ int main(int argc, char **argv) {
       if (words)
         words->report(r, "words.");
       // --vc-fold-top-eqs: whether the fold ran (and why not)
-      r.line("vc.fold-top-eqs-status").value(foldTopEqsStatus);
+      r.line("vc.fold-top-eqs-status").value(foldTopEqsStatus).choice();
       if (foldTopEqsStats) {
         const sea::FoldTopEqsStats &f = *foldTopEqsStats;
         r.line("vc.fold-top-eqs")
@@ -5946,7 +6033,7 @@ int main(int argc, char **argv) {
             .kv("defs", trailDefs)
             .kv("rounds", trailElim.rounds());
       }
-      r.line("vc.ackermann").value(ackOn ? "on" : "off");
+      r.line("vc.ackermann").value(ackOn ? "on" : "off").choice();
       if (ackOn)
         ack.stats().report(r, "vc.ackermann-",
                            sea::vcrun::strideReport(plan.stride));
@@ -5963,6 +6050,7 @@ int main(int argc, char **argv) {
               .kv("reads", ack.stats().reads);
         else
           l.value("off-ackermann");
+        l.choice();
       }
       ownStep.report(r, ackLowered);
       armStep.report(r, ackLowered);
@@ -6002,7 +6090,8 @@ int main(int argc, char **argv) {
             .kv("inner", encodeOptions.canonicalSumsInner ==
                                  expr::CanonicalSums::InnerForm::SharedLeaf
                              ? "shared-leaf"
-                             : "flatten");
+                             : "flatten")
+            .choice();
         r.line("vc.canonical-sums-sums").value(canonStats->sums);
         r.line("vc.canonical-sums-changed").value(canonStats->sumsChanged);
         r.line("vc.canonical-sums-leaves").value(canonStats->leaves);
@@ -6084,7 +6173,8 @@ int main(int argc, char **argv) {
             .value("zero")
             .kv("intact", "syntax")
             .kv("unchecked", pm.unchecked)
-            .kv("aligned-ptr-writes", pm.alignedPtrWrites);
+            .kv("aligned-ptr-writes", pm.alignedPtrWrites)
+            .choice();
       if (pm.restsOnIntCopyInb()) {
         vcAssumes.site(Name::PtrIntCopyInb, "checked", pm.checked);
         vcAssumes.site(Name::PtrIntCopyInb, "int-loads", pm.intLoads);
@@ -6153,11 +6243,12 @@ int main(int argc, char **argv) {
           r.line("seam.premises")
               .value("assumed")
               .kv("accesses", sem.inbAccessCount())
-              .kv("conditions", sem.inbConditionCount());
+              .kv("conditions", sem.inbConditionCount())
+              .choice();
         else {
           // note: the run's fallback note, " (...)" or empty
           sea::stats::Line &l =
-              r.line("seam.premises").value("off").text(mode.note());
+              r.line("seam.premises").value("off").text(mode.note()).choice();
           // the lowering's drops rest on A-SEP all the same
           if (dropFreshInb)
             l.note("lowering: drop-fresh-memhavoc=" +
@@ -6199,6 +6290,7 @@ int main(int argc, char **argv) {
       sea::stats::Report r(sea::stats::Brunch::Derived);
       seamReport(r);
       r.print(os, outputOptions.brunchStats);
+      recordChoices(r);
     };
     // --eq-audit (tools/sea-vc/EqAudit.h): sampled undecided equalities,
     // each by the lowest level of facts that decides it. z3, with a timeout.
@@ -6621,6 +6713,7 @@ int main(int argc, char **argv) {
       {
         sea::stats::Report r;
         vcLines(r);
+        recordChoices(r);
         r.line("terms.nodes").value(tw.nodes);
         // the constructs written in their portable form
         llvm::SmallVector<std::string, 4> expanded;
@@ -6678,6 +6771,7 @@ int main(int argc, char **argv) {
         sea::stats::Report r;
         vcLines(r);
         r.print(statOut(), false);
+        recordChoices(r);
       }
       printSeamStats(statOut());
       if (!runSeamCheck() || !runNarrowCheck())
@@ -6720,6 +6814,7 @@ int main(int argc, char **argv) {
       sea::stats::Report r;
       vcLines(r);
       r.print(vout(), outputOptions.brunchStats);
+      recordChoices(r);
     }
     // the base registry (SeaM), in allocation order
     for (const expr::ObjectBase &o : vcgen.baseRegistry().objects()) {
@@ -8137,10 +8232,6 @@ int main(int argc, char **argv) {
       mode = std::move(*next);
     }
   };
-  RunMode startMode;
-  startMode.premises = seamOptions.premises;
-  startMode.stride = ackOpts->stride;
-  startMode.companion = memoryOptions.ptrCompanion;
   Status status = Status::Ok;
   if (splitOptions.candidates) {
     // --split-candidates: the pick run of --split-auto, listed; no split,
@@ -8351,7 +8442,7 @@ int main(int argc, char **argv) {
             splitTargets.push_back({sea::SplitTarget::Kind::Leaves, pick->value,
                                     nullptr, pick->name, "auto"});
             printStats([&](sea::stats::Report &r) {
-              r.line("split.auto-pick").value(pick->name);
+              r.line("split.auto-pick").value(pick->name).choice();
             });
           }
         }

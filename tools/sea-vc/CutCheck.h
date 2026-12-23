@@ -76,6 +76,8 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
       "x-diag-kind-prefix",
+      // the record is the run's
+      "config-out", "show-config",
       // the cut query assumes the program's asserts: no witness merging
       // (docs/design/WitnessMerge.md, "Assumed asserts")
       "merge-witnesses",

@@ -7,7 +7,8 @@
 //  names  every rule has a name of its own
 //  rules  each rule has a command line that violates it and no other rule,
 //         whose error names the line's first option, and one, with the
-//         mistake fixed, that violates none
+//         mistake fixed, that violates none, and none either without the
+//         options that write files, as a replay runs it
 //  alternatives  the same for each option and value a rule lists
 //  lists  a command line gets every error: of several rules in the order of
 //         the tables, of one rule for each value or option at fault
@@ -21,6 +22,7 @@
 // (a Release build does not export the instantiations from libSeaExpr).
 #include "OptionRules.h"
 #include "../Common/VcOptions.h"
+#include "OptionFiles.h"
 #include "OptionTokens.h"
 #include "sea/Expr/Expr.hh"
 #include <boost/functional/hash.hpp>
@@ -112,6 +114,9 @@ struct Case {
 #define CUTS "--unroll-check-cuts --unroll=3 --lower "
 
 static const Case cases[] = {
+    {"config-in-config", "--config=x", ""},
+    {"show-config-value", "--show-config=x", "--show-config=all"},
+    {"config-out-file", "--config-out=-", "--config-out=f"},
     {"yices-key-value", "--yices-config=mode", "--yices-config=mode=one-shot"},
     {"z3-key-value", "--z3-param=x", "--z3-param=x=1"},
     {"z3-aig-max-memory-twice",
@@ -398,6 +403,16 @@ static void testRules() {
     const std::string fixed = names(check(c.fixed));
     expect(fixed.empty(),
            "'" + llvm::Twine(c.fixed) + "' violates '" + fixed + "'");
+    // its replay (ConfigRecord.h) leaves out the options that write files
+    std::string replay;
+    for (llvm::StringRef word : llvm::split(c.fixed, ' ')) {
+      auto option =
+          cl::getRegisteredOptions().find(word.ltrim('-').split('=').first);
+      if (!word.empty() && !writesFile.on(*option->second))
+        replay += (word + " ").str();
+    }
+    const std::string left = names(check(replay));
+    expect(left.empty(), "'" + replay + "', a replay, violates '" + left + "'");
   }
   for (llvm::ArrayRef<OptionRule> group : ruleGroups)
     for (const OptionRule &rule : group)
@@ -418,6 +433,8 @@ struct Alternatives {
 
 /// Every option and value that a rule lists.
 static const Alternatives alternatives[] = {
+    {"config-out-file", "", "--config-out=|--config-out=-"},
+    {nullptr, "", "--config-out=./-|--show-config|--show-config=all"},
     {"yices-key-value", "",
      "--yices-param=x|--yices-config=x|--yices-param==x"},
     {"vcgen-only-query", "--vcgen-only ", "--smt2|--terms"},
