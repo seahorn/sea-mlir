@@ -74,6 +74,7 @@ llvm_config.add_tool_substitutions(
         "sea-stats-test",
         "sea-run-mode-test",
         "sea-ack-options-test",
+        "sea-option-rules-test",
         "sea-narrow-step-test",
         "sea-check-results-test",
         "sea-solver-factory-test",

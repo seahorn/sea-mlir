@@ -1,0 +1,17 @@
+// Every option of sea-vc, in every form it takes, is read back from what
+// --show-config and --config-out print. The options are those of the binary: a
+// new one that is not read back fails here, one that no value was found for
+// shows up in no-form, and one that names a file has to be marked readsFile or
+// writesFile (tools/sea-vc/OptionFiles.h).
+RUN: rm -rf %t && mkdir -p %t
+RUN: %python %S/Inputs/round-trip.py %sea_bin/sea-vc %t | FileCheck %s --match-full-lines
+CHECK: round-trip.no-form: agent debug-counter h help help-hidden help-list help-list-hidden help-page mlir-print-ir-after mlir-print-ir-before version
+// The marks: cl names the value of the two mlir options `string`, which the test
+// above does not see; so it would not see another such option without a mark.
+CHECK: round-trip.reads-files: abstract-in link place-in reach-corpus unroll-bounds
+CHECK: round-trip.writes-files: {{.*}} mlir-pass-pipeline-crash-reproducer {{.*}}mlir-print-ir-tree-dir {{.*}}
+CHECK: round-trip.checked: {{[2-9][0-9][0-9]}} options {{[2-9][0-9][0-9]}} forms
+CHECK-NOT: round-trip.FAIL{{.*}}
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

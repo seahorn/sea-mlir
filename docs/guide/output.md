@@ -68,6 +68,8 @@ claim your harness is intended to establish.
    ends in `vc.ackermann-inconsistent` (status 2).
 4. **`tool.version:`** and every `vc.config:` line. Record them with the
    verdict. The defaults are not tuned and can change between versions.
+   `--config-out=<file>` writes them with the options, in a file that
+   `--config` replays ([Config files](../agents/sea-vc/config.md#config-out)).
 
 ## Detailed output
 

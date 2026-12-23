@@ -41,7 +41,9 @@
 #include "sea/VC/Split.h"
 #include "sea/VC/VCGen.h"
 
+#include "AssertSelector.h"
 #include "CutCheck.h"
+#include "FileHash.h"
 #include "JobDirCleanup.h"
 #include "OptionTokens.h"
 
@@ -60,10 +62,10 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
-#include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -72,127 +74,6 @@
 #include <vector>
 
 namespace sea::checkinb {
-
-/// --split-asserts-only: which one assert to check, in the words of its
-/// `split-asserts.part` line. Fields separated by blanks, each
-/// `<key>=<value>` with key `name`, `at`, `inlined-at`, `conjunct` (the
-/// line's fields, compared as text), `ctx` (the unroll context, `[3,0]`,
-/// compared as a context) or `part` (the number after
-/// `split-asserts.part:`); a lone word without `=` is a name. An assert
-/// matches when every given field equals its own (an absent field of the
-/// assert, as `name` of an unnamed one or `ctx` of one not in an unrolled
-/// copy, matches nothing).
-///
-/// sea-vc --reach-only: the same syntax selects reach targets, in the words
-/// of their `reach:` line: `name`, `at`, `inlined-at` (of `at=`), `site`
-/// (the reach site) and `id` (SelectorKeys::Reach).
-struct AssertSelector {
-  /// the option's value, as given
-  std::string text;
-  std::optional<std::string> at, inlinedAt, name, conjunct, id;
-  /// ctx=, in ctxText's form (parsed and printed again)
-  std::optional<std::string> ctx;
-  std::optional<unsigned> part;
-  std::optional<int64_t> site;
-};
-
-/// The keys a selector may have: --split-asserts-only's (name, at,
-/// inlined-at, conjunct, ctx, part) or --reach-only's (name, at, inlined-at,
-/// site, id).
-enum class SelectorKeys { SplitAsserts, Reach };
-
-/// Parses \p s into \p sel; false with \p error on an empty selector, an
-/// unknown key, an empty value, a key given twice, a part / site that is
-/// no number or a ctx that is no non-empty context.
-inline bool
-parseAssertSelector(llvm::StringRef s, AssertSelector &sel, std::string &error,
-                    SelectorKeys keys = SelectorKeys::SplitAsserts) {
-  const bool reach = keys == SelectorKeys::Reach;
-  sel = AssertSelector();
-  sel.text = s.str();
-  llvm::SmallVector<llvm::StringRef> words;
-  s.split(words, ' ', -1, /*KeepEmpty=*/false);
-  if (words.empty()) {
-    error = "an empty selector";
-    return false;
-  }
-  for (llvm::StringRef w : words) {
-    w = w.trim();
-    if (w.empty())
-      continue;
-    auto [key, value] = w.split('=');
-    if (!w.contains('=')) {
-      value = key;
-      key = "name";
-    }
-    if (value.empty()) {
-      error = "'" + w.str() + "' has no value";
-      return false;
-    }
-    std::optional<std::string> *field = key == "name"         ? &sel.name
-                                        : key == "at"         ? &sel.at
-                                        : key == "inlined-at" ? &sel.inlinedAt
-                                        : key == "conjunct" && !reach
-                                            ? &sel.conjunct
-                                        : key == "id" && reach ? &sel.id
-                                                               : nullptr;
-    if (key == "site" && reach) {
-      int64_t n;
-      if (value.getAsInteger(10, n) || n < 0) {
-        error = "site=" + value.str() + " is no reach site";
-        return false;
-      }
-      if (sel.site) {
-        error = "site= given twice";
-        return false;
-      }
-      sel.site = n;
-      continue;
-    }
-    if (key == "ctx" && !reach) {
-      llvm::SmallVector<int64_t, 4> es;
-      if (mlir::failed(parseCtxText(value, es)) || es.empty()) {
-        error = "ctx=" + value.str() +
-                " is no unroll context (`[i,j,...]`, as on the "
-                "`split-asserts.part` line; an assert outside every "
-                "unrolled copy has no ctx=)";
-        return false;
-      }
-      if (sel.ctx) {
-        error = "ctx= given twice";
-        return false;
-      }
-      sel.ctx = ctxText(es);
-      continue;
-    }
-    if (key == "part" && !reach) {
-      unsigned n;
-      if (value.getAsInteger(10, n)) {
-        error = "part=" + value.str() + " is no part number";
-        return false;
-      }
-      if (sel.part) {
-        error = "part= given twice";
-        return false;
-      }
-      sel.part = n;
-      continue;
-    }
-    if (!field) {
-      error = "unknown field '" + key.str() + "' (the fields are " +
-              (reach ? "name=, at=, inlined-at=, site=, id="
-                     : "name=, at=, inlined-at=, conjunct=, ctx=, part=") +
-              "; a lone word is a name)";
-      return false;
-    }
-    if (*field) {
-      error = key.str() + "= given twice";
-      return false;
-    }
-    *field = value.str();
-  }
-  return true;
-}
 
 struct JobOptions {
   /// the job: the A-INB discharge (--check-inb: bounds checks instead of
@@ -621,10 +502,10 @@ inline int worseStatus(int a, int b) {
 /// own options and the lowering's dropped (a part is lowered already), and
 /// so are diagnostic output options (--log-file, crash reproducers, IR
 /// dumps): the job directory stays relocatable. An option that writes one
-/// file every part would share, when in effect, is refused (false, \p bad
-/// says which).
-inline bool partArguments(llvm::ArrayRef<const char *> args,
-                          std::vector<std::string> &out, std::string &bad) {
+/// file every part would share is turned off here, if it is given at all
+/// (sharedOutputs, JobRules.h): dropped too.
+inline void partArguments(llvm::ArrayRef<const char *> args,
+                          std::vector<std::string> &out) {
   // the job's own options, and the lowering's: a part is lowered already
   static const llvm::StringSet<> dropped = {
       "check-inb", "check-inb-dir", "check-inb-keep", "check-inb-static",
@@ -632,12 +513,12 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "split-asserts-dir", "split-asserts-max-time", "split-asserts-log",
       "split-asserts-only", "recover-asserts", "abstract-in",
       "recover-asserts-markers", "program", "format", "vcgen-only", "config",
-      "link", "link-override-uf", "lower", "lower-opt", "lower-disable",
-      "range-fold", "expand-memmove", "box-all-expand", "merge-witnesses",
-      "place-in", "place-out", "symbolic-size", "max-symbolic-size",
-      "place-slots", "place-redzone", "ptr-meta-addr", "ptr-meta-root",
-      "widen-memory", "widen-memory-report", "widen-memory-per-class",
-      "ptr-mode", "ptr-int-idiom",
+      "config-out", "show-config", "link", "link-override-uf", "lower",
+      "lower-opt", "lower-disable", "range-fold", "expand-memmove",
+      "box-all-expand", "merge-witnesses", "place-in", "place-out",
+      "symbolic-size", "max-symbolic-size", "place-slots", "place-redzone",
+      "ptr-meta-addr", "ptr-meta-root", "widen-memory", "widen-memory-report",
+      "widen-memory-per-class", "ptr-mode", "ptr-int-idiom",
       // the unrolling (a part is unrolled already; the loops file is the
       // run's) and the cut check (the job's, after the parts)
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
@@ -651,32 +532,16 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
       "mlir-print-ir-tree-dir", "crash-diagnostics-dir"};
   // options that write one file (or stdout) every part would share
   static const llvm::StringSet<> shared = {
-      "smt2",           "print-lowered", "seam-trail",     "ack-dump-pairs",
-      "ack-relax-smt2", "split-smt2",    "model-trail-out"};
-  return forEachOption(
-      args, [&](llvm::StringRef name, bool hasValue, const std::string &v) {
-        if (dropped.contains(name))
-          return true;
-        // a shared output option in effect: no value (a flag), or a value
-        // other than false / 0 / empty (a profile may turn one off)
-        auto inEffect = [&] {
-          if (!hasValue)
-            return true;
-          std::string lv = llvm::StringRef(v).lower();
-          return !(lv.empty() || lv == "false" || lv == "0");
-        };
-        if (shared.contains(name) && !inEffect())
-          return true;
-        if (shared.contains(name)) {
-          bad = "--" + name.str() +
-                " writes one output that every part would share; run it on a "
-                "part instead (the job directory: --check-inb-dir / "
-                "--split-asserts-dir, the manifest's argv)";
-          return false;
-        }
-        out.push_back(optionToken(name, hasValue, v));
-        return true;
-      });
+      "smt2", "print-lowered", "seam-trail", "ack-dump-pairs", "ack-relax-smt2",
+      "split-smt2", "model-trail-out", "arena-log", "x-arena-log",
+      // they need --seam-trail, --x-arena-log
+      "seam-trail-text", "x-arena-dumps", "x-arena-log-input-ref"};
+  forEachOption(args,
+                [&](llvm::StringRef name, bool hasValue, const std::string &v) {
+                  if (!dropped.contains(name) && !shared.contains(name))
+                    out.push_back(optionToken(name, hasValue, v));
+                  return true;
+                });
 }
 
 /// The defaults of the parts' solver (docs/design/CheckInb.md, "The parts'
@@ -694,15 +559,15 @@ inline bool partArguments(llvm::ArrayRef<const char *> args,
 /// --check-inb needs --ackermannize=off), the default follows L, which
 /// the logic guard holds every part to (sea/Expr/Smt/LogicGuard.h): L
 /// with UF keeps `uf`; L with arrays but no UF gets `--ro-arrays=array`
-/// (roNote `array (--z3-logic)`); L with neither is refused (false,
-/// \p error): every part that reads memory would fail. An explicit
+/// (roNote `array (--z3-logic)`); L with neither is refused before the job
+/// (check-inb-z3-logic, JobRules.h). An explicit
 /// --ro-arrays= wins (the guard refuses a part outside L). \p roNote: what
 /// happened to --ro-arrays. \p ignored: the z3-only options an explicit
 /// non-z3 solver ignores.
-inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
+inline void partDefaults(std::vector<std::string> &args, bool haveYices,
                          std::string &solver, std::string &reason,
-                         std::string &roNote, std::vector<std::string> &ignored,
-                         std::string &error) {
+                         std::string &roNote,
+                         std::vector<std::string> &ignored) {
   static const llvm::StringSet<> z3Only = {
       "z3-tactic",      "z3-logic",          "z3-param",
       "z3-plant-error", "z3-aig-max-memory", "seam-check-rlimit"};
@@ -719,7 +584,7 @@ inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
       hasRo = true;
     } else if (r.starts_with("--")) {
       auto [name, value] = r.drop_front(2).split('=');
-      // a value that leaves the option off (its default, as in sea-vc.cpp)
+      // a value that leaves the option off (its default, SolveOptions.h)
       // does not count: --z3-tactic=default, --z3-logic=, --z3-param=,
       // --z3-plant-error=false|0, --seam-check-rlimit=0
       bool neutral = false;
@@ -761,30 +626,19 @@ inline bool partDefaults(std::vector<std::string> &args, bool haveYices,
   if (solver == "z3" && !logic.empty()) {
     std::string why;
     theories = solver::parseLogic(logic, why);
-    if (!theories) {
-      error = "--z3-logic '" + logic + "': " + why;
-      return false;
-    }
+    assert(theories && "z3-logic-name");
   }
   if (hasRo)
     roNote = explicitRo + " (--ro-arrays)";
   else if (theories && !theories->uf && theories->arrays) {
     args.push_back("--ro-arrays=array");
     roNote = "array (--z3-logic)";
-  } else if (theories && !theories->uf) {
-    error = "--z3-logic=" + logic +
-            " admits neither arrays nor uninterpreted functions, and a part "
-            "that reads memory keeps it as one of them (--check-inb needs "
-            "--ackermannize=off; --ro-arrays=uf states read-only arrays as "
-            "functions): every such part would fail. Use a logic with A or "
-            "UF (QF_ABV, QF_UFBV, QF_AUFBV, ALL)";
-    return false;
   } else if (solver == "z3") {
+    assert((!theories || theories->uf) && "check-inb-z3-logic");
     args.push_back("--ro-arrays=uf");
     roNote = "uf (default)";
   } else
     roNote = "array (default)";
-  return true;
 }
 
 /// One part as the manifest describes it: everything an outside runner
@@ -822,13 +676,9 @@ inline llvm::StringRef fpPartSolver(llvm::StringRef solver,
 /// The manifest's format version: 1. Fields are only ever added.
 constexpr unsigned kManifestVersion = 1;
 
-/// The SHA-256 of a file, hex; empty if it cannot be read.
-inline std::string sha256Of(llvm::StringRef path) {
-  auto buf = llvm::MemoryBuffer::getFile(path);
-  if (!buf)
-    return "";
-  auto h = llvm::SHA256::hash(llvm::arrayRefFromStringRef((*buf)->getBuffer()));
-  return llvm::toHex(h, /*LowerCase=*/true);
+/// The parts' solver and read-only arrays, with why: `check-inb.solver:`.
+inline std::string solverText(const JobOptions &o) {
+  return o.solverName + " (" + o.solverReason + ") ro-arrays=" + o.roArraysNote;
 }
 
 /// The job's answer \p v: to JobOptions::emitResult, else a `result:` record
@@ -1658,8 +1508,7 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
         .str(
             "ro_arrays_reason",
             llvm::StringRef(o.roArraysNote).split(' ').second.trim("()").str());
-    rec.text = ("check-inb.solver: " + o.solverName + " (" + o.solverReason +
-                ") ro-arrays=" + o.roArraysNote);
+    rec.text = "check-inb.solver: " + solverText(o);
     if (fpParts) {
       // the array mode of those parts: uf unless the command line gave one
       std::string fpRo = "uf";
@@ -1990,28 +1839,25 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                << ": the options of every part (the "
                   "job's command line,\n# expanded and filtered; the "
                   "parts are lowered already)\n";
-            auto line = [&](llvm::StringRef a) {
-              // config-file syntax: a token with blanks, quotes, `#` or a
-              // backslash is quoted
-              if (a.find_first_of(" \t\"'#\\") == llvm::StringRef::npos) {
-                os << a << "\n";
-                return;
+            auto line = [&](const std::string &a) {
+              std::optional<std::string> l = configLine(a);
+              if (!l) {
+                diag::error("vc.config-value",
+                            "--" + pfx + ": " + a +
+                                ": a newline or <CFGDIR> in a value has no "
+                                "form in a config file (the parts' parts.cfg)");
+                return mlir::failure();
               }
-              os << '"';
-              for (char ch : a) {
-                if (ch == '"' || ch == '\\')
-                  os << '\\';
-                os << ch;
-              }
-              os << "\"\n";
+              os << *l << "\n";
+              return mlir::success();
             };
             for (const std::string &a : cfgArgs)
-              line(a);
+              if (mlir::failed(line(a)))
+                return mlir::failure();
             // the part is lowered: the pointer mode of the input, not of
             // the lowered program (sea-split-wide-access makes
             // addr.from_int)
-            line("--ptr-mode=" + o.ptrMode);
-            return mlir::success();
+            return line("--ptr-mode=" + o.ptrMode);
           },
           "vc." + pfx + "-dir", "--" + pfx + " parts.cfg")))
     return 1;

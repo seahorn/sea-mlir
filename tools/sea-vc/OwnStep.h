@@ -65,7 +65,7 @@ public:
   void report(stats::Report &r, Lowered lowered) const {
     if (!asked(planned))
       return;
-    r.line("vc.ack-own").value(text(settled(planned, lowered)));
+    r.line("vc.ack-own").value(text(settled(planned, lowered))).choice();
     if (!ran(planned, lowered))
       return;
     r.line("vc.ack-own-indices").value(table.byIndex.size());

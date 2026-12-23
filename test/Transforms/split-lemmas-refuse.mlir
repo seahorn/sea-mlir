@@ -16,7 +16,7 @@
 // A program lowered before is refused by the sea-vc jobs that drop the
 // program's asserts; main is such a program.
 // RUN: sea-opt %s --mlir-print-debuginfo --sea-split-lemmas=which=main -o %t.main.mlir
-// RUN: not sea-vc %t.main.mlir --lower --check-inb 2>&1 | FileCheck %s --check-prefix=JOB
+// RUN: not sea-vc %t.main.mlir --lower --seam --ackermannize=off --check-inb 2>&1 | FileCheck %s --check-prefix=JOB
 
 // The refusals of sea-split-lemmas (docs/design/LemmaJobs.md, "Refusals"):
 // errors before any output.

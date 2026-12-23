@@ -73,5 +73,7 @@ mechanism, including how to reduce on a solver-phase metric.
 ## Report
 
 A bug report has the version line, the exact command line with every
-`--config`, the exit status, and the reduced program. The reducer's
+`--config`, the exit status, and the reduced program. `sea-vc
+--config-out=<file>` writes the first two, with every option of the
+`--config` files ([Config files](sea-vc/config.md#config-out)). The reducer's
 modes, outcomes and patterns are on [The reducer](../reference/reducer.md).

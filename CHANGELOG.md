@@ -13,22 +13,125 @@
   `narrow-check*` lines of a retried run are printed only when it has an
   invalid check, between `check-retried-run: begin (<reason>)` and
   `check-retried-run: end`.
-- `sea-vc`: a command line that violates several of the conditions on
-  `--ack-own`, `--ack-arm`, `--ack-cells-plan`, `--ack-relax*`,
-  `--narrow-offsets` and `--narrow-check` gets an error for each (with
-  `--format=jsonl`, a record), no longer for the first one only. Those of
-  `--narrow-offsets`, and `--ack-relax` with a split, are now reported before
-  the errors about `--z3-logic`, `--vc-join-cases`, `--mem=lambda`,
-  `--split-candidates` and the other options checked after `--ack-*`. The
-  exit status is 1, as before.
+- `sea-vc`: a command line that breaks several rules between options (or
+  gives options values they do not take) gets an error for each (with
+  `--format=jsonl`, a record), no longer for the first one only. The exit
+  status is 1 and the wording is the same, as before. The rules are checked
+  before the input is read, so their errors come in a new order and before
+  an error about the input, a `--unroll-bounds` file or a `--z3-param` that
+  z3 rejects, and no pass has run or printed. In particular:
+  - the rules of `--x-arena-*`, `--reach-only`, `--abstract-in` and
+    `--vc-canonical-sums` with `--vc-defs` were checked during the run: a
+    run that ended before (`--vcgen-only`, `--max-nodes`) is now refused, and
+    so are `--check-inb` and `--split-asserts` with `--abstract-in`, which
+    they dropped, and with bad `--x-arena-*` options when no part is left to
+    solve;
+  - `tool.version` is printed before the errors about `--z3-param`,
+    `--yices-param`, `--yices-config` and `--z3-aig-max-memory`; `--agent`
+    and `--help-page` answer whatever these options say;
+  - the last value of an option counts: `--smt2 --smt2=false` is not refused
+    with `--check-inb` and `--split-asserts`, nor `--check-align
+    --check-align=false` or `--range-fold=check --range-fold=off` with
+    `--unroll-check-cuts`.
 - `sea-vc`: `--ack-own` with `--seam-words` prints `vc.ack-own:
   off-seam-words`, as `--ack-arm` does (see the fix below), and no
   `vc.ackermann-own-*`, `vc.ack-own-indices`, `vc.ack-own-boundary-indices`,
   `own-broken=` or `own-excused=`. It printed `on`, or `off-no-premises`
   without the premises.
+- `sea-vc`: `--check-inb` with `--terms` or `--split-candidates` is an error
+  that names the option, with exit status 1. No part gives an answer under
+  them, and a job with a part to solve ended with `result: unknown` and exit
+  status 3 without a reason. `--check-inb --vcgen-only --split-candidates`,
+  which wrote the parts and ended with exit status 0, is refused too.
+- `sea-vc`: `--split-asserts` with `--terms` or `--split-candidates` is an
+  error in the same way. A job with a part to solve ended with
+  `result: unknown` and exit status 3 without a reason; one with none gave
+  its verdict. `--split-asserts --vcgen-only --split-candidates`, which
+  wrote the parts and ended with exit status 0, is refused too.
+- `sea-vc`: `--arena-log` and `--x-arena-log` with `--split-asserts` or
+  `--check-inb`, and `--rewrite-log` with `--split-asserts`, are errors: run
+  it on one part. The parts run in the job's directory and each wrote the
+  same files: a relative prefix left no log (or one in a kept directory), an
+  absolute one the log of a single part, and nothing said so.
+- `sea-vc`: `--check-inb` and `--split-asserts` refuse an output file named
+  `0` or `false` (`--seam-trail=0`), as any other: these are names of files
+  in a run without a job. Only an empty name (`--seam-trail=`) is no file.
+- `sea-vc`: a negative `--mem-trace-interval` and `--mem-watch-step=0` are
+  errors also when no memory log or budget is on.
+- `sea-vc`: an option given without the option that makes it act is an error
+  (`--<x> needs --<y>`), with exit status 1; it was ignored without a word.
+  At a value that asks for nothing (`0`, empty, the default of a flag) it is
+  accepted as before. A profile that sets such an option must set the other
+  one too.
+  Newly refused:
+  - `--check-align`, `--check-ptr-index`, `--lower-opt=false`,
+    `--widen-memory` without `--lower` (a check job answered for the
+    program's own asserts);
+    `--widen-memory-per-class=false`, `--widen-memory-report` without
+    `--widen-memory`; `--check-ptr-index-assume-asserts` without
+    `--check-ptr-index`;
+  - `--split-asserts-dir`, `--split-asserts-log`, `--split-asserts-max-time`
+    without `--split-asserts`; `--link-override-uf` without `--link`;
+  - `--seam-box-set`, `--seam-stride` without `--seam`;
+    `--seam-wide-ite-open` without `--seam-wide`;
+    `--seam-leaf-split-partial` with `--seam-leaf-split=false`;
+  - `--seam-check-timeout`, `--seam-check-rlimit` without `--seam-check`
+    (under `--check-inb` the second made z3 the solver of the parts: give
+    `--solver=z3`); `--words-check-timeout`, `--words-check-rlimit` without
+    `--words-check`;
+    `--eq-audit-timeout`, `--eq-audit-rlimit`, `--eq-audit-shapes` without
+    `--eq-audit`; `--narrow-check-rlimit` without `--narrow-check`, or
+    `--narrow-offsets` with `--seam-check`; `--split-check-rlimit` with
+    `--split-check=false`;
+  - `--ack-dump-pairs` with `--ackermannize=off`, and with
+    `--solver=bitwuzla` unless `--ackermannize=on` (no file was written);
+    `--ack-decider-leaves`, `--ack-decider-leaf-pairs` with
+    `--ack-decider=false`; `--rewrite-log-arrays` without `--rewrite-log`;
+  - `--lambda-simplify=z3`, `--lambda-simplify-every`,
+    `--lambda-check-scopes`, `--lambda-final-simplify` without
+    `--mem=lambda`, and `--lambda-simplify-every` with
+    `--lambda-simplify=none`;
+  - `--smt2-dialect` without `--smt2`, `--split-smt2` or `--ack-relax-smt2`;
+    `--terms-arrays` without `--terms`;
+  - `--print-limit`, `--print-locs` with `--print=off`;
+    `--uf-instances-warn`, `--uf-instance-size-warn` with
+    `--uf-instantiate=none`;
+  - `--unroll-check-cuts` with `--terms`, which printed the query and
+    checked no cut;
+  - of the options for tests and measurements: `--mem-limit-plant-llvm`,
+    `--mem-limit-plant-fault`,
+    `--mem-limit-plant-fault-left`, `--mem-limit-plant-yices`,
+    `--mem-limit-plant-crash`, `--x-mem-limit-plant-replay`,
+    `--seam-plant-bug`, `--seam-rule-limit`, `--ack-relax-test-expire`,
+    `--x-arena-ties` (needs `--x-arena-policy=dag`), `--x-cut-query-arg`,
+    `--x-cut-query-from-round`, `--x-fold-top-eqs-no-base-skip`,
+    `--x-model-trail-plant-skip`, `--x-split-plant`, and `--x-reach-plant`,
+    also with a value it does not know.
 
 ### Changes
 
+- `sea-vc` reads response files (`@file`) once, before it looks for
+  `--config`: a `--config` in one is now read, and was ignored without a word
+  before. A `--config <file>` with a blank inside a config file, also ignored
+  before, is an error (write `@<file>`).
+- New: `sea-vc --show-config` prints the options given, where each comes from
+  (the command line or a `--config` file), which are overridden, and what
+  they decide, then exits; `=all` adds the defaults. When the options break a
+  rule it prints them before the errors.
+- New: `sea-vc --config-out=<file>` writes the record of a run: its options as
+  a file that `--config` reads, and as comments the replay command, the
+  versions, the hashes of the inputs and what the run chose. Options that
+  write files are comments, so that a replay keeps the results of the run
+  (docs/agents/sea-vc/config.md).
+- Fix: `sea-vc --check-inb` and `--split-asserts` refuse an option value with
+  a newline or `<CFGDIR>` (`vc.config-value`). The parts read another value,
+  or other options, from their `parts.cfg`.
+- Fix: `sea-vc --unroll-check-cuts --seam-trail=<f> --seam-trail-text`
+  answers the cuts. The cut query's run got the second option without the
+  first and was refused (`unroll-cuts: error`, `result: unknown`).
+- Fix: `sea-vc --unroll-check-cuts --x-arena-compare --x-arena-log=<p>`
+  leaves the log of the program's query. The cut query's run wrote the same
+  files after it.
 - Fix: `sea-vc --ack-own` with `--seam-words` no longer reports `vc.ack-own:
   on`. The words boundary records no read addresses, so the rule dropped no
   pair; no query and no verdict changes.

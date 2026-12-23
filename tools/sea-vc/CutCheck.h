@@ -76,22 +76,26 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "unroll", "unroll-at", "unroll-bounds", "unroll-loops-out",
       "unroll-check-cuts", "x-cut-query-arg", "x-cut-query-from-round",
       "x-diag-kind-prefix",
+      // the record is the run's
+      "config-out", "show-config",
       // the cut query assumes the program's asserts: no witness merging
       // (docs/design/WitnessMerge.md, "Assumed asserts")
       "merge-witnesses",
       // the query has its macros inlined already
       "link", "link-override-uf",
-      // --solver=arena: the cut query would write the same log files
-      "arena-log",
+      // the cut query would write the same log files (the last two need
+      // --x-arena-log)
+      "arena-log", "x-arena-log", "x-arena-dumps", "x-arena-log-input-ref",
       // --check-inb: the cut query is made of its instrumented program
       // and runs as a safety job (Unroll.md, "Composition with a job")
       "check-inb", "check-inb-dir", "check-inb-static", "check-inb-keep",
       "check-inb-max-time", "check-inb-range-fold", "program", "format",
       "replay-original", "smt2", "print-lowered", "seam-trail",
-      "ack-dump-pairs", "ack-relax-smt2", "split-smt2", "model-trail-out",
-      "place-out", "log-file", "info-output-file", "brunch-stats",
-      "mlir-pass-pipeline-crash-reproducer", "mlir-print-ir-tree-dir",
-      "crash-diagnostics-dir"};
+      "seam-trail-text", "ack-dump-pairs", "ack-relax-smt2", "split-smt2",
+      // of --ack-relax-smt2
+      "smt2-dialect", "model-trail-out", "place-out", "log-file",
+      "info-output-file", "brunch-stats", "mlir-pass-pipeline-crash-reproducer",
+      "mlir-print-ir-tree-dir", "crash-diagnostics-dir"};
   forEachOption(args,
                 [&](llvm::StringRef name, bool hasValue, const std::string &v) {
                   if (!dropped.contains(name))

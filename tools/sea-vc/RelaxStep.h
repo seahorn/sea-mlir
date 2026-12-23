@@ -96,7 +96,8 @@ public:
       return;
     const bool runs = ran(planned, lowered);
     r.line("vc.ack-relax")
-        .value(runs ? selector.str() : text(settled(planned, lowered)).str());
+        .value(runs ? selector.str() : text(settled(planned, lowered)).str())
+        .choice();
     if (runs)
       r.line("vc.ack-relax-candidates").value(rounds.facts.size());
   }

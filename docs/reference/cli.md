@@ -50,7 +50,7 @@ options, the lines they print and the commands that use them:
 | `replay` | [Counterexamples: replay, prints, locations](../agents/sea-vc/replay.md) | `--print*`, `--replay-original`, ... |
 | `output` | [Output formats](../agents/sea-vc/output.md) | `--format`, `--brunch-stats`, `--log`, `--log-file` |
 | `slow` | [Slow runs and blowups](../agents/sea-vc/slow.md) | `--dag-stats`, `--arith-stats`, `--ite-stats`, `--max-nodes`, `--max-rss`, `--mem-trace`, `--progress`, `--mlir-timing` |
-| `config` | [Config files](../agents/sea-vc/config.md) | `--config` |
+| `config` | [Config files](../agents/sea-vc/config.md) | `--config`, `--show-config`, `--config-out` |
 | `uf` | [Uninterpreted functions, axioms, FP math ops](../agents/sea-vc/uf.md) | `--fp-math`, `--uf-*`, `--link-override-uf` |
 
 The exit status codes are on [Exit status codes](../agents/sea-vc/status.md);

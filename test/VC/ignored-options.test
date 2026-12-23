@@ -1,0 +1,43 @@
+// An option that acts only with another one is refused without it, on the
+// command line and in a profile, before the input is read: the input here does
+// not exist. Every such option: test/Tools/option-rules.test.
+// RUN: not sea-vc %t.none --lower --seam --seam-check-rlimit=5 --split-asserts-dir=d --print-limit=0 --terms-arrays=false > %t.text 2>&1
+// RUN: FileCheck %s --check-prefix=TEXT --implicit-check-not=needs --implicit-check-not=none < %t.text
+// TEXT: --split-asserts-dir needs --split-asserts [vc.split-asserts-config]
+// TEXT: --seam-check-rlimit needs --seam-check
+// RUN: rm -rf %t.dir && mkdir %t.dir
+// RUN: echo "--lower --check-ptr-index-assume-asserts" > %t.dir/p.cfg
+// RUN: not sea-vc %t.none --config=%t.dir/p.cfg 2>&1 | FileCheck %s --check-prefix=PROFILE
+// PROFILE: --check-ptr-index-assume-asserts needs --check-ptr-index
+//
+// The environment is not in the record of a run, nor in the parts' options:
+// what only SEA_LOG makes act is not refused, and the run can be replayed.
+// RUN: env SEA_LOG=vc.phase,vc.mem sea-vc %S/ackermann/unsat.mlir --lower --progress-interval=5 --mem-trace-interval=5 --mem-top=3 --mem-watch-step=64 --config-out=%t.log.cfg 2>&1 | FileCheck %s --check-prefix=LOG
+// RUN: sea-vc %S/ackermann/unsat.mlir --config=%t.log.cfg 2>&1 | FileCheck %s --check-prefix=REPLAY
+// LOG: log: vc.phase start
+// LOG: log: vc.mem
+// LOG: result: unsat
+// REPLAY-NOT: needs
+// REPLAY: result: unsat
+//
+// --terms prints the query and solves nothing: no answer to check cuts after.
+// RUN: not sea-vc %t.none --lower --unroll=2 --unroll-check-cuts --terms 2>&1 | FileCheck %s --check-prefix=CUTS
+// CUTS: --unroll-check-cuts with --terms: no answer to check the cuts after {{.*}}[unroll.cut-check-job]
+//
+// Neither the cut query, which does not write the file, nor a replay, which
+// leaves it out, gets the option that needs it.
+// RUN: rm -f %t.smt2
+// RUN: sea-vc %S/unroll-check-cuts.mlir --program=covered --lower --seam --unroll=4 --unroll-check-cuts --ack-relax=all --ack-relax-smt2=%t.smt2 --smt2-dialect=portable --config-out=%t.cfg 2>&1 | FileCheck %s --check-prefix=CUTQUERY
+// RUN: ls %t.smt2
+// RUN: sea-vc %S/unroll-check-cuts.mlir --config=%t.cfg 2>&1 | FileCheck %s --check-prefix=CUTQUERY
+// CUTQUERY: unroll-cuts: unreachable
+// CUTQUERY: result: unsat
+// --smt2-dialect names no file.
+// RUN: sea-vc %s --ack-relax=all --ack-relax-smt2=f --smt2-dialect=portable --show-config --format=jsonl | FileCheck %s --check-prefix=SHOW
+// SHOW: "name":"smt2-dialect","given":true,"value":"portable"
+// With --smt2, the replay prints the query in the same dialect.
+// RUN: sea-vc %S/ackermann/unsat.mlir --lower --smt2 --smt2-dialect=portable --config-out=%t.smt2.cfg > /dev/null 2>&1
+// RUN: grep -x -- --smt2-dialect=portable %t.smt2.cfg
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -25,6 +25,11 @@ option counts, so a later profile overrides an earlier one and the command
 line overrides every profile. List options, such as `--z3-param` and
 `--log`, accumulate.
 
+An option that acts only with another one is an error without it: a profile
+with `--seam-check-timeout=30` needs `--seam-check`, in a profile or on the
+command line. At a value that asks for nothing (`0`, empty, the default of a
+flag) it is accepted.
+
 `sea-vc` prints `vc.config: <resolved path>` for each profile it loads, in
 order (on stderr with `--smt2`).
 
@@ -49,6 +54,22 @@ with status 1.
 
 A `--config` inside a profile is handled by LLVM itself and is not printed
 as `vc.config`; include other files with `@file` instead.
+
+## Showing and replaying a configuration
+
+`--show-config` prints the options given, each under the profile or the
+command line it comes from, and exits. `--config-out=<file>` writes them to
+a file that `--config` reads, with the replay command, the versions and the
+hashes of the inputs as comments:
+
+```bash
+sea-vc p.mlir --config=seam --timeout=60 --show-config
+sea-vc p.mlir --config=seam --timeout=60 --config-out=run.cfg
+sea-vc p.mlir --config=./run.cfg   # the same run
+```
+
+[Config files](../agents/sea-vc/config.md#show-config) has both formats and
+what a replay does not reproduce.
 
 ## Shipped profiles
 

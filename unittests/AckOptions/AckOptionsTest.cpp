@@ -3,11 +3,9 @@
 
 //===- AckOptionsTest.cpp - sea-vc's Ackermann options --------------------===//
 //
-// tools/sea-vc/OptionRules.h, over the options of AckOptions.h and
-// NarrowOptions.h:
-//  rules    for every combination of what the rules read, the violated rules
+// tools/sea-vc/AckRules.h (the other rules: OptionRulesTest.cpp):
+//  rules    for every combination of what its rules read, the violated ones
 //           are those written here, in the order of the reports
-//  reports  the options the error of each rule names
 // and AckPlan.h:
 //  plan     the reason of each feature, for every combination of the features
 //           given and of the run, lowered or not, and what follows from it
@@ -19,6 +17,7 @@
 
 // boost hash templates are only forward-declared by Expr.hh; define them here
 // (a Release build does not export the instantiations from libSeaExpr).
+#include "../Common/VcOptions.h"
 #include "AckPlan.h"
 #include "OptionRules.h"
 #include "sea/Expr/Expr.hh"
@@ -34,16 +33,13 @@
 using namespace sea::vcrun;
 namespace cl = llvm::cl;
 
-static cl::OptionCategory category("ackermann: test");
-static cl::opt<bool> seam("seam", cl::init(false));
-static AckOptions ack{category};
-static NarrowOptions narrow{category};
+static VcOptions options;
+static AckOptions &ack = options.ack;
+static NarrowOptions &narrow = options.narrow;
 
 // only an OptionCheck makes one
 static_assert(!std::is_constructible_v<Checked<AckOptions>, AckOptions &>);
 static_assert(!std::is_default_constructible_v<Checked<AckOptions>>);
-// a flag that is left out does not compile
-static_assert(!std::is_default_constructible_v<Given>);
 
 static unsigned failures = 0;
 
@@ -71,25 +67,17 @@ static void give(cl::Option &option, llvm::StringRef value) {
 
 /// What the rules read, with nothing given.
 static GivenOptions nothing() {
-  for (cl::Option *o : std::initializer_list<cl::Option *>{
-           &seam, &ack.own, &ack.arm, &ack.cellsPlan, &ack.relax,
-           &ack.relaxRounds, &ack.relaxMode, &ack.relaxSmt2, &ack.stride,
-           &narrow.offsets, &narrow.check})
-    o->reset();
-  return {ack,
-          narrow,
-          seam,
-          /*seamWords=*/false,
-          /*noSolve=*/false,
-          /*reach=*/false,
-          /*yicesOneShot=*/false,
-          /*split=*/false};
+  cl::ResetAllOptionOccurrences();
+  return options.given();
 }
 
+/// The violated rules of the Ackermann and narrowing options.
 static std::string names(const OptionCheck &check) {
   std::vector<llvm::StringRef> list;
   for (const OptionCheck::Violation &v : check.violations())
-    list.push_back(v.rule->name);
+    if (llvm::any_of(ackRules,
+                     [&](const OptionRule &r) { return &r == v.rule; }))
+      list.push_back(v.rule->name);
   return llvm::join(list, " ");
 }
 
@@ -104,13 +92,18 @@ static void testRules() {
                  arm = bit(7), cells = bit(8), offsets = bit(9),
                  narrowCheck = bit(10), rounds = bit(11), smt2 = bit(12),
                  incremental = bit(13);
-      GivenOptions given = nothing();
-      given.seamWords = words;
-      given.noSolve = noSolve;
-      given.reach = reach;
-      given.yicesOneShot = oneShot;
-      given.split = split;
-      seam = withSeam;
+      const GivenOptions given = nothing();
+      if (words)
+        give(options.seam.words, "all");
+      options.smt2.vcgenOnly = noSolve;
+      if (reach)
+        give(options.reach.reach, "checks");
+      if (oneShot) {
+        give(options.solve.backend, "yices");
+        give(options.solve.yicesConfig, "mode=one-shot");
+      }
+      options.split.pick = split;
+      options.seam.seam = withSeam;
       ack.own = own;
       ack.arm = arm;
       ack.cellsPlan = cells;
@@ -157,102 +150,14 @@ static void testRules() {
   section("rules", before);
 }
 
-/// \p word is in \p error, and not only as a part of a longer option's name.
-static bool namesWord(llvm::StringRef error, llvm::StringRef word) {
-  auto inName = [](char c) { return llvm::isAlnum(c) || c == '-'; };
-  for (size_t at = error.find(word); at != llvm::StringRef::npos;
-       at = error.find(word, at + 1)) {
-    const size_t end = at + word.size();
-    if ((at == 0 || !inName(error[at - 1])) &&
-        (end == error.size() || !inName(error[end])))
-      return true;
-  }
-  return false;
-}
-
-static void testReports() {
-  const unsigned before = failures;
-  struct Case {
-    const char *name;
-    std::vector<const char *> options; // the error names them
-    void (*violate)(GivenOptions &);
-  };
-  const Case cases[] = {
-      {"narrow-check-needs-offsets",
-       {"--narrow-check", "--narrow-offsets"},
-       [](GivenOptions &) { narrow.check = true; }},
-      {"own-needs-seam",
-       {"--ack-own", "--seam"},
-       [](GivenOptions &) { ack.own = true; }},
-      {"arm-needs-seam",
-       {"--ack-arm", "--seam"},
-       [](GivenOptions &) { ack.arm = true; }},
-      {"cells-plan-needs-seam",
-       {"--ack-cells-plan", "--seam"},
-       [](GivenOptions &) { ack.cellsPlan = true; }},
-      {"relax-selector",
-       {"--ack-relax", "x"},
-       [](GivenOptions &) { give(ack.relax, "x"); }},
-      {"relax-solves",
-       {"--ack-relax", "--smt2", "--terms", "--vcgen-only", "--reach"},
-       [](GivenOptions &g) {
-         give(ack.relax, "all");
-         g.reach = true;
-       }},
-      {"relax-incremental-one-shot",
-       {"--ack-relax-mode", "--yices-config"},
-       [](GivenOptions &g) {
-         give(ack.relax, "all");
-         give(ack.relaxMode, "incremental");
-         g.yicesOneShot = true;
-       }},
-      {"relax-parameters",
-       {"--ack-relax-rounds", "--ack-relax-mode", "--ack-relax-smt2",
-        "--ack-relax"},
-       [](GivenOptions &) { give(ack.relaxRounds, "1"); }},
-      {"narrow-needs-seam",
-       {"--narrow-offsets", "--seam"},
-       [](GivenOptions &) { narrow.offsets = true; }},
-      {"narrow-seam-words",
-       {"--narrow-offsets", "--seam-words"},
-       [](GivenOptions &g) {
-         narrow.offsets = seam = true;
-         g.seamWords = true;
-       }},
-      {"relax-split",
-       {"--ack-relax", "--split", "--split-leaves", "--split-auto",
-        "--split-candidates"},
-       [](GivenOptions &g) {
-         give(ack.relax, "all");
-         g.split = true;
-       }},
-  };
-  std::set<std::string> covered;
-  for (const Case &c : cases) {
-    GivenOptions given = nothing();
-    c.violate(given);
-    const OptionCheck check(given);
-    expectEqual(names(check), c.name, "violated");
-    covered.insert(c.name);
-    for (const OptionCheck::Violation &v : check.violations())
-      for (const char *option : c.options)
-        expect(namesWord(v.error, option), llvm::Twine(c.name) +
-                                               " does not name " + option +
-                                               ": " + v.error);
-  }
-  for (const OptionRule &rule : optionRules)
-    expect(covered.count(rule.name), "no case for " + llvm::Twine(rule.name));
-  section("reports", before);
-}
-
 /// The features with a reason: --ack-own, --ack-arm, --ack-cells-plan,
 /// --narrow-offsets, --ack-stride, --ack-relax.
 enum { Own, Arm, Cells, Narrow, Stride, Relax, Features };
 
 /// The plan of a run in \p mode with the features of the bits \p set given.
 static AckPlan planOf(unsigned set, bool seamWords, const RunMode &mode) {
-  GivenOptions given = nothing();
-  seam = true;
+  const GivenOptions given = nothing();
+  options.seam.seam = true;
   ack.own = bool(set >> Own & 1);
   ack.arm = bool(set >> Arm & 1);
   ack.cellsPlan = bool(set >> Cells & 1);
@@ -260,7 +165,8 @@ static AckPlan planOf(unsigned set, bool seamWords, const RunMode &mode) {
   ack.stride = bool(set >> Stride & 1);
   if (set >> Relax & 1)
     give(ack.relax, "all");
-  given.seamWords = seamWords;
+  if (seamWords)
+    give(options.seam.words, "all");
   const OptionCheck check(given);
   return AckPlan(check, mode);
 }
@@ -374,7 +280,6 @@ int main(int argc, char **argv) {
     return 0;
   }
   testRules();
-  testReports();
   testPlan();
   testRetry();
   llvm::outs() << "failures: " << failures << "\n";

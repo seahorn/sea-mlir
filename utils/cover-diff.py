@@ -541,6 +541,7 @@ LOWER_FLAGS = (
     "--widen-memory-per-class",
     "--check-align",
     "--check-ptr-index",
+    "--check-ptr-index-assume-asserts",
     "--print-refs",
 )
 

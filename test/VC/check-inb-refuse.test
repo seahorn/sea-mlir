@@ -1,0 +1,19 @@
+// --check-inb refuses the options under which its parts give no answer
+// (tools/sea-vc/JobRules.h): an error that names the option, status 1, no
+// part run. An option turned off is not refused.
+// RUN: not sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --terms > %t.terms 2>&1
+// RUN: FileCheck %s --check-prefix=TERMS --implicit-check-not=check-inb. --implicit-check-not=result: < %t.terms
+// TERMS: sea-vc: --check-inb: not with --terms
+// RUN: not sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --split-candidates > %t.cand 2>&1
+// RUN: FileCheck %s --check-prefix=CAND --implicit-check-not=check-inb. --implicit-check-not=result: < %t.cand
+// CAND: sea-vc: --check-inb: not with --split-candidates
+// Also when no part would run.
+// RUN: not sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --vcgen-only --split-candidates 2>&1 | FileCheck %s --check-prefix=CAND --implicit-check-not=check-inb.
+// RUN: %python -c "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode != 1)" sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --terms --split-candidates > %t.both 2>&1
+// RUN: FileCheck %s --check-prefixes=TERMS,CAND,BOTH --implicit-check-not='vc: --' < %t.both
+// BOTH: sea-vc: --split-candidates: not with {{.*}}--terms
+// RUN: sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --terms=false --split-candidates=false | FileCheck %s --check-prefix=OFF
+// OFF: check-inb.part: 1 {{.*}}result=unsat
+
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -10,6 +10,9 @@
 // token, a value given as the next argument joined to it, the input file
 // and everything after `--` skipped.
 //
+// configLine writes a token as a line of a config file, which --config reads
+// back as the same token: the job's parts.cfg, --show-config, --config-out.
+//
 //===----------------------------------------------------------------------===//
 #ifndef SEA_VC_TOOL_OPTIONTOKENS_H
 #define SEA_VC_TOOL_OPTIONTOKENS_H
@@ -19,6 +22,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
 
+#include <optional>
 #include <string>
 
 namespace sea {
@@ -58,6 +62,24 @@ inline bool forEachOption(
 inline std::string optionToken(llvm::StringRef name, bool hasValue,
                                const std::string &value) {
   return hasValue ? "--" + name.str() + "=" + value : "--" + name.str();
+}
+
+/// \p token (`--name[=value]`) as a line of a config file, without the
+/// newline: quoted if it has blanks, quotes, `#` or a backslash. None if the
+/// reader (cl::tokenizeConfigFile, cl::ExpansionContext) has no form for it:
+/// a newline ends a quoted token too, and `<CFGDIR>` is always replaced.
+inline std::optional<std::string> configLine(llvm::StringRef token) {
+  if (token.contains('\n') || token.contains("<CFGDIR>"))
+    return std::nullopt;
+  if (token.find_first_of(" \t\r\"'#\\") == llvm::StringRef::npos)
+    return token.str();
+  std::string line = "\"";
+  for (char ch : token) {
+    if (ch == '"' || ch == '\\')
+      line += '\\';
+    line += ch;
+  }
+  return line + '"';
 }
 
 } // namespace sea

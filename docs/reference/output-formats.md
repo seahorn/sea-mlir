@@ -996,6 +996,7 @@ The record kinds of `sea-vc`:
 | `diag` | `level`, [`tag`], `message`, [`loc`], [`notes`], [`count`, `first`]: a diagnostic ([Diagnostics](#diagnostics)) |
 | `stat` | `key`, `value` (a number when the text is one), and one field per `k=v` of the line: every `key: value [k=v ...]` line that has no kind of its own (`vc-time`, `seam.*`, `vc.ackermann-*`, `seam.premises: value=assumed accesses= conditions=`, `seam.out-of-object: accesses= object= ...`, `seam-check: firings= ...`, `vc.ptr-companion: loads= ...`); a field named `kind`, `text` or `value` twice gets a `_` suffix; `BRUNCH_STAT` lines have `"brunch": true` |
 | `line` | `text` only: a line not of the form `key: ...` |
+| `config`, `config.source`, `config.option`, `config.choice` | `--show-config` only, which prints no other record but `diag`: [Config files](../agents/sea-vc/config.md#output) |
 | `lemmas` | `count`, `applies`, [`axioms`, `instances`, `scope` (`module`)] ([Lemmas.md](../design/Lemmas.md)) |
 | `program` | `name` |
 | `object` | `id` (the segment name, `<seg>`), `symbol` (the query constant, `obj.<id>`: the text's `name=`), `order`, `objkind`, `base`, `size`, `align` |
@@ -1139,15 +1140,19 @@ options, so the error of a `--config` file (`vc.config-not-found`,
 `--config` file applies once that file is read (to a later file's error
 and to the usage errors); one on the command line wins over it. Of
 several, the last wins: `--format=jsonl` and `--format jsonl` (one dash
-or two) count alike; options after `--` and in a response file (`@file`)
-are not read for it. A `--format` taken as the space-separated value of
-another option (`--log-file --format jsonl`) is still read as `--format`.
+or two) count alike; options after `--` are not read for it, nor, but by
+`sea-vc`, those in a response file (`@file`). A `--format` taken as the
+space-separated value of another option (`--log-file --format jsonl`) is
+still read as `--format`.
 A usage error (an unknown option, too many positional arguments, a
 response file cl cannot expand (recursive)) is one record of level
 `error` without a tag: `message` is cl's first line without `<tool>: `,
 `notes` its other lines and the pointer to `--help` and `--agent`. When
 one command line has both a usage error and an option value error, the
 record names the first, and the value error stays on stderr.
+Options that do not go together, or a value an option does not take, are
+a record of level `error` for each broken rule, with a tag when the rule
+has one; the input is not read.
 
 What stays on stderr as text under jsonl: an option's value error, which
 LLVM's command-line parser prints itself (`sea-vc: for the --print

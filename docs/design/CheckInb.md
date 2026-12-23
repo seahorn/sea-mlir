@@ -170,12 +170,15 @@ add one when running a part. The options go into `parts.cfg` in the job
 directory, with the pointer mode the job resolved on the input
 (`--ptr-mode`). An option that writes one output every part would share
 (`--smt2`, `--print-lowered`, `--seam-trail`, `--ack-dump-pairs`,
-`--ack-relax-smt2`, `--split-smt2`) is refused when it is in effect
+`--ack-relax-smt2`, `--split-smt2`, `--model-trail-out`, `--arena-log`,
+`--x-arena-log`) is refused when it is in effect
 (`check-inb.unsupported`; a value `false`, `0` or empty turns it off):
-run it on one part instead. `--ptr-companion=check` is refused with the
-other check jobs: it replaces the property of a query (the guard of every
-split pointer load, not the program's assertions), so a part would no
-longer check its bounds check.
+run it on one part instead. `--terms` and `--split-candidates`, under
+which a part gives no answer, are refused too, also when no part is run
+(`--vcgen-only`; tools/sea-vc/JobRules.h). `--ptr-companion=check` is
+refused with the other check jobs: it replaces the property of a query
+(the guard of every split pointer load, not the program's assertions),
+so a part would no longer check its bounds check.
 
 ## The parts' solver
 
@@ -200,7 +203,8 @@ The job's own options go to every part, with two defaults of the job:
   `result=error`). The job's lowering was made for Yices (mul overflow
   expanded): exact under z3 too.
 - A z3-only option (`--z3-tactic`, `--z3-logic`, `--z3-param`,
-  `--z3-aig-max-memory`, `--z3-plant-error`, `--seam-check-rlimit`)
+  `--z3-aig-max-memory`, `--z3-plant-error`, `--seam-check-rlimit` (with
+  `--seam-check`))
   without `--solver` keeps z3 for the parts (a neutral value does not
   count: `--z3-tactic=default`, an empty `--z3-logic=` or `--z3-param=`,
   `--z3-plant-error=false`, `--seam-check-rlimit=0`); the line gives the
