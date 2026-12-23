@@ -1844,28 +1844,25 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
                << ": the options of every part (the "
                   "job's command line,\n# expanded and filtered; the "
                   "parts are lowered already)\n";
-            auto line = [&](llvm::StringRef a) {
-              // config-file syntax: a token with blanks, quotes, `#` or a
-              // backslash is quoted
-              if (a.find_first_of(" \t\"'#\\") == llvm::StringRef::npos) {
-                os << a << "\n";
-                return;
+            auto line = [&](const std::string &a) {
+              std::optional<std::string> l = configLine(a);
+              if (!l) {
+                diag::error("vc.config-value",
+                            "--" + pfx + ": " + a +
+                                ": a newline or <CFGDIR> in a value has no "
+                                "form in a config file (the parts' parts.cfg)");
+                return mlir::failure();
               }
-              os << '"';
-              for (char ch : a) {
-                if (ch == '"' || ch == '\\')
-                  os << '\\';
-                os << ch;
-              }
-              os << "\"\n";
+              os << *l << "\n";
+              return mlir::success();
             };
             for (const std::string &a : cfgArgs)
-              line(a);
+              if (mlir::failed(line(a)))
+                return mlir::failure();
             // the part is lowered: the pointer mode of the input, not of
             // the lowered program (sea-split-wide-access makes
             // addr.from_int)
-            line("--ptr-mode=" + o.ptrMode);
-            return mlir::success();
+            return line("--ptr-mode=" + o.ptrMode);
           },
           "vc." + pfx + "-dir", "--" + pfx + " parts.cfg")))
     return 1;

@@ -11,6 +11,8 @@
 //  alternatives  the same for each option and value a rule lists
 //  lists  a command line gets every error: of several rules in the order of
 //         the tables, of one rule for each value or option at fault
+//  lines  an option's line of a config file (OptionTokens.h) is read back as
+//         the option, whatever its value; a value without a form has no line
 // Prints `failures: N`.
 //
 //===----------------------------------------------------------------------===//
@@ -19,10 +21,13 @@
 // (a Release build does not export the instantiations from libSeaExpr).
 #include "OptionRules.h"
 #include "../Common/VcOptions.h"
+#include "OptionTokens.h"
 #include "sea/Expr/Expr.hh"
 #include <boost/functional/hash.hpp>
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Allocator.h"
+#include "llvm/Support/StringSaver.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <set>
@@ -662,11 +667,40 @@ static void testLists() {
   section("lists", before);
 }
 
+/// Every string of at most 4 characters the reader treats in its own way, as
+/// a value between two other options.
+static void testLines() {
+  const unsigned before = failures;
+  const llvm::StringRef special = "a \t\r\"'#\\@=\n";
+  std::vector<std::string> values{""};
+  for (size_t i = 0; i < values.size() && values[i].size() < 4; ++i)
+    for (char c : special)
+      values.push_back(values[i] + c);
+  for (const std::string &value : values) {
+    const std::string token = "--x=" + value;
+    const std::optional<std::string> line = sea::configLine(token);
+    expect(line.has_value() == !llvm::StringRef(value).contains('\n'),
+           "a line for every value without a newline");
+    if (!line)
+      continue;
+    llvm::BumpPtrAllocator alloc;
+    llvm::StringSaver saver(alloc);
+    llvm::SmallVector<const char *> read;
+    cl::tokenizeConfigFile("--first\n" + *line + "\n--last\n", saver, read);
+    expect(read.size() == 3 && read[1] == token &&
+               llvm::StringRef(read[2]) == "--last",
+           "'" + *line + "' is not read back");
+  }
+  expect(!sea::configLine("--x=a<CFGDIR>b"), "<CFGDIR> has a line");
+  section("lines", before);
+}
+
 int main() {
   testNames();
   testRules();
   testAlternatives();
   testLists();
+  testLines();
   llvm::outs() << "failures: " << failures << "\n";
   return failures != 0;
 }

@@ -56,6 +56,9 @@
 
 ### Changes
 
+- Fix: `sea-vc --check-inb` and `--split-asserts` refuse an option value with
+  a newline or `<CFGDIR>` (`vc.config-value`). The parts read another value,
+  or other options, from their `parts.cfg`.
 - Fix: `sea-vc --unroll-check-cuts --x-arena-compare --x-arena-log=<p>`
   leaves the log of the program's query. The cut query's run wrote the same
   files after it.
