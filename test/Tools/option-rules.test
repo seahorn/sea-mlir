@@ -6,6 +6,7 @@
 RUN: sea-option-rules-test | FileCheck %s
 CHECK: names: ok
 CHECK: rules: ok
+CHECK: children: ok
 CHECK: lists: ok
 CHECK: lines: ok
 CHECK: failures: 0

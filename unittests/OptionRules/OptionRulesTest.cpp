@@ -10,6 +10,8 @@
 //         mistake fixed, that violates none, and none either without the
 //         options that write files, as a replay runs it
 //  alternatives  the same for each option and value a rule lists
+//  children  the options a job passes to its children (partArguments,
+//         jobArguments) keep the rules when the job's do, on the lines above
 //  lists  a command line gets every error: of several rules in the order of
 //         the tables, of one rule for each value or option at fault
 //  lines  an option's line of a config file (OptionTokens.h) is read back as
@@ -22,6 +24,8 @@
 // (a Release build does not export the instantiations from libSeaExpr).
 #include "OptionRules.h"
 #include "../Common/VcOptions.h"
+#include "CheckInbJob.h"
+#include "CutCheck.h"
 #include "OptionFiles.h"
 #include "OptionTokens.h"
 #include "sea/Expr/Expr.hh"
@@ -647,6 +651,56 @@ static void testAlternatives() {
   section("alternatives", before);
 }
 
+/// A command line that keeps the rules under a job, \p job \p line: so do the
+/// options \p childArguments passes to the job's children. Returns whether the
+/// job takes the line.
+static bool checkChild(llvm::StringRef job, llvm::StringRef line,
+                       void (*childArguments)(llvm::ArrayRef<const char *>,
+                                              std::vector<std::string> &)) {
+  const std::string full = (job + line).str();
+  if (!names(check(full)).empty())
+    return false;
+  llvm::BumpPtrAllocator alloc;
+  llvm::StringSaver saver(alloc);
+  llvm::SmallVector<const char *> args = {"sea-vc"};
+  for (llvm::StringRef word : llvm::split(full, ' '))
+    if (!word.empty())
+      args.push_back(saver.save(word).data());
+  std::vector<std::string> child;
+  childArguments(args, child);
+  const std::string childLine = llvm::join(child, " ");
+  const std::string got = names(check(childLine));
+  expect(got.empty(), "'" + full + "': its child '" + childLine +
+                          "' violates '" + got + "'");
+  return true;
+}
+
+static void testChildren() {
+  const unsigned before = failures;
+  std::vector<std::string> lines = {
+      // an option turned off, which one that needs it follows
+      "--seam-trail=0 --seam-trail-text",
+      "--seam --seam-trail=0 --seam-trail-text",
+      "--seam --seam-trail=f --seam-trail-text"};
+  for (const Case &c : cases)
+    lines.push_back(c.fixed);
+  for (const Alternatives &a : alternatives) {
+    llvm::SmallVector<llvm::StringRef> options;
+    llvm::StringRef(a.alternatives).split(options, '|');
+    for (llvm::StringRef option : options)
+      lines.push_back(a.prefix + option.str());
+  }
+  unsigned taken[3] = {};
+  for (const std::string &line : lines) {
+    taken[0] += checkChild(INB, line, sea::checkinb::partArguments);
+    taken[1] += checkChild(PARTS, line, sea::checkinb::partArguments);
+    taken[2] += checkChild(CUTS, line, sea::cutcheck::jobArguments);
+  }
+  for (unsigned n : taken)
+    expect(n > 50, "a job takes only " + llvm::Twine(n) + " lines");
+  section("children", before);
+}
+
 static void testLists() {
   const unsigned before = failures;
   const Case lists[] = {
@@ -716,6 +770,7 @@ int main() {
   testNames();
   testRules();
   testAlternatives();
+  testChildren();
   testLists();
   testLines();
   llvm::outs() << "failures: " << failures << "\n";

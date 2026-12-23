@@ -534,8 +534,8 @@ inline void partArguments(llvm::ArrayRef<const char *> args,
   static const llvm::StringSet<> shared = {
       "smt2", "print-lowered", "seam-trail", "ack-dump-pairs", "ack-relax-smt2",
       "split-smt2", "model-trail-out", "arena-log", "x-arena-log",
-      // of --x-arena-log, which they need
-      "x-arena-dumps", "x-arena-log-input-ref"};
+      // they need --seam-trail, --x-arena-log
+      "seam-trail-text", "x-arena-dumps", "x-arena-log-input-ref"};
   forEachOption(args,
                 [&](llvm::StringRef name, bool hasValue, const std::string &v) {
                   if (!dropped.contains(name) && !shared.contains(name))

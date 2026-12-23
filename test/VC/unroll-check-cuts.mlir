@@ -28,6 +28,8 @@
 // RUN: sea-vc --lower --unroll=4 --program=covered --x-arena-compare --x-arena-log=%t.one %s
 // RUN: sea-vc --lower --unroll=4 --unroll-check-cuts --program=covered --x-arena-compare --x-arena-log=%t.log --x-arena-dumps=terms,smt2 %s 2>&1 | FileCheck %s --check-prefix=COVERED
 // RUN: diff %t.one.in.terms %t.log.in.terms
+// It gets no option without the one that option needs.
+// RUN: sea-vc --lower --seam --unroll=4 --unroll-check-cuts --program=covered --seam-trail=%t.trail --seam-trail-text %s 2>&1 | FileCheck %s --check-prefix=COVERED
 
 // sea-vc --unroll-check-cuts (Unroll.md, "The cut"; step 5): after an
 // unsat, a separate query asks whether some cut is reachable, the

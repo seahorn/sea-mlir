@@ -72,6 +72,11 @@
 - Fix: `sea-vc --check-inb` and `--split-asserts` refuse an option value with
   a newline or `<CFGDIR>` (`vc.config-value`). The parts read another value,
   or other options, from their `parts.cfg`.
+- Fix: `sea-vc --unroll-check-cuts --seam-trail=<f> --seam-trail-text`
+  answers the cuts. The cut query's run got the second option without the
+  first and was refused (`unroll-cuts: error`, `result: unknown`). So were
+  the parts of `--check-inb` and `--split-asserts` with `--seam-trail=0
+  --seam-trail-text`.
 - Fix: `sea-vc --unroll-check-cuts --x-arena-compare --x-arena-log=<p>`
   leaves the log of the program's query. The cut query's run wrote the same
   files after it.
