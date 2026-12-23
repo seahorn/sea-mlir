@@ -827,6 +827,15 @@ static volatile sig_atomic_t gMemLimitHitStatus = 3;
 /// write is a volatile store, so it is never dropped.
 static volatile int *volatile gPlantNull = nullptr;
 
+/// Where the limit handlers write their lines: stderr when stdout is the query
+/// (--smt2 and --terms in text), as the emitter does.
+static int limitLinesFd() {
+  return smt2Options.queryOut() &&
+                 outputOptions.format == sea::out::Format::Text
+             ? 2
+             : 1;
+}
+
 /// --mem-limit: an allocation that fails (operator new; Bitwuzla, the VC)
 /// ends the run as unknown (LLVM containers fail through
 /// llvm::report_bad_alloc_error: memLimitHitLlvm; an unchecked malloc that
@@ -859,34 +868,35 @@ static volatile int *volatile gPlantNull = nullptr;
       "{\"kind\":\"stat\",\"key\":\"result\",\"value\":\"unknown\","
       "\"brunch\":true,\"text\":\"BRUNCH_STAT result unknown\"}\n";
   const bool jsonl = outputOptions.format == sea::out::Format::Jsonl;
+  const int fd = limitLinesFd();
   if (step(2) && !gResultPrinted) {
     gResultPrinted = true;
     if (jsonl)
       (void)!::write(1, jres, sizeof(jres) - 1);
     else
-      (void)!::write(1, res, sizeof(res) - 1);
+      (void)!::write(fd, res, sizeof(res) - 1);
     if (outputOptions.brunchStats && !gSplitRun) {
       if (jsonl)
         (void)!::write(1, jbres, sizeof(jbres) - 1);
       else
-        (void)!::write(1, bres, sizeof(bres) - 1);
+        (void)!::write(fd, bres, sizeof(bres) - 1);
     }
   }
   if (step(3)) {
     if (jsonl)
       (void)!::write(1, jmsg, sizeof(jmsg) - 1);
     else
-      (void)!::write(1, msg, sizeof(msg) - 1);
+      (void)!::write(fd, msg, sizeof(msg) - 1);
   }
   // where: the phase in progress, and the last progress tick of encode
   if (step(4))
-    memPhaseNote.write(1);
+    memPhaseNote.write(fd);
   if (step(5) && memLimitOptions.plantHitFault)
     gPlantNull[1024] = 1;
   if (step(6))
-    memProgressNote.write(1);
+    memProgressNote.write(fd);
   if (step(7))
-    writeMemCurOp(1);
+    writeMemCurOp(fd);
   if (step(8) && gMemLimitFault) {
     static const char fault[] = "mem-limit-fault: SIGSEGV\n";
     static const char jfault[] =
@@ -895,7 +905,7 @@ static volatile int *volatile gPlantNull = nullptr;
     if (jsonl)
       (void)!::write(1, jfault, sizeof(jfault) - 1);
     else
-      (void)!::write(1, fault, sizeof(fault) - 1);
+      (void)!::write(fd, fault, sizeof(fault) - 1);
   }
   if (step(9) && gMemLimitYices) {
     static const char ys[] = "mem-limit-solver: yices\n";
@@ -905,7 +915,7 @@ static volatile int *volatile gPlantNull = nullptr;
     if (jsonl)
       (void)!::write(1, jys, sizeof(jys) - 1);
     else
-      (void)!::write(1, ys, sizeof(ys) - 1);
+      (void)!::write(fd, ys, sizeof(ys) - 1);
   }
   static const char err[] =
       "Error: memory limit (--mem-limit) hit [vc.mem-limit]\n";
@@ -943,7 +953,7 @@ static volatile int *volatile gPlantNull = nullptr;
     if (outputOptions.format == sea::out::Format::Jsonl)
       (void)!::write(1, jmsg, sizeof(jmsg) - 1);
     else
-      (void)!::write(1, msg, sizeof(msg) - 1);
+      (void)!::write(limitLinesFd(), msg, sizeof(msg) - 1);
   }
   static const char err[] =
       "Warning: the solver returned unknown (memout) [vc.unknown]\n";

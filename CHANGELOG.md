@@ -4,6 +4,11 @@
 
 ### Changes that affect parsers of the output
 
+- `sea-vc`: with `--smt2` and `--terms`, a run that `--mem-limit` or z3's
+  memory limit ends prints `result: unknown`, `BRUNCH_STAT result`,
+  `mem-limit: hit` and the `mem-limit-*` lines on stderr, as its statistics.
+  They were on stdout, in the text of the query. jsonl records, exit statuses
+  and other runs are as before (`--vcgen-only`: on stdout).
 - `sea-vc`: the note of `seam.premises: off (fallback: ...)` names every
   retry before the run, in order, separated by `; `, not only the last
   (`(fallback: an access leaves its object; sat under A-PTRINT)`). A run
