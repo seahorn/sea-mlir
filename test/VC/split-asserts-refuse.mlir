@@ -11,6 +11,18 @@
 // RUN: not sea-vc %s --lower --split-asserts --terms 2>&1 | FileCheck %s --check-prefix=TERMS --implicit-check-not=split-asserts. --implicit-check-not=result:
 // RUN: not sea-vc %s --lower --seam --split-asserts --vcgen-only --split-candidates 2>&1 | FileCheck %s --check-prefix=CAND --implicit-check-not=split-asserts.
 // RUN: not sea-vc %s --lower --seam --split-asserts --split-candidates 2>&1 | FileCheck %s --check-prefix=CAND --implicit-check-not=split-asserts. --implicit-check-not=result:
+// RUN: not sea-vc %s --lower --split-asserts --solver=arena --arena-log=%t.al 2>&1 | FileCheck %s --check-prefix=ARENA --implicit-check-not=result:
+// RUN: not sea-vc %s --lower --split-asserts --simplify --rewrite-log=%t.rl 2>&1 | FileCheck %s --check-prefix=RLOG --implicit-check-not=result:
+// RUN: not sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --solver=arena --arena-log=%t.al 2>&1 | FileCheck %s --check-prefix=INBALOG --implicit-check-not=result:
+// RUN: not sea-vc %s --lower --split-asserts --x-arena-compare --x-arena-log=%t.xl 2>&1 | FileCheck %s --check-prefix=XARENA --implicit-check-not=result:
+// RUN: not sea-vc %S/check-inb-manifest.mlir --check-inb --lower --seam --ackermannize=off --x-arena-compare --x-arena-log=%t.xl 2>&1 | FileCheck %s --check-prefix=INBXLOG --implicit-check-not=result:
+// An output turned off is not passed on to the parts, nor what needs it.
+// RUN: rm -rf %t.off
+// RUN: sea-vc %s --lower --split-asserts --vcgen-only --arena-log=false --solver=arena --split-asserts-dir=%t.off
+// RUN: not grep arena-log %t.off/parts.cfg
+// RUN: rm -rf %t.off
+// RUN: sea-vc %s --lower --split-asserts --vcgen-only --x-arena-compare --x-arena-log=false --x-arena-dumps=smt2 --split-asserts-dir=%t.off
+// RUN: not grep -E 'x-arena-(log|dumps)' %t.off/parts.cfg
 
 // The combinations --split-asserts and --recover-asserts refuse, by name.
 // NOLOWER: --split-asserts needs --lower {{.*}}[vc.split-asserts-config]
@@ -25,6 +37,12 @@
 // A part would print its query or its candidates and give no answer.
 // TERMS: --split-asserts: not with --terms
 // CAND: --split-asserts: not with --split-candidates
+// One log, which every part would write.
+// ARENA: --split-asserts: --arena-log writes one output {{.*}}[split-asserts.unsupported]
+// INBALOG: --check-inb: --arena-log writes one output {{.*}}[check-inb.unsupported]
+// XARENA: --split-asserts: --x-arena-log writes one output {{.*}}[split-asserts.unsupported]
+// INBXLOG: --check-inb: --x-arena-log writes one output {{.*}}[check-inb.unsupported]
+// RLOG: --rewrite-log writes one log per process: {{.*}}--split-asserts
 // RNOLOWER: --recover-asserts needs --lower
 // RJOB: --recover-asserts is not with --check-inb, --check-align, --check-ptr-index or --check-shadow-start{{.*}}[vc.recover-asserts-job]
 sea.program @main {

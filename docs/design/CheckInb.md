@@ -170,7 +170,8 @@ add one when running a part. The options go into `parts.cfg` in the job
 directory, with the pointer mode the job resolved on the input
 (`--ptr-mode`). An option that writes one output every part would share
 (`--smt2`, `--print-lowered`, `--seam-trail`, `--ack-dump-pairs`,
-`--ack-relax-smt2`, `--split-smt2`) is refused when it is in effect
+`--ack-relax-smt2`, `--split-smt2`, `--model-trail-out`, `--arena-log`,
+`--x-arena-log`) is refused when it is in effect
 (`check-inb.unsupported`; a value `false`, `0` or empty turns it off):
 run it on one part instead. `--terms` and `--split-candidates`, under
 which a part gives no answer, are refused too, also when no part is run

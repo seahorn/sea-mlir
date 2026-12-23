@@ -48,9 +48,17 @@
   `result: unknown` and exit status 3 without a reason; one with none gave
   its verdict. `--split-asserts --vcgen-only --split-candidates`, which
   wrote the parts and ended with exit status 0, is refused too.
+- `sea-vc`: `--arena-log` and `--x-arena-log` with `--split-asserts` or
+  `--check-inb`, and `--rewrite-log` with `--split-asserts`, are errors: run
+  it on one part. The parts run in the job's directory and each wrote the
+  same files: a relative prefix left no log (or one in a kept directory), an
+  absolute one the log of a single part, and nothing said so.
 
 ### Changes
 
+- Fix: `sea-vc --unroll-check-cuts --x-arena-compare --x-arena-log=<p>`
+  leaves the log of the program's query. The cut query's run wrote the same
+  files after it.
 - Fix: `sea-vc --ack-own` with `--seam-words` no longer reports `vc.ack-own:
   on`. The words boundary records no read addresses, so the rule dropped no
   pair; no query and no verdict changes.

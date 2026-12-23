@@ -81,8 +81,9 @@ inline void jobArguments(llvm::ArrayRef<const char *> args,
       "merge-witnesses",
       // the query has its macros inlined already
       "link", "link-override-uf",
-      // --solver=arena: the cut query would write the same log files
-      "arena-log",
+      // the cut query would write the same log files (the last two need
+      // --x-arena-log)
+      "arena-log", "x-arena-log", "x-arena-dumps", "x-arena-log-input-ref",
       // --check-inb: the cut query is made of its instrumented program
       // and runs as a safety job (Unroll.md, "Composition with a job")
       "check-inb", "check-inb-dir", "check-inb-static", "check-inb-keep",

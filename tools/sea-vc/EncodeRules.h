@@ -221,10 +221,11 @@ inline constexpr OptionRule encodeRules[] = {
        return refuse(!g.seamReport.rewriteLog.empty() &&
                          (g.reach.on() || g.split.parts() ||
                           g.split.candidates || g.checks.inb ||
-                          g.unroll.checkCuts || g.memory.lambda()),
+                          g.checks.splitAsserts || g.unroll.checkCuts ||
+                          g.memory.lambda()),
                      "--rewrite-log writes one log per process: not with "
-                     "--reach, --split*, --check-inb, --unroll-check-cuts or "
-                     "--mem=lambda");
+                     "--reach, --split*, --check-inb, --split-asserts, "
+                     "--unroll-check-cuts or --mem=lambda");
      }},
     {"seam-trail-text",
      [](const GivenOptions &g) {

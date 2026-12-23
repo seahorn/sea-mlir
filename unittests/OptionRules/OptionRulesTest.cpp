@@ -500,12 +500,14 @@ static const Alternatives alternatives[] = {
      "--check-inb-range-fold=off"},
     {"check-inb-shared-output", INB,
      "--smt2|--print-lowered=f|--seam-trail=f|--ack-dump-pairs=f|"
-     "--split-smt2=f --split=nd.1|--model-trail-out=f"},
+     "--split-smt2=f --split=nd.1|--model-trail-out=f|--arena-log=f "
+     "--solver=arena|--x-arena-log=f --x-arena-compare"},
     {"check-inb-shared-output relax-parameters", INB, "--ack-relax-smt2=f"},
     {"split-asserts-shared-output", PARTS "--seam ",
      "--smt2|--print-lowered=f|--seam-trail=f|--ack-dump-pairs=f|"
      "--ack-relax-smt2=f --ack-relax=all|--split-smt2=f --split=nd.1|"
-     "--model-trail-out=f"},
+     "--model-trail-out=f|--arena-log=f --solver=arena|--x-arena-log=f "
+     "--x-arena-compare"},
     {nullptr, PARTS "--seam ",
      "--seam-trail=|--seam-trail=FALSE|--seam-trail=0"},
     {"parts-split-name", PARTS,
@@ -541,7 +543,7 @@ static const Alternatives alternatives[] = {
     {"rewrite-log-simplify", "--rewrite-log=f ", "--seam|--simplify=false"},
     {"rewrite-log-one-query", "--rewrite-log=f --simplify --lower ",
      "--reach|--split=x|--split-leaves=x|"
-     "--unroll-check-cuts --unroll=3"},
+     "--unroll-check-cuts --unroll=3|--split-asserts"},
     {"rewrite-log-one-query split-candidates-needs-seam",
      "--rewrite-log=f --simplify ", "--split-candidates"},
     {"rewrite-log-one-query split-auto-needs-seam",
