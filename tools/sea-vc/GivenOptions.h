@@ -20,6 +20,7 @@
 #include "MemLimitOptions.h"
 #include "MemoryOptions.h"
 #include "NarrowOptions.h"
+#include "OutputOptions.h"
 #include "ReachOptions.h"
 #include "ReplayOptions.h"
 #include "SeamCheckOptions.h"
@@ -67,6 +68,7 @@ struct GivenOptions {
   const ReachOptions &reach;
   const InputOptions &input;
   const UfOptions &uf;
+  const OutputOptions &output;
   /// The VC terms are normalized: --simplify, or --seam unless
   /// --seam-simplify=0.
   bool normalizes() const {

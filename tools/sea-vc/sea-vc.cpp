@@ -1961,7 +1961,7 @@ int main(int argc, char **argv) {
       memoryOptions,    encodeOptions,     replayOptions, seamOptions,
       seamCheckOptions, seamReportOptions, ackOptions,    narrowOptions,
       checksOptions,    splitOptions,      reachOptions,  inputOptions,
-      ufOptions};
+      ufOptions,        outputOptions};
   const sea::vcrun::OptionCheck optionCheck(given);
   auto reportViolations = [&]() {
     for (const auto &violation : optionCheck.violations()) {

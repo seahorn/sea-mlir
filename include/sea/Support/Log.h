@@ -155,6 +155,9 @@ private:
 /// about entries of SEA_LOG that match no tag (log.unknown-tag).
 void init();
 
+/// The file of --log-file, empty if not given (SEA_LOG_FILE not included).
+llvm::StringRef optionFile();
+
 /// Adds the entries of `spec` (the --log syntax) as if given by --log at
 /// this point: a later entry still wins. For a tool's alias flags (sea-vc
 /// --progress = --log=vc.phase); `source` names the flag in warnings.

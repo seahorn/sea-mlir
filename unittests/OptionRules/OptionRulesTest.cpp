@@ -118,6 +118,8 @@ struct Case {
 #define CUTS "--unroll-check-cuts --unroll=3 --lower "
 
 static const Case cases[] = {
+    {"output-file-stdout-jsonl", "--place-out=- --lower --format=jsonl",
+     "--place-out=- --lower --format=text"},
     {"config-in-config", "--config=x", ""},
     {"show-config-value", "--show-config=x", "--show-config=all"},
     {"config-out-file", "--config-out=-", "--config-out=f"},
@@ -613,6 +615,13 @@ struct Alternatives {
 
 /// Every option and value that a rule lists.
 static const Alternatives alternatives[] = {
+    {"output-file-stdout-jsonl", "--format=jsonl --lower --seam ",
+     "--place-out=-|--seam-trail=-|--ack-dump-pairs=-|--log-file=-|"
+     "--unroll-loops-out=- --unroll=2|--ack-relax-smt2=- --ack-relax=all"},
+    {nullptr, "--lower --seam ",
+     "--place-out=f --format=jsonl|--seam-trail=-|--ack-dump-pairs=-|"
+     "--log-file=-|"
+     "--unroll-loops-out=- --unroll=2|--ack-relax-smt2=- --ack-relax=all"},
     {"config-out-file", "", "--config-out=|--config-out=-"},
     {nullptr, "", "--config-out=./-|--show-config|--show-config=all"},
     {"yices-key-value", "",

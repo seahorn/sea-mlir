@@ -276,6 +276,11 @@ A `--log-file` that cannot be written is the error `log.file` (exit status
 the events go to stderr: a setting in the environment does not break a
 tool.
 
+Under `--format=jsonl` stdout holds the records, and the file `-` (stdout)
+would put events into them: `sea-vc --log-file=-` is an error there;
+`SEA_LOG_FILE=-`, and `--log-file=-` of `sea-run`, are the warning `log.file`
+at the first event, and the events go to stderr.
+
 ## MLIR's options in sea-vc
 
 `sea-vc` accepts MLIR's pass-manager, timing and IR printing options and

@@ -16,6 +16,13 @@
   `mem-limit: hit` and the `mem-limit-*` lines on stderr, as its statistics.
   They were on stdout, in the text of the query. jsonl records, exit statuses
   and other runs are as before (`--vcgen-only`: on stdout).
+- `sea-vc --format=jsonl` refuses `-` (stdout) as the file of `--place-out`,
+  `--unroll-loops-out`, `--seam-trail`, `--ack-dump-pairs`,
+  `--ack-relax-smt2` and `--log-file`, with exit status 1: the file's lines
+  went between the records or into one. With `SEA_LOG_FILE=-`, and in
+  `sea-run`, it is the warning `log.file` and the events go to stderr. The
+  text format still writes them to stdout. `--smt2` and
+  `--terms` print the query as a record, as before.
 - `sea-vc`: the note of `seam.premises: off (fallback: ...)` names every
   retry before the run, in order, separated by `; `, not only the last
   (`(fallback: an access leaves its object; sat under A-PTRINT)`). A run
