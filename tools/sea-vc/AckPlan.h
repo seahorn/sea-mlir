@@ -108,6 +108,7 @@ private:
   AckPlan(const Checked<AckOptions> &ack, const Checked<NarrowOptions> &narrow,
           bool seamWords, const RunMode &mode)
       : stride(!ack->stride   ? Reason::NotAsked
+               : seamWords    ? Reason::SeamWords
                : !mode.stride ? Reason::StrideRetry
                               : Reason::On),
         own(addressed(ack->own, seamWords, mode)),

@@ -4,6 +4,13 @@
 
 ### Changes that affect parsers of the output
 
+- `sea-vc`: with `--seam-words`, `vc.ackermann-stride: off-seam-words`
+  replaces the six `vc.ackermann-stride-*` counters of `--ack-stride` (on by
+  default), `vc.ackermann-model` has no `stride-broken=`, and `--eq-audit`
+  does not print `eq-audit.ack-stride-dropped`. The rule needs the addresses
+  of the reads, which that boundary does not record: it did not run, and its
+  counters were all 0, also `-not-eligible`. The query and the answer are the
+  same.
 - `sea-vc`: with `--smt2` and `--terms`, a run that `--mem-limit` or z3's
   memory limit ends prints `result: unknown`, `BRUNCH_STAT result`,
   `mem-limit: hit` and the `mem-limit-*` lines on stderr, as its statistics.
