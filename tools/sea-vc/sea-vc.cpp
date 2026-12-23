@@ -15,6 +15,7 @@
 #include "ArmStep.h"
 #include "CellsPlanStep.h"
 #include "CheckInbJob.h"
+#include "EncodeOptions.h"
 #include "EqAudit.h"
 #include "InputOptions.h"
 #include "LowerOptions.h"
@@ -27,6 +28,7 @@
 #include "OutputOptions.h"
 #include "OwnStep.h"
 #include "RelaxStep.h"
+#include "ReplayOptions.h"
 #include "RunMode.h"
 #include "SlowOptions.h"
 #include "Smt2Options.h"
@@ -148,6 +150,7 @@
 using namespace mlir;
 using namespace llvm;
 using sea::vcrun::Answer;
+using sea::vcrun::CanonNeg;
 using sea::vcrun::CompanionMode;
 using sea::vcrun::FpMath;
 using sea::vcrun::LambdaSimplify;
@@ -160,6 +163,7 @@ using sea::vcrun::RunMode;
 using sea::vcrun::RunOutcome;
 using sea::vcrun::Status;
 using sea::vcrun::UfInstantiate;
+using sea::vcrun::VcDefs;
 
 // The --help categories: one per docs page docs/agents/sea-vc/<name>.md
 // (the option details); --agent gives the workflows.
@@ -214,40 +218,10 @@ static sea::vcrun::SlowOptions slowOptions{catSlow};
 static sea::vcrun::LowerOptions lowerOptions{catLower};
 static sea::vcrun::UnrollOptions unrollOptions{catUnroll};
 static sea::vcrun::MemoryOptions memoryOptions{catMemory};
+static sea::vcrun::EncodeOptions encodeOptions{catEncode};
+static sea::vcrun::ReplayOptions replayOptions{catReplay};
 
 using sea::solver::Backend;
-
-static cl::opt<bool>
-    replayOriginalOpt("replay-original",
-                      cl::desc("On sat: also replay the input program "
-                               "(exit 6 if it differs); default off"),
-                      cl::init(false), cl::cat(catReplay));
-
-static cl::opt<sea::JoinEncoding> joinEncoding(
-    "vc-join", cl::desc("How joins define block arguments; default ite"),
-    cl::values(clEnumValN(sea::JoinEncoding::Ite, "ite",
-                          "ite over the incoming edges (default)"),
-               clEnumValN(sea::JoinEncoding::Eq, "eq",
-                          "fresh constant, guarded equality per edge")),
-    cl::init(sea::JoinEncoding::Ite), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool>
-    vcJoinCases("vc-join-cases",
-                cl::desc("Experimental: build ite joins as cases terms (same "
-                         "query); default off"),
-                cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool>
-    vcCasesReorder("vc-cases-reorder",
-                   cl::desc("Experimental, needs --vc-join-cases: merge "
-                            "equal-value pairs; default off"),
-                   cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool>
-    vcCasesDropDefault("vc-cases-drop-default",
-                       cl::desc("Experimental, needs --vc-join-cases: drop "
-                                "default-value pairs; default off"),
-                       cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
 
 static cl::opt<bool>
     seamWide("seam-wide",
@@ -391,17 +365,6 @@ static cl::opt<bool> checkShadowStart(
              "shadow memory starts before its object; default off"),
     cl::init(false), cl::cat(catChecks), sea::helpPageOnly);
 
-static cl::opt<bool>
-    vcTypecheck("vc-typecheck",
-                cl::desc("Type-check the query before the solver (error "
-                         "vc.ill-typed); default on"),
-                cl::init(true), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool> vcTypecheckPlant(
-    "vc-typecheck-plant", cl::Hidden,
-    cl::desc("Test only: conjoin an ill-typed term to the query"),
-    cl::init(false), cl::cat(catEncode));
-
 static cl::opt<bool> checkPtrIndexAssumeAsserts(
     "check-ptr-index-assume-asserts", sea::helpPageOnly,
     cl::desc("Diagnostic for --check-ptr-index: asserts become assumes"),
@@ -412,37 +375,6 @@ static cl::opt<bool>
          cl::desc("SeaM: object-aware rewriting of loads and "
                   "stores (needs placed objects); default off"),
          cl::init(false), sea::helpMain, cl::cat(catSeam));
-
-static cl::opt<bool> simplifyOpt(
-    "simplify",
-    cl::desc("Normalize every VC term (BvRules); default off, on under --seam"),
-    cl::init(false), sea::helpMain, cl::cat(catEncode));
-
-static cl::opt<bool> simplifyArrays(
-    "simplify-arrays",
-    cl::desc("With --simplify (no --seam): the flat array rules, select / "
-             "store / const-array as the SMT-LIB array theory, premise-free: "
-             "every read walked down to a read of a base array "
-             "(docs/design/RewriteLog.md \"Arrays\"); default off"),
-    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool> simplifyAckermann(
-    "simplify-ackermann",
-    cl::desc("With --simplify-arrays: after the pass, replace every base "
-             "array that is only read by its reads, one fresh constant per "
-             "cell and a consistency lemma per pair of cells the index "
-             "decision leaves open (equisatisfiable; the step `ack` of "
-             "--rewrite-log, docs/design/ArrayAckermann.md); default off"),
-    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool> simplifyFixpointCheck(
-    "simplify-fixpoint-check",
-    cl::desc("With --simplify: rewrite the simplified query again with a "
-             "fresh rewriter and report whether it is a fixpoint "
-             "(simplify.fixpoint, simplify.fixpoint-firings: the rule calls "
-             "that changed a term; simplify.fixpoint-counters: the second "
-             "pass's nonzero counters); needs --simplify; default off"),
-    cl::init(false), cl::cat(catEncode), cl::Hidden);
 
 static cl::opt<bool>
     seamSimplify("seam-simplify",
@@ -463,133 +395,6 @@ static cl::opt<bool>
 
 // unary triggers (UninterpretedFunctions.md, 9.4): the instances of the
 // axioms marked `trigger`, inserted before sea-lower-lemmas
-
-static cl::opt<bool>
-    vcFoldTopEqs("vc-fold-top-eqs",
-                 cl::desc("Fold top-level facts; default on with --simplify "
-                          "(and --seam)"),
-                 cl::init(false), cl::cat(catEncode));
-
-static cl::opt<sea::ConcatIte> vcFoldConcatIte(
-    "vc-fold-concat-ite",
-    cl::desc("With the fold: concat-ite hoist; default numeral"),
-    cl::values(clEnumValN(sea::ConcatIte::Off, "off", "no hoist"),
-               clEnumValN(sea::ConcatIte::Numeral, "numeral",
-                          "only when every leaf is a concat of numerals and "
-                          "it makes no more ites than the parts have "
-                          "(default)"),
-               clEnumValN(sea::ConcatIte::All, "all",
-                          "wherever it applies (leaves of any kind)")),
-    cl::init(sea::ConcatIte::Numeral), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool> foldNoBaseSkip(
-    "x-fold-top-eqs-no-base-skip", cl::Hidden,
-    cl::desc(
-        "Test only: the fold also substitutes facts that mention an object"),
-    cl::init(false), cl::cat(catEncode));
-
-static cl::opt<std::string> replayPerturb(
-    "x-replay-perturb", cl::Hidden,
-    cl::desc("Test only: the replay's validation flips the low bit of the "
-             "model's value of every result of ops of this name"),
-    cl::value_desc("op"), cl::init(""), cl::cat(catReplay));
-
-static cl::opt<bool> modelTrailPlantSkip(
-    "x-model-trail-plant-skip", cl::Hidden,
-    cl::desc("Test only: the model is not extended by the fold's trail"),
-    cl::init(false), cl::cat(catEncode));
-
-static cl::opt<std::string> modelTrailOut(
-    "model-trail-out",
-    cl::desc("With the fold: write the model trail (JSON lines) to this file"),
-    cl::value_desc("file"), cl::cat(catEncode), sea::helpPageOnly);
-
-enum class VcDefs { Inline, Nest, Eq, Hidden };
-static cl::opt<VcDefs> vcDefs(
-    "vc-defs",
-    cl::desc("Named address sums after Ackermann; default inline (no names)"),
-    cl::values(clEnumValN(VcDefs::Inline, "inline",
-                          "no names: the flat sums (default; not tuned)"),
-               clEnumValN(VcDefs::Nest, "nest",
-                          "no names: each shared sum is one node, its "
-                          "parent's sum plus the rest (z3's simplifier "
-                          "flattens it again)"),
-               clEnumValN(VcDefs::Eq, "eq",
-                          "names defined by top-level equations (a solver's "
-                          "variable elimination may substitute them back)"),
-               clEnumValN(VcDefs::Hidden, "hidden",
-                          "names defined by two bvule atoms each, no "
-                          "top-level equation")),
-    cl::init(VcDefs::Inline), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool>
-    vcCanonicalSums("vc-canonical-sums",
-                    cl::desc("Canonical linear forms of the query sums; "
-                             "default off; not with --vc-defs"),
-                    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
-
-static cl::opt<bool> solverNarySums(
-    "solver-nary-sums",
-    cl::desc("Give the solvers n-ary add/mul/and/or/xor terms; default off"),
-    cl::init(false), cl::cat(catEncode), sea::helpPageOnly);
-
-enum class CanonNeg { Bvnot, Sub, Auto };
-static cl::opt<CanonNeg> vcCanonicalSumsNeg(
-    "vc-canonical-sums-neg",
-    cl::desc("With --vc-canonical-sums: negative leaves; default bvnot"),
-    cl::values(clEnumValN(CanonNeg::Bvnot, "bvnot",
-                          "(P + ~N) + (c+1): one adder chain (default; not "
-                          "tuned)"),
-               clEnumValN(CanonNeg::Sub, "sub",
-                          "(P + c) - N: the subtraction kept, for a "
-                          "solver's polynomial view of sums"),
-               clEnumValN(CanonNeg::Auto, "auto",
-                          "by the solver the query goes to (--solver; also "
-                          "for --smt2): sub for Yices, bvnot for z3 and "
-                          "Bitwuzla")),
-    cl::init(CanonNeg::Bvnot), cl::cat(catEncode), sea::helpPageOnly);
-
-/// --vc-canonical-sums-neg, auto resolved by the solver of the query
-static expr::CanonicalSums::NegForm canonNegForm() {
-  using NF = expr::CanonicalSums::NegForm;
-  switch (vcCanonicalSumsNeg) {
-  case CanonNeg::Sub:
-    return NF::Sub;
-  case CanonNeg::Auto:
-    return solveOptions.backend == Backend::Yices ? NF::Sub : NF::Bvnot;
-  case CanonNeg::Bvnot:
-    break;
-  }
-  return NF::Bvnot;
-}
-
-static cl::opt<expr::CanonicalSums::EqForm> vcCanonicalSumsEq(
-    "vc-canonical-sums-eq",
-    cl::desc("With --vc-canonical-sums: balanced equalities; default balance"),
-    cl::values(clEnumValN(expr::CanonicalSums::EqForm::Balance, "balance",
-                          "every one (default; not tuned)"),
-               clEnumValN(expr::CanonicalSums::EqForm::Unshared, "unshared",
-                          "only one with a side that is a sum used once in "
-                          "the query (no other use): an equality of shared "
-                          "sums keeps its canonical sides"),
-               clEnumValN(expr::CanonicalSums::EqForm::Keep, "keep",
-                          "none: each side's sum canonical on its own")),
-    cl::init(expr::CanonicalSums::EqForm::Balance), cl::cat(catEncode),
-    sea::helpPageOnly);
-
-static cl::opt<expr::CanonicalSums::InnerForm> vcCanonicalSumsInner(
-    "vc-canonical-sums-inner",
-    cl::desc("With --vc-canonical-sums: inner sums; default flatten"),
-    cl::values(clEnumValN(expr::CanonicalSums::InnerForm::Flatten, "flatten",
-                          "merged into its parent's form: one flat form per "
-                          "maximal sum (default; not tuned)"),
-               clEnumValN(expr::CanonicalSums::InnerForm::SharedLeaf,
-                          "shared-leaf",
-                          "a sum used more than once in the query is "
-                          "canonical on its own, one node, and a leaf of "
-                          "its parents")),
-    cl::init(expr::CanonicalSums::InnerForm::Flatten), cl::cat(catEncode),
-    sea::helpPageOnly);
 
 static cl::opt<bool> seamStats("seam-stats",
                                cl::desc("With --seam or --simplify: print the "
@@ -1956,38 +1761,6 @@ static bool expandConfigs(int argc, char **argv, StringSaver &saver,
   return true;
 }
 
-static cl::opt<sea::PrintMode> printMode(
-    "print", cl::desc("Print ops in a sat replay: lines (default), tree, off"),
-    cl::init(sea::PrintMode::Lines),
-    cl::values(clEnumValN(sea::PrintMode::Lines, "lines",
-                          "one `print:` line each, scopes as dotted paths "
-                          "(default)"),
-               clEnumValN(sea::PrintMode::Tree, "tree", "indented by scope"),
-               clEnumValN(sea::PrintMode::Off, "off", "none")),
-    cl::cat(catReplay));
-
-static cl::opt<uint64_t> printLimit(
-    "print-limit",
-    cl::desc("At most this many print lines; default 1000 (0: none)"),
-    cl::init(1000), cl::cat(catReplay));
-
-static cl::opt<bool>
-    printLocs("print-locs",
-              cl::desc("Append at=<file:line:col> to print lines; default off"),
-              cl::init(false), cl::cat(catReplay));
-
-static cl::opt<sea::PrintRefs> printRefs(
-    "print-refs",
-    cl::desc(
-        "Convert prints before the lowering: asis (default), weak, strong"),
-    cl::init(sea::PrintRefs::AsIs),
-    cl::values(clEnumValN(sea::PrintRefs::AsIs, "asis", "as written (default)"),
-               clEnumValN(sea::PrintRefs::Weak, "weak",
-                          "by name: a value optimized away prints <dangling>"),
-               clEnumValN(sea::PrintRefs::Strong, "strong",
-                          "SSA operands: values kept through the lowering")),
-    cl::cat(catReplay));
-
 // Case splitting of the VC (sea/VC/Split.h, docs/design/Split.md)
 static cl::list<std::string>
     splitBool("split", cl::CommaSeparated,
@@ -2815,7 +2588,7 @@ int main(int argc, char **argv) {
     return fail("--place-in and --place-out exclude each other");
   if (lowerOptions.printLowered == "-")
     return fail("--print-lowered needs a file (stdout is the report)");
-  if (modelTrailOut == "-")
+  if (encodeOptions.modelTrailOut == "-")
     return fail("--model-trail-out needs a file (stdout is the report)");
   if (reachSeed.getNumOccurrences() && !reachFuzz)
     return fail("--reach-seed is the seed of --reach-fuzz");
@@ -2836,14 +2609,17 @@ int main(int argc, char **argv) {
   if (reach && (smt2Options.queryOut() || smt2Options.vcgenOnly))
     return fail("--reach runs its own queries: not with --smt2, --terms or "
                 "--vcgen-only");
-  if (vcFoldTopEqs && reach)
+  if (encodeOptions.foldTopEqs && reach)
     return fail("--vc-fold-top-eqs: not with --reach (its targets are "
                 "block guards the trail may eliminate)");
-  if (vcCanonicalSumsNeg.getNumOccurrences() && !vcCanonicalSums)
+  if (encodeOptions.canonicalSumsNeg.getNumOccurrences() &&
+      !encodeOptions.canonicalSums)
     return fail("--vc-canonical-sums-neg needs --vc-canonical-sums");
-  if (vcCanonicalSumsEq.getNumOccurrences() && !vcCanonicalSums)
+  if (encodeOptions.canonicalSumsEq.getNumOccurrences() &&
+      !encodeOptions.canonicalSums)
     return fail("--vc-canonical-sums-eq needs --vc-canonical-sums");
-  if (vcCanonicalSumsInner.getNumOccurrences() && !vcCanonicalSums)
+  if (encodeOptions.canonicalSumsInner.getNumOccurrences() &&
+      !encodeOptions.canonicalSums)
     return fail("--vc-canonical-sums-inner needs --vc-canonical-sums");
   if (reach && lowerOptions.sinkAssumes)
     return fail("--reach: --sink-assumes moves every assume before the "
@@ -3386,7 +3162,7 @@ int main(int argc, char **argv) {
     // jobs whose sat or part answers mean something else, or that rerun
     // the original: not yet with summaries
     std::string with;
-    if (replayOriginalOpt)
+    if (replayOptions.original)
       with = "--replay-original";
     else if (checkInb)
       with = "--check-inb";
@@ -3459,7 +3235,7 @@ int main(int argc, char **argv) {
     if (!lowerOptions.lower)
       return fail("--unroll needs --lower (the unrolled program is not in "
                   "BMC form)");
-    if (replayOriginalOpt) {
+    if (replayOptions.original) {
       for (auto p : module->getOps<sea::ProgramOp>())
         sea::tagAsserts(p);
       loopedOriginal = module->clone();
@@ -3808,28 +3584,30 @@ int main(int argc, char **argv) {
       return fail("--z3-logic: unknown logic '" + solveOptions.z3Logic +
                   "': " + why);
   }
-  if (vcJoinCases && joinEncoding != sea::JoinEncoding::Ite)
+  if (encodeOptions.joinCases && encodeOptions.join != sea::JoinEncoding::Ite)
     return fail("--vc-join-cases builds the ite joins: needs --vc-join=ite");
-  if ((vcCasesReorder || vcCasesDropDefault) && !vcJoinCases)
+  if ((encodeOptions.casesReorder || encodeOptions.casesDropDefault) &&
+      !encodeOptions.joinCases)
     return fail("--vc-cases-reorder and --vc-cases-drop-default rearrange "
                 "cases joins: need --vc-join-cases");
-  if (seamStats && !seam && !simplifyOpt)
+  if (seamStats && !seam && !encodeOptions.simplify)
     return fail("--seam-stats needs --seam or --simplify");
   // the rewriter normalizes under --simplify, and under --seam unless
   // --seam-simplify=0
   // (--simplify with --seam would be ignored: refuse it instead)
-  if (seam && simplifyOpt.getNumOccurrences() > 0)
+  if (seam && encodeOptions.simplify.getNumOccurrences() > 0)
     return fail("--simplify is the normalization without SeaM; --seam has it "
                 "on by default (--seam-simplify=0 turns it off)");
-  const bool simplify = seam ? seamSimplify : simplifyOpt;
-  if (simplifyArrays && (seam || !simplifyOpt))
+  const bool simplify = seam ? seamSimplify : encodeOptions.simplify;
+  if (encodeOptions.simplifyArrays && (seam || !encodeOptions.simplify))
     return fail("--simplify-arrays needs --simplify without --seam");
-  if (simplifyAckermann && !simplifyArrays)
+  if (encodeOptions.simplifyAckermann && !encodeOptions.simplifyArrays)
     return fail("--simplify-ackermann needs --simplify-arrays");
-  if (simplifyAckermann && !rewriteLog.empty() && !rewriteLogArrays)
+  if (encodeOptions.simplifyAckermann && !rewriteLog.empty() &&
+      !rewriteLogArrays)
     return fail("--simplify-ackermann with --rewrite-log needs "
                 "--rewrite-log-arrays (the step is of the arrays layer)");
-  if (simplifyFixpointCheck && !simplify)
+  if (encodeOptions.simplifyFixpointCheck && !simplify)
     return fail("--simplify-fixpoint-check needs --simplify (or --seam with "
                 "its simplification)");
   const bool lambdaMem = memoryOptions.encoding == MemEncoding::Lambda;
@@ -3839,10 +3617,10 @@ int main(int argc, char **argv) {
       : seam    ? (seamBoxSet == SeamBoxSet::All ? sea::BoxSetKeep::SeamAll
                                                  : sea::BoxSetKeep::SeamSymbolic)
                 : sea::BoxSetKeep::None;
-  if (lambdaMem && (seam || simplifyOpt))
+  if (lambdaMem && (seam || encodeOptions.simplify))
     return fail("--mem=lambda is an alternative to --seam / --simplify "
                 "(docs/design/Lambda.md): not with them");
-  if (lambdaMem && joinEncoding != sea::JoinEncoding::Ite)
+  if (lambdaMem && encodeOptions.join != sea::JoinEncoding::Ite)
     return fail("vc.lambda-join: --mem=lambda needs --vc-join=ite (an "
                 "equality of memories is not specified for lambdas)");
   if (lambdaMem && solveOptions.backend != Backend::Z3)
@@ -3888,10 +3666,10 @@ int main(int argc, char **argv) {
                 "--split-leaves or --split-auto (each part is an encoding)");
   if (!slowOptions.iteStats && slowOptions.iteStatsMax.getNumOccurrences())
     return fail("--ite-stats-max needs --ite-stats");
-  if (vcFoldTopEqs && ackOpts->relaxGiven())
+  if (encodeOptions.foldTopEqs && ackOpts->relaxGiven())
     return fail("--vc-fold-top-eqs: not with --ack-relax (its rounds "
                 "rebuild the lowered query)");
-  if (vcFoldTopEqs && !simplify)
+  if (encodeOptions.foldTopEqs && !simplify)
     return fail("--vc-fold-top-eqs needs --simplify (on under --seam): "
                 "the substituted query is simplified again");
   // --vc-fold-top-eqs: on by default where it applies; an explicit =true
@@ -3901,8 +3679,8 @@ int main(int argc, char **argv) {
   // the query comparisons pass =false
   // (docs/design/FoldTopEqs.md, "Default")
   const char *foldTopEqsStatus = "on";
-  if (vcFoldTopEqs.getNumOccurrences())
-    foldTopEqsStatus = vcFoldTopEqs ? "on" : "off-flag";
+  if (encodeOptions.foldTopEqs.getNumOccurrences())
+    foldTopEqsStatus = encodeOptions.foldTopEqs ? "on" : "off-flag";
   else if (reach)
     foldTopEqsStatus = "off-reach";
   else if (ackOpts->relaxGiven())
@@ -3910,11 +3688,11 @@ int main(int argc, char **argv) {
   else if (!simplify)
     foldTopEqsStatus = "off-no-simplify";
   const bool foldTopEqs = StringRef(foldTopEqsStatus) == "on";
-  if (!modelTrailOut.empty() && !foldTopEqs)
+  if (!encodeOptions.modelTrailOut.empty() && !foldTopEqs)
     return fail(std::string("--model-trail-out needs the fold of "
                             "--vc-fold-top-eqs (vc.fold-top-eqs-status: ") +
                 foldTopEqsStatus + ")");
-  if (vcFoldConcatIte.getNumOccurrences() && !foldTopEqs)
+  if (encodeOptions.foldConcatIte.getNumOccurrences() && !foldTopEqs)
     return fail(std::string("--vc-fold-concat-ite needs the fold of "
                             "--vc-fold-top-eqs (vc.fold-top-eqs-status: ") +
                 foldTopEqsStatus + ")");
@@ -3941,11 +3719,11 @@ int main(int argc, char **argv) {
     return fail("--eq-audit needs --seam");
   const bool trailOn =
       !seamTrail.empty() || !seamTrace.empty() || checkOn || auditOn;
-  if (trailOn && !seam && !simplifyOpt)
+  if (trailOn && !seam && !encodeOptions.simplify)
     return fail("--seam-trail, --seam-trace and --seam-check need --seam or "
                 "--simplify");
   if (!rewriteLog.empty()) {
-    if (seam || !simplifyOpt)
+    if (seam || !encodeOptions.simplify)
       return fail("--rewrite-log needs --simplify without --seam (SeaM's "
                   "rewriting keeps its own trail, --seam-trail)");
     if (reach || splitOn || splitCandidatesOpt || checkInb ||
@@ -4091,7 +3869,7 @@ int main(int argc, char **argv) {
       with = "--ptr-companion=check";
     else if (unrollOptions.checkCuts)
       with = "--unroll-check-cuts";
-    else if (replayOriginalOpt)
+    else if (replayOptions.original)
       with = "--replay-original";
     // the check-inb job's own options, which the split does not read
     else if (checkInbDir.getNumOccurrences())
@@ -4328,7 +4106,7 @@ int main(int argc, char **argv) {
     jo.splitBool = splitBool;
     jo.splitLeaves = splitLeaves;
     jo.sinkAssumes = lowerOptions.sinkAssumes;
-    jo.printRefs = printRefs;
+    jo.printRefs = replayOptions.printRefs;
     jo.keep = checkInb && checkInbKeep;
     // --vcgen-only: the parts and the manifest, no part run
     jo.prepareOnly = smt2Options.vcgenOnly;
@@ -4520,7 +4298,7 @@ int main(int argc, char **argv) {
   // abstractly)
   // (each assert tagged with its id first, in both copies: tagAsserts)
   OwningOpRef<ModuleOp> originalModule;
-  if (replayOriginalOpt && loopedOriginal) {
+  if (replayOptions.original && loopedOriginal) {
     // the steps above that the interpreter needs, on the program with
     // loops: seaimp lowered (Mem2Reg builds the joins at the loop heads;
     // the nondet of a variable read before any set is in the entry block,
@@ -4532,14 +4310,14 @@ int main(int argc, char **argv) {
     if (failed(configurePM(pm)) || failed(pm.run(*loopedOriginal)))
       return 1;
     originalModule = std::move(loopedOriginal);
-  } else if (replayOriginalOpt) {
+  } else if (replayOptions.original) {
     for (auto p : module->getOps<sea::ProgramOp>())
       sea::tagAsserts(p);
     originalModule = module->clone();
   }
-  if (printRefs != sea::PrintRefs::AsIs) {
+  if (replayOptions.printRefs != sea::PrintRefs::AsIs) {
     PassManager pm(&context);
-    sea::addPrintRefsPass(pm, printRefs);
+    sea::addPrintRefsPass(pm, replayOptions.printRefs);
     if (failed(configurePM(pm)) || failed(pm.run(*module)))
       return 1;
   }
@@ -5536,7 +5314,7 @@ int main(int argc, char **argv) {
     seamOpts.maxOffsetLeaves = seamOffsetLeaves;
     seamOpts.storeMap = seamStoreMap;
     seamOpts.simplify = simplify;
-    seamOpts.flatArrays = simplifyArrays;
+    seamOpts.flatArrays = encodeOptions.simplifyArrays;
     seamOpts.plantBug = plantBug;
     seamOpts.maxRuleCalls = seamRuleLimit;
     // the sea op of each arithmetic node and select (--arith-stats,
@@ -5697,9 +5475,11 @@ int main(int argc, char **argv) {
       iteCensus = std::make_unique<sea::IteCensus>(program);
       iteCensus->install(sem, ctx);
     }
-    sea::VCGen vcgen(sem, joinEncoding);
+    sea::VCGen vcgen(sem, encodeOptions.join);
     vcgen.setReach(reach);
-    vcgen.setJoinCases(vcJoinCases, {vcCasesReorder, vcCasesDropDefault});
+    vcgen.setJoinCases(
+        encodeOptions.joinCases,
+        {encodeOptions.casesReorder, encodeOptions.casesDropDefault});
     lap("setup");
     Phase encodePhase("encode", vcRuns);
     std::optional<EncodeMeter> meter;
@@ -5913,7 +5693,7 @@ int main(int argc, char **argv) {
     const expr::Expr simplifiedQuery = query;
     // --simplify-ackermann: the base arrays replaced by their reads
     // (docs/design/ArrayAckermann.md), the last step of the log
-    if (simplifyAckermann) {
+    if (encodeOptions.simplifyAckermann) {
       Phase ackRedPhase("ackermann-reduction");
       ackReduction = std::make_unique<expr::flatarr::AckermannReduction>(efac);
       expr::Expr reduced = ackReduction->reduce(query);
@@ -5996,7 +5776,8 @@ int main(int argc, char **argv) {
     }
     // a second pass over the simplified query with a fresh rewriter: a
     // fixpoint fires no rule and changes nothing
-    if (simplifyFixpointCheck && sem.simplifies() && sem.seamRewriter()) {
+    if (encodeOptions.simplifyFixpointCheck && sem.simplifies() &&
+        sem.seamRewriter()) {
       expr::SeaMRewriter again(efac, sem.baseRegistry(),
                                sem.seamRewriter()->rules().options());
       const bool same = again.simplify(simplifiedQuery) == simplifiedQuery;
@@ -6041,14 +5822,14 @@ int main(int argc, char **argv) {
         return fail("--vc-fold-top-eqs needs --simplify (on under --seam): "
                     "the substituted query is simplified again");
       sem.setTrailContext("fold-top-eqs");
-      if (foldNoBaseSkip)
+      if (encodeOptions.foldTopEqsNoBaseSkip)
         sea::diag::warn("vc.fold-top-eqs-no-base-skip",
                         "--x-fold-top-eqs-no-base-skip (testing only): the "
                         "fold also substitutes facts whose term mentions an "
                         "object");
       sea::TopEqFolder folder([&](expr::Expr e) { return sem.simplify(e); },
-                              vcFoldConcatIte, /*maxRounds=*/64,
-                              /*baseSkip=*/!foldNoBaseSkip);
+                              encodeOptions.foldConcatIte, /*maxRounds=*/64,
+                              /*baseSkip=*/!encodeOptions.foldTopEqsNoBaseSkip);
       query = folder.fold(query);
       if (originsOn)
         origins = origins.through(
@@ -6816,7 +6597,7 @@ int main(int argc, char **argv) {
                            std::make_pair(a, k));
       for (const sea::TrailEntry &t : trailElim.trail())
         ++(readOf.count(t.var.get()) ? trailCells : trailDefs);
-      if (!modelTrailOut.empty()) {
+      if (!encodeOptions.modelTrailOut.empty()) {
         auto body = [&](llvm::raw_ostream &os) {
           sea::EZ3 tz3(efac);
           auto smt = [&](const expr::Expr &e) {
@@ -6837,9 +6618,10 @@ int main(int argc, char **argv) {
           }
           return success();
         };
-        const std::string trailPath =
-            splitOn ? modelTrailOut + ".part" + std::to_string(splitPartId)
-                    : modelTrailOut;
+        const std::string trailPath = splitOn ? encodeOptions.modelTrailOut +
+                                                    ".part" +
+                                                    std::to_string(splitPartId)
+                                              : encodeOptions.modelTrailOut;
         if (!consistencyRun &&
             failed(sea::writeFileAtomic(trailPath, body, "vc.model-trail-out",
                                         "--model-trail-out")))
@@ -6851,11 +6633,11 @@ int main(int argc, char **argv) {
     // named address sums (an encoding step of the query, after Ackermann,
     // which decides its pairs on the flat sums; docs/design/SumNames.md)
     std::optional<expr::SumNamer::Stats> defStats;
-    if (vcDefs != VcDefs::Inline) {
+    if (encodeOptions.defs != VcDefs::Inline) {
       using Form = expr::SumNamer::DefForm;
-      expr::SumNamer namer(vcDefs == VcDefs::Nest ? Form::Nest
-                           : vcDefs == VcDefs::Eq ? Form::Eq
-                                                  : Form::Hidden);
+      expr::SumNamer namer(encodeOptions.defs == VcDefs::Nest ? Form::Nest
+                           : encodeOptions.defs == VcDefs::Eq ? Form::Eq
+                                                              : Form::Hidden);
       // a narrowed read's index sum is its k-bit offset (the query
       // compares those); the names then form a k-bit prefix chain
       if (lowered)
@@ -6965,13 +6747,14 @@ int main(int argc, char **argv) {
     // canonical linear forms (the last encoding step of the query; exact,
     // docs/design/CanonicalSums.md)
     std::optional<expr::CanonicalSums::Stats> canonStats;
-    if (vcCanonicalSums) {
-      if (vcDefs != VcDefs::Inline)
+    if (encodeOptions.canonicalSums) {
+      if (encodeOptions.defs != VcDefs::Inline)
         return fail("--vc-canonical-sums is not combined with --vc-defs: "
                     "the canonical form flattens the nested and named sums "
                     "(docs/design/CanonicalSums.md)");
-      expr::CanonicalSums canon(canonNegForm(), vcCanonicalSumsEq,
-                                vcCanonicalSumsInner);
+      expr::CanonicalSums canon(encodeOptions.negForm(solveOptions.backend),
+                                encodeOptions.canonicalSumsEq,
+                                encodeOptions.canonicalSumsInner);
       query = canon.rewrite(query);
       canonStats = canon.stats();
       if (!relaxStep.rename([&](const expr::Expr &n) { return canon.image(n); },
@@ -7034,7 +6817,7 @@ int main(int argc, char **argv) {
     solverConfig.yicesConfig = solveOptions.yicesConfig;
     solverConfig.yicesParams = solveOptions.yicesParams;
     solverConfig.z3PlantError = solveOptions.z3PlantError;
-    solverConfig.naryBv = solverNarySums;
+    solverConfig.naryBv = encodeOptions.solverNarySums;
     // --solver=arena: the rewrite's switches, and its counts over every
     // check of the run (printed after the solve or the reach targets)
     solverConfig.arenaFast = solveOptions.arenaEffort == "fast";
@@ -7246,12 +7029,12 @@ int main(int argc, char **argv) {
       if (!solver)
         return Status::Error;
     }
-    if (vcTypecheckPlant)
+    if (encodeOptions.typecheckPlant)
       query = expr::mk<expr::AND>(
           query, expr::mk<expr::EQ>(
                      expr::op::bv::bvnum(expr::mpz_class(1UL), 8, efac),
                      expr::op::bv::bvnum(expr::mpz_class(1UL), 16, efac)));
-    if (vcTypecheck) {
+    if (encodeOptions.typecheck) {
       sea::Stopwatch watch;
       expr::TypeChecker tc;
       expr::TypeChecker::Result chk = tc.check(query);
@@ -7356,10 +7139,10 @@ int main(int argc, char **argv) {
       cellsStep.report(r, ackLowered);
       relaxStep.report(r, ackLowered);
       narrowStep.report(r, ackLowered);
-      r.line("vc.defs").value(vcDefs == VcDefs::Inline ? "inline"
-                              : vcDefs == VcDefs::Nest ? "nest"
-                              : vcDefs == VcDefs::Eq   ? "eq"
-                                                       : "hidden");
+      r.line("vc.defs").value(encodeOptions.defs == VcDefs::Inline ? "inline"
+                              : encodeOptions.defs == VcDefs::Nest ? "nest"
+                              : encodeOptions.defs == VcDefs::Eq   ? "eq"
+                                                                   : "hidden");
       if (defStats) {
         r.line("vc.defs-sums").value(defStats->sums);
         r.line("vc.defs-index-sums").value(defStats->indexSums);
@@ -7367,22 +7150,26 @@ int main(int argc, char **argv) {
         r.line("vc.defs-atoms").value(defStats->atoms);
         r.line("vc.defs-rewritten").value(defStats->rewritten);
       }
-      if (solverNarySums)
+      if (encodeOptions.solverNarySums)
         r.line("vc.solver-nary-sums").value("on");
       if (canonStats) {
         r.line("vc.canonical-sums")
             .value("on")
-            .kv("neg", canonNegForm() == expr::CanonicalSums::NegForm::Sub
+            .kv("neg", encodeOptions.negForm(solveOptions.backend) ==
+                               expr::CanonicalSums::NegForm::Sub
                            ? "sub"
                            : "bvnot")
-            .kv("neg-choice",
-                vcCanonicalSumsNeg == CanonNeg::Auto ? "auto" : "flag")
-            .kv("eq",
-                vcCanonicalSumsEq == expr::CanonicalSums::EqForm::Keep ? "keep"
-                : vcCanonicalSumsEq == expr::CanonicalSums::EqForm::Unshared
-                    ? "unshared"
-                    : "balance")
-            .kv("inner", vcCanonicalSumsInner ==
+            .kv("neg-choice", encodeOptions.canonicalSumsNeg == CanonNeg::Auto
+                                  ? "auto"
+                                  : "flag")
+            .kv("eq", encodeOptions.canonicalSumsEq ==
+                              expr::CanonicalSums::EqForm::Keep
+                          ? "keep"
+                      : encodeOptions.canonicalSumsEq ==
+                              expr::CanonicalSums::EqForm::Unshared
+                          ? "unshared"
+                          : "balance")
+            .kv("inner", encodeOptions.canonicalSumsInner ==
                                  expr::CanonicalSums::InnerForm::SharedLeaf
                              ? "shared-leaf"
                              : "flatten");
@@ -8591,8 +8378,8 @@ int main(int argc, char **argv) {
     // --vc-fold-top-eqs: the model extended by the trail (a model of the
     // query before the eliminations)
     sea::TopConstEliminator noTrail;
-    sea::TrailModel trailModel(*solverModel,
-                               modelTrailPlantSkip ? noTrail : trailElim);
+    sea::TrailModel trailModel(
+        *solverModel, encodeOptions.modelTrailPlantSkip ? noTrail : trailElim);
     // the cells of the solver's arrays no constraint reads: defaults
     // (`..` in prints, docs/design/Print.md)
     expr::ReadCellsModel model(trailModel, query);
@@ -8633,7 +8420,7 @@ int main(int argc, char **argv) {
       memLimitHit();
     sea::ReplayResult replay = sea::replayAndValidate(
         program, replayModel, sem, ctx, lowerOptions.addr0IsNull,
-        lowerOptions.memhavocNull == MemhavocNull::Noop, replayPerturb);
+        lowerOptions.memhavocNull == MemhavocNull::Noop, replayOptions.perturb);
     SEA_PHASE_END(replayPhase)
         .kv("status", sea::stringifyRunStatus(replay.run.status))
         .kv("checked", replay.checked)
@@ -8756,15 +8543,16 @@ int main(int argc, char **argv) {
     // validation run skips them; docs/design/Print.md)
     bool hasPrints = false;
     program.walk([&](Operation *op) { hasPrints |= sea::isPrintOp(op); });
-    if (hasPrints && printMode != sea::PrintMode::Off) {
+    if (hasPrints && replayOptions.print != sea::PrintMode::Off) {
       sea::RunOptions printOptions;
-      printOptions.printLimit = printLimit;
+      printOptions.printLimit = replayOptions.printLimit;
       printOptions.addr0IsNull = lowerOptions.addr0IsNull;
       printOptions.memhavocNullNoop =
           lowerOptions.memhavocNull == MemhavocNull::Noop;
       sea::RunResult printed =
           sea::replayPrints(program, replayModel, sem, ctx, printOptions);
-      sea::printPrintRecords(*gOut, printed, printMode, printLocs);
+      sea::printPrintRecords(*gOut, printed, replayOptions.print,
+                             replayOptions.printLocs);
     }
     {
       sea::out::Record rec("validate");
