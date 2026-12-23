@@ -4,7 +4,7 @@
 //===- AckOptionsTest.cpp - sea-vc's Ackermann options --------------------===//
 //
 // tools/sea-vc/OptionRules.h, over the options of AckOptions.h and
-// NarrowOptions.h:
+// NarrowOptions.h, and what --check-inb refuses:
 //  rules    for every combination of what the rules read, the violated rules
 //           are those written here, in the order of the reports
 //  reports  the options the error of each rule names
@@ -83,7 +83,10 @@ static GivenOptions nothing() {
           /*noSolve=*/false,
           /*reach=*/false,
           /*yicesOneShot=*/false,
-          /*split=*/false};
+          /*split=*/false,
+          /*checkInb=*/false,
+          /*terms=*/false,
+          /*splitCandidates=*/false};
 }
 
 static std::string names(const OptionCheck &check) {
@@ -154,6 +157,15 @@ static void testRules() {
   (void)nothing();
   give(ack.relax, "");
   expectEqual(names(OptionCheck(given)), "relax-selector", "empty selector");
+
+  // --check-inb, and what its parts do not take, each alone
+  for (Given GivenOptions::*member :
+       {&GivenOptions::checkInb, &GivenOptions::terms,
+        &GivenOptions::splitCandidates}) {
+    GivenOptions one = nothing();
+    one.*member = true;
+    expectEqual(names(OptionCheck(one)), "", "one of --check-inb's rules");
+  }
   section("rules", before);
 }
 
@@ -226,6 +238,12 @@ static void testReports() {
          give(ack.relax, "all");
          g.split = true;
        }},
+      {"check-inb-terms",
+       {"--check-inb", "--terms"},
+       [](GivenOptions &g) { g.checkInb = g.terms = true; }},
+      {"check-inb-split-candidates",
+       {"--check-inb", "--split-candidates"},
+       [](GivenOptions &g) { g.checkInb = g.splitCandidates = true; }},
   };
   std::set<std::string> covered;
   for (const Case &c : cases) {

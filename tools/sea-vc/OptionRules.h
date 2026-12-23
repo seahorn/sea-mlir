@@ -47,11 +47,14 @@ struct GivenOptions {
   const AckOptions &ack;
   const NarrowOptions &narrow;
   const llvm::cl::opt<bool> &seam;
-  Given seamWords;    ///< --seam-words is not off
-  Given noSolve;      ///< --smt2, --terms or --vcgen-only
-  Given reach;        ///< --reach
-  Given yicesOneShot; ///< --solver=yices --yices-config mode=one-shot
-  Given split;        ///< a --split* job, or --split-candidates
+  Given seamWords;       ///< --seam-words is not off
+  Given noSolve;         ///< --smt2, --terms or --vcgen-only
+  Given reach;           ///< --reach
+  Given yicesOneShot;    ///< --solver=yices --yices-config mode=one-shot
+  Given split;           ///< a --split* job, or --split-candidates
+  Given checkInb;        ///< --check-inb
+  Given terms;           ///< --terms
+  Given splitCandidates; ///< --split-candidates
 };
 
 struct OptionRule {
@@ -148,6 +151,19 @@ inline constexpr OptionRule optionRules[] = {
        return refuse(g.ack.relaxGiven() && g.split,
                      "--ack-relax: not with --split, --split-leaves, "
                      "--split-auto or --split-candidates");
+     }},
+    // a part would print its query or its list and give no answer
+    {"check-inb-terms",
+     [](const GivenOptions &g) {
+       return refuse(g.checkInb && g.terms,
+                     "--check-inb: not with --terms (run it on a part: "
+                     "--check-inb-dir, the manifest's argv)");
+     }},
+    {"check-inb-split-candidates",
+     [](const GivenOptions &g) {
+       return refuse(g.checkInb && g.splitCandidates,
+                     "--check-inb: not with --split-candidates (run it on a "
+                     "part: --check-inb-dir, the manifest's argv)");
      }},
 };
 

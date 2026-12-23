@@ -26,6 +26,11 @@
   `vc.ackermann-own-*`, `vc.ack-own-indices`, `vc.ack-own-boundary-indices`,
   `own-broken=` or `own-excused=`. It printed `on`, or `off-no-premises`
   without the premises.
+- `sea-vc`: `--check-inb` with `--terms` or `--split-candidates` is an error
+  that names the option, with exit status 1. No part gives an answer under
+  them, and a job with a part to solve ended with `result: unknown` and exit
+  status 3 without a reason. `--check-inb --vcgen-only --split-candidates`,
+  which wrote the parts and ended with exit status 0, is refused too.
 
 ### Changes
 

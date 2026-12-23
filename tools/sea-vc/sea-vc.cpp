@@ -3058,8 +3058,8 @@ int main(int argc, char **argv) {
     return fail("--seam-words needs --seam");
   if (seamCheckOptions.wordsCheck && seamOptions.words == WordsMode::Off)
     return fail("--words-check needs --seam-words");
-  // the rules of the Ackermann and narrowing options (OptionRules.h): every
-  // violated one is reported
+  // the rules of the Ackermann and narrowing options, and what --check-inb
+  // refuses (OptionRules.h): every violated one is reported
   const bool yicesOneShot = solveOptions.backend == Backend::Yices &&
                             llvm::is_contained(solveOptions.yicesConfig,
                                                std::string("mode=one-shot"));
@@ -3069,7 +3069,9 @@ int main(int argc, char **argv) {
        /*noSolve=*/smt2Options.queryOut() || smt2Options.vcgenOnly,
        /*reach=*/reach,
        /*yicesOneShot=*/yicesOneShot,
-       /*split=*/splitOn || splitOptions.candidates});
+       /*split=*/splitOn || splitOptions.candidates,
+       /*checkInb=*/bool(checksOptions.inb), /*terms=*/bool(smt2Options.terms),
+       /*splitCandidates=*/bool(splitOptions.candidates)});
   for (const auto &violation : optionCheck.violations())
     (void)fail(violation.error);
   if (!optionCheck.violations().empty())

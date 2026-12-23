@@ -172,10 +172,12 @@ directory, with the pointer mode the job resolved on the input
 (`--smt2`, `--print-lowered`, `--seam-trail`, `--ack-dump-pairs`,
 `--ack-relax-smt2`, `--split-smt2`) is refused when it is in effect
 (`check-inb.unsupported`; a value `false`, `0` or empty turns it off):
-run it on one part instead. `--ptr-companion=check` is refused with the
-other check jobs: it replaces the property of a query (the guard of every
-split pointer load, not the program's assertions), so a part would no
-longer check its bounds check.
+run it on one part instead. `--terms` and `--split-candidates`, under
+which a part gives no answer, are refused too, also when no part is run
+(`--vcgen-only`; tools/sea-vc/OptionRules.h). `--ptr-companion=check` is
+refused with the other check jobs: it replaces the property of a query
+(the guard of every split pointer load, not the program's assertions),
+so a part would no longer check its bounds check.
 
 ## The parts' solver
 
