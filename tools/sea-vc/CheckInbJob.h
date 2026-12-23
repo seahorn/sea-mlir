@@ -43,6 +43,7 @@
 
 #include "AssertSelector.h"
 #include "CutCheck.h"
+#include "FileHash.h"
 #include "JobDirCleanup.h"
 #include "OptionTokens.h"
 
@@ -61,7 +62,6 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
-#include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -675,15 +675,6 @@ inline llvm::StringRef fpPartSolver(llvm::StringRef solver,
 
 /// The manifest's format version: 1. Fields are only ever added.
 constexpr unsigned kManifestVersion = 1;
-
-/// The SHA-256 of a file, hex; empty if it cannot be read.
-inline std::string sha256Of(llvm::StringRef path) {
-  auto buf = llvm::MemoryBuffer::getFile(path);
-  if (!buf)
-    return "";
-  auto h = llvm::SHA256::hash(llvm::arrayRefFromStringRef((*buf)->getBuffer()));
-  return llvm::toHex(h, /*LowerCase=*/true);
-}
 
 /// The job's answer \p v: to JobOptions::emitResult, else a `result:` record
 inline void emitJobResult(const JobOptions &o, out::Emitter &out,

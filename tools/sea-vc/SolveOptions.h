@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_SOLVEOPTIONS_H
 #define SEA_VC_TOOL_SOLVEOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Expr/Smt/SolverFactory.h"
 #include "sea/Support/HelpPages.h"
 
@@ -126,7 +127,8 @@ struct SolveOptions {
       llvm::cl::value_desc("prefix"),
       llvm::cl::init(""),
       llvm::cl::cat(category),
-      sea::helpPageOnly};
+      sea::helpPageOnly,
+      writesFile};
 
   llvm::cl::list<std::string> unbuilt{
       "x-solver-unbuilt", llvm::cl::Hidden, llvm::cl::CommaSeparated,

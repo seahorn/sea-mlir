@@ -94,7 +94,7 @@ public:
   void report(stats::Report &r, Lowered lowered) const {
     if (!asked(planned))
       return;
-    r.line("vc.narrow").value(text(settled(planned, lowered)));
+    r.line("vc.narrow").value(text(settled(planned, lowered))).choice();
     if (!ran(planned, lowered))
       return;
     r.line("vc.narrow-indices").value(count.indices);

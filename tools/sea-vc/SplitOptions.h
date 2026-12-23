@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_SPLITOPTIONS_H
 #define SEA_VC_TOOL_SPLITOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Support/HelpPages.h"
 
 #include "llvm/Support/CommandLine.h"
@@ -88,7 +89,7 @@ struct SplitOptions {
       "split-smt2",
       llvm::cl::desc(
           "Write part N's query to <prefix>.part<N>.smt2; default none"),
-      llvm::cl::value_desc("prefix"), llvm::cl::cat(category)};
+      llvm::cl::value_desc("prefix"), llvm::cl::cat(category), writesFile};
 
   /// --split, --split-leaves or --split-auto: the run solves parts
   bool parts() const { return !values.empty() || !leaves.empty() || pick; }

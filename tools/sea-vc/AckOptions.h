@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_ACKOPTIONS_H
 #define SEA_VC_TOOL_ACKOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Expr/AckRelax.hh"
 #include "sea/Support/HelpPages.h"
 
@@ -127,8 +128,10 @@ struct AckOptions {
       "ack-relax-smt2",
       llvm::cl::desc("--ack-relax: write the last solve's query to this file; "
                      "default none"),
-      llvm::cl::value_desc("file"), llvm::cl::init(""),
-      llvm::cl::cat(category)};
+      llvm::cl::value_desc("file"),
+      llvm::cl::init(""),
+      llvm::cl::cat(category),
+      writesFile};
 
   // reports
 
@@ -142,7 +145,7 @@ struct AckOptions {
       "ack-dump-pairs",
       llvm::cl::desc("With Ackermann on: write lowered reads and "
                      "constrained pairs to a file; default none"),
-      llvm::cl::value_desc("file"), llvm::cl::cat(category)};
+      llvm::cl::value_desc("file"), llvm::cl::cat(category), writesFile};
 
   /// --ack-relax is given (its empty value is an unknown selector).
   bool relaxGiven() const { return relax.getNumOccurrences() > 0; }

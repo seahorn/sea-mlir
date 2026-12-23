@@ -97,7 +97,7 @@ public:
   /// `vc.ack-arm`: whether ARM ran, and why not.
   void report(stats::Report &r, Lowered lowered) const {
     if (asked(planned))
-      r.line("vc.ack-arm").value(text(settled(planned, lowered)));
+      r.line("vc.ack-arm").value(text(settled(planned, lowered))).choice();
   }
 
 private:

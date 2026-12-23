@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_LOWEROPTIONS_H
 #define SEA_VC_TOOL_LOWEROPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Support/HelpPages.h"
 #include "sea/Transforms/Passes.h"
 #include "sea/Transforms/RangeFold.h"
@@ -56,7 +57,10 @@ struct LowerOptions {
       "print-lowered",
       llvm::cl::desc("Write the program the VC encodes (VC names) to this "
                      "file; default none"),
-      llvm::cl::value_desc("file"), sea::helpMain, llvm::cl::cat(category)};
+      llvm::cl::value_desc("file"),
+      sea::helpMain,
+      llvm::cl::cat(category),
+      writesFile};
 
   llvm::cl::opt<sea::RangeFoldMode> rangeFold{
       "range-fold",
@@ -108,12 +112,18 @@ struct LowerOptions {
       "place-out",
       llvm::cl::desc(
           "With --lower: write the placement of the objects to this file"),
-      llvm::cl::value_desc("file"), llvm::cl::cat(category), sea::helpPageOnly};
+      llvm::cl::value_desc("file"),
+      llvm::cl::cat(category),
+      sea::helpPageOnly,
+      writesFile};
 
   llvm::cl::opt<std::string> placeIn{
       "place-in",
       llvm::cl::desc("With --lower: place the objects at this file's bases"),
-      llvm::cl::value_desc("file"), llvm::cl::cat(category), sea::helpPageOnly};
+      llvm::cl::value_desc("file"),
+      llvm::cl::cat(category),
+      sea::helpPageOnly,
+      readsFile};
 
   llvm::cl::opt<std::string> placeSlots{
       "place-slots",

@@ -12,6 +12,7 @@
 #ifndef SEA_VC_TOOL_CHECKSOPTIONS_H
 #define SEA_VC_TOOL_CHECKSOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Support/HelpPages.h"
 #include "sea/Transforms/RangeFold.h"
 
@@ -35,7 +36,10 @@ struct ChecksOptions {
       "check-inb-dir",
       llvm::cl::desc("With --check-inb: keep parts and outputs in this "
                      "directory; default none"),
-      llvm::cl::value_desc("dir"), llvm::cl::init(""), llvm::cl::cat(category)};
+      llvm::cl::value_desc("dir"),
+      llvm::cl::init(""),
+      llvm::cl::cat(category),
+      writesFile};
 
   llvm::cl::opt<bool> inbStatic{
       "check-inb-static",
@@ -89,7 +93,8 @@ struct ChecksOptions {
       llvm::cl::value_desc("dir"),
       llvm::cl::init(""),
       llvm::cl::cat(category),
-      sea::helpPageOnly};
+      sea::helpPageOnly,
+      writesFile};
 
   llvm::cl::opt<std::string> splitAssertsOnly{
       "split-asserts-only",
@@ -127,7 +132,8 @@ struct ChecksOptions {
       llvm::cl::value_desc("file"),
       llvm::cl::init(""),
       llvm::cl::cat(category),
-      llvm::cl::Hidden};
+      llvm::cl::Hidden,
+      readsFile};
 
   llvm::cl::opt<bool> recoverAsserts{
       "recover-asserts",

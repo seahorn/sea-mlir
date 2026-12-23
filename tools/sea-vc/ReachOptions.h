@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_REACHOPTIONS_H
 #define SEA_VC_TOOL_REACHOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Interp/ReachTargets.h"
 #include "sea/Support/HelpPages.h"
 #include "sea/VC/Reach.h"
@@ -88,7 +89,7 @@ struct ReachOptions {
       "reach-witness",
       llvm::cl::desc("Write each reachable target's inputs to "
                      "<dir>/reach-<k>.txt; default none"),
-      llvm::cl::value_desc("dir"), llvm::cl::cat(category)};
+      llvm::cl::value_desc("dir"), llvm::cl::cat(category), writesFile};
 
   // concrete runs first (lib/VC/Reach.cpp, runReachRuns): the targets runs
   // reach are not queried
@@ -96,8 +97,10 @@ struct ReachOptions {
       "reach-corpus",
       llvm::cl::desc(
           "Run these input files before the reach queries; default none"),
-      llvm::cl::value_desc("dir|file"), llvm::cl::CommaSeparated,
-      llvm::cl::cat(category)};
+      llvm::cl::value_desc("dir|file"),
+      llvm::cl::CommaSeparated,
+      llvm::cl::cat(category),
+      readsFile};
 
   llvm::cl::opt<uint64_t> fuzz{
       "reach-fuzz",
@@ -116,7 +119,7 @@ struct ReachOptions {
       "reach-programs",
       llvm::cl::desc("Write R_T per target to <dir>/reach-<k>.mlir and exit; "
                      "default none"),
-      llvm::cl::value_desc("dir"), llvm::cl::cat(category)};
+      llvm::cl::value_desc("dir"), llvm::cl::cat(category), writesFile};
 
   llvm::cl::opt<bool> keepSites{
       "reach-keep-sites",

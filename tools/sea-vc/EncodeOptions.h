@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_ENCODEOPTIONS_H
 #define SEA_VC_TOOL_ENCODEOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Expr/CanonicalSums.hh"
 #include "sea/Expr/Smt/SolverFactory.h"
 #include "sea/Support/HelpPages.h"
@@ -222,7 +223,10 @@ struct EncodeOptions {
       "model-trail-out",
       llvm::cl::desc(
           "With the fold: write the model trail (JSON lines) to this file"),
-      llvm::cl::value_desc("file"), llvm::cl::cat(category), sea::helpPageOnly};
+      llvm::cl::value_desc("file"),
+      llvm::cl::cat(category),
+      sea::helpPageOnly,
+      writesFile};
 
   llvm::cl::opt<bool> modelTrailPlantSkip{
       "x-model-trail-plant-skip", llvm::cl::Hidden,

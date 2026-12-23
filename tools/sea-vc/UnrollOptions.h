@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_UNROLLOPTIONS_H
 #define SEA_VC_TOOL_UNROLLOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Support/HelpPages.h"
 
 #include "llvm/Support/CommandLine.h"
@@ -42,13 +43,13 @@ struct UnrollOptions {
       "unroll-bounds",
       llvm::cl::desc(
           "With --unroll: per-loop bounds from a loops file; default none"),
-      llvm::cl::value_desc("file"), llvm::cl::cat(category)};
+      llvm::cl::value_desc("file"), llvm::cl::cat(category), readsFile};
 
   llvm::cl::opt<std::string> loopsOut{
       "unroll-loops-out",
       llvm::cl::desc("Write the loops file (heads, bounds; reached cuts "
                      "after a cut check); default none"),
-      llvm::cl::value_desc("file"), llvm::cl::cat(category)};
+      llvm::cl::value_desc("file"), llvm::cl::cat(category), writesFile};
 
   llvm::cl::opt<bool> checkCuts{
       "unroll-check-cuts",

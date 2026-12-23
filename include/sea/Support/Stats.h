@@ -100,11 +100,19 @@ public:
     return *this;
   }
 
+  /// The value is what the tool chose where its options leave it open
+  /// (sea-vc --config-out records it); no effect on what is printed.
+  Line &choice() {
+    chosen = true;
+    return *this;
+  }
+
   llvm::StringRef key() const { return k; }
   /// The value as printed after `key:` (empty, or starting with a blank).
   llvm::StringRef valueText() const { return val; }
   Brunch brunchPolicy() const { return policy; }
   bool isBrunchOnly() const { return textOff; }
+  bool isChoice() const { return chosen; }
 
 private:
   friend class Report;
@@ -112,6 +120,7 @@ private:
   std::string k, val;
   Brunch policy;
   bool textOff = false;
+  bool chosen = false;
 };
 
 /// The stat lines of one block (see the file comment).

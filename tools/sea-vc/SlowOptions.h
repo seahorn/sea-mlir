@@ -11,6 +11,7 @@
 #ifndef SEA_VC_TOOL_SLOWOPTIONS_H
 #define SEA_VC_TOOL_SLOWOPTIONS_H
 
+#include "OptionFiles.h"
 #include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Support/HelpPages.h"
 
@@ -89,22 +90,32 @@ struct SlowOptions {
       llvm::cl::init(expr::arena::rw::tiesName(expr::arena::rw::kDefaultTies))};
 
   llvm::cl::opt<std::string> arenaLog{
-      "x-arena-log", llvm::cl::Hidden,
+      "x-arena-log",
+      llvm::cl::Hidden,
       llvm::cl::desc(
           "With --x-arena-compare: write the certificate log (<prefix>.*)"),
-      llvm::cl::cat(category), llvm::cl::init("")};
+      llvm::cl::value_desc("prefix"),
+      llvm::cl::cat(category),
+      llvm::cl::init(""),
+      writesFile};
 
   llvm::cl::opt<std::string> arenaDumps{
-      "x-arena-dumps", llvm::cl::Hidden,
+      "x-arena-dumps",
+      llvm::cl::Hidden,
       llvm::cl::desc(
           "With --x-arena-log: query files, terms (default) and / or smt2"),
-      llvm::cl::cat(category), llvm::cl::init("terms")};
+      llvm::cl::cat(category),
+      llvm::cl::init("terms"),
+      writesFile};
 
   llvm::cl::opt<bool> arenaLogInputRef{
-      "x-arena-log-input-ref", llvm::cl::Hidden,
+      "x-arena-log-input-ref",
+      llvm::cl::Hidden,
       llvm::cl::desc("With --x-arena-log: name the input terms file instead of "
                      "defining it"),
-      llvm::cl::cat(category), llvm::cl::init(false)};
+      llvm::cl::cat(category),
+      llvm::cl::init(false),
+      writesFile};
 };
 
 } // namespace sea::vcrun
