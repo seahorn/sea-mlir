@@ -30,6 +30,9 @@
 #include "RelaxStep.h"
 #include "ReplayOptions.h"
 #include "RunMode.h"
+#include "SeamCheckOptions.h"
+#include "SeamOptions.h"
+#include "SeamReportOptions.h"
 #include "SlowOptions.h"
 #include "Smt2Options.h"
 #include "SolveOptions.h"
@@ -156,14 +159,17 @@ using sea::vcrun::FpMath;
 using sea::vcrun::LambdaSimplify;
 using sea::vcrun::MemEncoding;
 using sea::vcrun::MemhavocNull;
+using sea::vcrun::OutOfObject;
 using sea::vcrun::PtrMode;
 using sea::vcrun::RetryReason;
 using sea::vcrun::RunKind;
 using sea::vcrun::RunMode;
 using sea::vcrun::RunOutcome;
+using sea::vcrun::SeamBoxSet;
 using sea::vcrun::Status;
 using sea::vcrun::UfInstantiate;
 using sea::vcrun::VcDefs;
+using sea::vcrun::WordsMode;
 
 // The --help categories: one per docs page docs/agents/sea-vc/<name>.md
 // (the option details); --agent gives the workflows.
@@ -220,52 +226,11 @@ static sea::vcrun::UnrollOptions unrollOptions{catUnroll};
 static sea::vcrun::MemoryOptions memoryOptions{catMemory};
 static sea::vcrun::EncodeOptions encodeOptions{catEncode};
 static sea::vcrun::ReplayOptions replayOptions{catReplay};
+static sea::vcrun::SeamOptions seamOptions{catSeam};
+static sea::vcrun::SeamCheckOptions seamCheckOptions{catSeam};
+static sea::vcrun::SeamReportOptions seamReportOptions{catSeam};
 
 using sea::solver::Backend;
-
-static cl::opt<bool>
-    seamWide("seam-wide",
-             cl::desc("With --seam: one width term per wide access; "
-                      "experimental; default off"),
-             cl::init(false), cl::cat(catSeam));
-
-enum class SeamBoxSet { Symbolic, All };
-static cl::opt<SeamBoxSet> seamBoxSet(
-    "seam-box-set",
-    cl::desc("With --seam: sea.box.set ops kept as mgen terms; default all"),
-    cl::values(clEnumValN(SeamBoxSet::Symbolic, "symbolic",
-                          "those of a count that is not a constant (a "
-                          "constant count is expanded)"),
-               clEnumValN(SeamBoxSet::All, "all",
-                          "every one, constant counts too (default)")),
-    cl::init(SeamBoxSet::All), cl::cat(catSeam), sea::helpPageOnly);
-
-enum class WordsMode { Off, Auto, All };
-static cl::opt<WordsMode> seamWords(
-    "seam-words",
-    cl::desc("With --seam: initial byte memories as 8-byte word arrays; "
-             "default off"),
-    cl::values(
-        clEnumValN(WordsMode::Off, "off", "never (default)"),
-        clEnumValN(WordsMode::Auto, "auto",
-                   "arrays whose aligned 8-byte reads cover the other reads"),
-        clEnumValN(WordsMode::All, "all", "every eligible array")),
-    cl::init(WordsMode::Off), cl::cat(catSeam));
-
-static cl::opt<bool>
-    wordsCheck("words-check",
-               cl::desc("With --seam-words: check word vs byte query (exit 2 "
-                        "if they differ); default off"),
-               cl::init(false), cl::cat(catSeam));
-static cl::opt<unsigned>
-    wordsCheckTimeout("words-check-timeout",
-                      cl::desc("Seconds for --words-check; default 60"),
-                      cl::init(60), cl::cat(catSeam), sea::helpPageOnly);
-static cl::opt<uint64_t>
-    wordsCheckRlimit("words-check-rlimit",
-                     cl::desc("z3 rlimit for --words-check; 0 (default): none"),
-                     cl::init(0), cl::value_desc("n"), cl::cat(catSeam),
-                     sea::helpPageOnly);
 
 static cl::opt<bool> checkAlign(
     "check-align",
@@ -370,249 +335,14 @@ static cl::opt<bool> checkPtrIndexAssumeAsserts(
     cl::desc("Diagnostic for --check-ptr-index: asserts become assumes"),
     cl::init(false), cl::cat(catChecks));
 
-static cl::opt<bool>
-    seam("seam",
-         cl::desc("SeaM: object-aware rewriting of loads and "
-                  "stores (needs placed objects); default off"),
-         cl::init(false), sea::helpMain, cl::cat(catSeam));
-
-static cl::opt<bool>
-    seamSimplify("seam-simplify",
-                 cl::desc("With --seam: the --simplify rules; default on"),
-                 cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
 // --ackermannize, --ack-*, --ro-arrays
 static sea::vcrun::AckOptions ackOptions{catAckermann};
 
 // --narrow-offsets, --narrow-check, --narrow-check-rlimit
 static sea::vcrun::NarrowOptions narrowOptions{catSeam};
 
-static cl::opt<bool>
-    seamStride("seam-stride",
-               cl::desc("With --seam: R-STRIDE, skip store-map entries by GEP "
-                        "promises; default off"),
-               cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
 // unary triggers (UninterpretedFunctions.md, 9.4): the instances of the
 // axioms marked `trigger`, inserted before sea-lower-lemmas
-
-static cl::opt<bool> seamStats("seam-stats",
-                               cl::desc("With --seam or --simplify: print the "
-                                        "rewriter's counters; default off"),
-                               cl::init(false), cl::cat(catSeam));
-
-static cl::opt<bool> seamPremises(
-    "seam-premises",
-    cl::desc("With --seam: assume A-SEP, A-NULL, A-NOWRAP; default on"),
-    cl::init(true), cl::cat(catSeam));
-
-/// What a static out-of-object access (an access with no alternative inside
-/// its object) does to a run with the premises.
-enum class OutOfObject { Report, Fallback };
-static cl::opt<OutOfObject> seamOutOfObject(
-    "seam-out-of-object",
-    cl::desc("With --seam: static out-of-object access: report (default) or "
-             "fallback"),
-    cl::values(clEnumValN(OutOfObject::Report, "report",
-                          "report and keep the premises (default)"),
-               clEnumValN(OutOfObject::Fallback, "fallback",
-                          "report, then run without the premises")),
-    cl::init(OutOfObject::Report), cl::cat(catSeam));
-
-static cl::opt<bool>
-    seamPruneSize0("seam-prune-size0",
-                   cl::desc("With --seam: drop address leaves into size-0 "
-                            "objects (A-NULL); default on"),
-                   cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    seamLayout("seam-layout",
-               cl::desc("With --seam, no premises: decide compares by placed "
-                        "numerals; default on"),
-               cl::init(true), cl::cat(catSeam));
-
-static cl::opt<bool>
-    seamRowExpand("seam-row-expand",
-                  cl::desc("With --seam: expand undecided read-over-write into "
-                           "an ite; default on"),
-                  cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    seamCancelNeg("seam-cancel-neg",
-                  cl::desc("With --seam: cancel x + (0 - x); default on"),
-                  cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamShadowKeyIn(
-    "seam-shadow-key-in",
-    cl::desc("With --seam: shadow pair-key reads compare offsets; default on"),
-    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamShadowKeyAligned(
-    "seam-shadow-key-aligned",
-    cl::desc("With --seam: box.set reads over pair keys test alignment on "
-             "offsets; default on"),
-    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    seamShadowKeyCopy("seam-shadow-key-copy",
-                      cl::desc("With --seam: shadow reads through memmove use "
-                               "source keys; default on"),
-                      cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    seamShadowIndex("seam-shadow-index",
-                    cl::desc("With --seam: shadow reads skip other objects' "
-                             "writes at once; default on"),
-                    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamRowGroup(
-    "seam-row-group",
-    cl::desc("With --seam: one ite over grouped undecided writes; default on"),
-    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    seamCheckInbPremise("seam-check-inb-premise",
-                        cl::desc("With --seam: check cross-object decisions' "
-                                 "addresses in their objects; default off"),
-                        cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamPullIndex(
-    "seam-pull-index",
-    cl::desc("With --seam: pull pointer nodes through any ite; default off"),
-    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<unsigned>
-    seamResolveIteNodes("seam-resolve-ite-nodes",
-                        cl::desc("With --seam: resolve loaded pointers through "
-                                 "<= N ite nodes; default 0"),
-                        cl::init(0), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<unsigned>
-    seamPullConcat("seam-pull-concat",
-                   cl::desc("With --seam: pull ite conditions out of split "
-                            "pointer loads, <= N; default 0"),
-                   cl::init(0), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamCongruence(
-    "seam-congruence",
-    cl::desc("With --seam: decide addresses apart by divisibility; default on"),
-    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamWideIteOpen(
-    "seam-wide-ite-open",
-    cl::desc(
-        "With --seam-wide: W-ITE with undecided leaf pairs too; default off"),
-    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<unsigned>
-    seamOffsetLeaves("seam-offset-leaves",
-                     cl::desc("With --seam: push byte offsets into ite leaves "
-                              "of <= N leaves; default 8"),
-                     cl::init(8), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamLeafSplit(
-    "seam-leaf-split",
-    cl::desc("With --seam: R-LEAVES on ite addresses; default on"),
-    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamLeafSplitPartial(
-    "seam-leaf-split-partial",
-    cl::desc("With --seam: R-LEAVES with undecided leaves too; default off"),
-    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    seamArm("seam-arm",
-            cl::desc("With --seam: ARM address range maps; default on"),
-            cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamStoreMap(
-    "seam-store-map",
-    cl::desc("With --seam: Store-Map compression of writes; default on"),
-    cl::init(true), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<std::string>
-    seamTrail("seam-trail",
-              cl::desc("With --seam or --simplify: write the rule trail to "
-                       "this file; default none"),
-              cl::value_desc("file"), cl::cat(catSeam));
-
-static cl::opt<std::string> rewriteLog(
-    "rewrite-log",
-    cl::desc("With --simplify (no --seam): write the rewrite of the final "
-             "pass as an arena certificate log, <p>.in.terms, <p>.out.terms "
-             "and <p>.log (docs/design/RewriteLog.md); default none"),
-    cl::value_desc("prefix"), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> rewriteLogArrays(
-    "rewrite-log-arrays",
-    cl::desc("With --rewrite-log: select, store and const-array of "
-             "bit-vector arrays in the arrays layer (log layer "
-             "\"arrays\", docs/design/RewriteLog.md \"Arrays\"), not as "
-             "foreign apps; default off"),
-    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool> seamTrailText(
-    "seam-trail-text",
-    cl::desc("With --seam-trail: also the lhs / rhs terms of each firing"),
-    cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::list<std::string> seamTrace(
-    "seam-trace",
-    cl::desc("With --seam or --simplify: print these rules' firings to stderr"),
-    cl::CommaSeparated, cl::value_desc("rule,..."), cl::cat(catSeam),
-    sea::helpPageOnly);
-
-static cl::opt<std::string>
-    seamCheck("seam-check",
-              cl::desc("Check every (or N) rewrite firing; exit 5 if one is "
-                       "invalid; default off"),
-              cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
-
-static cl::opt<std::string>
-    eqAudit("eq-audit",
-            cl::desc("With --seam: classify undecided equalities (N per "
-                     "source); default off"),
-            cl::ValueOptional, cl::value_desc("N"), cl::cat(catSeam));
-
-static cl::opt<unsigned>
-    eqAuditTimeout("eq-audit-timeout",
-                   cl::desc("Seconds per --eq-audit check; default 5"),
-                   cl::init(5), cl::cat(catSeam), sea::helpPageOnly);
-static cl::opt<uint64_t>
-    eqAuditRlimit("eq-audit-rlimit",
-                  cl::desc("z3 rlimit per --eq-audit check; 0 (default): none"),
-                  cl::init(0), cl::value_desc("n"), cl::cat(catSeam),
-                  sea::helpPageOnly);
-
-static cl::opt<unsigned>
-    eqAuditShapes("eq-audit-shapes",
-                  cl::desc("--eq-audit: shapes printed per level; default 8"),
-                  cl::init(8), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<unsigned>
-    seamCheckTimeout("seam-check-timeout",
-                     cl::desc("Seconds per --seam-check query; default 10"),
-                     cl::init(10), cl::cat(catSeam), sea::helpPageOnly);
-static cl::opt<uint64_t> seamCheckRlimit(
-    "seam-check-rlimit",
-    cl::desc("z3 rlimit per --seam-check query; 0 (default): none"),
-    cl::init(0), cl::value_desc("n"), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<bool>
-    seamCheckCost("seam-check-cost",
-                  cl::desc("--seam-check: a cost line per checked firing"),
-                  cl::init(false), cl::cat(catSeam), sea::helpPageOnly);
-
-static cl::opt<std::string> seamPlantBug(
-    "seam-plant-bug",
-    cl::desc("Test only: make one rule wrong (sub.const, row.store-hit)"),
-    cl::Hidden, cl::cat(catSeam));
-
-static cl::opt<unsigned> seamRuleLimit(
-    "seam-rule-limit",
-    cl::desc(
-        "Test only: stop each rewrite after this many rule calls; 0: none"),
-    cl::init(0), cl::Hidden, cl::cat(catSeam));
 
 /// Whether the last unknown of \p s, after a check of \p sec seconds, is z3's
 /// resource limit: z3 says `max. resource limit exceeded`, but in an
@@ -2651,6 +2381,11 @@ int main(int argc, char **argv) {
       (!memLimitOptions.limit || !memLimitOptions.plantYices))
     return fail("--mem-limit-plant-hit-fault needs --mem-limit and "
                 "--mem-limit-plant-yices");
+  const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
+  // --seam-stats; the per-part counters (alias.open.*, row.*) are part of a
+  // split's report
+  const bool seamStats = seamReportOptions.stats ||
+                         ((splitOn || splitCandidatesOpt) && seamOptions.seam);
   // --mem-trace / --max-nodes / --max-rss: the watch of every VC run's
   // factory (MemWatch.h)
   std::optional<sea::MemWatch> memWatch;
@@ -3180,7 +2915,7 @@ int main(int argc, char **argv) {
     // an unsat under --seam rests on A-INB, discharged by --check-inb,
     // which has no job for a summarized program yet
     // (docs/design/PureLoops.md, "Summaries: first slice")
-    if (seam) {
+    if (seamOptions.seam) {
       sea::diag::error("summarize.seam",
                        "--summarize-loops with --seam: an unsat would rest "
                        "on A-INB, and --check-inb, its discharge, does not "
@@ -3527,17 +3262,20 @@ int main(int argc, char **argv) {
   if (program && failed(lemmaEngines(program, reach, splitAssertsOpt,
                                      solveOptions, z3Params)))
     return 1;
-  if ((!seamPremises || seamOutOfObject.getNumOccurrences() || !seamRowExpand ||
-       !seamRowGroup || !seamShadowIndex || !seamCancelNeg ||
-       !seamShadowKeyIn || !seamShadowKeyAligned || !seamShadowKeyCopy ||
-       seamCheckInbPremise || !seamLayout || !seamArm || !seamPruneSize0 ||
-       seamWide || seamWideIteOpen || !seamLeafSplit || seamLeafSplitPartial ||
-       seamPullIndex || seamOffsetLeaves.getNumOccurrences() ||
-       seamResolveIteNodes || seamPullConcat ||
-       seamCongruence.getNumOccurrences() ||
-       memoryOptions.ptrCompanion != CompanionMode::Off || !seamStoreMap ||
-       !seamSimplify) &&
-      !seam)
+  if ((!seamOptions.premises || seamOptions.outOfObject.getNumOccurrences() ||
+       !seamOptions.rowExpand || !seamOptions.rowGroup ||
+       !seamOptions.shadowIndex || !seamOptions.cancelNeg ||
+       !seamOptions.shadowKeyIn || !seamOptions.shadowKeyAligned ||
+       !seamOptions.shadowKeyCopy || seamOptions.checkInbPremise ||
+       !seamOptions.layout || !seamOptions.arm || !seamOptions.pruneSize0 ||
+       seamOptions.wide || seamOptions.wideIteOpen || !seamOptions.leafSplit ||
+       seamOptions.leafSplitPartial || seamOptions.pullIndex ||
+       seamOptions.offsetLeaves.getNumOccurrences() ||
+       seamOptions.resolveIteNodes || seamOptions.pullConcat ||
+       seamOptions.congruence.getNumOccurrences() ||
+       memoryOptions.ptrCompanion != CompanionMode::Off ||
+       !seamOptions.storeMap || !seamOptions.simplify) &&
+      !seamOptions.seam)
     return fail("--seam-premises, --seam-out-of-object, --seam-row-expand, "
                 "--seam-row-group, --seam-shadow-index, --seam-cancel-neg, "
                 "--seam-shadow-key-in, --seam-shadow-key-aligned, "
@@ -3550,19 +3288,18 @@ int main(int argc, char **argv) {
                 "--seam-store-map and "
                 "--seam-simplify need "
                 "--seam");
-  if (seamWords != WordsMode::Off && !seam)
+  if (seamOptions.words != WordsMode::Off && !seamOptions.seam)
     return fail("--seam-words needs --seam");
-  if (wordsCheck && seamWords == WordsMode::Off)
+  if (seamCheckOptions.wordsCheck && seamOptions.words == WordsMode::Off)
     return fail("--words-check needs --seam-words");
   // the rules of the Ackermann and narrowing options (OptionRules.h): every
   // violated one is reported
-  const bool splitOn = !splitBool.empty() || !splitLeaves.empty() || splitAuto;
   const bool yicesOneShot = solveOptions.backend == Backend::Yices &&
                             llvm::is_contained(solveOptions.yicesConfig,
                                                std::string("mode=one-shot"));
   const sea::vcrun::OptionCheck optionCheck(
-      {ackOptions, narrowOptions, seam,
-       /*seamWords=*/seamWords != WordsMode::Off,
+      {ackOptions, narrowOptions, seamOptions.seam,
+       /*seamWords=*/seamOptions.words != WordsMode::Off,
        /*noSolve=*/smt2Options.queryOut() || smt2Options.vcgenOnly,
        /*reach=*/reach,
        /*yicesOneShot=*/yicesOneShot,
@@ -3590,21 +3327,24 @@ int main(int argc, char **argv) {
       !encodeOptions.joinCases)
     return fail("--vc-cases-reorder and --vc-cases-drop-default rearrange "
                 "cases joins: need --vc-join-cases");
-  if (seamStats && !seam && !encodeOptions.simplify)
+  if (seamStats && !seamOptions.seam && !encodeOptions.simplify)
     return fail("--seam-stats needs --seam or --simplify");
   // the rewriter normalizes under --simplify, and under --seam unless
   // --seam-simplify=0
   // (--simplify with --seam would be ignored: refuse it instead)
-  if (seam && encodeOptions.simplify.getNumOccurrences() > 0)
+  if (seamOptions.seam && encodeOptions.simplify.getNumOccurrences() > 0)
     return fail("--simplify is the normalization without SeaM; --seam has it "
                 "on by default (--seam-simplify=0 turns it off)");
-  const bool simplify = seam ? seamSimplify : encodeOptions.simplify;
-  if (encodeOptions.simplifyArrays && (seam || !encodeOptions.simplify))
+  const bool simplify =
+      seamOptions.seam ? seamOptions.simplify : encodeOptions.simplify;
+  if (encodeOptions.simplifyArrays &&
+      (seamOptions.seam || !encodeOptions.simplify))
     return fail("--simplify-arrays needs --simplify without --seam");
   if (encodeOptions.simplifyAckermann && !encodeOptions.simplifyArrays)
     return fail("--simplify-ackermann needs --simplify-arrays");
-  if (encodeOptions.simplifyAckermann && !rewriteLog.empty() &&
-      !rewriteLogArrays)
+  if (encodeOptions.simplifyAckermann &&
+      !seamReportOptions.rewriteLog.empty() &&
+      !seamReportOptions.rewriteLogArrays)
     return fail("--simplify-ackermann with --rewrite-log needs "
                 "--rewrite-log-arrays (the step is of the arrays layer)");
   if (encodeOptions.simplifyFixpointCheck && !simplify)
@@ -3613,11 +3353,12 @@ int main(int argc, char **argv) {
   const bool lambdaMem = memoryOptions.encoding == MemEncoding::Lambda;
   // the sea.box.set ops the lowering keeps (docs/design/BoxSet.md)
   const sea::BoxSetKeep boxSetKeep =
-      lambdaMem ? sea::BoxSetKeep::All
-      : seam    ? (seamBoxSet == SeamBoxSet::All ? sea::BoxSetKeep::SeamAll
-                                                 : sea::BoxSetKeep::SeamSymbolic)
-                : sea::BoxSetKeep::None;
-  if (lambdaMem && (seam || encodeOptions.simplify))
+      lambdaMem          ? sea::BoxSetKeep::All
+      : seamOptions.seam ? (seamOptions.boxSet == SeamBoxSet::All
+                                ? sea::BoxSetKeep::SeamAll
+                                : sea::BoxSetKeep::SeamSymbolic)
+                         : sea::BoxSetKeep::None;
+  if (lambdaMem && (seamOptions.seam || encodeOptions.simplify))
     return fail("--mem=lambda is an alternative to --seam / --simplify "
                 "(docs/design/Lambda.md): not with them");
   if (lambdaMem && encodeOptions.join != sea::JoinEncoding::Ite)
@@ -3636,7 +3377,7 @@ int main(int argc, char **argv) {
     if (smt2Options.queryOut() || reach || lambdaMem)
       return fail("--split-candidates: not with --smt2, --terms, --reach or "
                   "--mem=lambda");
-    if (!seam)
+    if (!seamOptions.seam)
       return fail("--split-candidates ranks SeaM's open alias questions: "
                   "needs --seam");
     if (splitMaxParts.getNumOccurrences() || splitCheck.getNumOccurrences() ||
@@ -3647,7 +3388,8 @@ int main(int argc, char **argv) {
                   "and --split-smt2 need --split, --split-leaves or "
                   "--split-auto");
     // they run after a solve, which --split-candidates never reaches
-    if (seamCheck.getNumOccurrences() || eqAudit.getNumOccurrences())
+    if (seamCheckOptions.check.getNumOccurrences() ||
+        seamCheckOptions.eqAudit.getNumOccurrences())
       return fail("--split-candidates solves nothing: not with --seam-check "
                   "or --eq-audit");
   } else if (splitCandidatesMax.getNumOccurrences()) {
@@ -3702,28 +3444,25 @@ int main(int argc, char **argv) {
   if (!splitPlant.empty() && splitPlant != "drop-case" &&
       splitPlant != "wrong-value")
     return fail("--x-split-plant: drop-case or wrong-value");
-  if (splitAuto && !seam)
+  if (splitAuto && !seamOptions.seam)
     return fail("--split-auto ranks SeaM's open alias questions: needs --seam");
   if (splitOn && !splitMaxParts)
     return fail("--split-max-parts must be at least 1");
-  // the per-part counters (alias.open.*, row.*) are part of a split's report
-  if ((splitOn || splitCandidatesOpt) && seam)
-    seamStats = true;
-  const bool checkOn = seamCheck.getNumOccurrences() > 0;
-  const bool auditOn = eqAudit.getNumOccurrences() > 0;
+  const bool checkOn = seamCheckOptions.check.getNumOccurrences() > 0;
+  const bool auditOn = seamCheckOptions.eqAudit.getNumOccurrences() > 0;
   unsigned auditSample = 200;
-  if (auditOn && !eqAudit.empty() &&
-      StringRef(eqAudit).getAsInteger(10, auditSample))
+  if (auditOn && !seamCheckOptions.eqAudit.empty() &&
+      StringRef(seamCheckOptions.eqAudit).getAsInteger(10, auditSample))
     return fail("--eq-audit=N needs a number");
-  if (auditOn && !seam)
+  if (auditOn && !seamOptions.seam)
     return fail("--eq-audit needs --seam");
-  const bool trailOn =
-      !seamTrail.empty() || !seamTrace.empty() || checkOn || auditOn;
-  if (trailOn && !seam && !encodeOptions.simplify)
+  const bool trailOn = !seamReportOptions.trail.empty() ||
+                       !seamReportOptions.trace.empty() || checkOn || auditOn;
+  if (trailOn && !seamOptions.seam && !encodeOptions.simplify)
     return fail("--seam-trail, --seam-trace and --seam-check need --seam or "
                 "--simplify");
-  if (!rewriteLog.empty()) {
-    if (seam || !encodeOptions.simplify)
+  if (!seamReportOptions.rewriteLog.empty()) {
+    if (seamOptions.seam || !encodeOptions.simplify)
       return fail("--rewrite-log needs --simplify without --seam (SeaM's "
                   "rewriting keeps its own trail, --seam-trail)");
     if (reach || splitOn || splitCandidatesOpt || checkInb ||
@@ -3732,37 +3471,40 @@ int main(int argc, char **argv) {
                   "--reach, --split*, --check-inb, --unroll-check-cuts or "
                   "--mem=lambda");
   }
-  if (seamTrailText && seamTrail.empty())
+  if (seamReportOptions.trailText && seamReportOptions.trail.empty())
     return fail("--seam-trail-text needs --seam-trail");
-  if (seamCheckCost && !checkOn)
+  if (seamCheckOptions.cost && !checkOn)
     return fail("--seam-check-cost needs --seam-check");
   unsigned checkSample = 0; // 0: every firing
-  if (checkOn && !seamCheck.empty() &&
-      StringRef(seamCheck).getAsInteger(10, checkSample))
+  if (checkOn && !seamCheckOptions.check.empty() &&
+      StringRef(seamCheckOptions.check).getAsInteger(10, checkSample))
     return fail("--seam-check=N needs a number");
   expr::SeaMOptions::PlantBug plantBug = expr::SeaMOptions::PlantBug::None;
-  if (seamPlantBug == "sub.const")
+  if (seamCheckOptions.plantBug == "sub.const")
     plantBug = expr::SeaMOptions::PlantBug::SubConst;
-  else if (seamPlantBug == "row.store-hit")
+  else if (seamCheckOptions.plantBug == "row.store-hit")
     plantBug = expr::SeaMOptions::PlantBug::RowStoreHit;
-  else if (!seamPlantBug.empty())
+  else if (!seamCheckOptions.plantBug.empty())
     return fail("--seam-plant-bug: sub.const or row.store-hit");
   // the trail outlives the runs (a run without the premises may follow the
   // first)
   expr::RewriteTrail trail;
   std::unique_ptr<raw_fd_ostream> trailOs, termsOs;
-  if (!seamTrail.empty()) {
+  if (!seamReportOptions.trail.empty()) {
     std::error_code ec;
-    trailOs = std::make_unique<raw_fd_ostream>(seamTrail, ec);
+    trailOs = std::make_unique<raw_fd_ostream>(seamReportOptions.trail, ec);
     if (!ec)
-      termsOs = std::make_unique<raw_fd_ostream>(seamTrail + ".terms", ec);
+      termsOs = std::make_unique<raw_fd_ostream>(
+          seamReportOptions.trail + ".terms", ec);
     if (ec)
-      return fail("cannot write " + seamTrail + ": " + ec.message());
+      return fail("cannot write " + seamReportOptions.trail + ": " +
+                  ec.message());
     trail.setOutput(trailOs.get(), termsOs.get());
-    trail.setPrintText(seamTrailText);
+    trail.setPrintText(seamReportOptions.trailText);
   }
-  if (!seamTrace.empty())
-    trail.setTrace(std::vector<std::string>(seamTrace.begin(), seamTrace.end()),
+  if (!seamReportOptions.trace.empty())
+    trail.setTrace(std::vector<std::string>(seamReportOptions.trace.begin(),
+                                            seamReportOptions.trace.end()),
                    &errs());
   trail.setKeep(checkOn || auditOn);
   // the self-checks of the runs so far, as far as they count for the answer
@@ -3909,9 +3651,9 @@ int main(int argc, char **argv) {
                           ? "--range-fold=check"
                       : memoryOptions.ptrCompanion == CompanionMode::Check
                           ? "--ptr-companion=check"
-                      : seamCheckInbPremise ? "--seam-check-inb-premise"
-                      : reachKinds.any()    ? "--reach"
-                                            : nullptr;
+                      : seamOptions.checkInbPremise ? "--seam-check-inb-premise"
+                      : reachKinds.any()            ? "--reach"
+                                                    : nullptr;
     if (job) {
       mergeWitnesses = false;
       sea::diag::warn("vc.merge-witnesses-job",
@@ -3924,7 +3666,7 @@ int main(int argc, char **argv) {
       return fail(inputOptions.program.empty()
                       ? "no sea.program in input"
                       : "no program named '" + inputOptions.program + "'");
-    if (checkInb && (!lowerOptions.lower || !seam ||
+    if (checkInb && (!lowerOptions.lower || !seamOptions.seam ||
                      ackOpts->lower != sea::vcrun::AckMode::Off)) {
       sea::diag::error("vc.check-inb-config",
                        "--check-inb runs with --lower --seam "
@@ -4000,8 +3742,8 @@ int main(int argc, char **argv) {
     // --seam: a part's sat whose replay fails is classified on the abstract
     // program, as the one query's (vc.seam-inb-spurious): the job writes it
     // into its directory
-    jo.writeAbstract =
-        splitAssertsOpt && seam && seamPremises && sea::isAbstract(program);
+    jo.writeAbstract = splitAssertsOpt && seamOptions.seam &&
+                       seamOptions.premises && sea::isAbstract(program);
     jo.boxAllExpand = lowerOptions.boxAllExpand;
     // the part's options and solver, before the lowering below: the
     // lowering follows the parts' solver (mul overflow). The EXPANDED command
@@ -4067,9 +3809,9 @@ int main(int argc, char **argv) {
       });
     jo.lower.fold = true;
     jo.lower.widenMemory = lowerOptions.widenMemory;
-    jo.lower.expandMemSet = !seam && !lambdaMem;
+    jo.lower.expandMemSet = !seamOptions.seam && !lambdaMem;
     jo.lower.widenReport = lowerOptions.widenMemoryReport;
-    jo.lower.keepByteWide = seam && seamWide;
+    jo.lower.keepByteWide = seamOptions.seam && seamOptions.wide;
     jo.lower.opt = lowerOptions.opt;
     jo.lower.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
     jo.lower.disable = lowerDisableMask;
@@ -4084,7 +3826,7 @@ int main(int argc, char **argv) {
     jo.lower.ptrCompanion = memoryOptions.ptrCompanion != CompanionMode::Off;
     jo.lower.boxAllExpand = lowerOptions.boxAllExpand;
     jo.lower.widenPerClass = lowerOptions.widenMemoryPerClass;
-    jo.lower.expandByteFills = !seam;
+    jo.lower.expandByteFills = !seamOptions.seam;
     jo.lower.keepBoxSet = boxSetKeep;
     // the pointer mode of the input (the parts are lowered programs)
     {
@@ -4201,7 +3943,8 @@ int main(int argc, char **argv) {
   // the program a SeaM replay failure is classified on: here the input's,
   // in a --split-asserts part the job's (--abstract-in; one program)
   sea::ProgramOp abstractProgram;
-  if (seam && seamPremises && abstract && lowerOptions.lower)
+  if (seamOptions.seam && seamOptions.premises && abstract &&
+      lowerOptions.lower)
     abstractModule = module->clone();
   if (!abstractIn.empty()) {
     auto refuseAbstractIn = [&](const Twine &why) {
@@ -4212,7 +3955,7 @@ int main(int argc, char **argv) {
       return refuseAbstractIn("for a --split-asserts part, a lowered "
                               "program (not with --lower)");
     // the classification it serves is --seam's with its premises
-    if (!seam || !seamPremises)
+    if (!seamOptions.seam || !seamOptions.premises)
       return refuseAbstractIn("only with --seam and its premises on (the "
                               "replay failure it classifies is theirs)");
     if (!llvm::sys::fs::exists(abstractIn))
@@ -4332,8 +4075,9 @@ int main(int argc, char **argv) {
     sea::buildVCLoweringPipeline(
         pm, abstract, nativeMulOverflow,
         /*fold=*/true, lowerOptions.widenMemory,
-        /*expandMemSet=*/!seam && !lambdaMem, lowerOptions.widenMemoryReport,
-        /*keepByteWide=*/seam && seamWide, checkAlign,
+        /*expandMemSet=*/!seamOptions.seam && !lambdaMem,
+        lowerOptions.widenMemoryReport,
+        /*keepByteWide=*/seamOptions.seam && seamOptions.wide, checkAlign,
         checkPtrIndex ? (checkPtrIndexAssumeAsserts ? 2u : 1u) : 0u,
         lowerOptions.opt, lowerOptions.memhavocNull == MemhavocNull::Noop,
         lowerDisableMask,
@@ -4348,7 +4092,7 @@ int main(int argc, char **argv) {
         mergeWitnesses && !lowerOptions.boxAllExpand.getNumOccurrences()
             ? 0u
             : unsigned(lowerOptions.boxAllExpand),
-        lowerOptions.widenMemoryPerClass, /*expandByteFills=*/!seam,
+        lowerOptions.widenMemoryPerClass, /*expandByteFills=*/!seamOptions.seam,
         memoryOptions.ptrMetaAddr, memoryOptions.ptrMetaRoot, boxSetKeep,
         mergeWitnesses, checkShadowStart);
     // pm keeps a reference to the phase's scope; SEA_PHASE_END resets it after
@@ -4396,11 +4140,11 @@ int main(int argc, char **argv) {
       return WalkResult::interrupt();
     });
     if (ufCall) {
-      const char *arena = smt2Options.terms     ? "--terms"
-                          : !rewriteLog.empty() ? "--rewrite-log"
-                          : solveOptions.backend == Backend::Arena
-                              ? "--solver=arena"
-                              : nullptr;
+      const char *arena =
+          smt2Options.terms                        ? "--terms"
+          : !seamReportOptions.rewriteLog.empty()  ? "--rewrite-log"
+          : solveOptions.backend == Backend::Arena ? "--solver=arena"
+                                                   : nullptr;
       if (arena) {
         sea::diag::error(
             "vc.uf-arena",
@@ -4416,11 +4160,11 @@ int main(int argc, char **argv) {
     }
     if (mathOp && ufOptions.fpMath == FpMath::Uf) {
       // the arena paths take no function application
-      const char *arena = smt2Options.terms     ? "--terms"
-                          : !rewriteLog.empty() ? "--rewrite-log"
-                          : solveOptions.backend == Backend::Arena
-                              ? "--solver=arena"
-                              : nullptr;
+      const char *arena =
+          smt2Options.terms                        ? "--terms"
+          : !seamReportOptions.rewriteLog.empty()  ? "--rewrite-log"
+          : solveOptions.backend == Backend::Arena ? "--solver=arena"
+                                                   : nullptr;
       if (arena) {
         sea::diag::error(
             "vc.uf-arena",
@@ -4891,7 +4635,7 @@ int main(int argc, char **argv) {
     ropts.lemmas = loweredLemmas;
     ropts.addr0IsNull = lowerOptions.addr0IsNull;
     ropts.memhavocNullNoop = lowerOptions.memhavocNull == MemhavocNull::Noop;
-    if (seam && seamPremises && abstractModule)
+    if (seamOptions.seam && seamOptions.premises && abstractModule)
       for (auto p : abstractModule->getOps<sea::ProgramOp>())
         if (p.getSymName() == program.getSymName())
           ropts.abstractProgram = p;
@@ -5290,40 +5034,41 @@ int main(int argc, char **argv) {
     sea::ValueNames names(program);
     expr::SeaMOptions seamOpts;
     seamOpts.assumePremises = inb;
-    seamOpts.expandUnknownRow = seamRowExpand;
-    seamOpts.groupSameValueRow = seamRowGroup;
-    seamOpts.shadowIndex = seamShadowIndex;
-    seamOpts.cancelNeg = seamCancelNeg;
-    seamOpts.shadowKeyIn = seamShadowKeyIn;
-    seamOpts.shadowKeyAligned = seamShadowKeyAligned;
-    seamOpts.shadowKeyCopy = seamShadowKeyCopy;
-    seamOpts.checkInbPremise = seamCheckInbPremise;
+    seamOpts.expandUnknownRow = seamOptions.rowExpand;
+    seamOpts.groupSameValueRow = seamOptions.rowGroup;
+    seamOpts.shadowIndex = seamOptions.shadowIndex;
+    seamOpts.cancelNeg = seamOptions.cancelNeg;
+    seamOpts.shadowKeyIn = seamOptions.shadowKeyIn;
+    seamOpts.shadowKeyAligned = seamOptions.shadowKeyAligned;
+    seamOpts.shadowKeyCopy = seamOptions.shadowKeyCopy;
+    seamOpts.checkInbPremise = seamOptions.checkInbPremise;
     seamOpts.trackOwnReads = plan.tracksOwnReads();
-    seamOpts.layoutDecide = seamLayout;
-    seamOpts.pruneSize0 = seamPruneSize0;
-    seamOpts.wideAccess = seamWide;
-    seamOpts.strideRule = seamStride;
-    seamOpts.arm = seamArm;
-    seamOpts.pullIteIndex = seamPullIndex;
-    seamOpts.resolveIteNodes = seamResolveIteNodes;
-    seamOpts.pullConcatIte = seamPullConcat;
-    seamOpts.congruence = seamCongruence;
-    seamOpts.wideIteOpenLeaves = seamWideIteOpen;
-    seamOpts.leafSplit = seamLeafSplit;
-    seamOpts.leafSplitPartial = seamLeafSplitPartial;
-    seamOpts.maxOffsetLeaves = seamOffsetLeaves;
-    seamOpts.storeMap = seamStoreMap;
+    seamOpts.layoutDecide = seamOptions.layout;
+    seamOpts.pruneSize0 = seamOptions.pruneSize0;
+    seamOpts.wideAccess = seamOptions.wide;
+    seamOpts.strideRule = seamOptions.stride;
+    seamOpts.arm = seamOptions.arm;
+    seamOpts.pullIteIndex = seamOptions.pullIndex;
+    seamOpts.resolveIteNodes = seamOptions.resolveIteNodes;
+    seamOpts.pullConcatIte = seamOptions.pullConcat;
+    seamOpts.congruence = seamOptions.congruence;
+    seamOpts.wideIteOpenLeaves = seamOptions.wideIteOpen;
+    seamOpts.leafSplit = seamOptions.leafSplit;
+    seamOpts.leafSplitPartial = seamOptions.leafSplitPartial;
+    seamOpts.maxOffsetLeaves = seamOptions.offsetLeaves;
+    seamOpts.storeMap = seamOptions.storeMap;
     seamOpts.simplify = simplify;
     seamOpts.flatArrays = encodeOptions.simplifyArrays;
     seamOpts.plantBug = plantBug;
-    seamOpts.maxRuleCalls = seamRuleLimit;
+    seamOpts.maxRuleCalls = seamCheckOptions.ruleLimit;
     // the sea op of each arithmetic node and select (--arith-stats,
     // --ack-dump-pairs; sea/VC/Origins.h), followed through the stages
     // below; declared before sem, which holds it
     sea::ExprOrigins origins;
     const bool originsOn =
         slowOptions.arithStats || !ackOpts->dumpPairs.empty();
-    sea::SeaOpSem sem(efac, names, nativeMulOverflow, seam, &seamOpts);
+    sea::SeaOpSem sem(efac, names, nativeMulOverflow, seamOptions.seam,
+                      &seamOpts);
     if (originsOn)
       sem.setOrigins(&origins);
     // --mem-trace / budgets: this run's factory and rewriter, until the end
@@ -5547,7 +5292,7 @@ int main(int argc, char **argv) {
       if (rwLog && sem.seamRewriter())
         sem.seamRewriter()->stats().listener = nullptr;
     });
-    if (!rewriteLog.empty()) {
+    if (!seamReportOptions.rewriteLog.empty()) {
       if (vcRuns > 1 || !sem.simplifies() || !sem.seamRewriter()) {
         sea::diag::error("vc.rewrite-log-runs",
                          "--rewrite-log: one VC run with --simplify per "
@@ -5563,9 +5308,9 @@ int main(int argc, char **argv) {
       }
       rwRawQuery = sea::mkQuery(ctx);
       rwLog = std::make_unique<expr::arena::RewriteLog>(efac);
-      rwLog->setArrays(rewriteLogArrays);
+      rwLog->setArrays(seamReportOptions.rewriteLogArrays);
       std::string err;
-      if (!rwLog->start({rwRawQuery}, rewriteLog, err)) {
+      if (!rwLog->start({rwRawQuery}, seamReportOptions.rewriteLog, err)) {
         sea::diag::error("vc.rewrite-log", "--rewrite-log: " + err);
         return Status::Error;
       }
@@ -6251,26 +5996,26 @@ int main(int argc, char **argv) {
     // the stride rule's record (--ack-stride; the plain boundary only: the
     // words path expands the nodes first and record nothing)
     expr::AccessOrigins accessOrigins;
-    if (seamWords != WordsMode::Off)
+    if (seamOptions.words != WordsMode::Off)
       words = std::make_unique<expr::InitialWords>(
           8,
-          seamWords == WordsMode::All ? expr::InitialWords::Mode::All
-                                      : expr::InitialWords::Mode::Auto,
+          seamOptions.words == WordsMode::All ? expr::InitialWords::Mode::All
+                                              : expr::InitialWords::Mode::Auto,
           &layoutValues);
     // the origins follow the boundary along the structure it keeps
     expr::Expr preBoundary = originsOn ? query : expr::Expr();
     Phase solverTermPhase("solver-term");
-    if (seamWords != WordsMode::Off) {
+    if (seamOptions.words != WordsMode::Off) {
       if (!sem.seamRewriter())
         return fail("--seam-words needs --seam");
       std::string why;
       expr::Expr before = query;
-      words->recordReads(wordsCheck);
+      words->recordReads(seamCheckOptions.wordsCheck);
       query = sem.seamRewriter()->solverTermWords(query, *words, why);
       if (!query)
         return fail("--seam-words: " + why);
       lap("solver-term");
-      if (wordsCheck) {
+      if (seamCheckOptions.wordsCheck) {
         // the byte meaning (solverTerm) against the word query, given the
         // defining equations of the words read: unsat iff they agree on
         // every model of the bytes (no alignment premise: A_w is the packing
@@ -6301,17 +6046,18 @@ int main(int argc, char **argv) {
         }
         defs.push_back(expr::mk<expr::XOR>(bytesQ, query));
         sea::solver::Limits wl;
-        wl.timeoutMs = wordsCheckTimeout * 1000;
-        wl.rlimit = wordsCheckRlimit;
+        wl.timeoutMs = seamCheckOptions.wordsTimeout * 1000;
+        wl.rlimit = seamCheckOptions.wordsRlimit;
         auto z = sea::solver::makeSolver(efac, Backend::Z3, wl);
         bool added = true;
         for (const expr::Expr &d : defs)
           added = added && z->add(d);
         sea::Stopwatch wwatch;
         auto r = added ? z->check() : sea::solver::SolverResult::UNKNOWN;
-        const bool wRlimit = r == sea::solver::SolverResult::UNKNOWN &&
-                             hitRlimit(*z, wordsCheckRlimit, wordsCheckTimeout,
-                                       wwatch.seconds());
+        const bool wRlimit =
+            r == sea::solver::SolverResult::UNKNOWN &&
+            hitRlimit(*z, seamCheckOptions.wordsRlimit,
+                      seamCheckOptions.wordsTimeout, wwatch.seconds());
         const char *verdict = r == sea::solver::SolverResult::UNSAT ? "ok"
                               : r == sea::solver::SolverResult::SAT ? "failed"
                                                                     : "unknown";
@@ -6898,7 +6644,8 @@ int main(int argc, char **argv) {
     // stay. --seam-out-of-object=fallback runs again without them.
     if (inb && sem.seam() && sem.inbStaticViolationCount()) {
       const bool dropPremises =
-          seam && seamOutOfObject == OutOfObject::Fallback &&
+          seamOptions.seam &&
+          seamOptions.outOfObject == OutOfObject::Fallback &&
           sea::vcrun::nextMode(mode, RetryReason::OutOfObject);
       using expr::seam::Landing;
       const unsigned inObj = sem.outOfObjectCount(Landing::Object);
@@ -7377,14 +7124,15 @@ int main(int argc, char **argv) {
         return;
       sea::Stopwatch watch;
       sea::solver::Limits al;
-      al.timeoutMs = eqAuditTimeout * 1000;
-      al.rlimit = eqAuditRlimit;
+      al.timeoutMs = seamCheckOptions.eqAuditTimeout * 1000;
+      al.rlimit = seamCheckOptions.eqAuditRlimit;
       auto z = sea::solver::makeSolver(efac, Backend::Z3, al);
       const expr::BaseRegistry &bases = vcgen.baseRegistry();
       sea::EqAudit audit(*z, bases);
-      if (eqAuditRlimit)
+      if (seamCheckOptions.eqAuditRlimit)
         audit.setRlimitHit([&](double sec) {
-          return hitRlimit(*z, eqAuditRlimit, eqAuditTimeout, sec);
+          return hitRlimit(*z, seamCheckOptions.eqAuditRlimit,
+                           seamCheckOptions.eqAuditTimeout, sec);
         });
       expr::Expr layout = sem.layoutFacts();
       expr::SeaMRewriter *rw = sem.seamRewriter();
@@ -7457,7 +7205,7 @@ int main(int argc, char **argv) {
       run("row-store", stores, false);
       run("row-memop", memops, true);
       sea::stats::Report r;
-      audit.report(r, eqAuditShapes);
+      audit.report(r, seamCheckOptions.eqAuditShapes);
       // the pairs whose constraint the stride rule dropped are not audited
       // An audit under P3 is future work.
       if (ran(plan.stride, ackLowered))
@@ -7500,7 +7248,7 @@ int main(int argc, char **argv) {
         runChecks.fillUnproved += failed;
         runChecks.premiseFalse += premiseFalse;
       });
-      unsigned ms = seamCheckTimeout * 1000;
+      unsigned ms = seamCheckOptions.timeout * 1000;
       // a fresh solver per query. Hypothesis (measured, not read in z3's
       // source): z3 decides its auto-configuration at the first push, before
       // anything is asserted, and keeps relevancy 2 for every later query on
@@ -7514,7 +7262,7 @@ int main(int argc, char **argv) {
         sea::solver::Limits cl;
         if (solveOptions.backend != Backend::Yices)
           cl.timeoutMs = ms;
-        cl.rlimit = seamCheckRlimit;
+        cl.rlimit = seamCheckOptions.rlimit;
         sea::solver::SolverConfig cc = solverConfig;
         cc.z3Relevancy0Push = true;
         return sea::solver::makeSolver(efac, solveOptions.auxBackend(), cl, cc);
@@ -7584,8 +7332,8 @@ int main(int argc, char **argv) {
             // firing is never valid
             const bool viaRlimit =
                 solveOptions.auxBackend() == Backend::Z3 &&
-                hitRlimit(*cs, seamCheckRlimit, seamCheckTimeout,
-                          pwatch.seconds());
+                hitRlimit(*cs, seamCheckOptions.rlimit,
+                          seamCheckOptions.timeout, pwatch.seconds());
             if (fillBytes) {
               ++failed;
               os << "seam-check-failed: id=" << f.id
@@ -7647,7 +7395,7 @@ int main(int argc, char **argv) {
         sea::Stopwatch qwatch;
         sea::solver::SolverResult res =
             cs->add(q) ? cs->check() : sea::solver::SolverResult::UNKNOWN;
-        if (seamCheckCost) {
+        if (seamCheckOptions.cost) {
           // the query's own solver (a fresh one): its count is the query's
           std::optional<uint64_t> rl = cs->rlimit_count();
           os << "seam-check-cost: id=" << f.id
@@ -7668,9 +7416,10 @@ int main(int argc, char **argv) {
         }
         if (res != sea::solver::SolverResult::SAT) {
           ++unknown;
-          const bool viaRlimit = solveOptions.auxBackend() == Backend::Z3 &&
-                                 hitRlimit(*cs, seamCheckRlimit,
-                                           seamCheckTimeout, qwatch.seconds());
+          const bool viaRlimit =
+              solveOptions.auxBackend() == Backend::Z3 &&
+              hitRlimit(*cs, seamCheckOptions.rlimit, seamCheckOptions.timeout,
+                        qwatch.seconds());
           if (viaRlimit)
             ++unknownRlimit;
           os << "seam-check-unknown: id=" << f.id
@@ -7710,7 +7459,7 @@ int main(int argc, char **argv) {
          << " valid=" << valid << " invalid=" << invalid
          << " unknown=" << unknown << " unexpressible=" << unexpr
          << " covered=" << covered << " failed=" << failed;
-      if (seamCheckRlimit)
+      if (seamCheckOptions.rlimit)
         os << " unknown-rlimit=" << unknownRlimit;
       os << " premise-false=" << premiseFalse;
       os << "\n";
@@ -9304,7 +9053,7 @@ int main(int argc, char **argv) {
     }
   };
   RunMode startMode;
-  startMode.premises = seamPremises;
+  startMode.premises = seamOptions.premises;
   startMode.stride = ackOpts->stride;
   startMode.companion = memoryOptions.ptrCompanion;
   Status status = Status::Ok;
