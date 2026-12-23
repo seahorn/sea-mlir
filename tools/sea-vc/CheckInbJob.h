@@ -1816,17 +1816,11 @@ inline int runJob(mlir::ModuleOp module, ProgramOp program, const JobOptions &o,
           "the parts of lemmas with engine " + llvm::join(engines, ", ") +
               " run that solver, which ignores " + llvm::join(ignored, ", "));
   }
-  // z3 reads a name case-insensitively, `-` as `_`
-  auto z3Key = [](llvm::StringRef kv) {
-    std::string k = kv.split('=').first.trim().lower();
-    llvm::replace(k, '-', '_');
-    return k;
-  };
   auto partZ3 = [&](const std::vector<std::string> &lemma) {
     std::vector<std::string> out;
     for (const std::string &kv : cmdZ3)
       if (llvm::none_of(lemma, [&](const std::string &l) {
-            return z3Key(l) == z3Key(kv);
+            return vcrun::z3ParamName(l) == vcrun::z3ParamName(kv);
           }))
         out.push_back(kv);
     out.insert(out.end(), lemma.begin(), lemma.end());

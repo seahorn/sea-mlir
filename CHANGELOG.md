@@ -130,6 +130,10 @@
   `fuzz-seam.py`: a run that reaches its time limit ends with its child
   processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The
   children were left running.
+- Fix: `sea-vc --mem-limit` keeps a z3 memory limit given in another spelling
+  that z3 takes (`--z3-param=memory-max-size=<MB>`); it replaced the value by
+  its own. z3 reads `-` as `_` in a parameter name, any case, and a leading
+  `:`; `sea-vc` compares the names in the same way everywhere.
 - `sea-vc`'s exit status 16 is documented: Yices ran out of memory without
   `--mem-limit` and ended the process (docs/agents/sea-vc/status.md).
 - Fix: the tests pass in a build without Yices (`-DSEA_ENABLE_YICES=OFF`):

@@ -46,6 +46,9 @@ With --smt2 stdout is the query: the result goes to stderr.
 RUN: sh -c 'sea-vc "$0" --program=sort --smt2 --z3-param=memory_max_size=48 >%t.query 2>%t.query.err; test $? -eq 3' %S/Inputs/z3-memout.mlir
 RUN: count 0 < %t.query
 RUN: FileCheck %s --check-prefix=MEMOUT < %t.query.err
+The parameter is z3's own whatever the spelling: --mem-limit does not replace it.
+RUN: sh -c 'sea-vc "$0" --program=check --z3-param=memory-max-size=48 --mem-limit=8000 --timeout=60 >%t.spell 2>&1; test $? -eq 3' %S/Inputs/z3-memout.mlir
+RUN: FileCheck %s --check-prefix=MEMLIM < %t.spell
 
 A memory-out that z3 throws from a destructor (@check128; the limit sits in
 the window where it does, about 72-96 MB with the pinned z3) ends the process through

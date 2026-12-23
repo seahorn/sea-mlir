@@ -46,13 +46,10 @@ inline constexpr OptionRule solveRules[] = {
        return wantKeyValue(g.solve.z3Params, "--z3-param");
      }},
     {"z3-aig-max-memory-twice",
-     [](const GivenOptions
-            &g) { // z3 reads a name case-insensitively, `-` as `_`
+     [](const GivenOptions &g) {
        const bool twice =
            llvm::any_of(g.solve.z3Params, [](const std::string &kv) {
-             std::string k = llvm::StringRef(kv).split('=').first.lower();
-             llvm::replace(k, '-', '_');
-             return k == "tactic.qfbv.aig.max_memory";
+             return z3ParamName(kv) == "tactic.qfbv.aig.max_memory";
            });
        return refuse(given(g.solve.z3AigMaxMemory) && twice,
                      "--z3-aig-max-memory and --z3-param="

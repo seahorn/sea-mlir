@@ -21,6 +21,16 @@
 
 namespace sea::vcrun {
 
+/// The parameter that \p kv, a `name=value`, sets, as z3 reads its name:
+/// case-insensitively, `-` as `_`, without a leading `:`.
+inline std::string z3ParamName(llvm::StringRef kv) {
+  llvm::StringRef name = kv.split('=').first.trim();
+  name.consume_front(":");
+  std::string key = name.lower();
+  llvm::replace(key, '-', '_');
+  return key;
+}
+
 struct SolveOptions {
   /// the help category (and page) of the options below
   llvm::cl::OptionCategory &category;

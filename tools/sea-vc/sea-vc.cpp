@@ -407,9 +407,8 @@ static void warnSolveLimit(const sea::ArithStats::Brief &shape,
   msg += "\n  try: sea-vc --agent=slow (size or search; --arith-stats by "
          "source line)";
   const bool intBlast = llvm::any_of(z3Params, [](const std::string &kv) {
-    auto [key, val] = StringRef(kv).split('=');
-    // z3 reads the name case-insensitively
-    return key.equals_insensitive("smt.bv.solver") && val == "2";
+    return sea::vcrun::z3ParamName(kv) == "smt.bv.solver" &&
+           StringRef(kv).split('=').second == "2";
   });
   if (nonconst && backend == Backend::Z3 && !intBlast)
     msg += "\n  try: --config=nla (nonconst mul/div/rem: z3 int-blasting; "
@@ -1497,16 +1496,12 @@ static LogicalResult lemmaEngines(sea::ProgramOp program, bool reach,
                       "they have no effect on its query");
     return success();
   }
-  // z3 reads a name case-insensitively, `-` as `_`
-  auto key = [](StringRef kv) {
-    std::string k = kv.split('=').first.trim().lower();
-    llvm::replace(k, '-', '_');
-    return k;
-  };
+  using sea::vcrun::z3ParamName;
   std::vector<std::string> merged;
   for (const std::string &kv : z3Params)
-    if (llvm::none_of(lemmaParams,
-                      [&](const std::string &l) { return key(l) == key(kv); }))
+    if (llvm::none_of(lemmaParams, [&](const std::string &l) {
+          return z3ParamName(l) == z3ParamName(kv);
+        }))
       merged.push_back(kv);
   for (const std::string &kv : lemmaParams) {
     auto [k, v] = StringRef(kv).split('=');
@@ -2143,7 +2138,7 @@ int main(int argc, char **argv) {
     // z3's own accounting (MB), before any z3 context exists; an explicit
     // --z3-param=memory_max_size=<MB> wins
     if (llvm::none_of(solveOptions.z3Params, [](const std::string &kv) {
-          return StringRef(kv).starts_with("memory_max_size=");
+          return sea::vcrun::z3ParamName(kv) == "memory_max_size";
         }))
       Z3_global_param_set(
           "memory_max_size",

@@ -15,6 +15,10 @@
 // The option and --z3-param of the same parameter: refused.
 // RUN: not sea-vc --program=main %s --lower --z3-aig-max-memory=1 --z3-param=tactic.qfbv.aig.max_memory=5 2>&1 | FileCheck %s --check-prefix=BOTH
 // RUN: not sea-vc --program=main %s --lower --z3-aig-max-memory=1 --z3-param=TACTIC.qfbv.aig.max-memory=5 2>&1 | FileCheck %s --check-prefix=BOTH
+// z3 takes `-` for `_`, any case and a leading `:` in a name.
+// RUN: not sea-vc --program=main %s --lower --z3-aig-max-memory=1 --z3-param=:tactic.qfbv.aig.max_memory=5 2>&1 | FileCheck %s --check-prefix=BOTH
+// RUN: sea-vc --program=main %s --lower --z3-param=:TACTIC.qfbv.aig.max-memory=5 2>/dev/null | FileCheck %s --check-prefix=NAMED
+// NAMED: smt.z3-max-memory-mb: {{[0-9]+}} aig-max-memory=5{{$}}
 // A check of the SAT engine without conflicts (z3 lists no `sat
 // conflicts` then) warns too.
 // RUN: sea-vc --program=noconflict %s --lower --z3-aig-max-memory=1 --z3-param=verbose=10 > %t.nc.out 2> %t.nc.err
