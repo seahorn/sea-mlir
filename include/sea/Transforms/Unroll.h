@@ -35,6 +35,9 @@ std::string unrollAtText(const UnrollHeadBounds &at);
 /// (unroll.bound) naming \p what.
 mlir::LogicalResult parseUnrollAt(llvm::StringRef text, llvm::StringRef what,
                                   UnrollHeadBounds &at);
+/// The same without a diagnostic: false, and \p error, on another \p text.
+bool parseUnrollAt(llvm::StringRef text, llvm::StringRef what,
+                   UnrollHeadBounds &at, std::string &error);
 
 struct UnrollCounts {
   /// the bound (head executions per component and context), of every

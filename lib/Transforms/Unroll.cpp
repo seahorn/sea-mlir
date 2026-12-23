@@ -685,18 +685,25 @@ std::string unrollAtText(const UnrollHeadBounds &at) {
   return s;
 }
 
-LogicalResult parseUnrollAt(StringRef text, StringRef what,
-                            UnrollHeadBounds &at) {
+bool parseUnrollAt(StringRef text, StringRef what, UnrollHeadBounds &at,
+                   std::string &error) {
   auto [head, k] = text.rsplit('=');
   unsigned n = 0;
   if (!text.contains('=') || head.empty() || k.getAsInteger(10, n) || !n) {
-    diag::error(
-        "unroll.bound",
-        (what + ": '" + text + "' is not <head id>=<k> with k >= 1").str());
-    return failure();
+    error = (what + ": '" + text + "' is not <head id>=<k> with k >= 1").str();
+    return false;
   }
   at[head.str()] = n;
-  return success();
+  return true;
+}
+
+LogicalResult parseUnrollAt(StringRef text, StringRef what,
+                            UnrollHeadBounds &at) {
+  std::string error;
+  if (parseUnrollAt(text, what, at, error))
+    return success();
+  diag::error("unroll.bound", error);
+  return failure();
 }
 
 std::unique_ptr<Pass> createUnrollPass() {
