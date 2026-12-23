@@ -130,6 +130,8 @@
   `fuzz-seam.py`: a run that reaches its time limit ends with its child
   processes (`--split-asserts`, `--check-inb`), as in `output-diff.py`. The
   children were left running.
+- Fix: the tests pass in a build without Yices (`-DSEA_ENABLE_YICES=OFF`):
+  one ran `--solver=yices`, one had Yices's bound on the undecided miters.
 - `sea-vc` reads response files (`@file`) once, before it looks for
   `--config`: a `--config` in one is now read, and was ignored without a word
   before. A `--config <file>` with a blank inside a config file, also ignored

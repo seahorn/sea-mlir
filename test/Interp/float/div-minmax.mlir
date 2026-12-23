@@ -2,7 +2,7 @@
 // RUN: sea-run --program=ops --input=0=0x3F800000,1=0x40400000,2=0x80000000,3=0x00000000,4=0x7FC00001,5=0x7F800001 %s | FileCheck %s
 // RUN: sea-opt --sccp %s | FileCheck %s --check-prefix=FOLD
 // RUN: sea-vc --program=zeros %s | FileCheck %s --check-prefix=UNSAT
-// RUN: sea-vc --solver=yices --program=zeros %s | FileCheck %s --check-prefix=UNSAT
+// RUN: %if yices %{ sea-vc --solver=yices --program=zeros %s | FileCheck %s --check-prefix=UNSAT %}
 // RUN: sea-vc --program=div %s | FileCheck %s --check-prefix=UNSAT
 // RUN: sea-vc --program=div_bad %s | FileCheck %s --check-prefix=SAT
 // RUN: %if bitwuzla %{ sea-vc --solver=bitwuzla --program=div %s | FileCheck %s --check-prefix=UNSAT %}
