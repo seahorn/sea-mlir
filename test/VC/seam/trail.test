@@ -39,6 +39,8 @@ INB: firings: 3
 INB: rule.row.smap-skip: 1
 INB: rule.smap.commute: 1
 INB: rule.wow.commute: 1
+AGENT: without the stride rule
+AGENT: for each part of a split
 AGENT: STATUS CODES
 OFF-NOT: seam-trace
 NOSEAM: --seam-trail, --seam-trace and --seam-check need --seam or --simplify

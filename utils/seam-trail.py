@@ -35,9 +35,12 @@ TYPICAL:
   sea-seam-trail t.jsonl --contains 1234    # firings whose output contains
                                            #   node 1234 (needs t.jsonl.terms)
   sea-seam-trail t.jsonl --produced 1234    # firings whose output is node 1234
-  --run R picks the VC run (default: the last; sea-vc runs again without
-  the premises after a static out-of-object access with
-  --seam-out-of-object=fallback).
+  --run R picks the VC run (default: the last). A trail has several runs when
+  sea-vc runs again: without the premises after a static out-of-object access
+  (--seam-out-of-object=fallback), with the exact companion after a sat under
+  A-PTRINT (--ptr-companion=assume), without the stride rule when the model of
+  --reach breaks a GEP promise; and one or more for each part of a split
+  (--split, --split-auto). Each run is complete.
 
 OUTPUT (stdout, `key: value` lines):
   run: <R>                          the run queried
