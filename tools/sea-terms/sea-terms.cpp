@@ -378,6 +378,26 @@ static cl::opt<bool> arenaKeepProbes(
              "A/B switch)"),
     cl::init(true));
 
+static cl::opt<bool> arenaNoLookahead(
+    "arena-no-lookahead", cl::Hidden,
+    cl::desc("With --rewrite: no lookahead (SchedTuning::lookahead)"),
+    cl::init(false));
+static cl::opt<bool> reportPhases(
+    "report-phases", cl::Hidden,
+    cl::desc("With --rewrite: the lines rewrite.phases (seconds per phase) "
+             "and rewrite.work (the engine's counters)"),
+    cl::init(false));
+static cl::opt<bool> arenaNoRevisit(
+    "arena-no-revisit", cl::Hidden,
+    cl::desc("With --rewrite: no revisits of rejected candidates "
+             "(SchedTuning::revisit)"),
+    cl::init(false));
+static cl::opt<bool> arenaNoFanoutRevisit(
+    "arena-no-fanout-revisit", cl::Hidden,
+    cl::desc("With --rewrite: no revisits on fanout changes "
+             "(SchedTuning::fanoutRevisit)"),
+    cl::init(false));
+
 static cl::opt<bool> arenaCheckGain(
     "arena-check-gain", cl::Hidden,
     cl::desc("With --rewrite: the engine's check mode (Rewriter::"
@@ -682,6 +702,12 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   input: <path> format=terms|smt2 roots=<n>
   rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
     effort=full|fast
+  rewrite.phases: import=<s> rewrite=<s> export=<s> solve-eqs=<s> lin-eqs=<s>
+                                    (--report-phases: seconds per phase)
+  rewrite.work: calls=<n> fired=<n> costed=<n> rejected=<n> idle=<n>
+    woken=<n> rounds=<n> merged=<n> revisits=<n> fanout-revisits=<n>
+    lookahead=<ran>/<chosen> groups=<phases>/<proposed>/<fired>
+    probes=<computed>/<reused>      (--report-phases: the engine's counters)
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
@@ -1385,6 +1411,12 @@ int main(int argc, char **argv) {
     leOpts.maxBases = linEqsMaxBases;
     arena::rw::SchedTuning tune;
     tune.keepProbes = arenaKeepProbes;
+    if (arenaNoLookahead)
+      tune.lookahead = false;
+    if (arenaNoRevisit)
+      tune.revisit = false;
+    if (arenaNoFanoutRevisit)
+      tune.fanoutRevisit = false;
     if (!arena::runArena(efac, root, r, logFiles, policy, arenaCheckGain, tune,
                          {}, machineOpts, rewriteRootElim ? &reOpts : nullptr,
                          solveEqsOn ? &seRun : nullptr,
@@ -1396,6 +1428,24 @@ int main(int argc, char **argv) {
           << " fired=" << r.stats.fired << " nodes-before=" << r.before.nodes
           << " nodes-after=" << r.after.nodes << " effort=" << rewriteEffort
           << "\n";
+    if (reportPhases) {
+      lines << "rewrite.phases: import=" << format("%.4f", r.importSeconds)
+            << " rewrite=" << format("%.4f", r.rewriteSeconds)
+            << " export=" << format("%.4f", r.exportSeconds)
+            << " solve-eqs=" << format("%.4f", r.solveEqsSeconds)
+            << " lin-eqs=" << format("%.4f", r.linEqSeconds) << "\n";
+      const arena::rw::RewriteStats &s = r.stats;
+      lines << "rewrite.work: calls=" << s.calls << " fired=" << s.fired
+            << " costed=" << s.costed << " rejected=" << s.rejected
+            << " idle=" << s.idle << " woken=" << s.woken
+            << " rounds=" << s.rounds << " merged=" << s.merged
+            << " revisits=" << s.revisits
+            << " fanout-revisits=" << s.fanoutRevisits
+            << " lookahead=" << s.lookaheadRan << "/" << s.lookaheadChosen
+            << " groups=" << s.groupPhases << "/" << s.groupsProposed << "/"
+            << s.groupsFired << " probes=" << s.probesComputed << "/"
+            << s.probesReused << "\n";
+    }
     if (r.rootElim) {
       const arena::RootElimStats &e = r.rootElimStats;
       lines << "rewrite.root-elim: rounds=" << e.rounds << " fired=" << e.fired

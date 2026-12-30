@@ -1966,10 +1966,12 @@ answered lookups.
 
 Code: `Rewriter::collectFrontier`, `Rewriter::exists` (`Machine.hh`,
 `ArenaMachine.cpp`); `Rewriter::setRevisit` (off: no structure waits;
-`sea-rewrite-bench --arena-no-revisit`, `sea-vc --x-arena-no-revisit`);
+`sea-rewrite-bench` and `sea-terms --arena-no-revisit`, `sea-vc
+--x-arena-no-revisit`);
 fanout waits: `Rewriter::flushFanoutWaits`,
 `Arena::setFanoutChangeWatch`, `Rewriter::setFanoutRevisit` (off:
-`--arena-no-fanout-revisit`, `--x-arena-no-fanout-revisit`). Tests:
+`--arena-no-fanout-revisit` of the same two tools,
+`--x-arena-no-fanout-revisit`). Tests:
 `sea-arena-dag-test` (`revisit`, `fanout revisit`).
 
 A candidate's gain counts the cost of the nodes it would make, and reads
@@ -2087,8 +2089,8 @@ Code: `RuleDef::enables`, `Enable`, `EnableAt` (`Machine.hh`; resolved
 by `RuleSet::finish`), `Rewriter::lookahead`, `followUp`, `replayChain`,
 `commitChain` (`ArenaMachine.cpp`), the declarations at the end of
 `makeBvSliceDag` (`ArenaBvRules.cpp`); `Rewriter::setLookahead` (default
-`kDefaultLookahead`, on), switched by `sea-rewrite-bench
---arena-no-lookahead` and `sea-vc --x-arena-no-lookahead`. Tests:
+`kDefaultLookahead`, on), switched by `sea-rewrite-bench` and `sea-terms
+--arena-no-lookahead` and by `sea-vc --x-arena-no-lookahead`. Tests:
 `sea-arena-dag-test` (`lookahead`, `lookahead replay`, the `chain`
 family), `test/Expr/arena-dag.test`, `test/VC/arena-dag-compare.test`.
 
