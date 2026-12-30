@@ -468,6 +468,25 @@ void RuleSet::finish() {
                                          : ": exactly one result"));
     r.nodeRegs = maxN;
   }
+  // needsCancel says every proof of the lemma needs a difference that
+  // cancels. Through a diff fact that holds only if every diff lemma does
+  // (one mod 2^t, t below the width, proves pairs that do not cancel)
+  for (const RuleDef &r : rules) {
+    if (!r.needsCancel)
+      continue;
+    if (r.lemma == FactKind::NumKinds || factNodes(r.lemma) != 2)
+      fatalArena("rule", r.name + ": needsCancel on a rule that is not a "
+                                  "lemma over two nodes");
+    if (llvm::none_of(r.code,
+                      [](const Instr &I) { return I.code == Code::FactDiff; }))
+      continue;
+    for (unsigned id : byAtom[size_t(FactKind::Diff)])
+      if (!rules[id].needsCancel)
+        fatalArena("rule", r.name +
+                               ": needsCancel, but it cites a diff fact "
+                               "and the diff lemma " +
+                               rules[id].name + " has no needsCancel");
+  }
   for (RuleDef &r : rules)
     r.obligation = "";
   applyObligations(*this);
@@ -1492,55 +1511,97 @@ bool Machine::sumLeaves(NodeId s, size_t cap, llvm::ArrayRef<uint32_t> &out) {
   return true;
 }
 
-bool Machine::linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c) {
-  const unsigned w = widthOf(a);
-  if (!w || widthOf(b) != w)
+namespace {
+// the coefficients of linDiff: words for widths up to 64 (mod 2^64, so mod
+// 2^w), GMP values above
+void setVal(uint64_t &k, uint64_t v) { k = v; }
+// (mpz_class(unsigned long) spelled out: an assignment from unsigned long goes
+// through the signed constructor)
+void setVal(mpz_class &k, uint64_t v) { k = mpz_class((unsigned long)v); }
+bool numOf(Machine &M, NodeId n, mpz_class &v) { return M.numVal(n, v); }
+bool numOf(Machine &M, NodeId n, uint64_t &v) {
+  if (M.numVal64(n, v))
+    return true;
+  mpz_class z; // written as a value outside [0, 2^64)
+  if (!M.numVal(n, z))
     return false;
-  // multipliers pushed down the linear cone of a and b, in decreasing rank
-  // (a user ranks above its arguments): linear in the cone, also for shared
-  // sums
-  std::map<std::pair<uint32_t, uint32_t>, mpz_class> mult; // (-rank, id)
-  auto push = [&](NodeId n, const mpz_class &k) {
-    auto [it, fresh] = mult.try_emplace({~m_A.rank(n), n.v}, k);
-    if (!fresh)
-      it->second = it->second + k;
+  v = mpz_get_ui(z.get_mpz_t()); // reduced mod 2^w, w <= 64: fits
+  return true;
+}
+/// min(w, tz(k mod 2^w))
+unsigned lowZeros(uint64_t k, unsigned w) {
+  return k ? std::min<unsigned>(w, llvm::countr_zero(k)) : w;
+}
+unsigned lowZeros(const mpz_class &k, unsigned w) {
+  return k != 0 ? std::min<unsigned>(w, mpz_scan1(k.get_mpz_t(), 0)) : w;
+}
+
+/// Machine::linDiff over coefficients K: \p tz and \p c (not reduced). Stops
+/// with tz < \p atLeast at the first leaf whose coefficient shows it.
+template <class K>
+void linWalk(Machine &M, NodeId a, NodeId b, unsigned w, unsigned atLeast,
+             unsigned &tz, K &c) {
+  const Arena &A = M.arena();
+  // multipliers pushed down the linear cone of a and b, popped in decreasing
+  // rank (a user ranks above its arguments): when a node is popped all its
+  // multipliers are there, next to each other, and are added up. So a
+  // shared sum is opened once, and a leaf's coefficient is final.
+  struct Item {
+    uint32_t rank, id;
+    K k;
   };
-  push(a, mpz_class(1L));
-  push(b, mpz_class(-1L));
-  std::map<uint32_t, mpz_class> coef;
-  c = 0;
-  mpz_class v;
-  while (!mult.empty()) {
-    auto it = mult.begin();
-    const NodeId n(it->first.second);
-    const mpz_class k = it->second;
-    mult.erase(it);
-    const Op op = m_A.op(n);
-    if (numVal(n, v)) {
+  llvm::SmallVector<Item, 16> heap;
+  auto below = [](const Item &x, const Item &y) {
+    return x.rank != y.rank ? x.rank < y.rank : x.id > y.id;
+  };
+  auto push = [&](NodeId n, K k) {
+    heap.push_back({A.rank(n), n.v, std::move(k)});
+    std::push_heap(heap.begin(), heap.end(), below);
+  };
+  auto pop = [&] {
+    std::pop_heap(heap.begin(), heap.end(), below);
+    return heap.pop_back_val();
+  };
+  K one, zero, v;
+  setVal(one, 1), setVal(zero, 0);
+  c = zero;
+  tz = w;
+  push(a, one);
+  push(b, K(zero - one));
+  while (!heap.empty()) {
+    Item it = pop();
+    const NodeId n(it.id);
+    while (!heap.empty() && heap.front().id == n.v)
+      it.k = it.k + pop().k;
+    const K &k = it.k;
+    if (k == zero)
+      continue;
+    if (numOf(M, n, v)) {
       c = c + k * v;
       continue;
     }
-    if (widthOf(n) == w) {
+    if (M.widthOf(n) == w) {
+      const Op op = A.op(n);
       if (op == Op::BAdd) {
-        for (NodeId y : m_A.args(n))
+        for (NodeId y : A.args(n))
           push(y, k);
         continue;
       }
-      if (op == Op::BSub && m_A.arity(n) == 2) {
-        push(m_A.arg(n, 0), k);
-        push(m_A.arg(n, 1), mpz_class(0L) - k);
+      if (op == Op::BSub && A.arity(n) == 2) {
+        push(A.arg(n, 0), k);
+        push(A.arg(n, 1), K(zero - k));
         continue;
       }
-      if (op == Op::BNeg && m_A.arity(n) == 1) {
-        push(m_A.arg(n, 0), mpz_class(0L) - k);
+      if (op == Op::BNeg && A.arity(n) == 1) {
+        push(A.arg(n, 0), K(zero - k));
         continue;
       }
       if (op == Op::BMul) {
-        mpz_class p(1L);
+        K p = one;
         NodeId var;
         unsigned vars = 0;
-        for (NodeId y : m_A.args(n)) {
-          if (numVal(y, v))
+        for (NodeId y : A.args(n)) {
+          if (numOf(M, y, v))
             p = p * v;
           else
             var = y, ++vars;
@@ -1550,23 +1611,48 @@ bool Machine::linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c) {
           continue;
         }
         if (vars == 1) {
-          push(var, k * p);
+          push(var, K(k * p));
           continue;
         }
       }
     }
-    coef[n.v] = coef[n.v] + k;
+    tz = std::min(tz, lowZeros(k, w));
+    if (tz < atLeast)
+      return;
   }
-  c = modPow2(c, w);
-  unsigned tz = w;
-  for (auto &[id, k] : coef) {
-    (void)id;
-    const mpz_class r = modPow2(k, w);
-    if (r != 0)
-      tz = std::min<unsigned>(tz, mpz_scan1(r.get_mpz_t(), 0));
+}
+} // namespace
+
+bool Machine::linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c) {
+  const unsigned w = widthOf(a);
+  if (!w || widthOf(b) != w)
+    return false;
+  unsigned tz;
+  if (w <= 64) {
+    uint64_t c64;
+    linWalk(*this, a, b, w, 0, tz, c64);
+    c = mpz_class((unsigned long)(c64 & lowMask(w)));
+  } else {
+    linWalk(*this, a, b, w, 0, tz, c);
+    c = modPow2(c, w);
   }
-  t = static_cast<unsigned long>(tz);
+  t = mpz_class(static_cast<unsigned long>(tz));
   return true;
+}
+
+bool Machine::linCancels(NodeId a, NodeId b) {
+  const unsigned w = widthOf(a);
+  if (!w || widthOf(b) != w)
+    return false;
+  unsigned tz;
+  if (w <= 64) {
+    uint64_t c;
+    linWalk(*this, a, b, w, w, tz, c);
+  } else {
+    mpz_class c;
+    linWalk(*this, a, b, w, w, tz, c);
+  }
+  return tz == w;
 }
 
 const Lemma *Machine::atomOf(FactId id) const {
@@ -1657,6 +1743,18 @@ bool Machine::prove(Firing &top, FactKind k, llvm::ArrayRef<NodeId> nodes,
   // lemma programs that cite each other
   if (m_proveDepth >= 4)
     return false;
+  // a lemma that needs the variables of the difference to cancel fails when
+  // they do not: found without running it (check mode runs it, below)
+  const bool cancels = nodes.size() < 2 || linCancels(nodes[0], nodes[1]);
+  auto hopeless = [&](const RuleDef &r) { return r.needsCancel && !cancels; };
+  const auto &programs = m_rules->byAtom[size_t(k)];
+  if (!m_check && llvm::all_of(programs, [&](unsigned ri) {
+        const RuleDef &r = m_rules->rules[ri];
+        return !option(r.option) || hopeless(r);
+      })) {
+    m_failed.push_back(key);
+    return false;
+  }
   // run the lemma programs with the registers of the caller saved
   struct Saved {
     NodeId n[kNodeRegs];
@@ -1677,9 +1775,9 @@ bool Machine::prove(Firing &top, FactKind k, llvm::ArrayRef<NodeId> nodes,
   saved.hintPos = m_hintPos, saved.concl = m_concl;
   ++m_proveDepth;
   bool found = false;
-  for (unsigned ri : m_rules->byAtom[size_t(k)]) {
+  for (unsigned ri : programs) {
     const RuleDef &r = m_rules->rules[ri];
-    if (!option(r.option))
+    if (!option(r.option) || (!m_check && hopeless(r)))
       continue;
     Lemma l;
     l.kind = k;
@@ -1704,6 +1802,10 @@ bool Machine::prove(Firing &top, FactKind k, llvm::ArrayRef<NodeId> nodes,
       top.lemmas.resize(before); // the lemmas a failed run derived
       continue;
     }
+    if (hopeless(r))
+      fatalArena("lemma-filter",
+                 r.name + " proves a pair whose difference does not cancel",
+                 nodes[0].v);
     for (unsigned q = 0; q < r.nodeRegs; ++q)
       l.rec.bind.push_back(m_n[q].v);
     ints.assign(l.ints.begin(), l.ints.end());
@@ -2546,8 +2648,7 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
   // drops to the uses the step removes (a gain only a later drop shows)
   if (m_fanRange)
     for (NodeId x : freedList)
-      for (NodeId a :
-           m_A.dying(x) ? llvm::ArrayRef<NodeId>() : m_A.args(x)) {
+      for (NodeId a : m_A.dying(x) ? llvm::ArrayRef<NodeId>() : m_A.args(x)) {
         if (nn.isNew(a) || has(a, CostSlot::Freed | CostSlot::Keep))
           continue;
         const int64_t fb = int64_t(m_A.fanout(a)) - newUses(a);

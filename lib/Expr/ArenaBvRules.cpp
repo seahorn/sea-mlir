@@ -2009,6 +2009,7 @@ RuleSet makeBvSlice() {
               .width(0, 2)
               .ieq(0, 2)
               .conclDiff(0, 1, 1));
+  T.rs.rules.back().needsCancel = true;
   // a nonzero difference: a != b
   T.lemma("ne.diff", FactKind::Ne, "lin",
           Asm()
@@ -2018,6 +2019,7 @@ RuleSet makeBvSlice() {
               .iconst(3, 0)
               .ine(2, 3)
               .conclNe(0, 1));
+  T.rs.rules.back().needsCancel = true; // its diff fact is cmp.cancel's
   // cmp.congruence: a - b = c (mod 2^t), c not 0 mod 2^t: a != b. SeaM runs
   // it only with --seam-congruence (off in the plain slice:
   // plainSimplifyOptions), so it is a machine option here
