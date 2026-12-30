@@ -72,6 +72,7 @@ public:
   std::pair<const char *, uint32_t> staleId(uint32_t rows) const override {
     return m_port.staleId(rows);
   }
+  uint64_t rankVisits() const { return m_port.rankVisits(); }
   /// a fanout guard (a private argument) may hold now: wake the users
   void fanoutDropped(const Arena &A, NodeId n) override;
 

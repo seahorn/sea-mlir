@@ -37,6 +37,10 @@
 //  - lookahead replay: a chosen joint step whose commit would not add up
 //    to its view (its replay in the commit's order disagrees) is not
 //    committed: the candidate's own view takes its place;
+//  - queue: ties by id pop the nodes in the order of (rank, id), as a
+//    plain heap does, with ids queued out of order, twice, and at a rank a
+//    patch raised since; on a deep chain the queue's work is linear in the
+//    nodes (words of the rank bitmap visited, not time);
 //  - term ties: with rank ties broken by the term order the DAG-aware
 //    output does not depend on the order of a family's conjuncts (with ties
 //    by id it does, on one family at least);
@@ -67,6 +71,8 @@
 #include <fcntl.h>
 #include <map>
 #include <memory>
+#include <random>
+#include <set>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -78,6 +84,8 @@ using namespace expr::arena;
 namespace {
 
 unsigned failures = 0;
+
+constexpr Rule kQueueTest{"test"};
 
 #define CHECK(cond, msg)                                                       \
   do {                                                                         \
@@ -524,6 +532,12 @@ void plantedShapeCost() {
   Expr root = family(f, "enabler", 4);
   runEstimates(f, root, true, /*check=*/true, offByOneShape);
 }
+/// ... check mode off: the winner's estimate is checked before every commit
+void plantedShapeCostDefault() {
+  ExprFactory f;
+  Expr root = family(f, "enabler", 4);
+  runEstimates(f, root, true, /*check=*/false, offByOneShape);
+}
 
 void testEstimates() {
   uint64_t estimated = 0, fallback = 0, reused = 0, chkReused = 0;
@@ -588,6 +602,8 @@ void testEstimates() {
   }
   CHECK(abortsWith(plantedShapeCost, "[arena.estimate]"),
         "a shape cost that is not the node cost is not caught");
+  CHECK(abortsWith(plantedShapeCostDefault, "[arena.estimate]"),
+        "a wrong estimate is committed without the check mode");
   llvm::outs() << "test: estimates ok\n";
 }
 
@@ -1029,6 +1045,203 @@ void testLookaheadReplay() {
   llvm::outs() << "test: lookahead replay ok\n";
 }
 
+/// The queue of ties by id as one heap of (rank when queued, id): the order
+/// PortScheduler's buckets must keep.
+class RefQueue {
+  std::multiset<std::pair<uint32_t, uint32_t>> m_q;
+  std::set<uint32_t> m_done;
+
+public:
+  unsigned raised = 0; ///< nodes taken at a rank below their present one
+  void push(const Arena &A, NodeId n) {
+    if (A.alive(n) && !m_done.count(n.v))
+      m_q.insert({A.rank(n), n.v});
+  }
+  void normal(NodeId n) { m_done.insert(n.v); }
+  void woken(const Arena &A, NodeId n) {
+    if (A.alive(n) && m_done.erase(n.v))
+      push(A, n);
+  }
+  NodeId next(const Arena &A) {
+    while (!m_q.empty()) {
+      const auto [rank, id] = *m_q.begin();
+      m_q.erase(m_q.begin());
+      const NodeId n(id);
+      if (!A.alive(n) || m_done.count(id))
+        continue;
+      if (A.rank(n) == rank)
+        return n;
+      ++raised;
+      push(A, n);
+    }
+    return NodeId();
+  }
+};
+
+void testQueueOrder() {
+  std::mt19937 rng(11);
+  unsigned raised = 0, twice = 0, unordered = 0;
+  for (unsigned round = 0; round < 60; ++round) {
+    Arena A;
+    uint64_t names = 0;
+    auto atom = [&] { return A.mk(Op::Atom, Sort::bv(8), names++, {}); };
+    std::vector<NodeId> ns, atoms;
+    for (unsigned i = 0; i < 12; ++i)
+      atoms.push_back(atom());
+    ns = atoms;
+    // odd rounds: recent arguments, ranks past 64; even: any arguments, many
+    // nodes per rank
+    for (unsigned i = 0; i < 150; ++i) {
+      const size_t k = round % 2 ? rng() % 3 : rng() % ns.size();
+      ns.push_back(
+          A.mkApp(Op::BAdd, {ns[ns.size() - 1 - k], ns[rng() % ns.size()]}));
+    }
+    A.addRoot(ns.back());
+    rw::PortScheduler q;
+    RefQueue ref;
+    std::map<uint32_t, uint32_t> lastAt; // the id queued last at a rank
+    auto add = [&](NodeId n) {
+      if (!A.alive(n))
+        return;
+      uint32_t &last = lastAt[A.rank(n)];
+      unordered += last > n.v;
+      last = n.v;
+      q.added(A, n);
+      ref.push(A, n);
+    };
+    auto take = [&] {
+      const NodeId n = q.next(A), m = ref.next(A);
+      CHECK(n == m, "queue: round " << round << " took node " << n.v
+                                    << ", the heap " << m.v);
+      if (n.valid()) { // as the engine: a node taken is normal or dies
+        q.normal(A, n);
+        ref.normal(n);
+      }
+      return n.valid();
+    };
+    for (unsigned step = 0; step < 600; ++step)
+      switch (rng() % 8) {
+      case 0:
+      case 1:
+        add(ns[rng() % ns.size()]);
+        break;
+      case 5:
+        if (rng() % 4 == 0) { // new work, as a commit makes
+          ns.push_back(A.mkApp(Op::BMul, {atom(), atom()}));
+          add(ns.back());
+        }
+        break;
+      case 2: { // the same node twice, at once and after another
+        const NodeId n = ns[rng() % ns.size()];
+        add(n), add(n), add(ns[rng() % ns.size()]), add(n);
+        ++twice;
+        break;
+      }
+      case 3: {
+        const NodeId n = ns[rng() % ns.size()];
+        q.woken(A, n);
+        ref.woken(A, n);
+        break;
+      }
+      case 4: { // a leaf becomes a deep node: the ranks above are raised
+        if (atoms.empty() || rng() % 6)
+          break;
+        const NodeId a = atoms.back();
+        atoms.pop_back();
+        NodeId b = atom();
+        for (unsigned d = rng() % 90; d > 0; --d)
+          b = A.mkApp(Op::BNot, {b});
+        A.replace(a, b, Reason(kQueueTest));
+        A.collect(a); // a dead node may still be queued
+        break;
+      }
+      default:
+        take();
+        break;
+      }
+    while (take())
+      ;
+    raised += ref.raised;
+    CHECK(!q.staleId(A.size()).first, "queue: no stale id");
+  }
+  CHECK(raised > 0 && twice > 0 && unordered > 1000,
+        "queue: the cases are not exercised: raised="
+            << raised << " twice=" << twice << " unordered=" << unordered);
+}
+
+/// the rank bitmap's work while a chain of \p n nodes is taken bottom-up
+/// and a node of rank 1 is woken after each: every push resets the lowest
+/// rank, below all the ranks emptied so far
+uint64_t chainVisits(unsigned n) {
+  Arena A;
+  NodeId t = A.mk(Op::Atom, Sort::bv(8), 0, {});
+  const NodeId low = A.mkApp(Op::BNeg, {t});
+  A.addRoot(low);
+  for (unsigned i = 0; i < n; ++i)
+    t = A.mkApp(Op::BNot, {t});
+  A.addRoot(t);
+  rw::PortScheduler q;
+  q.start(A);
+  unsigned taken = 0, lows = 0;
+  uint32_t top = 0;
+  for (NodeId x = q.next(A); x.valid(); x = q.next(A)) {
+    q.normal(A, x);
+    ++taken;
+    if (x == low) {
+      ++lows;
+      continue;
+    }
+    CHECK(A.rank(x) >= top, "deep chain: taken by rank");
+    top = A.rank(x);
+    q.woken(A, low);
+  }
+  CHECK(taken >= 2 * n && lows >= n, "deep chain: " << taken << " taken");
+  return q.rankVisits();
+}
+
+/// ... of a DAG-aware run on a chain of ites over an equation of two sums
+/// each, \p n levels deep: rewriting a level queues nodes far below
+uint64_t deepRunVisits(unsigned n, uint64_t &fired) {
+  Arena A;
+  uint64_t names = 0;
+  auto atom = [&] { return A.mk(Op::Atom, Sort::bv(32), names++, {}); };
+  NodeId t = atom();
+  for (unsigned i = 0; i < n; ++i) {
+    const NodeId y = atom(), z = atom();
+    t = A.mkApp(Op::Ite,
+                {A.mkApp(Op::Eq, {A.mkApp(Op::BAdd, {t, y}),
+                                  A.mkApp(Op::BAdd, {t, z})}),
+                 A.mkApp(Op::BMul, {t, y}), A.mkApp(Op::BXor, {t, z})});
+  }
+  A.addRoot(A.mkApp(Op::Eq, {t, A.mkNum(mpz_class(7L), 32)}));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  fired = R.stats().fired;
+  return sched.rankVisits();
+}
+
+void testQueue() {
+  testQueueOrder();
+  // three levels of the bitmap cover 2^18 ranks: at most three words each to
+  // insert, find and erase
+  for (unsigned n : {1000u, 20000u}) {
+    const uint64_t v = chainVisits(n);
+    CHECK(v > 0 && v <= 20 * uint64_t(n),
+          "deep chain of " << n << ": " << v << " rank words visited");
+  }
+  uint64_t f1 = 0, f2 = 0;
+  const uint64_t v1 = deepRunVisits(1000, f1), v2 = deepRunVisits(4000, f2);
+  CHECK(f1 >= 1000 && f2 >= 4000,
+        "deep run: " << f1 << ", " << f2 << " firings");
+  CHECK(v1 > 0 && v2 <= 6 * v1, "deep run: four times the levels, "
+                                    << v1 << " -> " << v2
+                                    << " rank words visited");
+  llvm::outs() << "test: queue ok\n";
+}
+
 /// the DAG-aware output of \p root with rank ties by \p t
 Expr runTies(ExprFactory &f, const Expr &root, rw::PortScheduler::Ties t) {
   Arena A;
@@ -1353,6 +1566,7 @@ int main() {
   testFanoutRevisit();
   testLookahead();
   testLookaheadReplay();
+  testQueue();
   testTermTies();
   testRuleCost();
   testCmpRefl();

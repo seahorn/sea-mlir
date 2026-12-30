@@ -25,6 +25,7 @@
 // Nothing here sees Expr: a rule is written against the arena only.
 #include "sea/Expr/Arena/Arena.hh"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
@@ -1098,6 +1099,9 @@ public:
   void woken(const Arena &A, NodeId n) override;
   void replacing(const Arena &A, NodeId n, NodeId out) override;
   std::pair<const char *, uint32_t> staleId(uint32_t rows) const override;
+  /// Ties::Id: the work of keeping the ranks in order so far, in words of
+  /// the rank bitmap visited (a test bounds it per queued node)
+  uint64_t rankVisits() const { return m_queued.visits(); }
 
 private:
   std::vector<uint8_t> m_done;
@@ -1125,6 +1129,52 @@ private:
     return n.v < m_pos.size() ? m_pos[n.v] : kNoPos;
   }
   std::vector<Item> m_heap;
+  /// Ties::Id: the queued ids of one rank, least first. Ids mostly come in
+  /// order (the import's post-order, then creation order): those are a sorted
+  /// run read from pos; the others a min-heap.
+  struct RankQueue {
+    std::vector<uint32_t> run, late;
+    size_t pos = 0;
+    bool empty() const { return pos == run.size() && late.empty(); }
+    void push(uint32_t id) {
+      if (pos == run.size()) {
+        run.clear();
+        pos = 0;
+      }
+      if (run.empty() || id > run.back()) {
+        run.push_back(id);
+      } else if (id != run.back()) {
+        late.push_back(id);
+        std::push_heap(late.begin(), late.end(), std::greater<uint32_t>());
+      }
+    }
+    uint32_t pop() {
+      if (late.empty() || (pos < run.size() && run[pos] <= late.front()))
+        return run[pos++];
+      std::pop_heap(late.begin(), late.end(), std::greater<uint32_t>());
+      const uint32_t id = late.back();
+      late.pop_back();
+      return id;
+    }
+  };
+  std::vector<RankQueue> m_ranks;
+  /// Ties::Id: the ranks with a queued id, as a bitmap with summary levels:
+  /// bit i of level l + 1 says whether word i of level l is nonzero, up to a
+  /// level of one word. An operation visits at most one word per level, so
+  /// the lowest rank is found without a walk over the empty ones, however
+  /// often a push at a low rank follows a pop at a high one.
+  class RankSet {
+    std::vector<std::vector<uint64_t>> m_levels;
+    uint64_t m_visits = 0;
+
+  public:
+    static constexpr uint32_t kNone = ~0u;
+    void insert(uint32_t r);
+    void erase(uint32_t r); ///< \p r is in the set
+    uint32_t first();       ///< the least member, or kNone
+    uint64_t visits() const { return m_visits; }
+  };
+  RankSet m_queued;
   Ties m_ties;
   /// Ties::Term: per rank, the batch being taken (sorted ids, next index)
   struct Batch {
@@ -1282,6 +1332,13 @@ private:
   Machine m_M;
   OpWake m_wake;
   RewriteStats m_stats;
+  /// the per-label counters while a run is on, by the label's address (the
+  /// rule set's strings and literals); run() adds them to m_stats at its end
+  using LabelCounts = llvm::SmallDenseMap<const char *, uint64_t, 16>;
+  struct {
+    LabelCounts fired, rejected, tie, negative, noDrop, estimated, bound,
+        fallback;
+  } m_counts;
   uint64_t m_limit = 0;
   NodeCost m_cost = adderCost;
   ShapeCost m_shapeCost = adderShapeCost;
