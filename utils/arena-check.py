@@ -69,7 +69,7 @@ label is otherwise untrusted; every class is a sound check on its own):
   eval   both sides evaluate to one constant (SMT-LIB, numerals mod 2^w)
   ac(op) equal by associativity, commutativity, unit, zero, idempotence
          (and or bvand bvor), pair cancellation (xor bvxor), x with not x
-         (and or) and the fold of numerals; a witness (adv: positions of b's
+         (and or; x a term or an op node flattened on that side) and the fold of numerals; a witness (adv: positions of b's
          terms in a's one-level flattened arguments) must match
   lin    one linear form mod 2^w (bvadd bvsub bvneg, bvnot as -x - 1, bvmul
          by a numeral);
@@ -2163,8 +2163,8 @@ def check_ac(chk, s, op):
     """a and b are equal by associativity and commutativity of op, its
     unit, its zero (and / bvand / bvmul: 0 or false; or / bvor: all ones or
     true), idempotence (and, or, bvand, bvor), cancellation of pairs (xor,
-    bvxor), x with not x (and, or), and the fold of its numerals. Both sides
-    are flattened through op. A witness (adv: positions of b's terms in a's
+    bvxor), x with not x (and, or; x a term or a flattened node of op), and
+    the fold of its numerals. Both sides are flattened through op. A witness (adv: positions of b's terms in a's
     one-level flattened arguments) must match when given."""
     if op is None:
         return ["class ac needs its operator: ac(<op>)"]
@@ -2196,14 +2196,16 @@ def check_ac(chk, s, op):
         return None if c is None else c[1]
 
     def flat(n):
+        # the terms, and the classes of the op nodes opened (n's too);
         # a node on the path of its own flattening is a cycle in the
         # current structure (the e.cycle check should have refused it)
-        out, stack, onpath = [], [(n, False)], set()
+        out, stack, onpath, opened = [], [(n, False)], set(), set()
         while stack:
             x, leave = stack.pop()
             if leave:
                 onpath.discard(x)
             elif chk.op[x] == op:
+                opened.add(chk.find(x))
                 if x in onpath:
                     chk.fail("e.cycle", "node %d is its own argument" % x)
                 onpath.add(x)
@@ -2211,7 +2213,7 @@ def check_ac(chk, s, op):
                 stack.extend((y, False) for y in reversed(chk.cur[x]))
             else:
                 out.append(x)
-        return out
+        return out, opened
 
     def fold(acc, c):
         if acc is None:
@@ -2247,7 +2249,7 @@ def check_ac(chk, s, op):
             return m
         return None
 
-    def nf(items):
+    def nf(items, opened):
         acc, terms = None, []
         for n in items:
             c = const(n)
@@ -2260,7 +2262,10 @@ def check_ac(chk, s, op):
             return ("const", z)
         cls = [chk.find(n) for n in terms]
         if op in ("and", "or"):
-            cs = set(cls)
+            # x with not x. x is a term, or an op node opened on this side:
+            # its terms are among the side's, so the side implies x (and;
+            # x implies the side for or), and not x likewise
+            cs = opened.union(cls)
             for n in terms:
                 if chk.op[n] == "not" and chk.find(chk.cur[n][0]) in cs:
                     return ("const", op == "or")
@@ -2279,7 +2284,7 @@ def check_ac(chk, s, op):
             return ("const", unit if acc is None else acc)
         return ("terms", key, acc)
 
-    fa, fb = flat(a), flat(b)
+    (fa, oa), (fb, ob) = flat(a), flat(b)
     if s.adv:
         f1 = []
         for c in chk.cur[a]:
@@ -2303,8 +2308,10 @@ def check_ac(chk, s, op):
         for k, (t, i) in enumerate(zip(bt, s.adv)):
             if not 0 <= i < len(f1) or chk.find(f1[i]) != chk.find(t):
                 return ["witness %d: position %d of a is not b's term %d" % (k, i, t)]
-    na, nb = nf(fa), nf(fb)
-    if na != nb:
+    # first without the opened nodes: a side that opens x and one that lists
+    # x's terms beside not x (one level flattened) have the same terms
+    na, nb = nf(fa, set()), nf(fb, set())
+    if na != nb and nf(fa, oa) != nf(fb, ob):
         return ["a and b differ as %s terms: %r vs %r" % (op, na, nb)]
     return None
 

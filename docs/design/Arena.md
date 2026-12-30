@@ -762,7 +762,9 @@ reads the facts a step cites, the others read the closed union-find.
   1-9 by `arena-check-eval.test`.
 - `ac(op)`: both sides flattened through op, numerals folded, then op's
   laws: unit, zero, idempotence (and, or, bvand, bvor), pair cancellation
-  (xor, bvxor), x with not x (and, or); compared as multisets or sets of
+  (xor, bvxor), x with not x (and, or; x is a term, or a node of op that
+  the flattening opened on that side: and(p, q, not(and(p, q))) is false,
+  since the side implies each node it opens; dually for or; tried when the sides differ without it); compared as multisets or sets of
   classes. The witness (`adv`), when present, must name b's terms at
   those positions of a.
 - `lin`: linear forms mod 2^w through bvadd, bvsub, bvneg, bvnot (read as
