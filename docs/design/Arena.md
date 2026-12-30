@@ -2054,7 +2054,14 @@ cheaper or take a shared node it needed. With ties by id that order is
 the import's post-order, so the output depends on the order of the
 input's terms.
 
-- `Ties::Id` (default): the import's post-order, then creation order.
+- `Ties::Id` (default): the import's post-order, then creation order. The
+  queue keeps the ids of each rank apart (`RankQueue`: a sorted run and a
+  heap of the ids that came out of order) and the ranks with a queued id
+  in a bitmap with summary levels (`RankSet`), so taking the least
+  (rank, id) does not walk the empty ranks. On a deep DAG almost every
+  commit queues a node far below the present rank; a walk from there
+  would make the queue quadratic in the depth (`sea-arena-dag-test`,
+  `queue`, counts the words visited).
 - `Ties::Term`: the queue takes the queued nodes of its lowest rank at
   once, as a batch, and sorts them by `termLess` when the batch starts
   (their arguments rank lower and were visited, so the keys read are at

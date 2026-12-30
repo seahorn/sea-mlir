@@ -2066,7 +2066,7 @@ void Rewriter::commitStep(Arena::Speculation &spec, llvm::ArrayRef<NodeId> as,
     if (m_revisit)
       nowExist.append(users.begin(), users.end());
     ++m_stats.fired;
-    ++m_stats.perRule[labels[i]];
+    ++m_counts.fired[labels[i]];
     m_A.collect(n);
     if (i + 1 == as.size()) {
       // the engine queues what the commit made (no RW_n): the new nodes in
@@ -2810,7 +2810,7 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
       if (estimated)
         *estimated = true;
       if (!idle)
-        ++(v.bound ? m_stats.perRuleBound : m_stats.perRuleEstimated)[r.name];
+        ++(v.bound ? m_counts.bound : m_counts.estimated)[r.name.c_str()];
       if (m_checkGain) {
         // the estimate against the shadow build
         ++m_stats.estimateChecks;
@@ -2859,7 +2859,7 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
   // no estimator, or the dry run gave up: build it
   const bool built = build(c, v, label, probeAfter, /*frontier=*/true);
   if (built)
-    ++m_stats.perRuleFallback[r.name];
+    ++m_counts.fallback[r.name.c_str()];
   return built;
 }
 
@@ -3469,7 +3469,7 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     }
     ++m_stats.costed;
     if (!v.bound && !v.drops())
-      ++m_stats.perRuleNoDrop[label];
+      ++m_counts.noDrop[label];
     // lookahead: a step the policy rejects alone, costed with the follow-ups
     // its rule enables; admitted, the joint step takes the step's place
     int chain = -1;
@@ -3543,7 +3543,7 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
   for (size_t i = 0; i < views.size(); ++i)
     if (int(i) != pick) {
       ++m_stats.rejected;
-      ++m_stats.perRuleRejected[labels[i]];
+      ++m_counts.rejected[labels[i]];
     }
   if (pick < 0) {
     m_sched.normal(m_A, n);
@@ -3573,18 +3573,19 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     fatalArena("rule", r.name + ": a chosen candidate does not build again",
                n.v);
   const NodeId as[] = {n}, outs[] = {out};
+  // the winner's estimate (or first build) against its build: always, not
+  // only in check mode
   CandidateView v = shadow(costOf(c.rule), as, outs, before);
   v.rule = c.rule;
-  // the winner's estimate (or first build) against its build
   if (!sameView(v, views[pick]))
     fatalArena(estimated[pick] ? "estimate" : "gain",
                r.name + ": a candidate's gain or potential changed between "
                         "its costing and its build",
                n.v);
   if (r.gate == Gate::CostGated && v.gain == 0)
-    ++m_stats.perRuleTie[label];
+    ++m_counts.tie[label];
   if (r.gate == Gate::NeverRaises && v.gain < 0)
-    ++m_stats.perRuleNegative[label];
+    ++m_counts.negative[label];
   commitStep(spec, as, outs, c.rec, label, before, &v);
 }
 
@@ -3977,7 +3978,7 @@ unsigned Rewriter::groupPhase() {
     spec.reject();
     ++m_stats.costed;
     if (!v.drops())
-      ++m_stats.perRuleNoDrop[m_rules.rules[g.rule].name];
+      ++m_counts.noDrop[m_rules.rules[g.rule].name.c_str()];
     views.push_back(v);
     idx.push_back(gi);
   }
@@ -3993,7 +3994,7 @@ unsigned Rewriter::groupPhase() {
   for (unsigned k = 0; k < views.size(); ++k)
     if (!chosen.count(k)) {
       ++m_stats.rejected;
-      ++m_stats.perRuleRejected[m_rules.rules[views[k].rule].name];
+      ++m_counts.rejected[m_rules.rules[views[k].rule].name.c_str()];
     }
   unsigned fired = 0;
   llvm::DenseSet<uint32_t> touched;
@@ -4008,7 +4009,7 @@ unsigned Rewriter::groupPhase() {
     }
     if (stale) {
       ++m_stats.rejected;
-      ++m_stats.perRuleRejected[r.name];
+      ++m_counts.rejected[r.name.c_str()];
       continue;
     }
     llvm::SmallVector<NodeId, 4> outs;
@@ -4025,7 +4026,7 @@ unsigned Rewriter::groupPhase() {
     v.rule = g.rule;
     if (!m_sched.admit(m_A, m_rules, v)) {
       ++m_stats.rejected;
-      ++m_stats.perRuleRejected[r.name];
+      ++m_counts.rejected[r.name.c_str()];
       spec.reject();
       continue;
     }
@@ -4043,7 +4044,7 @@ unsigned Rewriter::groupPhase() {
         touched.insert(u.v);
       }
     if (v.gain == 0)
-      ++m_stats.perRuleTie[r.name];
+      ++m_counts.tie[r.name.c_str()];
     commitStep(spec, g.roots, outs, recs, labels, before, &v);
     ++m_stats.groupsFired;
     ++m_stats.perGroup[r.name];
@@ -4182,11 +4183,63 @@ void Rewriter::run() {
     m_leftWaits.wideKeys = m_wideKeys;
   m_fanWaits.clear();
   m_stats.overBudget += m_M.takeOverBudget();
+  auto flush = [](LabelCounts &c, std::map<std::string, uint64_t> &out) {
+    for (auto &[label, k] : c)
+      out[label] += k;
+    c.clear();
+  };
+  flush(m_counts.fired, m_stats.perRule);
+  flush(m_counts.rejected, m_stats.perRuleRejected);
+  flush(m_counts.tie, m_stats.perRuleTie);
+  flush(m_counts.negative, m_stats.perRuleNegative);
+  flush(m_counts.noDrop, m_stats.perRuleNoDrop);
+  flush(m_counts.estimated, m_stats.perRuleEstimated);
+  flush(m_counts.bound, m_stats.perRuleBound);
+  flush(m_counts.fallback, m_stats.perRuleFallback);
 }
 
 //===----------------------------------------------------------------------===//
 // PortScheduler
 //===----------------------------------------------------------------------===//
+
+void PortScheduler::RankSet::insert(uint32_t r) {
+  for (size_t l = 0;; ++l, r >>= 6) {
+    if (l == m_levels.size()) // a new top level over the old one's word 0
+      m_levels.push_back(
+          std::vector<uint64_t>(1, l && m_levels[l - 1][0] ? 1 : 0));
+    std::vector<uint64_t> &words = m_levels[l];
+    const size_t i = r >> 6;
+    if (i >= words.size())
+      words.resize(i + 1, 0);
+    ++m_visits;
+    const bool had = words[i] != 0;
+    words[i] |= uint64_t(1) << (r & 63);
+    if (had || (l + 1 == m_levels.size() && words.size() == 1))
+      return; // the levels above say so already, or there are none
+  }
+}
+
+void PortScheduler::RankSet::erase(uint32_t r) {
+  for (std::vector<uint64_t> &words : m_levels) {
+    ++m_visits;
+    uint64_t &w = words[r >> 6];
+    w &= ~(uint64_t(1) << (r & 63));
+    if (w)
+      return;
+    r >>= 6;
+  }
+}
+
+uint32_t PortScheduler::RankSet::first() {
+  if (m_levels.empty() || !m_levels.back()[0])
+    return kNone;
+  uint32_t r = 0;
+  for (size_t l = m_levels.size(); l-- > 0;) {
+    ++m_visits;
+    r = (r << 6) | uint32_t(llvm::countr_zero(m_levels[l][r]));
+  }
+  return r;
+}
 
 void PortScheduler::push(const Arena &A, NodeId n) {
   // a speculation's node is not queued: its id is given back when the
@@ -4203,6 +4256,14 @@ void PortScheduler::push(const Arena &A, NodeId n) {
       m_pos[n.v] = m_lastPos;
     }
     key = m_pos[n.v];
+  }
+  if (m_ties == Ties::Id) {
+    const uint32_t r = A.rank(n);
+    if (r >= m_ranks.size())
+      m_ranks.resize(std::max<size_t>(r + 1, 2 * m_ranks.size()));
+    m_ranks[r].push(n.v);
+    m_queued.insert(r);
+    return;
   }
   m_heap.push_back({A.rank(n), key, n.v});
   std::push_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
@@ -4288,6 +4349,14 @@ std::pair<const char *, uint32_t> PortScheduler::staleId(uint32_t rows) const {
     return {"the scheduler's tried flags", uint32_t(m_done.size() - 1)};
   if (m_pos.size() > rows)
     return {"the walk's positions", uint32_t(m_pos.size() - 1)};
+  for (const RankQueue &q : m_ranks) {
+    for (size_t i = q.pos; i < q.run.size(); ++i)
+      if (q.run[i] >= rows)
+        return {"a queued node", q.run[i]};
+    for (uint32_t id : q.late)
+      if (id >= rows)
+        return {"a queued node", id};
+  }
   for (const Item &it : m_heap)
     if (it.id >= rows)
       return {"a queued node", it.id};
@@ -4321,15 +4390,30 @@ void PortScheduler::start(const Arena &A) {
     if (seen[n.v])
       continue;
     seen[n.v] = 1;
-    push(A, n);
     for (NodeId a : A.args(n))
       stack.push_back(a);
   }
+  for (uint32_t id = 0; id < A.size(); ++id) // by id: sorted runs
+    if (seen[id])
+      push(A, NodeId(id));
 }
 
 NodeId PortScheduler::next(const Arena &A) {
   if (m_ties == Ties::Term)
     return nextByTerm(A);
+  if (m_ties == Ties::Id) {
+    for (uint32_t r; (r = m_queued.first()) != RankSet::kNone;) {
+      const NodeId n(m_ranks[r].pop());
+      if (m_ranks[r].empty())
+        m_queued.erase(r);
+      if (!A.alive(n) || done(n))
+        continue;
+      if (A.rank(n) == r)
+        return n;
+      push(A, n); // raised by a patch: queue at its rank
+    }
+    return NodeId();
+  }
   while (!m_heap.empty()) {
     std::pop_heap(m_heap.begin(), m_heap.end(), std::greater<Item>());
     Item it = m_heap.back();
