@@ -83,6 +83,12 @@ struct SlowOptions {
       llvm::cl::desc("With --x-arena-compare: cost every step alone"),
       llvm::cl::cat(category), llvm::cl::init(false)};
 
+  llvm::cl::opt<bool> arenaNoGroupFixpoint{
+      "x-arena-no-group-fixpoint", llvm::cl::Hidden,
+      llvm::cl::desc("With --x-arena-compare: normalize everything after each "
+                     "group phase, not only after the last"),
+      llvm::cl::cat(category), llvm::cl::init(false)};
+
   llvm::cl::opt<unsigned> arenaDefer{
       "x-arena-defer", llvm::cl::Hidden,
       llvm::cl::desc("With --x-arena-compare: AC chains flattened at their "

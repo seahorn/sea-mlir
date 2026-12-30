@@ -13,8 +13,16 @@
   take much less time (the SMT-LIB query `float/sin.c.125`: 12 G instructions
   instead of 215 G, with the other changes since v0.15.0). The hidden
   switch `--arena-defer=0` (also in `sea-qfbv` and `sea-rewrite-bench`;
-  `sea-vc --x-arena-defer=0` with `--x-arena-compare`) gives the steps of
-  v0.15.0 (docs/design/Arena.md, "Deferral of AC chains").
+  `sea-vc --x-arena-defer=0` with `--x-arena-compare`), with
+  `--arena-no-group-fixpoint` also given, gives the steps of v0.15.0
+  (docs/design/Arena.md, "Deferral of AC chains").
+- `sea-terms --rewrite=dag` and `sea-qfbv`: the phases that extract common
+  parts of sums now run until they find none before the Boolean structure
+  above is normalized again, not one phase at a time. The rewritten query can
+  differ in the common parts it has. The hidden switch
+  `--arena-no-group-fixpoint` (also in `sea-qfbv` and `sea-rewrite-bench`;
+  `sea-vc --x-arena-no-group-fixpoint` with `--x-arena-compare`) gives the
+  order of v0.15.0 (docs/design/Arena.md, "Group phases to a fixpoint").
 
 ## 0.15.0
 

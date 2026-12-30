@@ -1596,7 +1596,8 @@ each (at most `groupCandidates`), and taken by gain, then (rank, term
 key, rule priority) of the first root. The engine skips a group whose
 roots an earlier group touched (or whose roots' arguments changed since
 the proposal), re-costs each at its commit, and normalizes what a group
-made before proposing again. Fanout events wake the users of a node whose
+made before proposing again, the Boolean layer excepted ("Group phases to a
+fixpoint"). Fanout events wake the users of a node whose
 fanout dropped to 1. Group proposals order the sums by term key, then
 the term order.
 
@@ -2225,6 +2226,78 @@ joint result, not a cost) would express a split of `concat(a, b) = c`
 into slice equations only when every slice simplifies, as Bitwuzla's
 variable substitution does; not implemented.
 
+## Group phases to a fixpoint
+
+Code: `Rewriter::setGroupFixpoint`, `hold`, `releaseHeld` (`Machine.hh`,
+`ArenaMachine.cpp`); `SchedTuning::groupFixpoint` (default
+`kDefaultGroupFixpoint`, on; untuned), off with
+`--arena-no-group-fixpoint` of `sea-terms`, `sea-rewrite-bench` and
+`sea-qfbv` and `sea-vc --x-arena-no-group-fixpoint`. No effect under a policy
+without groups (port, reject). Tests: `test/Expr/arena-group-fixpoint.test`,
+`test/VC/arena-dag-compare.test`, `sea-arena-dag-test` (`group fixpoint`).
+
+A group phase extracts one pair per sum, so nested shared sums take one
+phase per level: about 16 on large verification conditions, each with few
+groups. Every step changes the term keys of the nodes above it, and a stale
+key wakes the users that sort by it: without this section's rule each phase
+is followed by a visit of most equations and of the whole Boolean layer.
+
+After a phase that fired a group, and until one fires nothing, the engine
+holds two kinds of nodes back:
+
+- the users a stale term key would wake, of any operator: they are not
+  queued;
+- `not`, `and`, `or` and `=>` taken from the queue, whatever queued them:
+  they are not tried. Their arguments are Boolean, so none of them uses a
+  sum, and no group has one as a root.
+
+All other nodes are normalized between the phases as before. When a phase
+fires nothing, the held nodes are queued and the run goes on: they are
+normalized, and the group phases start again on what that changed.
+
+- One entry per node (`m_holdState`). A held node that is tried before the
+  release (an equation woken by a changed argument) is settled: the try read
+  the order of its arguments as it is then, so it is not queued again
+  unless something later wakes it.
+- A held node may be patched or die. The entry is the node's id, the release
+  reads the node as it is then and skips a dead one. Only nodes outside a
+  speculation are held, so no entry names a row given back (`checkIds`).
+- The end. The engine reaches a hashcons round, and so the end of the run,
+  only after a phase that fired nothing with nothing held; `arena.held` stops
+  a run that ends otherwise. So every wake of a run is followed by a try
+  before its end, and the waits left to an incremental phase are those of
+  normalized nodes. Each size phase after solve-eqs is a run of its own and
+  holds nothing over.
+- Termination. Holding starts only after a group, a step that lowers the
+  potential. Between two steps the queue empties (a held node is out of it,
+  and holding queues nothing), a phase that fires nothing ends the holding,
+  and the release queues each held node once.
+- Deferral of AC chains runs inside: the deferred nodes are tried before
+  each group phase. An `and` or `or` is held before it could be deferred.
+  Revisits (`exists`, the fanout waits) wake as before; a woken Boolean node
+  is held when it is taken from the queue.
+- Order. The held nodes go back into the scheduler's queue, which orders
+  them as any others; the order in which they were held is not read.
+
+The output can differ from the run without it, since the groups of a phase
+see Boolean nodes that are not normalized yet, whose terms still count as
+uses.
+
+Measured (after v0.15.0), on against off, `sea-terms --rewrite=dag`; user
+instructions of the whole run as in "Deferral of AC chains". "Without": also
+`--solve-eqs=false --rewrite-lin-eqs=false`.
+
+| queries | options | cost: smaller / same / larger | instructions: geo. mean | sum |
+|---|---|---|---|---|
+| 157 of SMT-LIB QF_BV | defaults | 0 / 157 / 0 | 1.00 | 1.00 |
+| 157 of SMT-LIB QF_BV | without | 0 / 157 / 0 | 1.00 | 1.00 |
+| 61 verification conditions | defaults | 1 / 59 / 1 | 0.97 | 0.87 |
+| 61 verification conditions | without | 2 / 57 / 2 | 0.96 | 0.79 |
+
+The query with the most instructions takes 0.72 of them without the two
+phases and 0.87 with them. No cost changes by more than 0.1%. A run whose
+groups need one phase only pays for one more: at most 1.8% more instructions.
+
 ## Deferral of AC chains
 
 Code: `Rewriter::setDefer`, `defers`, `flushDeferred` (`Machine.hh`,
@@ -2313,7 +2386,9 @@ queued node stops with `arena.queue`.
   with a shared node of its operator at many links, since each node over one
   is tried, and chains whose prefixes repeat in another chain (two chains over
   the same terms, the second with neighbours swapped), since the nodes that
-  repeat are tried.
+  repeat are tried. For `bvadd` chains of 2000 links, user instructions at
+  level 2 against v0.15.0: every link shared 40.0 of 45.0 G, every 10th link
+  2.4 of 23.7 G, neighbours swapped 12.0 of 14.3 G.
 - What can still be lost against level 0. Terms of different height: the lower
   one may be opened by its top before the higher one is reached, at level 0 as
   here, and the two levels differ in which pairs they lose. Trees (not chains)
@@ -2327,6 +2402,24 @@ queued node stops with `arena.queue`.
 - `add.extract` does not repair what is lost: it restores common pairs, only
   of `bvadd`, only in sums of at most `groupArity` (16) terms, and after the
   queue is empty, so that the nodes above are tried again.
+
+Measured (after v0.15.0, with "Group phases to a fixpoint"), level 2 against
+0, `sea-terms --rewrite=dag`. "Without": also `--solve-eqs=false
+--rewrite-lin-eqs=false`. Instructions are user instructions of the whole
+run, parsing included.
+
+| queries | options | cost: smaller / same / larger | instructions: geo. mean | sum |
+|---|---|---|---|---|
+| 157 of SMT-LIB QF_BV | defaults | 1 / 156 / 0 | 0.73 | 0.71 |
+| 157 of SMT-LIB QF_BV | without | 1 / 156 / 0 | 0.69 | 0.38 |
+| 61 verification conditions | defaults | 0 / 61 / 0 | 1.01 | 1.03 |
+| 61 verification conditions | without | 0 / 61 / 0 | 1.00 | 1.01 |
+
+The one cost that changes is smaller by 1. The largest gains are long chains
+(`float/sin.c.125`: 12.0 G instructions instead of 148.5 G). The largest
+increase is 4.6%. Queries without long chains pay for the prints, which every
+engine computes anew: two verification conditions with 440 incremental size
+phases take 3.9% more, 249 instead of 240 G instructions.
 
 ## Root elimination
 

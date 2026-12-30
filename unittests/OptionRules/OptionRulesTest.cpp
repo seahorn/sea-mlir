@@ -647,7 +647,8 @@ static const Alternatives alternatives[] = {
      "--x-arena-dumps=smt2|--x-arena-log-input-ref"},
     {"arena-tuning-compare", "",
      "--x-arena-no-revisit|--x-arena-no-fanout-revisit|"
-     "--x-arena-no-lookahead|--x-arena-ties=id|--x-arena-defer=0"},
+     "--x-arena-no-lookahead|--x-arena-ties=id|--x-arena-defer=0|"
+     "--x-arena-no-group-fixpoint"},
     {"range-fold-needs-lower", "", "--range-fold=on|--range-fold=check"},
     {nullptr, "--lower ",
      "--lower-disable=sccp|--lower-disable=cse|--lower-disable=canonicalize|"

@@ -1426,12 +1426,13 @@ void testDeferShared() {
   llvm::outs() << "test: defer shared ok\n";
 }
 
-/// DagScheduler, or PortScheduler, recording the tries
+/// DagScheduler, or PortScheduler, counting the tries of the Boolean layer
 template <class Base>
 class CountingSched final : public rw::Scheduler {
   Base m_d;
 
 public:
+  uint64_t boolTries = 0;
   std::vector<NodeId> tried; ///< every try, in order
   bool runsDry = false; ///< planted: the first call of next() finds nothing
   void start(const Arena &A) override { m_d.start(A); }
@@ -1444,7 +1445,9 @@ public:
   }
   void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
                   llvm::SmallVectorImpl<unsigned> &out) override {
+    const Op op = A.op(n);
     tried.push_back(n);
+    boolTries += op == Op::Not || op == Op::And || op == Op::Or;
     m_d.candidates(A, rules, n, out);
   }
   bool accept(const Arena &A, const rw::RuleDef &r, const rw::Candidate &c,
@@ -1669,6 +1672,91 @@ void plantedDryQueue() {
   sched.runsDry = true;
   rw::Rewriter R(A, rw::bvSliceDag(), sched);
   R.run();
+}
+
+/// Two sums over m common atoms and one of their own, each compared under a
+/// layer of or / not / and: a group phase extracts one pair of atoms, so the
+/// common part takes several phases, and each changes the term keys of the
+/// comparisons.
+struct NestRun {
+  rw::RewriteStats stats;
+  uint64_t cost = 0, again = 0, boolTries = 0;
+};
+template <class Base>
+NestRun runNest(rw::Policy p, bool fixpoint, unsigned defer, unsigned m) {
+  Arena A;
+  A.setParanoid(true);
+  uint64_t name = 0;
+  auto bv = [&] { return A.mk(Op::Atom, Sort::bv(8), name++, {}); };
+  auto pred = [&] { return A.mk(Op::Atom, Sort::boolean(), name++, {}); };
+  llvm::SmallVector<NodeId, 16> x;
+  for (unsigned i = 0; i < m; ++i)
+    x.push_back(bv());
+  NodeId sums[2];
+  for (NodeId &t : sums) {
+    llvm::SmallVector<NodeId, 16> args(x);
+    args.push_back(bv());
+    std::sort(args.begin(), args.end(),
+              [&](NodeId a, NodeId b) { return A.termLess(a, b); });
+    t = A.mkApp(Op::BAdd, args);
+  }
+  llvm::SmallVector<NodeId, 32> ors;
+  for (unsigned i = 0; i < 24; ++i) {
+    const NodeId c = A.mkApp(Op::Eq, {sums[i % 2], bv()});
+    const NodeId d = A.mkApp(Op::BUlt, {sums[(i / 2) % 2], bv()});
+    ors.push_back(A.mkApp(Op::Or, {c, d, pred()}));
+    if (i % 3 == 0)
+      ors.back() = A.mkApp(Op::Not, {ors.back()});
+  }
+  A.addRoot(A.mkApp(Op::And, ors));
+  NestRun r;
+  auto run = [&](bool fix) {
+    CountingSched<Base> sched;
+    rw::Rewriter R(A, rw::rulesFor(p), sched);
+    R.setGroupFixpoint(fix);
+    R.setDefer(defer);
+    R.setCheckGain(true); // also checkIds
+    R.run();
+    if (!r.boolTries)
+      r.boolTries = sched.boolTries;
+    return R.stats();
+  };
+  r.stats = run(fixpoint);
+  VERIFY(A);
+  r.cost = rw::coneCost(A, rw::adderCost);
+  r.again = run(false).fired;
+  return r;
+}
+
+/// The group phases run to a fixpoint before the Boolean layer is visited
+/// again: the visits of that layer do not grow with the number of phases;
+/// at the end nothing is left to do for the nodes held meanwhile.
+void testGroupFixpoint() {
+  for (unsigned defer : {0u, 2u}) {
+    const NestRun off =
+        runNest<rw::DagScheduler>(rw::Policy::Dag, false, defer, 9);
+    const NestRun on =
+        runNest<rw::DagScheduler>(rw::Policy::Dag, true, defer, 9);
+    CHECK(off.stats.groupPhases >= 5,
+          "group fixpoint: " << off.stats.groupPhases
+                             << " phases: no nested sums");
+    CHECK(2 * on.boolTries < off.boolTries,
+          "group fixpoint: " << on.boolTries << " tries of the Boolean layer, "
+                             << off.boolTries << " without");
+    CHECK(off.stats.held == 0 && on.stats.heldWoken > 0,
+          "group fixpoint: held " << off.stats.held << " and "
+                                  << on.stats.heldWoken);
+    CHECK(on.again == 0,
+          "group fixpoint: " << on.again << " steps left at the held nodes");
+    CHECK(on.cost == off.cost,
+          "group fixpoint: cost " << on.cost << ", " << off.cost << " without");
+  }
+  const NestRun a = runNest<rw::PortScheduler>(rw::Policy::Port, true, 0, 9),
+                b = runNest<rw::PortScheduler>(rw::Policy::Port, false, 0, 9);
+  CHECK(a.stats.held == 0 && a.stats.calls == b.stats.calls &&
+            a.stats.woken == b.stats.woken,
+        "group fixpoint: the port policy holds nodes");
+  llvm::outs() << "test: group fixpoint ok\n";
 }
 
 /// the DAG-aware output of \p root with rank ties by \p t
@@ -2006,6 +2094,7 @@ int main() {
   testDeferManyRepeated();
   testDeferCollect();
   testDeferLeftover();
+  testGroupFixpoint();
   testTermTies();
   testRuleCost();
   testCmpRefl();

@@ -1928,6 +1928,10 @@ void Rewriter::flushStaleEvents() {
     for (auto [u, slot] : m_A.users(x)) {
       (void)slot;
       if (m_A.alive(u) && m_wake.stale[size_t(m_A.op(u))]) {
+        if (m_holding) {
+          hold(u);
+          continue;
+        }
         ++m_stats.woken;
         m_sched.woken(m_A, u);
       }
@@ -3297,7 +3301,51 @@ bool Rewriter::flushDeferred() {
   return any;
 }
 
+namespace {
+/// the operators that wait for the group phases (setGroupFixpoint): the
+/// Boolean layer above the comparisons; its nodes use no sum, so no group has
+/// one as a root
+bool waitsForGroups(Op op) {
+  return op == Op::Not || op == Op::And || op == Op::Or || op == Op::Implies;
+}
+} // namespace
+
+void Rewriter::hold(NodeId n) {
+  if (n.v >= m_holdState.size())
+    m_holdState.resize(m_A.size(), Hold::None);
+  Hold &h = m_holdState[n.v];
+  if (h == Hold::None) {
+    m_held.push_back(n);
+    ++m_stats.held;
+  }
+  h = Hold::Pending;
+}
+
+bool Rewriter::releaseHeld() {
+  bool any = false;
+  for (NodeId n : m_held) {
+    const bool pending = m_holdState[n.v] == Hold::Pending;
+    m_holdState[n.v] = Hold::None;
+    if (!pending || !m_A.alive(n))
+      continue;
+    ++m_stats.heldWoken;
+    m_sched.woken(m_A, n);
+    any = true;
+  }
+  m_held.clear();
+  return any;
+}
+
 void Rewriter::tryRules(NodeId n) {
+  if (m_holding && waitsForGroups(m_A.op(n))) {
+    // out of the queue as a tried node is, so that woken() queues it again
+    m_sched.normal(m_A, n);
+    hold(n);
+    return;
+  }
+  // this try reads the node as it is now: what it was held for is settled
+  if (n.v < m_holdState.size() && m_holdState[n.v] == Hold::Pending)
+    m_holdState[n.v] = Hold::Settled;
   if (m_defer && defers(n)) {
     m_deferred.push_back(n);
     m_sched.normal(m_A, n);
@@ -4519,9 +4567,17 @@ void Rewriter::checkIds() const {
   for (NodeId n : m_deferred)
     if (n.v >= N)
       bad("a deferred node", n.v);
+  for (const auto &[h, c] : m_chains)
+    if (c.node.v >= N)
+      bad("a chain's print", c.node.v);
   if (m_noDefer.size() > N)
     bad("the flags of nodes tried after a deferral",
         uint32_t(m_noDefer.size()));
+  for (NodeId n : m_held)
+    if (n.v >= N)
+      bad("a held node", n.v);
+  if (m_holdState.size() > N)
+    bad("the states of the held nodes", uint32_t(m_holdState.size()));
   if (auto [what, x] = m_sched.staleId(N); what)
     bad(what, x);
   // the memo of stated facts (P3b): a fact names committed nodes only
@@ -4575,8 +4631,14 @@ void Rewriter::run() {
     }
     if (m_defer && flushDeferred())
       continue;
-    if (m_sched.wantsGroups() && groupPhase() > 0)
-      continue; // normalize what the groups made, then look again
+    if (m_sched.wantsGroups()) {
+      const bool fired = groupPhase() > 0;
+      m_holding = fired && m_groupFixpoint;
+      if (fired)
+        continue; // normalize what the groups made, then look again
+      if (releaseHeld())
+        continue; // normalize what waited for the groups, then look again
+    }
     surv.clear();
     const bool check = m_checkGain && m_sched.costs();
     Potential pBefore;
@@ -4616,6 +4678,9 @@ void Rewriter::run() {
   for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A))
     if (!m_A.dying(n))
       fatalArena("queue", "the run ends with a queued node", n.v);
+  if (m_holding || !m_held.empty())
+    fatalArena("held", "the run ends with nodes held back for the groups",
+               m_held.empty() ? 0 : m_held.front().v);
   m_A.setFanoutWatch(1, nullptr);
   m_A.setStaleWatch(nullptr);
   m_A.setFanoutChangeWatch(nullptr);

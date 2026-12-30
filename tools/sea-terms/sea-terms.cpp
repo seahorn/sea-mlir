@@ -382,6 +382,13 @@ static cl::opt<bool> arenaNoLookahead(
     "arena-no-lookahead", cl::Hidden,
     cl::desc("With --rewrite: no lookahead (SchedTuning::lookahead)"),
     cl::init(false));
+static cl::opt<bool> arenaNoGroupFixpoint(
+    "arena-no-group-fixpoint", cl::Hidden,
+    cl::desc("With --rewrite=dag: visit the Boolean layer after every group "
+             "phase, not only when a phase fires nothing "
+             "(SchedTuning::groupFixpoint; untuned; docs/design/Arena.md, "
+             "\"Group phases to a fixpoint\")"),
+    cl::init(false));
 static cl::opt<unsigned> arenaDefer(
     "arena-defer", cl::Hidden,
     cl::desc("With --rewrite: chains of one AC operator flattened at their "
@@ -714,7 +721,10 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   rewrite.work: calls=<n> fired=<n> costed=<n> rejected=<n> idle=<n>
     woken=<n> rounds=<n> merged=<n> revisits=<n> fanout-revisits=<n>
     lookahead=<ran>/<chosen> groups=<phases>/<proposed>/<fired>
-    probes=<computed>/<reused>      (--report-phases: the engine's counters)
+    held=<held>/<woken> probes=<computed>/<reused>
+                                    (--report-phases: the engine's counters;
+                                    held: nodes kept back until the group
+                                    phases fire nothing, and queued then)
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
@@ -1422,6 +1432,8 @@ int main(int argc, char **argv) {
     tune.keepProbes = arenaKeepProbes;
     if (arenaNoLookahead)
       tune.lookahead = false;
+    if (arenaNoGroupFixpoint)
+      tune.groupFixpoint = false;
     if (arenaDefer.getNumOccurrences()) // else the policy's own
       tune.defer = arenaDefer;
     if (arenaNoRevisit)
@@ -1454,8 +1466,8 @@ int main(int argc, char **argv) {
             << " fanout-revisits=" << s.fanoutRevisits
             << " lookahead=" << s.lookaheadRan << "/" << s.lookaheadChosen
             << " groups=" << s.groupPhases << "/" << s.groupsProposed << "/"
-            << s.groupsFired << " probes=" << s.probesComputed << "/"
-            << s.probesReused << "\n";
+            << s.groupsFired << " held=" << s.held << "/" << s.heldWoken
+            << " probes=" << s.probesComputed << "/" << s.probesReused << "\n";
     }
     if (r.rootElim) {
       const arena::RootElimStats &e = r.rootElimStats;

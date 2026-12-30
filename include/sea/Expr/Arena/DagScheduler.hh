@@ -38,12 +38,14 @@ constexpr PortScheduler::Ties kDefaultTies = PortScheduler::Ties::Id;
 constexpr unsigned kDefaultDefer = 2;
 
 /// The scheduler switches of a run (--arena-no-revisit,
-/// --arena-no-fanout-revisit, --arena-no-lookahead, --arena-defer,
+/// --arena-no-fanout-revisit, --arena-no-lookahead,
+/// --arena-no-group-fixpoint, --arena-defer,
 /// --arena-ties; each tool has a subset).
 struct SchedTuning {
-  bool revisit = true;                ///< Rewriter::setRevisit
-  bool fanoutRevisit = true;          ///< Rewriter::setFanoutRevisit
-  bool lookahead = kDefaultLookahead; ///< Rewriter::setLookahead
+  bool revisit = true;                        ///< Rewriter::setRevisit
+  bool fanoutRevisit = true;                  ///< Rewriter::setFanoutRevisit
+  bool lookahead = kDefaultLookahead;         ///< Rewriter::setLookahead
+  bool groupFixpoint = kDefaultGroupFixpoint; ///< Rewriter::setGroupFixpoint
   /// Rewriter::setDefer (0, 1, 2); not set: the policy's own
   /// (Scheduler::defaultDefer)
   std::optional<unsigned> defer;
