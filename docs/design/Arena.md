@@ -762,9 +762,13 @@ reads the facts a step cites, the others read the closed union-find.
   1-9 by `arena-check-eval.test`.
 - `ac(op)`: both sides flattened through op, numerals folded, then op's
   laws: unit, zero, idempotence (and, or, bvand, bvor), pair cancellation
-  (xor, bvxor), x with not x (and, or); compared as multisets or sets of
-  classes. The witness (`adv`), when present, must name b's terms at
-  those positions of a.
+  (xor, bvxor), x with not x (and, or; x is a term, or a node of op that
+  the flattening opened on that side: and(p, q, not(and(p, q))) is false,
+  since the side implies each node it opens; dually for or; tried when the
+  sides differ without it); compared as multisets or sets of classes. The
+  Lean class ac has the law for terms only; a step that needs an opened node
+  goes to its fallback. The witness (`adv`), when present, must name b's
+  terms at those positions of a.
 - `lin`: linear forms mod 2^w through bvadd, bvsub, bvneg, bvnot (read as
   -x - 1) and bvmul by a numeral. For an equation, b is true, false (a
   nonzero constant, or refuted by low zero bits: every term of l - r has
@@ -2612,7 +2616,7 @@ the two sit on different terms. Here:
 
 ### The class cmp
 
-`check_cmp` (about 110 trusted code lines): a and b are Boolean; not /
+`check_cmp` (about 120 trusted code lines): a and b are Boolean; not /
 and / or are opened, Boolean constants are values, every other node must
 be an atom: an order, = or distinct with exactly one numeral side (by
 class constant), the other side a view of a base term t (by class):
@@ -2623,7 +2627,20 @@ class constant), the other side a view of a base term t (by class):
 The atom holds iff rel(y, c) with y = ((((v + kf) mod 2^w) >> lo) mod
 2^m + ks) mod 2^m, v the value of t, m the width of the view; a signed
 order sets ks = 2^(m-1) and adds it to c, which makes it the unsigned
-order. All atoms must read one base t (at most 64 atoms); the Lean class
+order.
+
+The class reads the sides twice, and either reading may decide the step.
+The first takes the constant of a node's class (above). It can lose a view
+or an atom: when an earlier step proved `extract 31 21 (zero_extend 32 x)`
+equal to 0, `= (extract 31 21 ..) 2047` has two numerals and no base, and
+once that comparison is proved false it is only false, while the other side
+still ranges over every value of the base. The second takes only num, true
+and false nodes as constants and reads every other node by its operator, as
+the Lean class does on the current structure (its direct path). A node has
+the value of its current structure in every interpretation, so each reading
+is sound alone.
+
+All atoms must read one base t (at most 64 atoms); the Lean class
 bounds 128 entries with repeats and the not / and / or depth at 16, and a
 step outside its bounds goes to its fallback.
 

@@ -1,0 +1,44 @@
+// arena-check.py, class ac: a witness [i] whose term is itself a node of the
+// operator. t = x + y is shared, so (t - 512) + 512 becomes
+// add(t, -512, 512) read one level, and the numerals cancel: the step's result
+// is the one term t, a bvadd, which the witness lists as a whole (not by its
+// arguments). A witness with another position is still rejected, and so is one
+// that matches when the numerals do not cancel ((t + 200) + 57 = t at bv8):
+// the normal forms decide.
+RUN: rm -rf %t && split-file %s %t
+RUN: sea-terms %t/a.smt2 --rewrite=dag --arena-log=%t/r --certify=python | FileCheck %s --check-prefix=CERT
+CERT: certify: ok checker=python claim=equivalence
+RUN: grep '"rule":"add.normalize".*"adv":.0.' %t/r.log
+RUN: sed '/"rule":"add.normalize"/s/"adv":.0./"adv":[1]/' %t/r.log > %t/bad.log
+RUN: not %python %sea_src_root/utils/arena-check.py %t/bad.log --input %t/r.in.terms --output %t/r.out.terms | FileCheck %s --check-prefix=BAD
+BAD: error: [e.ac] {{.*}}rule add.normalize [ac]: the witness does not list b's 2 terms once each
+BAD: verdict: rejected
+RUN: not %python %sea_src_root/utils/arena-check.py %t/sum.log --unbound | FileCheck %s --check-prefix=SUM
+SUM: error: [e.ac] {{.*}}: a and b differ as bvadd terms
+
+//--- a.smt2
+(set-logic QF_BV)
+(declare-const x (_ BitVec 32))
+(declare-const y (_ BitVec 32))
+(declare-const z (_ BitVec 32))
+(define-fun t () (_ BitVec 32) (bvadd x y))
+(assert (bvult (bvadd (bvsub t #x00000200) #x00000200) z))
+(assert (bvult t (bvmul z x)))
+(assert (bvult (bvsub t #x00000200) (bvmul z y)))
+(check-sat)
+
+//--- sum.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bv8","text":"y","args":[]}
+{"t":"d","id":2,"op":"bvadd","sort":"bv8","args":[0,1]}
+{"t":"d","id":3,"op":"num","sort":"bv8","val":"200","args":[]}
+{"t":"d","id":4,"op":"num","sort":"bv8","val":"57","args":[]}
+{"t":"d","id":5,"op":"bvadd","sort":"bv8","args":[2,3]}
+{"t":"d","id":6,"op":"bvadd","sort":"bv8","args":[5,4]}
+{"t":"e","id":0,"a":6,"b":2,"rule":"add.normalize","class":"ac(bvadd)","adv":[0],"hints":[]}
+{"t":"q","in":[6],"out":[2]}
+
+//--- end
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -5,6 +5,7 @@ check_cmp) and a differential test of the class against brute force.
 
 usage: arena-check-cmp.py <scenario> <prefix>
        arena-check-cmp.py fuzz <arena-check.py> <dir> <n> <seed>
+       arena-check-cmp.py fuzz-known <arena-check.py> <dir> <n> <seed>
 A scenario writes <prefix>.log, <prefix>.in.terms, <prefix>.out.terms (one
 e step a = b of class cmp; the files as arena-check-gaps.py writes them).
 
@@ -20,6 +21,11 @@ Accepted scenarios (x: bv8 unless named):
   shared-sum      ((x + 4) <u 16) = ((x + 4)[7:4] = 0), the sum kept
   wide            x64 + 2^63 <u 2^62 = and(x64[63:62] = 2, ...): 64 bits
   empty           (x + 4) <u 0 = false
+  known-view      earlier step: t[15:12] = 0, t = zero_extend 16 x. Then
+                  (t + 0xfff0) <u 0xf000 =
+                  and(not(t[15:4] = 0),
+                      not(and(t[15:12] = 15, t[11:0] >=u 16)))
+  known-atom      the same, also after the step (t[15:12] = 15) = false
 Rejected:
   slice-off       x <u 16 = (x[7:5] = 0)
   sign-unsigned   x <s 16 = (x[7:4] = 0)
@@ -29,11 +35,19 @@ Rejected:
   not-cmp         x <u 16 = (x[7:4] = y)
   nested-add      ((x + 1) + 2) <u 5 = (x <u 5): two base terms
   add3            bvadd(x, 1, 2) <u 5 = (x <u 5): two base terms
+  known-const     known-view with t[15:12] = 0 for = 15 (false at x = 16)
+  known-bound     known-view with t[7:4] = 15 for t[15:12] (at x = 240)
+  known-low       known-view with t[15:5] = 0 for t[15:4] (at x = 16)
 
 fuzz: n random steps over one base of width 1..6 (comparisons of slices
 and offsets with numerals, combined by not / and / or); the class's
 verdict against the truth table over every value of the base. Prints the
 counts; any step the class accepts that is false is a failure (exit 1).
+fuzz-known: the base is zero_extend of an atom, and earlier steps prove
+extracts of the extension bits 0 and comparisons of them true or false, so
+views and atoms of the step have constants. Truth is over the values of the
+atom. incomplete counts the rejected steps that hold for every value of the
+base (the class decides those whatever the log has proved).
 """
 
 import argparse
@@ -71,19 +85,33 @@ class Log:
     def cmp(self, op, x, c, w):
         return self.d(op, "bool", [x, self.num(c, w)])
 
-    def step(self, a, b):
+    def step(self, a, b, rule="cmp.slice", cls="cmp"):
         self.lines.append(
             {
                 "t": "e",
                 "id": self.e,
                 "a": a,
                 "b": b,
-                "rule": "cmp.slice",
-                "class": "cmp",
+                "rule": rule,
+                "class": cls,
                 "hints": [],
             }
         )
         self.e += 1
+
+    def known(self, x, hi, lo, atoms=()):
+        """Earlier steps: x[hi:lo], bits of an extension, is 0; then each
+        comparison (op, c) of it is its value. The nodes are killed, as a
+        rewriter does; the step under test builds its own."""
+        e = self.ext(x, hi, lo)
+        m = hi - lo + 1
+        cs = [(self.cmp(op, e, c, m), holds(op, 0, c, m)) for op, c in atoms]
+        self.step(e, self.num(0, m), "bv.extract.ext", "slice")
+        self.lines.append({"t": "x", "id": e})
+        for n, v in cs:
+            r = self.d("true" if v else "false", "bool")
+            self.step(n, r, "bv.cmp.num", "eval")
+            self.lines.append({"t": "x", "id": n})
 
     def write(self, prefix, a, b):
         self.step(a, b)
@@ -187,6 +215,17 @@ def scenario(kind, prefix):
             s1 = g.d("bvadd", "bv8", [x, g.num(1, 8)])
             s = g.d("bvadd", "bv8", [s1, g.num(2, 8)])
         a, b = g.cmp("bvult", s, 5, 8), g.cmp("bvult", x, 5, 8)
+    elif kind.startswith("known"):
+        t = g.d("zero_extend", "bv16", [x])
+        g.known(t, 15, 12, [("=", 15)] if kind == "known-atom" else [])
+        s = g.d("bvadd", "bv16", [t, g.num(0xFFF0, 16)])
+        a = g.cmp("bvult", s, 0xF000, 16)
+        lo = 5 if kind == "known-low" else 4
+        p = 4 if kind == "known-bound" else 12
+        top = g.cmp("=", g.ext(t, p + 3, p), 0 if kind == "known-const" else 15, 4)
+        wrap = g.d("and", "bool", [top, g.cmp("bvuge", g.ext(t, 11, 0), 16, 12)])
+        low = g.cmp("=", g.ext(t, 15, lo), 0, 16 - lo)
+        b = g.d("and", "bool", [g.d("not", "bool", [n]) for n in (low, wrap)])
     elif kind == "wide":
         y = g.atom("y", "bv64")
         s = g.d("bvadd", "bv64", [y, g.num(1 << 63, 64)])
@@ -270,17 +309,30 @@ def random_formula(g, rnd, x, w, sums, depth):
     return n, lambda v: any(f(v) for f in fs)
 
 
-def fuzz(checker, d, n, seed):
+def fuzz(checker, d, n, seed, known=False):
     spec = importlib.util.spec_from_file_location("arena_check", checker)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     rnd = random.Random(seed)
     os.makedirs(d, exist_ok=True)
     stats = {"true": 0, "false": 0, "accepted": 0, "rejected-true": 0, "unsound": 0}
+    if known:
+        stats["incomplete"] = 0
     for i in range(n):
         w = rnd.randrange(1, 7)
         g = Log()
-        x = g.atom("x", "bv%d" % w)
+        nx = w  # the values of the base are those below 2^nx
+        if known:
+            w = rnd.randrange(2, 6)  # at most 64 atoms
+            nx = rnd.randrange(1, w)
+            x = g.d("zero_extend", "bv%d" % w, [g.atom("x", "bv%d" % nx)])
+            for hi in range(nx, w):
+                for lo in range(nx, hi + 1):
+                    if rnd.random() < 0.7:
+                        cs = [(op, c) for op in OPS for c in range(1 << (hi - lo + 1))]
+                        g.known(x, hi, lo, rnd.sample(cs, min(len(cs), 6)))
+        else:
+            x = g.atom("x", "bv%d" % w)
         sums = {}
         a, fa = random_formula(g, rnd, x, w, sums, 2)
         if rnd.random() < 0.5:
@@ -295,7 +347,7 @@ def fuzz(checker, d, n, seed):
             else:
                 b = g.d("false", "bool")
             fb = lambda v, vs=set(vs): v in vs  # noqa: E731
-        truth = all(fa(v) == fb(v) for v in range(1 << w))
+        truth = all(fa(v) == fb(v) for v in range(1 << nx))
         stats["true" if truth else "false"] += 1
         p = os.path.join(d, "f%d" % i)
         g.step(a, b)
@@ -321,15 +373,20 @@ def fuzz(checker, d, n, seed):
             print("UNSOUND: %s.log" % p)
         if truth and not ok:
             stats["rejected-true"] += 1
-            print("REJECTED-TRUE: %s.log" % p)
+            if not known:
+                print("REJECTED-TRUE: %s.log" % p)
+            elif all(fa(v) == fb(v) for v in range(1 << w)):
+                stats["incomplete"] += 1
+                print("INCOMPLETE: %s.log" % p)
     for k, v in stats.items():
         print("%s: %d" % (k, v))
     return 1 if stats["unsound"] else 0
 
 
 def main():
-    if sys.argv[1] == "fuzz":
-        sys.exit(fuzz(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])))
+    if sys.argv[1] in ("fuzz", "fuzz-known"):
+        n, seed, known = int(sys.argv[4]), int(sys.argv[5]), sys.argv[1] != "fuzz"
+        sys.exit(fuzz(sys.argv[2], sys.argv[3], n, seed, known))
     scenario(sys.argv[1], sys.argv[2])
 
 

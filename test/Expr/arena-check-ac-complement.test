@@ -1,0 +1,64 @@
+// arena-check.py, class ac(and) / ac(or): x with not x where x is itself a
+// node of the operator. The flattening opens x, so x is no term of its side.
+// Cases (Inputs/arena-check-ac.py): not x after and before x, x below another
+// node, the side that lists x's terms instead of x (equal, not only false),
+// and x2 opened and not x negated with x2 = x proved by an earlier step.
+// Rejected: the node opened is not the one negated; xor, which has no such
+// law; x and y each opened on one side and negated on the other. fuzz: random
+// trees over three atoms against truth tables; the class never accepts a false
+// step. rewrite: the certificates of a query with such x, both operators.
+RUN: rm -rf %t && split-file %s %t
+DEFINE: %{gen} = %python %S/Inputs/arena-check-ac.py
+DEFINE: %{chk} = %python %sea_src_root/utils/arena-check.py --unbound
+
+RUN: %{gen} log post and %t/post.log && %{chk} %t/post.log | FileCheck %s --check-prefix=OK
+RUN: %{gen} log pre and %t/pre.log && %{chk} %t/pre.log | FileCheck %s --check-prefix=OK
+RUN: %{gen} log deep and %t/deep.log && %{chk} %t/deep.log | FileCheck %s --check-prefix=OK
+RUN: %{gen} log open and %t/open.log && %{chk} %t/open.log | FileCheck %s --check-prefix=OK
+RUN: %{gen} log post or %t/post.log && %{chk} %t/post.log | FileCheck %s --check-prefix=OK
+RUN: %{gen} log pre or %t/pre.log && %{chk} %t/pre.log | FileCheck %s --check-prefix=OK
+RUN: %{gen} log deep or %t/deep.log && %{chk} %t/deep.log | FileCheck %s --check-prefix=OK
+RUN: %{gen} log open or %t/open.log && %{chk} %t/open.log | FileCheck %s --check-prefix=OK
+OK: rule.ac: 1
+OK: verdict: partial
+RUN: %{gen} log class and %t/class.log && %{chk} %t/class.log | FileCheck %s --check-prefix=CLASS
+CLASS: rule.ac: 2
+CLASS: verdict: partial
+RUN: %{gen} log other and %t/other.log && not %{chk} %t/other.log | FileCheck %s --check-prefix=OTHER
+RUN: %{gen} log other or %t/other.log && not %{chk} %t/other.log | FileCheck %s --check-prefix=OTHER
+OTHER: error: [e.ac] {{.*}}: a and b differ as {{(and|or)}} terms
+RUN: %{gen} log xor xor %t/xor.log && not %{chk} %t/xor.log | FileCheck %s --check-prefix=XOR
+XOR: error: [e.ac] {{.*}}: a and b differ as xor terms
+RUN: %{gen} log swap and %t/swap.log && not %{chk} %t/swap.log | FileCheck %s --check-prefix=SWAPAND
+SWAPAND: error: [e.ac] {{.*}}: a and b differ as and terms
+RUN: %{gen} log swap or %t/swap.log && not %{chk} %t/swap.log | FileCheck %s --check-prefix=SWAPOR
+SWAPOR: error: [e.ac] {{.*}}: a and b differ as or terms
+
+RUN: %{gen} fuzz %sea_src_root/utils/arena-check.py %t/fz 2000 1 | FileCheck %s --check-prefix=FUZZ
+FUZZ: unsound: 0
+
+RUN: sea-terms %t/a.smt2 --rewrite=dag --arena-log=%t/r --certify=python | FileCheck %s --check-prefix=CERT
+RUN: grep '"class":"ac(and)"' %t/r.log && grep '"class":"ac(or)"' %t/r.log
+CERT: certify: ok checker=python claim=equivalence
+
+//--- a.smt2
+(set-logic QF_BV)
+(declare-const p (_ BitVec 8))
+(declare-const q (_ BitVec 8))
+(declare-const r (_ BitVec 8))
+(declare-const s (_ BitVec 8))
+(define-fun P () Bool (bvult p q))
+(define-fun Q () Bool (bvult q r))
+(define-fun R () Bool (bvult r s))
+(define-fun S () Bool (bvult s p))
+(define-fun X () Bool (and P Q))
+(define-fun Y () Bool (or P R))
+(assert (or R (and X (not X))))
+(assert (or S X))
+(assert (= Q (or Y (not Y))))
+(assert (=> S Y))
+(check-sat)
+
+//--- end
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

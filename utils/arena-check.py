@@ -69,8 +69,9 @@ label is otherwise untrusted; every class is a sound check on its own):
   eval   both sides evaluate to one constant (SMT-LIB, numerals mod 2^w)
   ac(op) equal by associativity, commutativity, unit, zero, idempotence
          (and or bvand bvor), pair cancellation (xor bvxor), x with not x
-         (and or) and the fold of numerals; a witness (adv: positions of b's
-         terms in a's one-level flattened arguments) must match
+         (and or; x a term or an op node flattened on that side) and the fold
+         of numerals; a witness (adv: positions of b's terms in a's one-level
+         flattened arguments) must match
   lin    one linear form mod 2^w (bvadd bvsub bvneg, bvnot as -x - 1, bvmul
          by a numeral);
          for an equation l = r: b true / false / an equation with the form
@@ -98,7 +99,8 @@ label is otherwise untrusted; every class is a sound check on its own):
          numerals with views of one base term t: t, t + k, extract of
          either; decided over every value of t by a bit-serial automaton
          per comparison (ripple carry, compare from bit 0), all explored
-         together (at most 4096 states per bit)
+         together (at most 4096 states per bit). A node the log has proved
+         constant is read as that constant, or else by its operator
   ptr(c) the log's layer ptr-erasure: class c decides the sides as
          they are, else the sides erased (POINTERS)
   array  the log's layer arrays: one array rule of the first slice
@@ -2162,9 +2164,10 @@ def check_ac(chk, s, op):
     """a and b are equal by associativity and commutativity of op, its
     unit, its zero (and / bvand / bvmul: 0 or false; or / bvor: all ones or
     true), idempotence (and, or, bvand, bvor), cancellation of pairs (xor,
-    bvxor), x with not x (and, or), and the fold of its numerals. Both sides
-    are flattened through op. A witness (adv: positions of b's terms in a's
-    one-level flattened arguments) must match when given."""
+    bvxor), x with not x (and, or; x a term or a flattened node of op), and
+    the fold of its numerals. Both sides are flattened through op. A witness
+    (adv: positions of b's terms in a's one-level flattened arguments) must
+    match when given."""
     if op is None:
         return ["class ac needs its operator: ac(<op>)"]
     if op not in AC_UNIT and op != "bvand":
@@ -2195,14 +2198,16 @@ def check_ac(chk, s, op):
         return None if c is None else c[1]
 
     def flat(n):
+        # the terms, and the classes of the op nodes opened (n's too);
         # a node on the path of its own flattening is a cycle in the
         # current structure (the e.cycle check should have refused it)
-        out, stack, onpath = [], [(n, False)], set()
+        out, stack, onpath, opened = [], [(n, False)], set(), set()
         while stack:
             x, leave = stack.pop()
             if leave:
                 onpath.discard(x)
             elif chk.op[x] == op:
+                opened.add(chk.find(x))
                 if x in onpath:
                     chk.fail("e.cycle", "node %d is its own argument" % x)
                 onpath.add(x)
@@ -2210,7 +2215,7 @@ def check_ac(chk, s, op):
                 stack.extend((y, False) for y in reversed(chk.cur[x]))
             else:
                 out.append(x)
-        return out
+        return out, opened
 
     def fold(acc, c):
         if acc is None:
@@ -2246,7 +2251,7 @@ def check_ac(chk, s, op):
             return m
         return None
 
-    def nf(items):
+    def nf(items, opened):
         acc, terms = None, []
         for n in items:
             c = const(n)
@@ -2259,7 +2264,10 @@ def check_ac(chk, s, op):
             return ("const", z)
         cls = [chk.find(n) for n in terms]
         if op in ("and", "or"):
-            cs = set(cls)
+            # x with not x. x is a term, or an op node opened on this side:
+            # its terms are among the side's, so the side implies x (and;
+            # x implies the side for or), and not x likewise
+            cs = opened.union(cls)
             for n in terms:
                 if chk.op[n] == "not" and chk.find(chk.cur[n][0]) in cs:
                     return ("const", op == "or")
@@ -2278,7 +2286,7 @@ def check_ac(chk, s, op):
             return ("const", unit if acc is None else acc)
         return ("terms", key, acc)
 
-    fa, fb = flat(a), flat(b)
+    (fa, oa), (fb, ob) = flat(a), flat(b)
     if s.adv:
         f1 = []
         for c in chk.cur[a]:
@@ -2291,13 +2299,21 @@ def check_ac(chk, s, op):
             bt.pop()
         if len(bt) == 1 and const(bt[0]) is not None and chk.op[b] != op:
             bt = []
+        # one term left, and that term is a node of op below the opened
+        # level ((t + c) + -c with t a sum): the witness lists b itself,
+        # not b's arguments
+        i0 = s.adv[0]
+        if len(s.adv) == 1 and 0 <= i0 < len(f1) and chk.find(f1[i0]) == chk.find(b):
+            bt = [b]
         if len(bt) != len(s.adv) or len(set(s.adv)) != len(s.adv):
             return ["the witness does not list b's %d terms once each" % len(bt)]
         for k, (t, i) in enumerate(zip(bt, s.adv)):
             if not 0 <= i < len(f1) or chk.find(f1[i]) != chk.find(t):
                 return ["witness %d: position %d of a is not b's term %d" % (k, i, t)]
-    na, nb = nf(fa), nf(fb)
-    if na != nb:
+    # first without the opened nodes: a side that opens x and one that lists
+    # x's terms beside not x (one level flattened) have the same terms
+    na, nb = nf(fa, set()), nf(fb, set())
+    if na != nb and nf(fa, oa) != nf(fb, ob):
         return ["a and b differ as %s terms: %r vs %r" % (op, na, nb)]
     return None
 
@@ -3221,22 +3237,34 @@ CMP_HOLDS = {
 CMP_ATOMS, CMP_STATES = 64, 4096
 
 
-def cmp_atom(chk, n):
+def own_const(chk, n):
+    """class_const for a literal node (num, true, false), else None: the
+    constant n is by its operator, not one the log proved it equal to."""
+    return class_const(chk, n) if chk.op[n] in ("num", "true", "false") else None
+
+
+def cmp_atom(chk, n, const):
     """A comparison n of a view of a base term with a numeral, as (base
     class, base width w, kf, lo, hi, ks, c, rel): n holds iff
     rel(((((v + kf) mod 2^w) >> lo) mod 2^m + ks) mod 2^m, c), v the base's
     value, m = hi - lo + 1. The view: [extract hi lo of] [t + kf, a bvadd
     of t and one numeral, read as t, else] the base; a signed order is the
-    unsigned one of value + 2^(m-1) and c + 2^(m-1) (ks). None otherwise."""
+    unsigned one of value + 2^(m-1) and c + 2^(m-1) (ks). None otherwise.
+    const reads a node's constant (class_const or own_const)."""
+
+    def num(x):
+        c = const(chk, x)
+        return c[1] if c is not None and c[0] != "bool" else None
+
     op, args = chk.op[n], chk.cur[n]
     if op not in CMP_REL or len(args) != 2:
         return None
     x, y = args
     rel = CMP_REL[op]
-    if class_num(chk, x) is not None:
+    if num(x) is not None:
         x, y, rel = y, x, CMP_FLIP[rel]
-    c, m = class_num(chk, y), node_width(chk, x)
-    if c is None or m is None or class_num(chk, x) is not None:
+    c, m = num(y), node_width(chk, x)
+    if c is None or m is None or num(x) is not None:
         return None
     lo = 0
     if chk.op[x] == "extract":
@@ -3244,7 +3272,7 @@ def cmp_atom(chk, n):
         x = chk.cur[x][0]
     kf, xs = 0, chk.cur[x]
     if chk.op[x] == "bvadd" and len(xs) == 2:
-        k0, k1 = class_num(chk, xs[0]), class_num(chk, xs[1])
+        k0, k1 = num(xs[0]), num(xs[1])
         if (k0 is None) != (k1 is None):
             kf, x = (k0, xs[1]) if k1 is None else (k1, xs[0])
     w = node_width(chk, x)
@@ -3284,23 +3312,41 @@ def check_cmp(chk, s, param):
     agree on the atom values of every final state. Every v reaches one of
     them, so a = b under every interpretation. Decides z3's bv_le2extract
     (a compare with a numeral as a zero high slice and a narrow compare)
-    and the range split of x + c against numerals, mod 2^w exactly."""
+    and the range split of x + c against numerals, mod 2^w exactly.
+    The sides are read twice, and either reading may decide the step. First
+    a node whose class has a constant is that constant. That loses a view
+    or a comparison the log has already proved constant: with b0 = extract
+    31 8 (zero_extend 32 x8) = 0 known, `= b0 5` has two numerals and no
+    base, or is just false, while the other side still ranges over all of
+    t. So then only num, true and false nodes are constants, and every
+    other node is read by its operator. Each node read this way has the
+    value of its current structure in every interpretation, so each
+    reading alone is sound."""
     why = sides_sorted(chk, s)
     if why:
         return why
+    why = cmp_decide(chk, s, class_const)
+    own = why and cmp_decide(chk, s, own_const)
+    if own and own != why:
+        return ["%s; read by operators: %s" % (why[0], own[0])]
+    return own
+
+
+def cmp_decide(chk, s, const):
+    """check_cmp under one reading of constants: None, else why not."""
     atoms, bases, nodes, stack = {}, set(), set(), [s.a, s.b]
     while stack:
         n = stack.pop()
         if n in nodes:
             continue
         nodes.add(n)
-        cc = class_const(chk, n)
+        cc = const(chk, n)
         if cc is not None and cc[0] == "bool":
             continue
         if chk.op[n] in ("not", "and", "or"):
             stack.extend(chk.cur[n])
             continue
-        at = cmp_atom(chk, n)
+        at = cmp_atom(chk, n, const)
         if at is None:
             return [
                 "%s is not a comparison of a view of a term with a numeral"
@@ -3325,7 +3371,7 @@ def check_cmp(chk, s, param):
             return ["more than %d atom states at bit %d" % (CMP_STATES, i)]
 
     def ev(n, val):
-        cc = class_const(chk, n)
+        cc = const(chk, n)
         if cc is not None and cc[0] == "bool":
             return cc[1]
         if n not in val:
