@@ -2324,27 +2324,18 @@ PotentialDelta Potential::minus(const Potential &b) const {
 namespace {
 /// The new nodes of a costed step, for Rewriter::shadowOver: the tentative
 /// nodes of an open speculation (a shadow build). An arena node's fanout
-/// counts the uses by every tentative node (newUses).
+/// counts the uses by every tentative node (CostSlot::tentIn, set by
+/// Rewriter::shadow).
 struct SpecNew {
   Arena &A;
   NodeCost cost;
-  llvm::DenseMap<uint32_t, int64_t> tentIn;
   ArenaAcc acc{A};
-  SpecNew(Arena &a, NodeCost c, uint32_t before) : A(a), cost(c) {
-    for (uint32_t id = before; id < A.size(); ++id)
-      if (A.alive(NodeId(id)) && A.tentative(NodeId(id)))
-        for (NodeId x : A.args(NodeId(id)))
-          ++tentIn[x.v];
-  }
+  static constexpr bool kTentative = true;
   bool isNew(NodeId x) const { return A.tentative(x); }
   Op op(NodeId x) const { return A.op(x); }
   llvm::ArrayRef<NodeId> args(NodeId x) const { return A.args(x); }
   uint32_t rank(NodeId x) const { return A.rank(x); }
   uint64_t newCost(NodeId x) const { return cost(A, x); }
-  int64_t newUses(NodeId x) const {
-    auto it = tentIn.find(x.v);
-    return it == tentIn.end() ? 0 : it->second;
-  }
   ArenaAcc &order() { return acc; }
 };
 /// ... the planned nodes of a dry run (Machine::dryBuild): no arena node
@@ -2353,6 +2344,7 @@ struct PlanNew {
   Machine &M;
   ShapeCost cost;
   DryAcc acc{M};
+  static constexpr bool kTentative = false;
   bool isNew(NodeId x) const { return M.planned(x); }
   Op op(NodeId x) const { return M.opOf(x); }
   llvm::ArrayRef<NodeId> args(NodeId x) const { return M.argsOf(x); }
@@ -2364,7 +2356,6 @@ struct PlanNew {
                 : M.planned(p.args[0]) ? M.planNode(p.args[0]).sort
                                        : M.arena().sort(p.args[0]));
   }
-  int64_t newUses(NodeId) const { return 0; }
   DryAcc &order() { return acc; }
 };
 } // namespace
@@ -2395,6 +2386,16 @@ std::array<uint32_t, 3> sharedRefsRange(int64_t fb, int64_t delta,
 }
 } // namespace
 
+void Rewriter::beginCosting() {
+  if (++m_costEpoch == 0) { // wrapped: old records could look current
+    m_costArena.clear();
+    m_costPlan.clear();
+    m_costEpoch = 1;
+  }
+  m_costArena.cover(m_A.size());
+  m_costPlan.cover(m_M.planSize());
+}
+
 template <class New>
 bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
                           llvm::ArrayRef<NodeId> outs, int rule,
@@ -2403,10 +2404,18 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
                           DryReads *reads) {
   v = CandidateView();
   PotentialDelta &d = v.delta;
-  auto lookup = [](const llvm::SmallDenseMap<uint32_t, int64_t, 16> &m,
-                   NodeId x) {
-    auto it = m.find(x.v);
-    return it == m.end() ? int64_t(0) : it->second;
+  // the uses of an arena node by the new nodes (a plan's are not counted
+  // in the arena's fanouts)
+  auto newUses = [&](NodeId x) -> int64_t {
+    return New::kTentative ? costSlot(x).tentIn : 0;
+  };
+  auto has = [&](NodeId x, uint32_t bit) { return costSlot(x).bits & bit; };
+  // sets a bit; true if it was not set
+  auto mark = [&](NodeId x, uint32_t bit) {
+    CostSlot &c = costSlot(x);
+    const bool first = !(c.bits & bit);
+    c.bits |= bit;
+    return first;
   };
   // an arena node's fanout before the step (its arena fanout less the new
   // nodes' uses), recorded for the probe cache
@@ -2417,18 +2426,24 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
       if (f == 0)
         reads->zeroAll.push_back({x.v, m_A.fanoutAll(x)});
     }
-    return int64_t(f) - nn.newUses(x);
+    return int64_t(f) - newUses(x);
   };
   // the new cone: the new nodes reachable from the replacements (the ones a
   // commit keeps)
-  llvm::SmallDenseSet<uint32_t, 16> kept;
-  llvm::SmallVector<NodeId, 16> keptList, stack;
+  std::vector<NodeId> &keptList = m_costKept, &stack = m_costStack;
+  keptList.clear();
+  stack.clear();
+  auto pop = [&] {
+    const NodeId x = stack.back();
+    stack.pop_back();
+    return x;
+  };
   for (NodeId o : outs)
     if (nn.isNew(o))
       stack.push_back(o);
   while (!stack.empty()) {
-    const NodeId x = stack.pop_back_val();
-    if (!kept.insert(x.v).second)
+    const NodeId x = pop();
+    if (!mark(x, CostSlot::Kept))
       continue;
     keptList.push_back(x);
     const Op o = nn.op(x);
@@ -2447,18 +2462,18 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
         stack.push_back(a);
   }
   // the kept nodes' uses of every node
-  llvm::SmallDenseMap<uint32_t, int64_t, 16> keptIn;
   for (NodeId x : keptList)
     for (NodeId a : nn.args(x))
-      ++keptIn[a.v];
+      ++costSlot(a).keptIn;
   // fanout after the commit of an arena node: before, plus the kept uses,
   // less the uses of the nodes the step frees
-  llvm::SmallDenseMap<uint32_t, int64_t, 16> eff;
-  auto effOf = [&](NodeId x) -> int64_t & {
-    auto it = eff.find(x.v);
-    if (it == eff.end())
-      it = eff.insert({x.v, fanBefore(x) + lookup(keptIn, x)}).first;
-    return it->second;
+  auto effOf = [&](NodeId x) -> int32_t & {
+    CostSlot &c = costSlot(x);
+    if (!(c.bits & CostSlot::HasEff)) {
+      c.bits |= CostSlot::HasEff;
+      c.eff = int32_t(fanBefore(x)) + c.keptIn;
+    }
+    return c.eff;
   };
   // the dying view (Arena::setDying): an arena node of fanout 0 is gone for
   // the search (not in the roots' cone through nodes that are not dying;
@@ -2473,9 +2488,8 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
   // (docs/design/Arena.md, "The size phase before drop-def")
   llvm::SmallVector<NodeId, 8> revivedList;
   if (LLVM_UNLIKELY(m_A.numDying() != 0)) {
-    llvm::SmallDenseSet<uint32_t, 16> revived;
     auto gone = [&](NodeId x) {
-      return !nn.isNew(x) && !revived.count(x.v) && fanBefore(x) == 0;
+      return !nn.isNew(x) && !has(x, CostSlot::Revived) && fanBefore(x) == 0;
     };
     for (NodeId x : keptList)
       for (NodeId a : nn.args(x))
@@ -2485,8 +2499,8 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
       if (gone(o))
         stack.push_back(o);
     while (!stack.empty()) {
-      const NodeId x = stack.pop_back_val();
-      if (!revived.insert(x.v).second)
+      const NodeId x = pop();
+      if (!mark(x, CostSlot::Revived))
         continue;
       revivedList.push_back(x);
       v.newCost += cost(m_A, x);
@@ -2503,14 +2517,16 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
   }
   // trial dereference from the replaced nodes: the MFFC less what the new
   // cone (or a replacement itself) still uses
-  llvm::SmallDenseSet<uint32_t, 16> freed, keep;
+  std::vector<NodeId> &freedList = m_costFreed;
+  freedList.clear();
   for (NodeId o : outs)
-    keep.insert(o.v);
+    mark(o, CostSlot::Keep);
   for (NodeId a : as)
-    if (freed.insert(a.v).second)
+    if (mark(a, CostSlot::Freed))
       stack.push_back(a);
   while (!stack.empty()) {
-    const NodeId x = stack.pop_back_val();
+    const NodeId x = pop();
+    freedList.push_back(x);
     v.freedCost += cost(m_A, x);
     scalarsOf(m_A, x, -1, d);
     d.ranks -= m_A.rank(x);
@@ -2520,8 +2536,8 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
     for (NodeId a : m_A.args(x)) {
       if (nn.isNew(a)) // (an arena node has no new argument)
         continue;
-      int64_t &f = --effOf(a);
-      if (f == 0 && !keep.count(a.v) && freed.insert(a.v).second)
+      const int32_t f = --effOf(a);
+      if (f == 0 && !has(a, CostSlot::Keep) && mark(a, CostSlot::Freed))
         stack.push_back(a);
     }
   }
@@ -2529,12 +2545,12 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
   // freed node reaches; such a node that stays is freed too once its fanout
   // drops to the uses the step removes (a gain only a later drop shows)
   if (m_fanRange)
-    for (uint32_t x : freed)
-      for (NodeId a : m_A.dying(NodeId(x)) ? llvm::ArrayRef<NodeId>()
-                                           : m_A.args(NodeId(x))) {
-        if (nn.isNew(a) || freed.count(a.v) || keep.count(a.v))
+    for (NodeId x : freedList)
+      for (NodeId a :
+           m_A.dying(x) ? llvm::ArrayRef<NodeId>() : m_A.args(x)) {
+        if (nn.isNew(a) || has(a, CostSlot::Freed | CostSlot::Keep))
           continue;
-        const int64_t fb = int64_t(m_A.fanout(a)) - nn.newUses(a);
+        const int64_t fb = int64_t(m_A.fanout(a)) - newUses(a);
         const int64_t at = fb - effOf(a); // freed at a fanout <= at
         if (at >= 0)
           m_fanRange->push_back({a.v, uint32_t(at + 1), ~0u});
@@ -2548,49 +2564,58 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
       rule >= 0 && m_sched.rejectsByGain(m_rules, unsigned(rule), v.gain);
   if (!bound) {
     // the fanout components: a root's uses move to its replacement
-    llvm::SmallDenseMap<uint32_t, int64_t, 16> moved;
-    for (size_t i = 0; i < as.size(); ++i)
-      moved[outs[i].v] += effOf(as[i]);
+    for (size_t i = 0; i < as.size(); ++i) {
+      const int32_t f = effOf(as[i]);
+      costSlot(outs[i]).moved += f;
+    }
     if (probeAfter)
       for (NodeId p : probes)
-        probeAfter->push_back(freed.count(p.v) ? 0
-                                               : effOf(p) + lookup(moved, p));
-    llvm::SmallDenseSet<uint32_t, 32> touched;
+        probeAfter->push_back(
+            has(p, CostSlot::Freed) ? 0 : effOf(p) + costSlot(p).moved);
+    std::vector<NodeId> &touched = m_costTouched;
+    touched.clear();
+    auto touch = [&](NodeId x) {
+      if (mark(x, CostSlot::Touched))
+        touched.push_back(x);
+    };
     for (NodeId x : keptList) {
-      touched.insert(x.v);
+      touch(x);
       for (NodeId a : nn.args(x))
-        touched.insert(a.v);
+        touch(a);
     }
-    for (uint32_t x : freed) {
-      touched.insert(x);
-      for (NodeId a : m_A.args(NodeId(x)))
-        touched.insert(a.v);
+    for (NodeId x : freedList) {
+      touch(x);
+      for (NodeId a : m_A.args(x))
+        touch(a);
     }
     for (NodeId o : outs)
-      touched.insert(o.v);
+      touch(o);
     // the nodes a step brings back and their arguments (dying view)
     for (NodeId x : revivedList) {
-      touched.insert(x.v);
+      touch(x);
       for (NodeId a : m_A.args(x))
-        touched.insert(a.v);
+        touch(a);
     }
-    for (uint32_t id : touched) {
-      const NodeId x(id);
+    for (NodeId x : touched) {
       const bool isNew = nn.isNew(x);
-      if (isNew && !kept.count(id))
+      const CostSlot &c = costSlot(x);
+      if (isNew && !(c.bits & CostSlot::Kept))
         continue;
       const int64_t fb = isNew ? 0 : fanBefore(x);
-      const int64_t fa = freed.count(id) ? 0
-                         : isNew         ? lookup(keptIn, x) + lookup(moved, x)
-                                         : effOf(x) + lookup(moved, x);
       const Op o = nn.op(x);
+      if (o != Op::BAdd && o != Op::Not)
+        continue; // no fanout component (sharedRefsOf, negRefsOf)
+      const bool freed = c.bits & CostSlot::Freed;
+      const int64_t fa = freed   ? 0
+                         : isNew ? int64_t(c.keptIn) + c.moved
+                                 : int64_t(effOf(x)) + c.moved;
       d.sharedRefs += sharedRefsOf(o, fa) - sharedRefsOf(o, fb);
       d.negRefs += negRefsOf(o, fa) - negRefsOf(o, fb);
       // revisits: an arena sum that stays; its part of sharedRefs is a
       // function of its fanout before the step (the step's change of it,
       // fa - fb, fixed): the range of fanouts with the same part
-      if (m_fanRange && !isNew && o == Op::BAdd && !freed.count(id))
-        m_fanRange->push_back(sharedRefsRange(fb, fa - fb, id));
+      if (m_fanRange && !isNew && o == Op::BAdd && !freed)
+        m_fanRange->push_back(sharedRefsRange(fb, fa - fb, x.v));
     }
     // ... and a root's fanout moves to its replacement: a sum's part of
     // sharedRefs (and the nest of the root's users) reads it
@@ -2598,7 +2623,7 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
       for (size_t i = 0; i < as.size(); ++i)
         if (nn.op(outs[i]) == Op::BAdd) {
           const uint32_t f =
-              uint32_t(int64_t(m_A.fanout(as[i])) - nn.newUses(as[i]));
+              uint32_t(int64_t(m_A.fanout(as[i])) - newUses(as[i]));
           m_fanRange->push_back({as[i].v, f, f});
         }
     // nest of the users of a root (arena users, and the kept new nodes over
@@ -2617,7 +2642,7 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
         if (nn.isNew(u))
           continue; // counted below if kept
         us.push_back(u.v);
-        if (!freed.count(u.v))
+        if (!has(u, CostSlot::Freed))
           count(m_A.op(u));
       }
       for (NodeId x : keptList)
@@ -2645,9 +2670,13 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
     if (nn.rank(outs[i]) > m_A.rank(as[i]))
       d.ranksKnown = false;
   if (as.size() == 1 && d.ranksKnown) {
-    std::map<uint32_t, int64_t> byRank;
+    llvm::SmallVector<std::pair<uint32_t, int64_t>, 8> byRank;
+    auto add = [&](uint32_t rank, int64_t k) {
+      if (k)
+        byRank.push_back({rank, k});
+    };
     for (NodeId x : keptList) {
-      byRank[nn.rank(x)] += int64_t(orderOfT(nn.order(), x));
+      add(nn.rank(x), int64_t(orderOfT(nn.order(), x)));
       if (nn.order().failed())
         return false;
     }
@@ -2656,10 +2685,14 @@ bool Rewriter::shadowOver(New &nn, NodeCost cost, llvm::ArrayRef<NodeId> as,
     // (the only caller that allows a bound view), so reading them changes
     // no stale event and is skipped
     if (!bound)
-      for (uint32_t x : freed)
-        byRank[m_A.rank(NodeId(x))] -= int64_t(orderOf(m_A, NodeId(x)));
-    for (auto [r, k] : byRank) {
-      (void)r;
+      for (NodeId x : freedList)
+        add(m_A.rank(x), -int64_t(orderOf(m_A, x)));
+    llvm::sort(byRank);
+    for (size_t i = 0; i < byRank.size();) {
+      const uint32_t r = byRank[i].first;
+      int64_t k = 0;
+      for (; i < byRank.size() && byRank[i].first == r; ++i)
+        k += byRank[i].second;
       if (k) {
         d.order = k < 0 ? -1 : 1;
         break;
@@ -2680,7 +2713,12 @@ CandidateView Rewriter::shadow(NodeCost cost, llvm::ArrayRef<NodeId> as,
                                llvm::ArrayRef<NodeId> outs, uint32_t before,
                                llvm::ArrayRef<NodeId> probes,
                                llvm::SmallVectorImpl<int64_t> *probeAfter) {
-  SpecNew nn(m_A, cost, before);
+  beginCosting();
+  for (uint32_t id = before; id < m_A.size(); ++id)
+    if (m_A.alive(NodeId(id)) && m_A.tentative(NodeId(id)))
+      for (NodeId x : m_A.args(NodeId(id)))
+        ++costSlot(x).tentIn;
+  SpecNew nn{m_A, cost};
   CandidateView v;
   shadowOver(nn, cost, as, outs, -1, v, probes, probeAfter, nullptr);
   return v;
@@ -2692,6 +2730,7 @@ bool Rewriter::dryShadow(NodeCost cost, ShapeCost shape,
                          llvm::ArrayRef<NodeId> probes,
                          llvm::SmallVectorImpl<int64_t> *probeAfter,
                          DryReads *reads) {
+  beginCosting();
   PlanNew nn{m_M, shape};
   return shadowOver(nn, cost, as, outs, rule, v, probes, probeAfter, reads);
 }
