@@ -2291,6 +2291,12 @@ def check_ac(chk, s, op):
             bt.pop()
         if len(bt) == 1 and const(bt[0]) is not None and chk.op[b] != op:
             bt = []
+        # one term left, and that term is a node of op below the opened
+        # level ((t + c) + -c with t a sum): the witness lists b itself,
+        # not b's arguments
+        i0 = s.adv[0]
+        if len(s.adv) == 1 and 0 <= i0 < len(f1) and chk.find(f1[i0]) == chk.find(b):
+            bt = [b]
         if len(bt) != len(s.adv) or len(set(s.adv)) != len(s.adv):
             return ["the witness does not list b's %d terms once each" % len(bt)]
         for k, (t, i) in enumerate(zip(bt, s.adv)):
