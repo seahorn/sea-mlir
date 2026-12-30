@@ -98,7 +98,8 @@ label is otherwise untrusted; every class is a sound check on its own):
          numerals with views of one base term t: t, t + k, extract of
          either; decided over every value of t by a bit-serial automaton
          per comparison (ripple carry, compare from bit 0), all explored
-         together (at most 4096 states per bit)
+         together (at most 4096 states per bit). A node the log has proved
+         constant is read as that constant, or else by its operator
   ptr(c) the log's layer ptr-erasure: class c decides the sides as
          they are, else the sides erased (POINTERS)
   array  the log's layer arrays: one array rule of the first slice
@@ -3227,22 +3228,34 @@ CMP_HOLDS = {
 CMP_ATOMS, CMP_STATES = 64, 4096
 
 
-def cmp_atom(chk, n):
+def own_const(chk, n):
+    """class_const for a literal node (num, true, false), else None: the
+    constant n is by its operator, not one the log proved it equal to."""
+    return class_const(chk, n) if chk.op[n] in ("num", "true", "false") else None
+
+
+def cmp_atom(chk, n, const):
     """A comparison n of a view of a base term with a numeral, as (base
     class, base width w, kf, lo, hi, ks, c, rel): n holds iff
     rel(((((v + kf) mod 2^w) >> lo) mod 2^m + ks) mod 2^m, c), v the base's
     value, m = hi - lo + 1. The view: [extract hi lo of] [t + kf, a bvadd
     of t and one numeral, read as t, else] the base; a signed order is the
-    unsigned one of value + 2^(m-1) and c + 2^(m-1) (ks). None otherwise."""
+    unsigned one of value + 2^(m-1) and c + 2^(m-1) (ks). None otherwise.
+    const reads a node's constant (class_const or own_const)."""
+
+    def num(x):
+        c = const(chk, x)
+        return c[1] if c is not None and c[0] != "bool" else None
+
     op, args = chk.op[n], chk.cur[n]
     if op not in CMP_REL or len(args) != 2:
         return None
     x, y = args
     rel = CMP_REL[op]
-    if class_num(chk, x) is not None:
+    if num(x) is not None:
         x, y, rel = y, x, CMP_FLIP[rel]
-    c, m = class_num(chk, y), node_width(chk, x)
-    if c is None or m is None or class_num(chk, x) is not None:
+    c, m = num(y), node_width(chk, x)
+    if c is None or m is None or num(x) is not None:
         return None
     lo = 0
     if chk.op[x] == "extract":
@@ -3250,7 +3263,7 @@ def cmp_atom(chk, n):
         x = chk.cur[x][0]
     kf, xs = 0, chk.cur[x]
     if chk.op[x] == "bvadd" and len(xs) == 2:
-        k0, k1 = class_num(chk, xs[0]), class_num(chk, xs[1])
+        k0, k1 = num(xs[0]), num(xs[1])
         if (k0 is None) != (k1 is None):
             kf, x = (k0, xs[1]) if k1 is None else (k1, xs[0])
     w = node_width(chk, x)
@@ -3290,23 +3303,41 @@ def check_cmp(chk, s, param):
     agree on the atom values of every final state. Every v reaches one of
     them, so a = b under every interpretation. Decides z3's bv_le2extract
     (a compare with a numeral as a zero high slice and a narrow compare)
-    and the range split of x + c against numerals, mod 2^w exactly."""
+    and the range split of x + c against numerals, mod 2^w exactly.
+    The sides are read twice, and either reading may decide the step. First
+    a node whose class has a constant is that constant. That loses a view
+    or a comparison the log has already proved constant: with b0 = extract
+    31 8 (zero_extend 32 x8) = 0 known, `= b0 5` has two numerals and no
+    base, or is just false, while the other side still ranges over all of
+    t. So then only num, true and false nodes are constants, and every
+    other node is read by its operator. Each node read this way has the
+    value of its current structure in every interpretation, so each
+    reading alone is sound."""
     why = sides_sorted(chk, s)
     if why:
         return why
+    why = cmp_decide(chk, s, class_const)
+    own = why and cmp_decide(chk, s, own_const)
+    if own and own != why:
+        return ["%s; read by operators: %s" % (why[0], own[0])]
+    return own
+
+
+def cmp_decide(chk, s, const):
+    """check_cmp under one reading of constants: None, else why not."""
     atoms, bases, nodes, stack = {}, set(), set(), [s.a, s.b]
     while stack:
         n = stack.pop()
         if n in nodes:
             continue
         nodes.add(n)
-        cc = class_const(chk, n)
+        cc = const(chk, n)
         if cc is not None and cc[0] == "bool":
             continue
         if chk.op[n] in ("not", "and", "or"):
             stack.extend(chk.cur[n])
             continue
-        at = cmp_atom(chk, n)
+        at = cmp_atom(chk, n, const)
         if at is None:
             return [
                 "%s is not a comparison of a view of a term with a numeral"
@@ -3331,7 +3362,7 @@ def check_cmp(chk, s, param):
             return ["more than %d atom states at bit %d" % (CMP_STATES, i)]
 
     def ev(n, val):
-        cc = class_const(chk, n)
+        cc = const(chk, n)
         if cc is not None and cc[0] == "bool":
             return cc[1]
         if n not in val:

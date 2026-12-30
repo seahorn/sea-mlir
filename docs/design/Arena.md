@@ -2623,7 +2623,20 @@ class constant), the other side a view of a base term t (by class):
 The atom holds iff rel(y, c) with y = ((((v + kf) mod 2^w) >> lo) mod
 2^m + ks) mod 2^m, v the value of t, m the width of the view; a signed
 order sets ks = 2^(m-1) and adds it to c, which makes it the unsigned
-order. All atoms must read one base t (at most 64 atoms); the Lean class
+order.
+
+The class reads the sides twice, and either reading may decide the step.
+The first takes the constant of a node's class (above). It can lose a view
+or an atom: when an earlier step proved `extract 31 21 (zero_extend 32 x)`
+equal to 0, `= (extract 31 21 ..) 2047` has two numerals and no base, and
+once that comparison is proved false it is only false, while the other side
+still ranges over every value of the base. The second takes only num, true
+and false nodes as constants and reads every other node by its operator, as
+the Lean class does on the current structure (its direct path). A node has
+the value of its current structure in every interpretation, so each reading
+is sound alone.
+
+All atoms must read one base t (at most 64 atoms); the Lean class
 bounds 128 entries with repeats and the not / and / or depth at 16, and a
 step outside its bounds goes to its fallback.
 
