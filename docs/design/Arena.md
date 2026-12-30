@@ -764,9 +764,11 @@ reads the facts a step cites, the others read the closed union-find.
   laws: unit, zero, idempotence (and, or, bvand, bvor), pair cancellation
   (xor, bvxor), x with not x (and, or; x is a term, or a node of op that
   the flattening opened on that side: and(p, q, not(and(p, q))) is false,
-  since the side implies each node it opens; dually for or; tried when the sides differ without it); compared as multisets or sets of
-  classes. The witness (`adv`), when present, must name b's terms at
-  those positions of a.
+  since the side implies each node it opens; dually for or; tried when the
+  sides differ without it); compared as multisets or sets of classes. The
+  Lean class ac has the law for terms only; a step that needs an opened node
+  goes to its fallback. The witness (`adv`), when present, must name b's
+  terms at those positions of a.
 - `lin`: linear forms mod 2^w through bvadd, bvsub, bvneg, bvnot (read as
   -x - 1) and bvmul by a numeral. For an equation, b is true, false (a
   nonzero constant, or refuted by low zero bits: every term of l - r has
@@ -2614,7 +2616,7 @@ the two sit on different terms. Here:
 
 ### The class cmp
 
-`check_cmp` (about 110 trusted code lines): a and b are Boolean; not /
+`check_cmp` (about 120 trusted code lines): a and b are Boolean; not /
 and / or are opened, Boolean constants are values, every other node must
 be an atom: an order, = or distinct with exactly one numeral side (by
 class constant), the other side a view of a base term t (by class):

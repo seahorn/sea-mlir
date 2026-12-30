@@ -3,14 +3,18 @@
 """The complement law of the class ac (utils/arena-check.py, check_ac)
 against truth tables.
 
-usage: arena-check-ac.py log <case> <and|or> <file.log>
+usage: arena-check-ac.py log <case> <and|or|xor> <file.log>
        arena-check-ac.py fuzz <arena-check.py> <dir> <n> <seed>
-log writes one step a = b, x = op(p, q), zero = false (and) or true (or):
+log writes one step a = b, x = op(p, q), zero = false (and, xor) or true
+(or):
   post   op(x, not x) = zero
   pre    op(not x, x) = zero
   deep   op(op(x, r), not x) = zero
   open   op(x, not x) = op(p, q, not x)
   other  op(x, not(op(p, r))) = zero: not valid (p, q true, r false for and)
+  xor    op(x, not x) = zero for op = xor: not valid (it is true)
+  swap   y = op(p, r): op(x, not y) = op(y, not x): not valid
+  class  x2 = op(q, p), a step x2 = x, then op(x2, not x) = zero
 fuzz: n random steps a = b over three Boolean atoms: a an and / or tree with
 negations of its own subterms and of others, b true, false or another tree.
 Truth is over every value of the atoms. Prints the counts; a step
@@ -35,16 +39,32 @@ def write_log(case, op, path):
         return len(lines) - 2
 
     p, q, r = (node("atom", text=t) for t in "pqr")
+
+    def step(a, b):
+        i = sum(o["t"] == "e" for o in lines)
+        e = {"t": "e", "id": i, "a": a, "b": b, "rule": "bool.and-or"}
+        lines.append({**e, "class": "ac(%s)" % op, "hints": []})
+
     x = node(op, [p, q])
+    y = x
+    if case == "class":
+        y = node(op, [q, p])
+        step(y, x)
     n = node("not", [node(op, [p, r]) if case == "other" else x])
-    y = node(op, [x, r]) if case == "deep" else x
-    a = node(op, [n, y] if case == "pre" else [y, n])
+    if case == "deep":
+        y = node(op, [x, r])
+    if case == "swap":
+        z = node(op, [p, r])
+        a = node(op, [x, node("not", [z])])
+    else:
+        a = node(op, [n, y] if case == "pre" else [y, n])
     if case == "open":
         b = node(op, [p, q, n])
+    elif case == "swap":
+        b = node(op, [z, n])
     else:
-        b = node("false" if op == "and" else "true")
-    e = {"t": "e", "id": 0, "a": a, "b": b, "rule": "bool.and-or"}
-    lines.append({**e, "class": "ac(%s)" % op, "hints": []})
+        b = node("true" if op == "or" else "false")
+    step(a, b)
     lines.append({"t": "q", "in": [a], "out": [b]})
     with open(path, "w") as f:
         f.writelines(json.dumps(o, separators=(",", ":")) + "\n" for o in lines)

@@ -69,8 +69,9 @@ label is otherwise untrusted; every class is a sound check on its own):
   eval   both sides evaluate to one constant (SMT-LIB, numerals mod 2^w)
   ac(op) equal by associativity, commutativity, unit, zero, idempotence
          (and or bvand bvor), pair cancellation (xor bvxor), x with not x
-         (and or; x a term or an op node flattened on that side) and the fold of numerals; a witness (adv: positions of b's
-         terms in a's one-level flattened arguments) must match
+         (and or; x a term or an op node flattened on that side) and the fold
+         of numerals; a witness (adv: positions of b's terms in a's one-level
+         flattened arguments) must match
   lin    one linear form mod 2^w (bvadd bvsub bvneg, bvnot as -x - 1, bvmul
          by a numeral);
          for an equation l = r: b true / false / an equation with the form
@@ -2164,8 +2165,9 @@ def check_ac(chk, s, op):
     unit, its zero (and / bvand / bvmul: 0 or false; or / bvor: all ones or
     true), idempotence (and, or, bvand, bvor), cancellation of pairs (xor,
     bvxor), x with not x (and, or; x a term or a flattened node of op), and
-    the fold of its numerals. Both sides are flattened through op. A witness (adv: positions of b's terms in a's
-    one-level flattened arguments) must match when given."""
+    the fold of its numerals. Both sides are flattened through op. A witness
+    (adv: positions of b's terms in a's one-level flattened arguments) must
+    match when given."""
     if op is None:
         return ["class ac needs its operator: ac(<op>)"]
     if op not in AC_UNIT and op != "bvand":
