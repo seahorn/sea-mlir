@@ -31,6 +31,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -621,6 +622,7 @@ public:
   const std::vector<PlanNode> &plan() const { return m_plan; }
   bool planned(NodeId n) const { return n.valid() && n.v >= kPlanBase; }
   const PlanNode &planNode(NodeId n) const { return m_plan[n.v - kPlanBase]; }
+  size_t planSize() const { return m_plan.size(); }
   DryReads *reads() { return m_reads; }
   // accessors of an arena or a planned node (builtins read what they made
   // through these, so they run in dry mode)
@@ -1440,6 +1442,65 @@ private:
     const NodeCost c = m_rules.rules[rule].cost;
     return c && c != m_cost ? shapeCostOf(c) : m_shapeCost;
   }
+  /// what one costing (shadowOver) knows of a node: one record per node
+  /// instead of a hash table per fact. A record counts only if its epoch is
+  /// the current costing's (beginCosting), so nothing is cleared, and rows
+  /// given back and reused between costings need no reset.
+  struct CostSlot {
+    enum : uint32_t {
+      Kept = 1,    ///< a new node a commit keeps
+      Freed = 2,   ///< an arena node the step frees
+      Keep = 4,    ///< a replacement
+      Revived = 8, ///< a gone node the step uses again (dying view)
+      Touched = 16,
+      HasEff = 32 ///< eff is set
+    };
+    uint32_t epoch = 0;
+    uint32_t bits = 0;
+    int32_t tentIn = 0; ///< uses by the speculation's tentative nodes
+    int32_t keptIn = 0; ///< uses by the kept nodes
+    int32_t moved = 0;  ///< uses a replacement takes over from its roots
+    int32_t eff = 0;    ///< fanout after the commit
+  };
+  /// Records by index, allocated (empty) in chunks when one is first used:
+  /// solve-eqs runs hundreds of size phases, each with its own Rewriter, that
+  /// cost a few nodes of a large arena. A record does not move.
+  class CostTable {
+    static constexpr unsigned kLog = 8;
+    std::vector<std::unique_ptr<CostSlot[]>> m_chunks;
+
+  public:
+    void cover(size_t n) { // indices below n may be used
+      const size_t k = (n + (size_t(1) << kLog) - 1) >> kLog;
+      if (k > m_chunks.size())
+        m_chunks.resize(k);
+    }
+    CostSlot &operator[](uint32_t i) {
+      std::unique_ptr<CostSlot[]> &c = m_chunks[i >> kLog];
+      if (LLVM_UNLIKELY(!c))
+        c = std::make_unique<CostSlot[]>(size_t(1) << kLog);
+      return c[i & ((1u << kLog) - 1)];
+    }
+    void clear() { m_chunks.clear(); }
+  };
+  /// the records by arena id and by planned id (less kPlanBase)
+  CostTable m_costArena, m_costPlan;
+  uint32_t m_costEpoch = 0;
+  /// starts a costing: the records cover the arena's rows and the plan's
+  /// nodes (no node is made while it runs), all of them empty
+  void beginCosting();
+  CostSlot &costSlot(NodeId x) {
+    CostSlot &s = x.v >= Machine::kPlanBase
+                      ? m_costPlan[x.v - Machine::kPlanBase]
+                      : m_costArena[x.v];
+    if (s.epoch != m_costEpoch) {
+      s = CostSlot();
+      s.epoch = m_costEpoch;
+    }
+    return s;
+  }
+  /// the lists of a costing (kept for their capacity)
+  std::vector<NodeId> m_costKept, m_costFreed, m_costTouched, m_costStack;
   /// the costing of shadow and dryShadow over the step's new nodes (\p nn:
   /// the tentative nodes of a speculation or the planned ones of a dry run)
   template <class New>
