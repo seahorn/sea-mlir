@@ -2976,7 +2976,165 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
   return built;
 }
 
+namespace {
+/// one round of splitmix64: spreads a key over the word before a sum
+uint64_t spread(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ull;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+  return x ^ (x >> 31);
+}
+
+/// the unit of an AC operator, low 64 bits
+uint64_t unitOf(Op op, uint64_t mask) {
+  return op == Op::And || op == Op::BAnd ? mask : op == Op::BMul ? 1 : 0;
+}
+
+/// two folded numerals of an AC operator
+uint64_t foldNum(Op op, uint64_t a, uint64_t b, uint64_t mask) {
+  switch (op) {
+  case Op::And:
+  case Op::BAnd:
+    return a & b;
+  case Op::Or:
+  case Op::BOr:
+    return a | b;
+  case Op::BAdd:
+    return (a + b) & mask;
+  case Op::BMul:
+    return (a * b) & mask;
+  default:
+    return a ^ b;
+  }
+}
+} // namespace
+
+Rewriter::ChainPrint Rewriter::chainPrint(NodeId root) {
+  const Op op = m_A.op(root);
+  const unsigned w = m_M.widthOf(root); // 0: Bool
+  const uint64_t mask = w ? lowMask(std::min(w, 64u)) : 1;
+  const bool isXor = op == Op::Xor || op == Op::BXor;
+  auto known = [&](NodeId n) {
+    auto it = m_prints.find(n.v);
+    return it != m_prints.end() && it->second.key == m_A.termKey(n);
+  };
+  // the nodes of op below root whose print is missing, arguments first
+  llvm::SmallVector<NodeId, 8> stack{root};
+  while (!stack.empty()) {
+    const NodeId n = stack.back();
+    const size_t mark = stack.size();
+    if (!known(n))
+      for (NodeId a : m_A.args(n))
+        if (m_A.op(a) == op && !known(a))
+          stack.push_back(a);
+    if (stack.size() != mark)
+      continue;
+    stack.pop_back();
+    if (known(n))
+      continue;
+    ChainPrint p{m_A.termKey(n), 0, unitOf(op, mask)};
+    for (NodeId a : m_A.args(n)) {
+      uint64_t t = 0, k = unitOf(op, mask);
+      mpz_class z;
+      if (m_A.op(a) == op) {
+        const ChainPrint &q = m_prints.find(a.v)->second;
+        t = q.terms, k = q.num;
+      } else if (m_A.op(a) == Op::True || m_A.op(a) == Op::False) {
+        k = m_A.op(a) == Op::True;
+      } else if (m_A.op(a) != Op::Num) {
+        t = spread(m_A.termKey(a));
+      } else if (!m_M.numVal64(a, k)) {
+        m_M.numVal(a, z);
+        k = mpz_get_ui(z.get_mpz_t());
+      }
+      p.terms = isXor ? p.terms ^ t : p.terms + t; // x ^ x cancels
+      p.num = foldNum(op, p.num, k, mask);
+    }
+    m_prints[n.v] = p;
+  }
+  const ChainPrint &p = m_prints.find(root.v)->second;
+  // no output is known to change with a stale print: opening and sorting a
+  // chain keep its terms, and its leaves are normalized before it
+  if (m_checkGain && p.key != m_A.termKey(root))
+    fatalArena("print", "the print of a chain was made at another term key",
+               root.v);
+  return p;
+}
+
+uint64_t Rewriter::chainClassOf(NodeId n) {
+  const ChainPrint p = chainPrint(n);
+  const uint64_t h =
+      spread(p.terms + spread(p.num + spread(uint64_t(m_A.sort(n).raw) << 8 |
+                                             uint64_t(m_A.op(n)))));
+  return h >> 1; // not a key DenseMap reserves
+}
+
+bool Rewriter::chainRepeats(NodeId n) {
+  const uint64_t h = chainClassOf(n);
+  ChainClass &c = m_chains[h];
+  if (c.several || c.node == n)
+    return c.several;
+  const NodeId x = c.node;
+  if (!x.valid() || !m_A.alive(x) || m_A.dying(x) || m_A.op(x) != m_A.op(n) ||
+      chainClassOf(x) != h) {
+    c.node = n;
+    return false;
+  }
+  c.several = true;
+  if (inOwnChain(x)) // deferred: to be sorted as n is
+    m_sched.woken(m_A, x);
+  return true;
+}
+
+bool Rewriter::inOwnChain(NodeId n) const {
+  if (m_A.fanout(n) != 1)
+    return false;
+  for (auto [u, slot] : m_A.users(n)) {
+    (void)slot;
+    if (!m_A.dying(u))
+      return m_A.op(u) == m_A.op(n);
+  }
+  return false; // the one use is a root slot
+}
+
+bool Rewriter::defers(NodeId n) {
+  const Op op = m_A.op(n);
+  if (!opInfo(op).ac || !m_M.deepOpen(op))
+    return false;
+  const bool repeats = chainRepeats(n); // also notes an n not deferred
+  if (repeats || !inOwnChain(n) || (n.v < m_noDefer.size() && m_noDefer[n.v]))
+    return false;
+  // over a shared argument of the operator n is tried: its step lets go of
+  // that argument, whose other users would else be costed with the use still
+  // there
+  return llvm::none_of(m_A.args(n), [&](NodeId a) {
+    return m_A.op(a) == op && m_A.fanout(a) > 1;
+  });
+}
+
+bool Rewriter::flushDeferred() {
+  bool any = false;
+  for (NodeId n : m_deferred) {
+    if (!m_A.alive(n))
+      continue;
+    if (n.v >= m_noDefer.size())
+      m_noDefer.resize(m_A.size(), 0);
+    if (m_noDefer[n.v])
+      continue;
+    m_noDefer[n.v] = 1;
+    m_sched.woken(m_A, n);
+    any = true;
+  }
+  m_deferred.clear();
+  return any;
+}
+
 void Rewriter::tryRules(NodeId n) {
+  if (m_defer && defers(n)) {
+    m_deferred.push_back(n);
+    m_sched.normal(m_A, n);
+    return;
+  }
   // the term keys of n's cone are current from here on: a later patch below
   // n makes a key on the way stale and wakes n (flushStaleEvents), also when
   // n's rules read the order two levels down
@@ -4190,6 +4348,12 @@ void Rewriter::checkIds() const {
   for (const auto &[u, e] : m_probes)
     if (u >= N)
       bad("a probe", u);
+  for (NodeId n : m_deferred)
+    if (n.v >= N)
+      bad("a deferred node", n.v);
+  if (m_noDefer.size() > N)
+    bad("the flags of nodes tried after a deferral",
+        uint32_t(m_noDefer.size()));
   if (auto [what, x] = m_sched.staleId(N); what)
     bad(what, x);
   // the memo of stated facts (P3b): a fact names committed nodes only
@@ -4241,6 +4405,8 @@ void Rewriter::run() {
         continue;
       tryRules(n);
     }
+    if (m_defer && flushDeferred())
+      continue;
     if (m_sched.wantsGroups() && groupPhase() > 0)
       continue; // normalize what the groups made, then look again
     surv.clear();
@@ -4277,6 +4443,11 @@ void Rewriter::run() {
     flushStaleEvents();
     flushFanoutEvents();
   }
+  // the loop above ends only with an empty queue: a node woken after the
+  // queue ran dry and not tried is a fixpoint missed
+  for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A))
+    if (!m_A.dying(n))
+      fatalArena("queue", "the run ends with a queued node", n.v);
   m_A.setFanoutWatch(1, nullptr);
   m_A.setStaleWatch(nullptr);
   m_A.setFanoutChangeWatch(nullptr);

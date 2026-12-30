@@ -5702,6 +5702,8 @@ int main(int argc, char **argv) {
     arenaTune.revisit = !slowOptions.arenaNoRevisit;
     arenaTune.fanoutRevisit = !slowOptions.arenaNoFanoutRevisit;
     arenaTune.lookahead = !slowOptions.arenaNoLookahead;
+    if (slowOptions.arenaDefer.getNumOccurrences()) // else the policy's own
+      arenaTune.defer = slowOptions.arenaDefer;
     (void)expr::arena::rw::parseTies(slowOptions.arenaTies, arenaTune.ties);
     expr::arena::LogFiles arenaFiles(slowOptions.arenaLog);
     (void)expr::arena::parseLogDumps(slowOptions.arenaDumps, arenaFiles);

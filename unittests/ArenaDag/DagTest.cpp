@@ -41,6 +41,9 @@
 //    plain heap does, with ids queued out of order, twice, and at a rank a
 //    patch raised since; on a deep chain the queue's work is linear in the
 //    nodes (words of the rank bitmap visited, not time);
+//  - deep open (docs/design/Arena.md, "Deferral of AC chains"): the opened
+//    nodes die with the root below a private argument, not below a shared
+//    one;
 //  - term ties: with rank ties broken by the term order the DAG-aware
 //    output does not depend on the order of a family's conjuncts (with ties
 //    by id it does, on one family at least);
@@ -54,6 +57,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sea/Expr/Arena/Arena.hh"
+#include "sea/Expr/Arena/ArenaCompare.hh"
 #include "sea/Expr/Arena/ArenaLog.hh"
 #include "sea/Expr/Arena/DagScheduler.hh"
 #include "sea/Expr/Arena/ExprBridge.hh"
@@ -71,6 +75,7 @@
 #include <fcntl.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -1286,6 +1291,311 @@ void testQueue() {
   llvm::outs() << "test: queue ok\n";
 }
 
+/// e + t with t = d + (b + (a + c)), t used by another node or not: the
+/// nodes of t's chain alive after add.normalize opened them in one step.
+/// The rule is run by hand: in a run t is normalized before its user.
+void testDeepOpen() {
+  const rw::RuleSet &rs = rw::bvSliceDag();
+  const rw::RuleDef *rule = nullptr;
+  for (const rw::RuleDef &r : rs.rules)
+    if (r.name == "add.normalize")
+      rule = &r;
+  CHECK(rule, "deep open: no rule add.normalize");
+  if (!rule)
+    return;
+  for (unsigned deep : {0u, 2u})
+    for (bool shared : {false, true}) {
+      Arena A;
+      A.setParanoid(true);
+      llvm::SmallVector<NodeId, 6> x;
+      for (uint64_t i = 0; i < 6; ++i)
+        x.push_back(A.mk(Op::Atom, Sort::bv(8), i, {}));
+      const NodeId ac = A.mkApp(Op::BAdd, {x[0], x[2]});
+      const NodeId bac = A.mkApp(Op::BAdd, {x[1], ac});
+      const NodeId t = A.mkApp(Op::BAdd, {x[3], bac});
+      const NodeId n = A.mkApp(Op::BAdd, {x[4], t});
+      A.addRoot(A.mkApp(Op::BUlt, {n, x[5]}));
+      if (shared)
+        A.addRoot(A.mkApp(Op::BUlt, {t, x[5]}));
+      rw::Machine M(A);
+      M.setRules(&rs);
+      M.setDeepOpen(deep);
+      rw::Candidate c;
+      CHECK(M.match(*rule, n, c), "deep open: the rule matches");
+      NodeId out;
+      const char *label = nullptr;
+      CHECK(M.build(*rule, c, out, label) && out.valid(),
+            "deep open: the rule builds");
+      CHECK(A.arity(out) == (deep ? 5u : 3u),
+            "deep open: " << A.arity(out) << " arguments");
+      CHECK(c.rec.adv.empty() == (deep != 0),
+            "deep open: a witness exactly on the one-level step");
+      A.replace(n, out, Reason(kQueueTest));
+      A.collect(n);
+      VERIFY(A);
+      // private: the chain dies (with one level opened, its rest is used by
+      // the result); shared: t stays and keeps it
+      CHECK(A.alive(t) == shared, "deep open: t alive=" << A.alive(t));
+      CHECK(A.alive(bac) == (shared || !deep) && A.alive(ac) == A.alive(bac),
+            "deep open: the chain below t alive=" << A.alive(bac));
+    }
+  llvm::outs() << "test: deep open ok\n";
+}
+
+/// The deferral of AC chains is the policy's: a Rewriter and runArena without
+/// a level of their own open a private chain in one step under dag and level
+/// by level under port, and a level given is taken, also 0.
+void testDeferDefault() {
+  using rw::Policy;
+  using Level = std::optional<unsigned>;
+  ExprFactory f;
+  Expr root;
+  {
+    // z < x4 + (x3 + (x2 + (x1 + x0)))
+    auto var = [&](const char *n) {
+      return op::bv::bvConst(mkTerm<std::string>(n, f), 8);
+    };
+    Expr t = var("x0");
+    for (const char *n : {"x1", "x2", "x3", "x4"})
+      t = mk<BADD>(var(n), t);
+    root = mk<BULT>(var("z"), t);
+  }
+  // the steps of add.normalize: by a Rewriter, by runArena
+  auto direct = [&](Policy p, Level level) {
+    Arena A;
+    ExprBridge B(A, f);
+    B.importRoot(root);
+    std::unique_ptr<rw::Scheduler> sched = rw::makeScheduler(p);
+    rw::Rewriter R(A, rw::rulesFor(p), *sched);
+    R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
+    if (level)
+      R.setDefer(*level);
+    R.run();
+    return R.stats().perRule.at("add.normalize");
+  };
+  auto run = [&](Policy p, Level level) {
+    rw::SchedTuning tune;
+    tune.defer = level;
+    ArenaRun r;
+    CHECK(runArena(f, root, r, {}, p, false, tune), "defer default: runArena");
+    return r.stats.perRule.at("add.normalize");
+  };
+  for (Policy p : {Policy::Dag, Policy::Port}) {
+    const uint64_t own = p == Policy::Dag ? 1 : 4;
+    CHECK(direct(p, std::nullopt) == own && run(p, std::nullopt) == own,
+          "defer default: " << rw::policyName(p) << " takes "
+                            << direct(p, std::nullopt) << " and "
+                            << run(p, std::nullopt) << " steps, not " << own);
+    CHECK(direct(p, 0u) == 4 && run(p, 0u) == 4,
+          "defer default: " << rw::policyName(p) << " defers at level 0");
+  }
+  llvm::outs() << "test: defer default ok\n";
+}
+
+/// A node is not deferred while a node of its sorted form exists: in
+/// d < c + (b + a) with a + b used elsewhere, b + a is merged with a + b,
+/// as without deferral, and the sum stays shared.
+void testDeferShared() {
+  for (Op op : {Op::BAdd, Op::BOr, Op::BXor})
+    for (unsigned level : {0u, 2u}) {
+      Arena A;
+      A.setParanoid(true);
+      llvm::SmallVector<NodeId, 4> x;
+      for (uint64_t i = 0; i < 5; ++i)
+        x.push_back(A.mk(Op::Atom, Sort::bv(8), i, {}));
+      NodeId a = x[0], b = x[1];
+      if (A.termLess(b, a))
+        std::swap(a, b);
+      const NodeId ab = A.mkApp(op, {a, b});
+      const NodeId ba = A.mkApp(op, {b, a});
+      A.addRoot(A.mkApp(Op::BUlt, {x[3], A.mkApp(op, {x[2], ba})}));
+      A.addRoot(A.mkApp(Op::BUlt, {x[3], ab}));
+      A.addRoot(A.mkApp(Op::BUlt, {x[4], ab}));
+      rw::DagScheduler sched;
+      rw::Rewriter R(A, rw::bvSliceDag(), sched);
+      R.setDefer(level);
+      R.setCheckGain(true);
+      R.run();
+      VERIFY(A);
+      CHECK(R.stats().groupsFired == 0,
+            "defer shared: a group had to restore the pair");
+      const NodeId top = A.arg(A.root(0), 1);
+      CHECK(A.arity(top) == 2 && llvm::is_contained(A.args(top), ab),
+            "defer shared: level " << level << ": the sum is not shared");
+    }
+  llvm::outs() << "test: defer shared ok\n";
+}
+
+/// DagScheduler, or PortScheduler, recording the tries
+template <class Base>
+class CountingSched final : public rw::Scheduler {
+  Base m_d;
+
+public:
+  std::vector<NodeId> tried; ///< every try, in order
+  bool runsDry = false; ///< planted: the first call of next() finds nothing
+  void start(const Arena &A) override { m_d.start(A); }
+  NodeId next(const Arena &A) override {
+    if (runsDry) {
+      runsDry = false;
+      return NodeId();
+    }
+    return m_d.next(A);
+  }
+  void candidates(const Arena &A, const rw::RuleSet &rules, NodeId n,
+                  llvm::SmallVectorImpl<unsigned> &out) override {
+    tried.push_back(n);
+    m_d.candidates(A, rules, n, out);
+  }
+  bool accept(const Arena &A, const rw::RuleDef &r, const rw::Candidate &c,
+              NodeId out) override {
+    return m_d.accept(A, r, c, out);
+  }
+  void normal(const Arena &A, NodeId n) override { m_d.normal(A, n); }
+  void added(const Arena &A, NodeId n) override { m_d.added(A, n); }
+  void woken(const Arena &A, NodeId n) override { m_d.woken(A, n); }
+  void fanoutDropped(const Arena &A, NodeId n) override {
+    m_d.fanoutDropped(A, n);
+  }
+  bool costs() const override { return m_d.costs(); }
+  bool enough(const Arena &A, const rw::RuleSet &rules,
+              llvm::ArrayRef<rw::CandidateView> seen) override {
+    return m_d.enough(A, rules, seen);
+  }
+  int choose(const Arena &A, const rw::RuleSet &rules,
+             llvm::ArrayRef<rw::CandidateView> cands) override {
+    return m_d.choose(A, rules, cands);
+  }
+  bool wantsGroups() const override { return m_d.wantsGroups(); }
+  void chooseGroups(const Arena &A, const rw::RuleSet &rules,
+                    llvm::ArrayRef<rw::CandidateView> groups,
+                    llvm::SmallVectorImpl<unsigned> &out) override {
+    m_d.chooseGroups(A, rules, groups, out);
+  }
+  bool admit(const Arena &A, const rw::RuleSet &rules,
+             const rw::CandidateView &c) override {
+    return m_d.admit(A, rules, c);
+  }
+  bool rejectsByGain(const rw::RuleSet &rules, unsigned rule,
+                     int64_t gain) const override {
+    return m_d.rejectsByGain(rules, rule, gain);
+  }
+};
+
+/// Private terms over the same leaves of one AC operator, permuted and
+/// bracketed in their own ways, below tops d_i op t_i: they end as one shared
+/// node where they do without deferral (chains, of one height), and never as
+/// more nodes than without it (any bracketing: a term that is reached and
+/// opened before its equal is normalized is lost at every level).
+void testDeferPermuted() {
+  enum Shape { Chain, Mixed, Numerals, LateLeaves };
+  for (Op op : {Op::BAdd, Op::BMul, Op::BOr, Op::BXor, Op::BAnd, Op::And})
+    for (Shape shape : {Chain, Mixed, Numerals, LateLeaves}) {
+      const bool isBool = op == Op::And;
+      if (isBool && (shape == Numerals || shape == LateLeaves))
+        continue;
+      size_t terms[2];
+      for (unsigned level : {0u, 2u}) {
+        std::mt19937 rng(5);
+        Arena A;
+        A.setParanoid(true);
+        uint64_t names = 0;
+        const Sort sort = isBool ? Sort::boolean() : Sort::bv(16);
+        auto atom = [&] { return A.mk(Op::Atom, sort, names++, {}); };
+        const unsigned n = 12, m = 20;
+        llvm::SmallVector<NodeId, 20> x;
+        for (unsigned i = 0; i < m; ++i)
+          x.push_back(atom());
+        for (unsigned i = 0; i < n; ++i) {
+          std::vector<NodeId> leaves(x.begin(), x.end());
+          if (shape == LateLeaves) // ~~x: equal leaves only after a rewrite
+            for (unsigned k = i % 3; k < m; k += 3)
+              leaves[k] = A.mkApp(Op::BNot, {A.mkApp(Op::BNot, {leaves[k]})});
+          if (shape == Numerals) {
+            // two numerals that fold to the same one in each term
+            const uint64_t a = 2 * i + 1;
+            const uint64_t b = op == Op::BAdd   ? (0x1234 - a) & 0xffff
+                               : op == Op::BXor ? 0x1234 ^ a
+                                                : 0x0ff0;
+            if (op == Op::BAdd || op == Op::BXor)
+              leaves.push_back(A.mkNum(a, 16));
+            leaves.push_back(A.mkNum(b, 16));
+          }
+          std::shuffle(leaves.begin(), leaves.end(), rng);
+          while (leaves.size() > 1) {
+            // a chain, or any two neighbours
+            const size_t k = shape != Mixed ? 0 : rng() % (leaves.size() - 1);
+            llvm::SmallVector<NodeId, 2> two{leaves[k], leaves[k + 1]};
+            if (rng() % 2)
+              std::swap(two[0], two[1]);
+            leaves[k] = A.mkApp(op, two);
+            leaves.erase(leaves.begin() + k + 1);
+          }
+          const NodeId top = A.mkApp(op, {atom(), leaves[0]});
+          A.addRoot(isBool ? A.mkApp(Op::Iff, {top, atom()})
+                           : A.mkApp(Op::BUlt, {top, atom()}));
+        }
+        rw::DagScheduler sched;
+        rw::Rewriter R(A, rw::bvSliceDag(), sched);
+        R.setDefer(level);
+        R.setCheckGain(true);
+        R.run();
+        VERIFY(A);
+        std::set<uint32_t> inner; // the terms t_i; a top that opened its own
+        for (unsigned i = 0; i < n; ++i)
+          for (NodeId top : A.args(A.root(i)))
+            if (A.op(top) == op) {
+              if (A.arity(top) != 2)
+                inner.insert(top.v);
+              else
+                for (NodeId a : A.args(top))
+                  if (A.op(a) == op)
+                    inner.insert(a.v);
+            }
+        terms[level / 2] = inner.size();
+      }
+      CHECK(terms[1] <= terms[0] && (shape != Chain || terms[1] == 1),
+            "defer permuted: " << opInfo(op).name << " shape " << shape << ": "
+                               << terms[1] << " inner terms, " << terms[0]
+                               << " at level 0");
+    }
+  llvm::outs() << "test: defer permuted ok\n";
+}
+
+/// A deferred node that the top's step leaves alive is tried when the queue
+/// is empty: x | (x | y) becomes the inner node itself.
+void testDeferLeftover() {
+  Arena A;
+  A.setParanoid(true);
+  NodeId x = A.mk(Op::Atom, Sort::bv(8), 0, {});
+  NodeId y = A.mk(Op::Atom, Sort::bv(8), 1, {});
+  if (A.termLess(y, x))
+    std::swap(x, y);
+  const NodeId xy = A.mkApp(Op::BOr, {x, y});
+  A.addRoot(A.mkApp(Op::BUlt, {A.mkApp(Op::BOr, {x, xy}),
+                               A.mk(Op::Atom, Sort::bv(8), 2, {})}));
+  CountingSched<rw::DagScheduler> sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setDefer(2);
+  R.run();
+  VERIFY(A);
+  CHECK(A.arg(A.root(0), 0) == xy, "defer leftover: not the inner node");
+  CHECK(llvm::is_contained(sched.tried, xy),
+        "defer leftover: the deferred node was never tried");
+  llvm::outs() << "test: defer leftover ok\n";
+}
+
+/// a queue that runs dry with a node in it: the end-of-run check stops
+void plantedDryQueue() {
+  Arena A;
+  const NodeId x = A.mk(Op::Atom, Sort::bv(8), 0, {});
+  A.addRoot(A.mkApp(Op::BUlt, {x, A.mk(Op::Atom, Sort::bv(8), 1, {})}));
+  CountingSched<rw::DagScheduler> sched;
+  sched.runsDry = true;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.run();
+}
+
 /// the DAG-aware output of \p root with rank ties by \p t
 Expr runTies(ExprFactory &f, const Expr &root, rw::PortScheduler::Ties t) {
   Arena A;
@@ -1581,6 +1891,8 @@ void testCmpRefl() {
 void testPlanted() {
   CHECK(abortsWith(plantedNonAdditiveCost, "[arena.gain]"),
         "a non-additive cost is not caught by the gain check");
+  CHECK(abortsWith(plantedDryQueue, "[arena.queue]"),
+        "a run that ends with a queued node is not stopped");
   CHECK(abortsWith(plantedGreedyPolicy, "[arena.scheduler]"),
         "a step that does not lower the potential is committed");
   CHECK(abortsWith(plantedGroupNonAdditiveCost, "mffc.users"),
@@ -1612,6 +1924,11 @@ int main() {
   testLookaheadReplay();
   testQueue();
   testStaleOrder();
+  testDeepOpen();
+  testDeferDefault();
+  testDeferShared();
+  testDeferPermuted();
+  testDeferLeftover();
   testTermTies();
   testRuleCost();
   testCmpRefl();

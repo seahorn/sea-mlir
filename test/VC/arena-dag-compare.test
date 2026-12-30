@@ -29,10 +29,16 @@ NOFAN: arena.revisits: {{[0-9]+}} fanout=0
 RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-lookahead 2>&1 >/dev/null | FileCheck %s --check-prefix=NOLA
 NOLA: arena.policy: dag
 NOLA: arena.lookahead: ran=0 admitted=0 chosen=0
+// AC chains level by level (docs/design/Arena.md, "Deferral of AC chains")
+RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-defer=0 2>&1 >/dev/null | FileCheck %s --check-prefix=NODEFER
+NODEFER: arena.policy: dag
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-defer=3 --x-arena-compare 2>&1 | FileCheck %s --check-prefix=BADDEFER
+BADDEFER: --x-arena-defer: 0, 1 or 2
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-defer=0 2>&1 | FileCheck %s --check-prefix=TUNEALONE
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-ties=bogus --x-arena-compare 2>&1 | FileCheck %s --check-prefix=BADTIES
 BADTIES: --x-arena-ties: unknown order 'bogus'
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-no-revisit 2>&1 | FileCheck %s --check-prefix=TUNEALONE
-TUNEALONE: --x-arena-no-revisit, --x-arena-no-fanout-revisit, --x-arena-no-lookahead and --x-arena-ties need --x-arena-compare
+TUNEALONE: --x-arena-no-revisit, --x-arena-no-fanout-revisit, --x-arena-no-lookahead, --x-arena-defer and --x-arena-ties need --x-arena-compare
 
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

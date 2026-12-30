@@ -103,6 +103,7 @@ The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<c
 - `--x-arena-no-revisit`: With --x-arena-compare: do not wake the nodes of rejected candidates when a node they would make appears (docs/design/Arena.md, "Revisiting rejected candidates")
 - `--x-arena-no-fanout-revisit`: With --x-arena-compare: do not wake the nodes of rejected candidates when a fanout their costing read changes (docs/design/Arena.md, "Revisiting rejected candidates")
 - `--x-arena-no-lookahead`: With --x-arena-compare: cost every step alone, without the follow-ups its rule enables (docs/design/Arena.md, "Lookahead")
+- `--x-arena-defer=<uint>`: With --x-arena-compare: chains of one AC operator flattened at their top in one step, 0 off, 1 and / or, 2 every AC operator (default 2 with --x-arena-policy=dag, 0 with the others; docs/design/Arena.md, "Deferral of AC chains")
 - `--x-arena-ties=<string>`: With --x-arena-compare --x-arena-policy=dag: the queue's order among nodes of one rank, id, term or walk (docs/design/Arena.md, "Term-order ties in the queue")
 - `--x-arena-log=<string>`: With --x-arena-compare: write \<prefix\>.log, .in.terms, .out.terms and .rules.json for sea-arena-certify (installed; utils/arena-certify.py in a source checkout)
 - `--x-arena-dumps=<string>`: With --x-arena-log: the query files, a comma-separated list of terms (docs/design/ArenaFormat.md; what sea-arena-check reads) and smt2 (for solvers; not read by the checker); default terms

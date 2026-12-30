@@ -213,6 +213,11 @@ inline constexpr OptionRule solveRules[] = {
                      "--x-arena-ties: unknown order '" + g.slow.arenaTies +
                          "'");
      }},
+    {"arena-defer-value",
+     [](const GivenOptions &g) {
+       return refuse(g.slow.arenaDefer > expr::arena::rw::Rewriter::kMaxDefer,
+                     "--x-arena-defer: 0, 1 or 2");
+     }},
     {"arena-dumps-value",
      [](const GivenOptions &g) {
        expr::arena::LogFiles files;
@@ -256,11 +261,11 @@ inline constexpr OptionRule solveRules[] = {
        return refuse((given(g.slow.arenaNoRevisit) ||
                       given(g.slow.arenaNoFanoutRevisit) ||
                       given(g.slow.arenaNoLookahead) ||
-                      given(g.slow.arenaTies)) &&
+                      given(g.slow.arenaDefer) || given(g.slow.arenaTies)) &&
                          !g.slow.arenaCompare,
                      "--x-arena-no-revisit, --x-arena-no-fanout-revisit, "
-                     "--x-arena-no-lookahead and --x-arena-ties need "
-                     "--x-arena-compare");
+                     "--x-arena-no-lookahead, --x-arena-defer and "
+                     "--x-arena-ties need --x-arena-compare");
      }},
 };
 

@@ -62,6 +62,13 @@ RUN: sh %t/in/mklean.sh %t/in %t/lean127 127
 RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/lean0 | FileCheck %s --check-prefix=SATLIMIT -DDIR=%t/lean0
 SATLIMIT: {{^unknown$}}
 SATLIMIT-NEXT: stats: mode=cert {{.*}} total={{[0-9.]+}} lean-bin=[[DIR]] {{.*}}reason=solver-unknown:sat-limit{{$}}
+// --arena-defer is handed to sea-terms: the chain of bvxor in one step (no
+// witness) or level by level
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/chain.smt2 --lean-bin %t/lean0 --keep %t/kd2
+RUN: grep '"rule":"bv.ac.xor".*"adv":.]' %t/kd2/q.log
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/chain.smt2 --lean-bin %t/lean0 --arena-defer=0 --keep %t/kd0
+RUN: grep '"rule":"bv.ac.xor"' %t/kd0/q.log
+RUN: not grep '"rule":"bv.ac.xor".*"adv":.]' %t/kd0/q.log
 RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/lean127 | FileCheck %s --check-prefix=SATEXIT -DDIR=%t/lean127
 SATEXIT: {{^unknown$}}
 SATEXIT-NEXT: stats: mode=cert {{.*}}lean-bin=[[DIR]] {{.*}}reason=error:solve:sat-exit-127{{$}}
@@ -119,6 +126,14 @@ Z3NOLEAN-NOT: lean-bin
 (declare-fun y () (_ BitVec 4))
 (declare-fun z () (_ BitVec 4))
 (assert (distinct (bvxnor x y z) (bvxor x y z)))
+(check-sat)
+//--- chain.smt2
+(declare-fun a () (_ BitVec 4))
+(declare-fun b () (_ BitVec 4))
+(declare-fun c () (_ BitVec 4))
+(declare-fun d () (_ BitVec 4))
+(declare-fun e () (_ BitVec 4))
+(assert (bvult (bvxor a (bvxor b (bvxor c d))) (bvmul e a)))
 (check-sat)
 //--- bad.smt2
 (declare-fun x () (_ BitVec 4))

@@ -40,6 +40,8 @@ MODES:
                log through sea-arena-vcheck; the answer only if it passes.
 OPTIONS: --drop-defs (cert mode: drop-def, default off),
   --rewrite-effort=full|fast (fast), --timeout S (overall wall, 300),
+  --arena-defer=0|1|2 (sea-terms' switch: AC chains flattened at their top;
+  0 level by level, as in v0.15.0; default sea-terms', 2),
   --rewrite-timeout / --check-timeout / --solve-timeout S (per stage; default
   what is left), --rlimit N (z3 mode: z3's deterministic budget),
   --keep DIR (the intermediate files).
@@ -226,6 +228,8 @@ class Driver:
             "--rewrite=dag",
             "--rewrite-effort=" + a.rewrite_effort,
         ]
+        if a.arena_defer is not None:
+            argv.append("--arena-defer=%d" % a.arena_defer)
         if prefix:
             argv.append("--arena-log=" + prefix)
         if a.drop_defs and not solve:
@@ -402,6 +406,7 @@ def main():
     ap.add_argument("file", nargs="?")
     ap.add_argument("--mode", choices=["cert", "z3"], default="cert")
     ap.add_argument("--rewrite-effort", choices=["full", "fast"], default="fast")
+    ap.add_argument("--arena-defer", type=int, choices=[0, 1, 2])
     ap.add_argument("--z3-tactic", default="aig")
     ap.add_argument("--drop-defs", action="store_true")
     ap.add_argument("--check", action="store_true")

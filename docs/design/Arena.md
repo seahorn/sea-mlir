@@ -2225,6 +2225,112 @@ joint result, not a cost) would express a split of `concat(a, b) = c`
 into slice equations only when every slice simplifies, as Bitwuzla's
 variable substitution does; not implemented.
 
+## Deferral of AC chains
+
+Code: `Rewriter::setDefer`, `defers`, `flushDeferred` (`Machine.hh`,
+`ArenaMachine.cpp`), `Machine::setDeepOpen`, `flatten1` (`ArenaBvRules.cpp`);
+`SchedTuning::defer`; `--arena-defer=0|1|2` of `sea-terms`,
+`sea-rewrite-bench` and `sea-qfbv`, `sea-vc --x-arena-defer` (another value is
+an error). Tests: `test/Expr/arena-defer.test`, `sea-arena-dag-test` (`deep
+open`, `defer default`, `defer shared`, `defer permuted`, `defer leftover`).
+
+On by default under the dag policy, at level 2; the level is untuned. The
+default is `kDefaultDefer` (`DagScheduler.hh`), which `DagScheduler`
+returns as `Scheduler::defaultDefer` and each `Rewriter` starts with, so it
+is the same for every client of the policy: `runArena` (`sea-terms`,
+`sea-qfbv` through it, `sea-rewrite-bench`, `sea-vc --x-arena-compare`) and
+code that makes a `Rewriter` itself. `--arena-defer=0` turns it off. The
+port and reject policies defer nothing unless a level is given.
+
+The AC rules open one level per step. The queue is bottom-up, so a chain
+of n nested nodes of one operator is flattened from its innermost node
+outwards: n steps, each of which sorts and builds a wider node that the
+next step frees.
+
+At level 1 (`and` and `or`) or 2 (every AC operator), a node whose
+one use is an argument of a node of its own operator is not tried when it
+is taken from the queue, unless its terms repeat or it is over a shared node
+of the operator (both below). The top of the chain, which has another use,
+opens an argument and then the nodes of its operator below it that have
+one user, to any depth, in one step. When the queue is empty, the
+deferred nodes that are still there (the top was rejected, or stopped at
+a shared node) are tried once as without deferral. A run that ends with a
+queued node stops with `arena.queue`.
+
+- No witness. The witness of class `ac` lists positions in the list
+  flattened one level; a step that opened more has none (`"adv":[]`), and
+  the checkers find the matching themselves. The step is an ordinary
+  `ac` step otherwise.
+- Shared arguments. The nodes opened below a private argument (fanout 1)
+  die with the root. The rules that open shared arguments
+  (`add.normalize`, `bv.ac.*`) also open below them, and there the
+  "private" child does not die with the root: its one user is the shared
+  argument, which stays. The step then copies the operands of that child
+  into the root. The costing counts this as any other step, so the
+  policy may reject a deep step whose one-level form it would take.
+- Repeated terms. The inner nodes are not normalized before they are opened,
+  so two private chains over the same terms in different orders would be
+  opened each into its own top, where sorting them first gives one shared
+  node: n chains over m terms would cost about n * m instead of n + m. Each
+  node of a deferred operator that is taken from the queue therefore gets a
+  print of what it is made of (`Rewriter::chainPrint`): a sum of mixed term
+  keys over its arguments, those of its own operator opened to any depth (an
+  exclusive or for `xor`, where equal terms cancel), and its numerals folded
+  into one. The print of a node is computed from those of its arguments, so
+  all of them together take time linear in the edges. A node whose print
+  another live node has or had is not deferred: both are normalized as without
+  deferral and hash-consing merges them; the first of the two, if it was
+  deferred, is queued again. The print reads no ids. It decides only what is
+  deferred: a collision costs time, a pair missed costs sharing. A print is
+  valid for the term key it was computed at, and a change below a node queues
+  the node again ("Stale events"), so terms that become equal later are found
+  too. Check mode (`--arena-check-gain`) stops with `arena.print` when a print
+  is used at another key.
+- Terms repeated within a chain: a known loss. `x | (y | x)` and `y | x`
+  normalize to the same node, but the print of an `and`, `or`, `bvand` or
+  `bvor` chain is a sum, in which `x` counts twice. Chains that become equal
+  only when repeated terms are removed therefore have different prints and are
+  deferred: each top opens its own, and n chains over m terms can cost n * m
+  instead of n + m. In 100 random queries (2 to 16 private chains or trees of
+  one of five bit-vector operators over the same 3 to 20 terms, each with two
+  terms repeated) 22 cost more than at level 0, at most 8.9 times as much.
+  None of the 157 SMT-LIB queries and 61 verification conditions measured
+  shows it. An exact fix takes the sum over the distinct terms, so the set of
+  terms of each node, in sets that share their common parts between chains
+  (about 190 lines). One set per chain, handed from a node to the one above
+  it, is not enough: 15 of the 100 still cost more.
+  `test/Expr/arena-defer.test` records the loss.
+- Shared arguments of the chain. A node over an argument of its operator
+  that has other users is not deferred. Its step lets go of that argument,
+  and the other users would else be costed with the use still there: in
+  `Sage2/bench_17319` comparisons of a sum kept the sum alive that way (cost
+  +2.4%).
+- Other terms that normalization removes or folds. Numerals, also 0, 1 and all
+  ones, are folded in the print. `x ^ x` cancels in it. `x` and `not x` in
+  `and` or `or` make the whole chain a constant, at every level. The AC rules
+  do not simplify `x` and `bvnot x` in `bvand`, `bvor` and `bvxor`, nor `x`
+  and `bvneg x` in `bvadd`: chains with and without them are different nodes
+  at every level, so nothing is lost.
+- Still flattened level by level, in quadratic time as at level 0: a chain
+  with a shared node of its operator at many links, since each node over one
+  is tried, and chains whose prefixes repeat in another chain (two chains over
+  the same terms, the second with neighbours swapped), since the nodes that
+  repeat are tried.
+- What else can be lost against level 0. Terms of different height: the lower
+  one may be opened by its top before the higher one is reached, at level 0 as
+  here, and the two levels differ in which pairs they lose. Trees (not chains)
+  of `bvxor` in which terms cancel, for another reason than the repeated terms
+  above, since the prints are equal there: equal small parts are merged before
+  the nodes above them are opened, those then contain different shared nodes,
+  and the costing keeps them apart, where level 0 often opens the small parts
+  first. 16 random trees over the same 14 terms, each with one pair that
+  cancels, cost 1.7 times as much as at level 0 on average. An incremental
+  phase (after solve-eqs or a round of root elimination) sees only the nodes
+  it queues, not an equal node that it does not visit.
+- `add.extract` does not repair what is lost: it restores common pairs, only
+  of `bvadd`, only in sums of at most `groupArity` (16) terms, and after the
+  queue is empty, so that the nodes above are tried again.
+
 ## Root elimination
 
 Code: `include/sea/Expr/Arena/RootElim.hh`, `lib/Expr/ArenaRootElim.cpp`,

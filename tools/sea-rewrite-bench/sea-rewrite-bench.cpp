@@ -102,6 +102,14 @@ static cl::opt<bool> arenaNoLookahead(
              "its rule enables (docs/design/Arena.md, \"Lookahead\")"),
     cl::init(false));
 
+static cl::opt<unsigned> arenaDefer(
+    "arena-defer",
+    cl::desc("With --arena: chains of one AC operator flattened at their top, "
+             "0 off, 1 and / or, 2 every AC operator (default 2 with "
+             "--arena-policy=dag, 0 otherwise; docs/design/Arena.md, "
+             "\"Deferral of AC chains\")"),
+    cl::init(expr::arena::rw::kDefaultDefer));
+
 static cl::opt<std::string> arenaTies(
     "arena-ties",
     cl::desc("With --arena-policy=dag: the queue's order among nodes of one "
@@ -229,6 +237,9 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   --arena-no-revisit: do not wake the nodes of rejected candidates
   --arena-no-fanout-revisit: do not wake them on a fanout change either
   --arena-no-lookahead: cost every step alone (no follow-ups)
+  --arena-defer=0|1|2: flatten chains of one AC operator at their top, not
+    level by level: off, and / or, every AC operator (default 2 with
+    --arena-policy=dag, 0 with the others)
   --arena-ties=id|term|walk: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.rules.json and the query files; check with
     utils/arena-certify.py <p>.log --input <p>.in.terms --output
@@ -328,6 +339,10 @@ int main(int argc, char **argv) {
   tune.revisit = !arenaNoRevisit;
   tune.fanoutRevisit = !arenaNoFanoutRevisit;
   tune.lookahead = !arenaNoLookahead;
+  if (arenaDefer > expr::arena::rw::Rewriter::kMaxDefer)
+    return fail("--arena-defer: 0, 1 or 2");
+  if (arenaDefer.getNumOccurrences()) // else the policy's own
+    tune.defer = arenaDefer;
   if (!expr::arena::rw::parseTies(arenaTies, tune.ties))
     return fail("unknown --arena-ties '" + arenaTies + "'");
   expr::SeaMOptions opts = expr::rwbench::plainSimplifyOptions();
