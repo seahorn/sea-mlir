@@ -3,7 +3,7 @@
 // --x-rewrite-bench; the query is not changed, the output is compared with
 // the port policy's, and the certificate log checks with the unchanged
 // checker.
-RUN: rm -rf %t && mkdir -p %t
+RUN: rm -rf %t && split-file %s %t
 RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 > %t/plain 2>/dev/null
 RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-log=%t/q > %t/cmp 2>%t/err
 RUN: diff %t/plain %t/cmp
@@ -34,11 +34,49 @@ RUN: sea-vc %S/rewrite-bench.mlir --program=p --smt2 --x-arena-compare --x-arena
 NODEFER: arena.policy: dag
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-defer=3 --x-arena-compare 2>&1 | FileCheck %s --check-prefix=BADDEFER
 BADDEFER: --x-arena-defer: 0, 1 or 2
+// group phases one at a time (docs/design/Arena.md, "Group phases to a
+// fixpoint"): two sums with four common terms, extracted a pair at a time
+RUN: sea-vc %t/nest.mlir --program=nest --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-log=%t/on 2>&1 >/dev/null | FileCheck %s --check-prefix=NODEFER
+RUN: sea-vc %t/nest.mlir --program=nest --smt2 --x-arena-compare --x-arena-policy=dag --x-arena-no-group-fixpoint --x-arena-log=%t/off 2>&1 >/dev/null | FileCheck %s --check-prefix=NODEFER
+RUN: grep '"rule":"add.extract"' %t/on.log
+RUN: grep '"rule":"add.extract"' %t/off.log
+RUN: not cmp %t/on.log %t/off.log
+RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-no-group-fixpoint 2>&1 | FileCheck %s --check-prefix=TUNEALONE
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-defer=0 2>&1 | FileCheck %s --check-prefix=TUNEALONE
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-ties=bogus --x-arena-compare 2>&1 | FileCheck %s --check-prefix=BADTIES
 BADTIES: --x-arena-ties: unknown order 'bogus'
 RUN: not sea-vc %S/rewrite-bench.mlir --program=p --x-arena-no-revisit 2>&1 | FileCheck %s --check-prefix=TUNEALONE
-TUNEALONE: --x-arena-no-revisit, --x-arena-no-fanout-revisit, --x-arena-no-lookahead, --x-arena-defer and --x-arena-ties need --x-arena-compare
+TUNEALONE: --x-arena-no-revisit, --x-arena-no-fanout-revisit, --x-arena-no-lookahead, --x-arena-no-group-fixpoint, --x-arena-defer and --x-arena-ties need --x-arena-compare
 
+//--- nest.mlir
+sea.program @nest {
+  %a = sea.nondet "f" [0] : i8
+  %b = sea.nondet "f" [1] : i8
+  %c = sea.nondet "f" [2] : i8
+  %d = sea.nondet "f" [3] : i8
+  %x = sea.nondet "f" [4] : i8
+  %y = sea.nondet "f" [5] : i8
+  %u = sea.nondet "f" [6] : i8
+  %v = sea.nondet "f" [7] : i8
+  %m1 = sea.add %a, %b : i8
+  %m2 = sea.add %m1, %c : i8
+  %m3 = sea.add %m2, %d : i8
+  %m = sea.add %m3, %x : i8
+  %n1 = sea.add %d, %c : i8
+  %n2 = sea.add %n1, %a : i8
+  %n3 = sea.add %n2, %y : i8
+  %n = sea.add %n3, %b : i8
+  %mu = sea.icmp ult, %m, %u : i8
+  %nv = sea.icmp ult, %n, %v : i8
+  %nu = sea.icmp ult, %n, %u : i8
+  %mv = sea.icmp ult, %m, %v : i8
+  %p = sea.or %mu, %nv : i1
+  %q = sea.or %nu, %mv : i1
+  sea.assume %p
+  sea.assert %q
+  sea.halt
+}
+
+//--- end
 // SPDX-FileCopyrightText: 2026 The sea-mlir Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

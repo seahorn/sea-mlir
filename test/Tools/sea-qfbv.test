@@ -69,6 +69,7 @@ RUN: grep '"rule":"bv.ac.xor".*"adv":.]' %t/kd2/q.log
 RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/chain.smt2 --lean-bin %t/lean0 --arena-defer=0 --keep %t/kd0
 RUN: grep '"rule":"bv.ac.xor"' %t/kd0/q.log
 RUN: not grep '"rule":"bv.ac.xor".*"adv":.]' %t/kd0/q.log
+RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/chain.smt2 --lean-bin %t/lean0 --arena-no-group-fixpoint | FileCheck %s --check-prefix=SATLIMIT -DDIR=%t/lean0
 RUN: env -u SEA_ARENA_LEAN %{qfbv} %t/in/sat.smt2 --lean-bin %t/lean127 | FileCheck %s --check-prefix=SATEXIT -DDIR=%t/lean127
 SATEXIT: {{^unknown$}}
 SATEXIT-NEXT: stats: mode=cert {{.*}}lean-bin=[[DIR]] {{.*}}reason=error:solve:sat-exit-127{{$}}

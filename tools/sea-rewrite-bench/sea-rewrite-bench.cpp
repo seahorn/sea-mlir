@@ -102,6 +102,13 @@ static cl::opt<bool> arenaNoLookahead(
              "its rule enables (docs/design/Arena.md, \"Lookahead\")"),
     cl::init(false));
 
+static cl::opt<bool> arenaNoGroupFixpoint(
+    "arena-no-group-fixpoint",
+    cl::desc("With --arena-policy=dag: normalize everything after each group "
+             "phase, not only after the last (docs/design/Arena.md, \"Group "
+             "phases to a fixpoint\")"),
+    cl::init(false));
+
 static cl::opt<unsigned> arenaDefer(
     "arena-defer",
     cl::desc("With --arena: chains of one AC operator flattened at their top, "
@@ -240,6 +247,8 @@ OUTPUT: rwbench.input: <what> then the lines of RewriteBench.hh:
   --arena-defer=0|1|2: flatten chains of one AC operator at their top, not
     level by level: off, and / or, every AC operator (default 2 with
     --arena-policy=dag, 0 with the others)
+  --arena-no-group-fixpoint: with --arena-policy=dag, normalize the Boolean
+    layer after each group phase, not only after the last one
   --arena-ties=id|term|walk: the dag queue's order among nodes of one rank
   --arena-log=<p>: <p>.log, <p>.rules.json and the query files; check with
     utils/arena-certify.py <p>.log --input <p>.in.terms --output
@@ -339,6 +348,8 @@ int main(int argc, char **argv) {
   tune.revisit = !arenaNoRevisit;
   tune.fanoutRevisit = !arenaNoFanoutRevisit;
   tune.lookahead = !arenaNoLookahead;
+  if (arenaNoGroupFixpoint)
+    tune.groupFixpoint = false;
   if (arenaDefer > expr::arena::rw::Rewriter::kMaxDefer)
     return fail("--arena-defer: 0, 1 or 2");
   if (arenaDefer.getNumOccurrences()) // else the policy's own

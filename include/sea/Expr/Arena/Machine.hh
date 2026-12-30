@@ -167,6 +167,11 @@ bool estimateBuiltin(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
 /// that sets the default (docs/design/Arena.md, "Lookahead").
 constexpr bool kDefaultLookahead = true;
 
+/// Group phases to a fixpoint before the Boolean layer is visited again
+/// (Rewriter::setGroupFixpoint) when none is asked for: the one line that
+/// sets the default (docs/design/Arena.md, "Group phases to a fixpoint").
+constexpr bool kDefaultGroupFixpoint = true;
+
 /// Budgets of a rewriting run, as counters (never time). Exhaustion means
 /// reject (preserve): the input stays as it is.
 struct Budgets {
@@ -812,6 +817,9 @@ struct RewriteStats {
   std::map<std::string, uint64_t> perRuleNoDrop;
   uint64_t groupPhases = 0, groupsProposed = 0, groupsFired = 0;
   std::map<std::string, uint64_t> perGroup; ///< groups fired, by group rule
+  /// nodes held back while the group phases fire, and those of them queued
+  /// when a phase fired nothing (Rewriter::setGroupFixpoint)
+  uint64_t held = 0, heldWoken = 0;
   /// costed candidates by rule (RuleDef::name) and how: estimated (a dry
   /// run and its plan's costing, no build), bound (estimated, and only the
   /// gain computed: Scheduler::rejectsByGain), fallback (built in a
@@ -1305,6 +1313,13 @@ public:
   /// together with the follow-ups its rule enables (docs/design/Arena.md,
   /// "Lookahead")
   void setLookahead(bool b) { m_lookahead = b; }
+  /// On: after a group phase that fired, the engine normalizes only what the
+  /// next phase reads: a stale wake, and a not / and / or / => taken from the
+  /// queue, are held; when a phase fires nothing the held nodes are queued
+  /// and the run goes on. Off: every phase is followed by a visit of all the
+  /// nodes above the changed sums. No effect under a policy without groups.
+  /// Untuned (docs/design/Arena.md, "Group phases to a fixpoint").
+  void setGroupFixpoint(bool b) { m_groupFixpoint = b; }
   static constexpr unsigned kMaxDefer = 2;
   /// Deferral of chains of one AC operator (0: off, 1: and / or, 2: every
   /// AC operator; a larger value stops with arena.defer): a node whose one
@@ -1549,6 +1564,18 @@ private:
   bool chainRepeats(NodeId n);
   /// queues the deferred nodes that are still there; true if there is one
   bool flushDeferred();
+  bool m_groupFixpoint = kDefaultGroupFixpoint;
+  bool m_holding = false; ///< the last group phase fired
+  /// Pending: in m_held, to be queued by releaseHeld; Settled: in m_held,
+  /// but tried since it was held
+  enum class Hold : uint8_t { None, Pending, Settled };
+  std::vector<NodeId> m_held;    ///< each node once
+  std::vector<Hold> m_holdState; ///< per node
+  /// \p n (a node outside every speculation) is tried after the group phases
+  void hold(NodeId n);
+  /// queues the held nodes that are still pending and alive; true if there
+  /// is one. Nothing is held after it.
+  bool releaseHeld();
   void tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands);
   /// commits the open speculation's \p outs as the replacements of \p as
   /// (one replace and collect each), queues and wakes; \p before: the

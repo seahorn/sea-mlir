@@ -1,0 +1,40 @@
+// Group phases to a fixpoint (docs/design/Arena.md, "Group phases to a
+// fixpoint"): two sums with four common terms, which the group phases extract
+// a pair at a time. The connectives above them are held meanwhile and tried
+// at the end; the checker accepts both logs, and the costs are the same.
+RUN: rm -rf %t && split-file %s %t
+RUN: sea-terms %t/nest.smt2 --rewrite=dag --arena-check-gain --report-cost --report-phases --arena-log=%t/on --certify=python | FileCheck %s --check-prefixes=ALL,ON
+RUN: sea-terms %t/nest.smt2 --rewrite=dag --arena-no-group-fixpoint --arena-check-gain --report-cost --report-phases --arena-log=%t/off --certify=python | FileCheck %s --check-prefixes=ALL,OFF
+// the same switch in sea-rewrite-bench
+RUN: sea-rewrite-bench %t/nest.smt2 --arena --arena-policy=dag --arena-log=%t/b1
+RUN: sea-rewrite-bench %t/nest.smt2 --arena --arena-policy=dag --arena-no-group-fixpoint --arena-log=%t/b0
+RUN: not cmp %t/b0.log %t/b1.log
+ON: rewrite.work: {{.*}} held={{[1-9][0-9]*/[1-9]}}
+OFF: rewrite.work: {{.*}} held=0/0
+ALL: rewrite.cost: after=56
+ALL: certify: ok checker=python claim=equivalence
+
+//--- nest.smt2
+(set-logic QF_BV)
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const u (_ BitVec 8))
+(declare-const v (_ BitVec 8))
+(declare-const p Bool)
+(declare-const q Bool)
+(declare-const r Bool)
+(declare-const s Bool)
+(define-fun m () (_ BitVec 8) (bvadd a b c d x))
+(define-fun n () (_ BitVec 8) (bvadd a b c d y))
+(assert (or p (bvult m u) (not (or q (bvult n v)))))
+(assert (or r (bvult n u) (and s (bvult m v))))
+(assert (=> (bvult u m) (bvult v n)))
+(check-sat)
+
+//--- end
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

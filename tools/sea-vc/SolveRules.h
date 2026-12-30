@@ -261,11 +261,13 @@ inline constexpr OptionRule solveRules[] = {
        return refuse((given(g.slow.arenaNoRevisit) ||
                       given(g.slow.arenaNoFanoutRevisit) ||
                       given(g.slow.arenaNoLookahead) ||
+                      given(g.slow.arenaNoGroupFixpoint) ||
                       given(g.slow.arenaDefer) || given(g.slow.arenaTies)) &&
                          !g.slow.arenaCompare,
                      "--x-arena-no-revisit, --x-arena-no-fanout-revisit, "
-                     "--x-arena-no-lookahead, --x-arena-defer and "
-                     "--x-arena-ties need --x-arena-compare");
+                     "--x-arena-no-lookahead, --x-arena-no-group-fixpoint, "
+                     "--x-arena-defer and --x-arena-ties need "
+                     "--x-arena-compare");
      }},
 };
 

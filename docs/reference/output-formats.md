@@ -967,7 +967,7 @@ The lines of `sea-vc` not in the tables above, by the area of the [sea-vc refere
 | `vc.dag-size: <n>` | `--dag-stats`: distinct nodes of the query the solver gets; with `--smt2` on stderr |
 | `vc.dag-op: <op> <n>` | `--dag-stats`: distinct nodes per operator |
 | `rwbench.<key>: ...` | `--x-rewrite-bench=N`, hidden: the `--simplify` rules timed on the query before `--vc-canonical-sums`; docs/design/Arena.md |
-| `arena.<key>: ...` | `--x-arena-compare`, hidden: the arena BV slice against the current rewriter at the same point; verdict `identical\|ac-order\|order-cascade\|differ`; `--x-arena-policy=port\|dag\|reject`; `--x-arena-no-revisit`, `--x-arena-no-fanout-revisit`, `--x-arena-no-lookahead`, `--x-arena-defer=0\|1\|2`, `--x-arena-ties=id\|term\|walk`: the dag scheduler switches; arena.rows: total= live= killed= edges=, the arena's table at the end; sea-rewrite-bench `--agent` lists the keys |
+| `arena.<key>: ...` | `--x-arena-compare`, hidden: the arena BV slice against the current rewriter at the same point; verdict `identical\|ac-order\|order-cascade\|differ`; `--x-arena-policy=port\|dag\|reject`; `--x-arena-no-revisit`, `--x-arena-no-fanout-revisit`, `--x-arena-no-lookahead`, `--x-arena-no-group-fixpoint`, `--x-arena-defer=0\|1\|2`, `--x-arena-ties=id\|term\|walk`: the dag scheduler switches; arena.rows: total= live= killed= edges=, the arena's table at the end; sea-rewrite-bench `--agent` lists the keys |
 
 ## JSONL
 
