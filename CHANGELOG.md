@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+- `sea-terms --rewrite=dag` and `sea-qfbv`: the rewritten query can differ
+  from v0.15.0 in the order in which nested sums, products and Boolean
+  chains are opened: a private chain of one associative and commutative
+  operator is now flattened by its top in one step, not level by level, unless
+  its terms repeat elsewhere or it is over a shared node of the operator. The
+  output is equivalent as before, and certified the same way; long chains
+  take much less time (the SMT-LIB query `float/sin.c.125`: 12 G instructions
+  instead of 215 G, with the other changes since v0.15.0). The hidden
+  switch `--arena-defer=0` (also in `sea-qfbv` and `sea-rewrite-bench`;
+  `sea-vc --x-arena-defer=0` with `--x-arena-compare`) gives the steps of
+  v0.15.0 (docs/design/Arena.md, "Deferral of AC chains").
+
 ## 0.15.0
 
 A minor release with the pins of 0.14.0 (docs/Release.md, "Version numbers

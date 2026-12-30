@@ -382,6 +382,13 @@ static cl::opt<bool> arenaNoLookahead(
     "arena-no-lookahead", cl::Hidden,
     cl::desc("With --rewrite: no lookahead (SchedTuning::lookahead)"),
     cl::init(false));
+static cl::opt<unsigned> arenaDefer(
+    "arena-defer", cl::Hidden,
+    cl::desc("With --rewrite: chains of one AC operator flattened at their "
+             "top, 0 off, 1 and / or, 2 every AC operator (default 2 with "
+             "--rewrite=dag, untuned; 0 with port; docs/design/Arena.md, "
+             "\"Deferral of AC chains\")"),
+    cl::init(arena::rw::kDefaultDefer));
 static cl::opt<bool> reportPhases(
     "report-phases", cl::Hidden,
     cl::desc("With --rewrite: the lines rewrite.phases (seconds per phase) "
@@ -1409,10 +1416,14 @@ int main(int argc, char **argv) {
       leOpts.cost.addConstBit = linEqsCost[4];
     }
     leOpts.maxBases = linEqsMaxBases;
+    if (arenaDefer > arena::rw::Rewriter::kMaxDefer)
+      return fail("terms.usage", "--arena-defer: 0, 1 or 2");
     arena::rw::SchedTuning tune;
     tune.keepProbes = arenaKeepProbes;
     if (arenaNoLookahead)
       tune.lookahead = false;
+    if (arenaDefer.getNumOccurrences()) // else the policy's own
+      tune.defer = arenaDefer;
     if (arenaNoRevisit)
       tune.revisit = false;
     if (arenaNoFanoutRevisit)

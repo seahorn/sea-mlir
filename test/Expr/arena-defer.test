@@ -1,0 +1,201 @@
+// Deferral of AC chains (sea-terms --arena-defer, docs/design/Arena.md,
+// "Deferral of AC chains"): a chain of one AC operator is opened by its top
+// in one step. In check mode every gain, estimate and potential is recounted;
+// the Python checker accepts the logs, also the deep steps, which have no
+// witness.
+RUN: rm -rf %t && split-file %s %t
+
+// private chains of bvadd, bvxor, and, or: 0 one step per level; 1 and / or
+// only; 2 all of them, the same output
+RUN: sea-terms %t/private.smt2 --rewrite=dag --arena-defer=0 --arena-check-gain --arena-log=%t/p0 --out-smt2=%t/p0.smt2 --certify=python | FileCheck %s --check-prefix=CERT
+RUN: sea-terms %t/private.smt2 --rewrite=dag --arena-defer=1 --arena-check-gain --arena-log=%t/p1 --certify=python | FileCheck %s --check-prefix=CERT
+RUN: sea-terms %t/private.smt2 --rewrite=dag --arena-defer=2 --arena-check-gain --arena-log=%t/p2 --out-smt2=%t/p2.smt2 --certify=python | FileCheck %s --check-prefix=CERT
+CERT: certify: ok checker=python claim=equivalence
+RUN: grep -c '"rule":"add.normalize"' %t/p0.log | FileCheck %s --check-prefix=LEVELS
+RUN: grep -c '"rule":"add.normalize"' %t/p1.log | FileCheck %s --check-prefix=LEVELS
+LEVELS: {{^}}4{{$}}
+RUN: grep '"rule":"add.normalize"' %t/p2.log | FileCheck %s --check-prefix=DEEP
+RUN: grep '"rule":"bv.ac.xor"' %t/p2.log | FileCheck %s --check-prefix=DEEP
+DEEP: "adv":[]
+DEEP-NOT: "rule"
+// 1: the and chain is opened at once, the bit-vector chains level by level
+RUN: grep '"rule":"bool.and"' %t/p1.log | FileCheck %s --check-prefix=AND
+AND: "adv":[]
+RUN: not grep '"rule":"\(add\|bv\)[^"]*".*"adv":.]' %t/p1.log
+RUN: cmp %t/p0.smt2 %t/p2.smt2
+
+// the default is the policy's: 2 under dag, 0 under port
+RUN: sea-terms %t/private.smt2 --rewrite=dag --arena-log=%t/dag
+RUN: cmp %t/dag.log %t/p2.log
+RUN: sea-terms %t/private.smt2 --rewrite=port --arena-log=%t/port
+RUN: sea-terms %t/private.smt2 --rewrite=port --arena-defer=0 --arena-log=%t/port0
+RUN: cmp %t/port.log %t/port0.log
+RUN: not cmp %t/dag.log %t/p0.log
+
+// a sum and a bvor used more than once, with a private one below
+RUN: sea-terms %t/shared.smt2 --rewrite=dag --arena-defer=1 --arena-check-gain --arena-log=%t/s1 --certify=python | FileCheck %s --check-prefix=CERT
+RUN: sea-terms %t/shared.smt2 --rewrite=dag --arena-defer=2 --arena-check-gain --arena-log=%t/s2 --certify=python | FileCheck %s --check-prefix=CERT
+RUN: sea-terms %t/shared.smt2 --rewrite=dag --arena-defer=2 --arena-check-gain --solve-eqs=false --rewrite-lin-eqs=false --arena-log=%t/s3 --certify=python | FileCheck %s --check-prefix=CERT
+RUN: grep '"rule":"add.normalize".*"adv":.]' %t/s3.log
+RUN: grep '"rule":"bv.ac.or".*"adv":.]' %t/s3.log
+
+// permuted chains of the same terms below two tops stay one shared node: the
+// same cost as without deferral
+RUN: sea-terms %t/permuted.smt2 --rewrite=dag --arena-defer=0 --report-cost | grep rewrite.cost: > %t/q0
+RUN: sea-terms %t/permuted.smt2 --rewrite=dag --arena-check-gain --report-cost --arena-log=%t/q2 --certify=python > %t/q2.out
+RUN: FileCheck %s --check-prefix=CERT < %t/q2.out
+RUN: grep rewrite.cost: %t/q2.out | cmp %t/q0 -
+// terms repeated at different depths, other ones in each chain, also with
+// numerals: x | (y | x) and y | x stay one node as without deferral
+RUN: sea-terms %t/repeated.smt2 --rewrite=dag --arena-defer=0 --report-cost | grep rewrite.cost: > %t/r0
+RUN: sea-terms %t/repeated.smt2 --rewrite=dag --arena-check-gain --report-cost --arena-log=%t/r2 --certify=python > %t/r2.out
+RUN: FileCheck %s --check-prefix=CERT < %t/r2.out
+RUN: grep rewrite.cost: %t/r2.out | cmp %t/r0 -
+// a node whose arguments changed is compared by what it is made of now, not
+// by its print of before
+RUN: sea-terms %t/changed.smt2 --rewrite=dag --arena-defer=0 --report-cost | grep rewrite.cost: > %t/g0
+RUN: sea-terms %t/changed.smt2 --rewrite=dag --report-cost | grep rewrite.cost: | cmp %t/g0 -
+// c + -2 is a private node over the shared sum c: it is not deferred, so the
+// comparisons of c see the uses that are left, as without deferral
+RUN: sea-terms %t/over-shared.smt2 --rewrite=dag --arena-defer=0 --solve-eqs=false --rewrite-lin-eqs=false --out-terms=%t/o0.terms
+RUN: sea-terms %t/over-shared.smt2 --rewrite=dag --solve-eqs=false --rewrite-lin-eqs=false --out-terms=%t/o2.terms
+RUN: cmp %t/o0.terms %t/o2.terms
+
+// the same switch in sea-rewrite-bench
+RUN: sea-rewrite-bench %t/private.smt2 --arena --arena-policy=dag --arena-log=%t/b2
+RUN: grep '"rule":"bv.ac.xor"' %t/b2.log | FileCheck %s --check-prefix=DEEP
+RUN: sea-rewrite-bench %t/private.smt2 --arena --arena-policy=dag --arena-defer=0 --arena-log=%t/b0
+RUN: not grep '"rule":"\(add\|bv\)[^"]*".*"adv":.]' %t/b0.log
+RUN: not sea-rewrite-bench %t/private.smt2 --arena --arena-defer=3 2>&1 | FileCheck %s --check-prefix=BADB
+BADB: --arena-defer: 0, 1 or 2
+
+RUN: not sea-terms %t/private.smt2 --rewrite=dag --arena-defer=3 2>&1 | FileCheck %s --check-prefix=BAD
+BAD: Error: --arena-defer: 0, 1 or 2 [terms.usage]
+
+// the report lines are off by default
+RUN: sea-terms %t/private.smt2 --rewrite=dag | FileCheck %s --check-prefix=QUIET
+QUIET-NOT: rewrite.phases:
+QUIET-NOT: rewrite.work:
+RUN: sea-terms %t/private.smt2 --rewrite=dag --report-phases | FileCheck %s --check-prefix=PHASES
+PHASES: rewrite.phases: import={{[0-9.]+}} rewrite=
+PHASES: rewrite.work: calls=
+
+//--- private.smt2
+(set-logic QF_BV)
+(declare-const a (_ BitVec 32))
+(declare-const b (_ BitVec 32))
+(declare-const c (_ BitVec 32))
+(declare-const d (_ BitVec 32))
+(declare-const e (_ BitVec 32))
+(declare-const z (_ BitVec 32))
+(declare-const p Bool)
+(declare-const q Bool)
+(declare-const r Bool)
+(declare-const s Bool)
+(assert (bvult (bvadd e (bvadd d (bvadd c (bvadd b (bvadd a #x00000001))))) z))
+(assert (bvult (bvxor (bvxor (bvxor (bvxor a b) c) d) a) (bvmul z e)))
+(assert (or (and (or (and p q) r) s) (and s (and r (and q (bvult a b))))))
+(check-sat)
+
+//--- shared.smt2
+(set-logic QF_BV)
+(declare-const a (_ BitVec 32))
+(declare-const b (_ BitVec 32))
+(declare-const c (_ BitVec 32))
+(declare-const d (_ BitVec 32))
+(declare-const e (_ BitVec 32))
+(declare-const z (_ BitVec 32))
+; t is used three times; b + (a + c) below it has one user, t
+(define-fun t () (_ BitVec 32) (bvadd d (bvadd b (bvadd a c))))
+(define-fun o () (_ BitVec 32) (bvor d (bvor b (bvor a c))))
+(assert (bvult (bvadd e (bvadd t #x00000005)) z))
+(assert (bvult t (bvmul z e)))
+(assert (= (bvadd t e) (bvadd (bvsub t a) z)))
+(assert (bvult (bvor e (bvor o #x00000005)) (bvmul o e)))
+(check-sat)
+
+//--- permuted.smt2
+(set-logic QF_BV)
+(declare-const a (_ BitVec 32))
+(declare-const b (_ BitVec 32))
+(declare-const c (_ BitVec 32))
+(declare-const d (_ BitVec 32))
+(declare-const e (_ BitVec 32))
+(declare-const f (_ BitVec 32))
+(declare-const y (_ BitVec 32))
+(declare-const z (_ BitVec 32))
+(assert (bvult (bvmul y (bvmul a (bvmul b (bvmul c (bvmul d (bvmul e f)))))) z))
+(assert (bvult (bvmul z (bvmul (bvmul (bvmul (bvmul (bvmul c a) f) d) b) e)) y))
+(assert (bvult (bvor y (bvor a (bvor b (bvor c (bvor d (bvor e f)))))) z))
+(assert (bvult (bvor z (bvor (bvor (bvor (bvor (bvor c a) f) d) b) e)) y))
+(check-sat)
+
+//--- repeated.smt2
+(set-logic QF_BV)
+(declare-const a (_ BitVec 32))
+(declare-const b (_ BitVec 32))
+(declare-const c (_ BitVec 32))
+(declare-const d (_ BitVec 32))
+(declare-const p Bool)
+(declare-const q Bool)
+(declare-const r Bool)
+(declare-const s Bool)
+(declare-const u0 (_ BitVec 32))
+(declare-const u1 (_ BitVec 32))
+(declare-const u2 (_ BitVec 32))
+(declare-const v0 (_ BitVec 32))
+(declare-const v1 (_ BitVec 32))
+(declare-const v2 (_ BitVec 32))
+(declare-const w0 (_ BitVec 32))
+(declare-const w1 (_ BitVec 32))
+(declare-const w2 (_ BitVec 32))
+(declare-const t0 Bool)
+(declare-const t1 Bool)
+(declare-const t2 Bool)
+(declare-const e0 Bool)
+(declare-const e1 Bool)
+(declare-const e2 Bool)
+(assert (bvult (bvor u0 (bvor c (bvor b (bvor d (bvor a (bvor #x00000005 (bvor b b))))))) w0))
+(assert (bvult (bvor u1 (bvor d (bvor b (bvor c (bvor #x00000001 (bvor d (bvor #x00000004 (bvor a c)))))))) w1))
+(assert (bvult (bvor u2 (bvor #x00000005 (bvor b (bvor d (bvor a (bvor c (bvor b b))))))) w2))
+(assert (bvult (bvand v0 (bvand c (bvand a (bvand #x0f00ff0f (bvand d (bvand b (bvand b a))))))) w0))
+(assert (bvult (bvand v1 (bvand #x0ff0ffff (bvand b (bvand c (bvand a (bvand d (bvand d (bvand #xff00ff0f d)))))))) w1))
+(assert (bvult (bvand v2 (bvand c (bvand d (bvand c (bvand #x0f00ff0f (bvand b (bvand b a))))))) w2))
+(assert (= e0 (and t0 (and r (and q (and r (and s (and p s))))))))
+(assert (= e1 (and t1 (and q (and r (and p (and r (and s q))))))))
+(assert (= e2 (and t2 (and p (and r (and s (and r (and q r))))))))
+(check-sat)
+
+//--- changed.smt2
+(set-logic QF_BV)
+(declare-const x0 (_ BitVec 32))
+(declare-const x1 (_ BitVec 32))
+(declare-const x2 (_ BitVec 32))
+(declare-const x3 (_ BitVec 32))
+(declare-const x4 (_ BitVec 32))
+(declare-const z1 (_ BitVec 32))
+(assert (bvult (bvand (bvand x0 x3) x2) z1))
+(declare-const z3 (_ BitVec 32))
+(assert (bvult (bvand x2 (bvand (bvand x1 x4) (bvand x3 x0))) z3))
+(declare-const z6 (_ BitVec 32))
+(assert (bvult (bvand (bvand (bvand (bvand x0 x1) x2) x3) x4) z6))
+(declare-const d7 (_ BitVec 32))
+(declare-const z7 (_ BitVec 32))
+(assert (bvult (bvand d7 (bvand (bvand (bvand (bvand x0 x3) x2) x4) x1)) z7))
+(check-sat)
+
+//--- over-shared.smt2
+(set-logic QF_BV)
+(declare-const a (_ BitVec 32))
+(declare-const b (_ BitVec 32))
+(declare-const y (_ BitVec 32))
+(declare-const z (_ BitVec 32))
+(define-fun c () (_ BitVec 32) (bvadd (bvadd a b) #xfffffffe))
+(assert (bvult (bvadd a b) z))
+(assert (or (bvult (bvadd (bvadd c #xfffffffe) y) z) (= c #x00000000)))
+(assert (or (bvuge c #x00000002) (= y z)))
+(check-sat)
+
+//--- end
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

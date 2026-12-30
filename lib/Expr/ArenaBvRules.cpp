@@ -65,7 +65,11 @@ bool proposalLess(const Arena &A, NodeId a, NodeId b) {
 /// The arguments of \p n with those of operator \p op opened one level;
 /// with \p privateOnly only those of fanout 1 (n is their one user: they
 /// die with it, so opening them never raises cost). Returns the number of
-/// op arguments left closed.
+/// op arguments left closed. With Machine::deepOpen the nodes of op below an
+/// opened one that have one user are opened too, to any depth. They die with
+/// n only below a private argument: a shared one that is opened (privateOnly
+/// off) stays and keeps them. They count as closed (the flattened list is
+/// not the one-level one: no witness).
 unsigned flatten1(Machine &M, NodeId n, Op op,
                   llvm::SmallVectorImpl<NodeId> &flat,
                   bool privateOnly = false) {
@@ -76,7 +80,21 @@ unsigned flatten1(Machine &M, NodeId n, Op op,
       ++closed, flat.push_back(a);
     else if (A.op(a) == op) {
       auto aa = A.args(a);
-      flat.append(aa.begin(), aa.end());
+      if (!M.deepOpen(op)) {
+        flat.append(aa.begin(), aa.end());
+        continue;
+      }
+      llvm::SmallVector<NodeId, 16> stack(aa.rbegin(), aa.rend());
+      while (!stack.empty()) {
+        const NodeId x = stack.pop_back_val();
+        if (A.op(x) == op && M.fanoutOf(x) == 1) {
+          ++closed;
+          auto xs = A.args(x);
+          stack.append(xs.rbegin(), xs.rend());
+        } else {
+          flat.push_back(x);
+        }
+      }
     } else {
       flat.push_back(a);
     }

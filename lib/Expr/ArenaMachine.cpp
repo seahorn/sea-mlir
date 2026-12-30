@@ -2976,7 +2976,333 @@ bool Rewriter::costCandidate(unsigned ri, Candidate &c, NodeId n, bool bound,
   return built;
 }
 
+namespace {
+/// one round of splitmix64: spreads a key over the word before a sum
+uint64_t spread(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ull;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+  return x ^ (x >> 31);
+}
+
+/// the unit of an AC operator, low 64 bits
+uint64_t unitOf(Op op, uint64_t mask) {
+  return op == Op::And || op == Op::BAnd ? mask : op == Op::BMul ? 1 : 0;
+}
+
+/// two folded numerals of an AC operator
+uint64_t foldNum(Op op, uint64_t a, uint64_t b, uint64_t mask) {
+  switch (op) {
+  case Op::And:
+  case Op::BAnd:
+    return a & b;
+  case Op::Or:
+  case Op::BOr:
+    return a | b;
+  case Op::BAdd:
+    return (a + b) & mask;
+  case Op::BMul:
+    return (a * b) & mask;
+  default:
+    return a ^ b;
+  }
+}
+} // namespace
+
+Rewriter::ChainPrint Rewriter::chainPrint(NodeId root) {
+  const Op op = m_A.op(root);
+  const unsigned w = m_M.widthOf(root); // 0: Bool
+  const uint64_t mask = w ? lowMask(std::min(w, 64u)) : 1;
+  const bool isXor = op == Op::Xor || op == Op::BXor;
+  const bool idempotent = op == Op::And || op == Op::Or || op == Op::BAnd ||
+                          op == Op::BOr; // x | x = x
+  auto known = [&](NodeId n) {
+    auto it = m_prints.find(n.v);
+    return it != m_prints.end() && it->second.key == m_A.termKey(n);
+  };
+  if (m_termSets.full())
+    collectTermSets();
+  // the nodes of op below root whose print is missing, arguments first
+  llvm::SmallVector<NodeId, 8> stack{root};
+  while (!stack.empty()) {
+    const NodeId n = stack.back();
+    const size_t mark = stack.size();
+    if (!known(n))
+      for (NodeId a : m_A.args(n))
+        if (m_A.op(a) == op && !known(a))
+          stack.push_back(a);
+    if (stack.size() != mark)
+      continue;
+    stack.pop_back();
+    if (known(n))
+      continue;
+    ChainPrint p;
+    p.key = m_A.termKey(n);
+    p.num = unitOf(op, mask);
+    for (NodeId a : m_A.args(n)) {
+      uint64_t t = 0, k = unitOf(op, mask);
+      mpz_class z;
+      if (m_A.op(a) == op) {
+        const ChainPrint &q = m_prints.find(a.v)->second;
+        t = q.terms, k = q.num;
+      } else if (m_A.op(a) == Op::True || m_A.op(a) == Op::False) {
+        k = m_A.op(a) == Op::True;
+      } else if (m_A.op(a) != Op::Num) {
+        t = spread(m_A.termKey(a));
+      } else if (!m_M.numVal64(a, k)) {
+        m_M.numVal(a, z);
+        k = mpz_get_ui(z.get_mpz_t());
+      }
+      p.terms = isXor ? p.terms ^ t : p.terms + t; // x ^ x cancels
+      p.num = foldNum(op, p.num, k, mask);
+    }
+    // a node that is not in a chain and over none is tried now, and sorting it
+    // drops its repeated terms: the sum over its arguments will do
+    if (idempotent &&
+        (inOwnChain(n) || llvm::any_of(m_A.args(n), [&](NodeId a) {
+           return m_A.op(a) == op;
+         }))) {
+      makeTermSets(n, p);
+      p.terms = m_termSets.sum(p.set);
+    }
+    m_prints[n.v] = p;
+  }
+  return m_prints.find(root.v)->second;
+}
+
+uint32_t Rewriter::TermSets::make(uint32_t l, uint32_t r) {
+  m_rows.push_back({sum(l) + sum(r), l, r});
+  return uint32_t(m_rows.size() - 1);
+}
+
+uint32_t Rewriter::TermSets::of(llvm::MutableArrayRef<uint64_t> keys,
+                                unsigned bit) {
+  if (keys.empty())
+    return 0;
+  if (llvm::all_equal(keys)) {
+    m_rows.push_back({keys[0], 0, 0});
+    return uint32_t(m_rows.size() - 1);
+  }
+  const size_t k = std::partition(keys.begin(), keys.end(),
+                                  [&](uint64_t x) { return !(x >> bit & 1); }) -
+                   keys.begin();
+  const uint32_t l = of(keys.take_front(k), bit - 1);
+  return make(l, of(keys.drop_front(k), bit - 1));
+}
+
+uint32_t Rewriter::TermSets::join(uint32_t a, uint32_t b, unsigned bit) {
+  if (!b || a == b || (a && sum(a) == sum(b)))
+    return a;
+  if (!a)
+    return b;
+  auto halves = [&](uint32_t x) -> std::pair<uint32_t, uint32_t> {
+    const Row &r = m_rows[x];
+    if (r.l || r.r)
+      return {r.l, r.r};
+    return r.sum >> bit & 1 ? std::pair(0u, x) : std::pair(x, 0u);
+  };
+  const auto [al, ar] = halves(a);
+  const auto [bl, br] = halves(b);
+  const uint32_t l = join(al, bl, bit - 1), r = join(ar, br, bit - 1);
+  // no new row for a set that contains the other
+  if (l == al && r == ar)
+    return a;
+  if (l == bl && r == br)
+    return b;
+  return make(l, r);
+}
+
+bool Rewriter::TermSets::list(uint32_t s, llvm::SmallVectorImpl<uint64_t> &keys,
+                              size_t most) const {
+  if (!s)
+    return true;
+  const Row &r = m_rows[s];
+  if (r.l || r.r)
+    return list(r.l, keys, most) && list(r.r, keys, most);
+  if (keys.size() >= most)
+    return false;
+  keys.push_back(r.sum);
+  return true;
+}
+
+void Rewriter::TermSets::keep(llvm::ArrayRef<uint32_t *> sets) {
+  // the parts of a row were made before it
+  std::vector<uint32_t> to(m_rows.size(), 0);
+  for (const uint32_t *s : sets)
+    to[*s] = 1;
+  for (size_t i = to.size(); i-- > 1;)
+    if (to[i])
+      to[m_rows[i].l] = to[m_rows[i].r] = 1;
+  to[0] = 0;
+  uint32_t n = 1;
+  for (size_t i = 1; i < to.size(); ++i)
+    if (to[i]) {
+      m_rows[n] = {m_rows[i].sum, to[m_rows[i].l], to[m_rows[i].r]};
+      to[i] = n++;
+    }
+  m_rows.resize(n);
+  m_rows.shrink_to_fit();
+  for (uint32_t *s : sets)
+    *s = to[*s];
+  m_limit = std::max({kMinLimit, 2 * m_rows.size(), sets.size()});
+}
+
+void Rewriter::collectTermSets() {
+  ++m_termSetCollections;
+  std::vector<uint32_t> dead;
+  for (const auto &[n, p] : m_prints)
+    if (n >= m_A.size() || !m_A.alive(NodeId(n)))
+      dead.push_back(n);
+  for (uint32_t n : dead)
+    m_prints.erase(n);
+  std::vector<uint32_t *> sets; // after the erasures, which move prints
+  for (auto &[n, p] : m_prints)
+    sets.insert(sets.end(), {&p.set, &p.own});
+  m_termSets.keep(sets);
+  if (m_checkGain)
+    checkTermSets();
+}
+
+void Rewriter::checkTermSets() const {
+  for (const auto &[n, p] : m_prints) {
+    if (!p.hasSets)
+      continue;
+    if (!m_termSets.has(p.set) || !m_termSets.has(p.own))
+      fatalArena("stale-id", "a print's term set is not in the table", n);
+    if (n < m_A.size() && m_A.alive(NodeId(n)) &&
+        p.key == m_A.termKey(NodeId(n)) &&
+        llvm::any_of(
+            m_A.args(NodeId(n)),
+            [&](NodeId a) { return m_A.op(a) == m_A.op(NodeId(n)); }) &&
+        m_termSets.sum(p.set) != p.terms)
+      fatalArena("stale-id", "a print has the term set of another node", n);
+  }
+}
+
+void Rewriter::makeTermSets(NodeId n, ChainPrint &p) {
+  const Op op = m_A.op(n);
+  TermSets &T = m_termSets;
+  llvm::SmallVector<uint64_t, 16> keys, shared; // terms; shared nodes of op
+  llvm::SmallVector<uint64_t, 16> below;        // the terms of the small ones
+  uint32_t set = 0, own = 0;
+  for (NodeId a : m_A.args(n)) {
+    const Op o = m_A.op(a);
+    if (o != op) {
+      if (o != Op::Num && o != Op::True && o != Op::False)
+        keys.push_back(spread(m_A.termKey(a)));
+      continue;
+    }
+    ChainPrint &q = m_prints.find(a.v)->second; // known: made before n's
+    if (!q.hasSets)
+      makeTermSets(a, q); // no argument of op, else it had its sets
+    if (m_A.fanout(a) > 1) {
+      shared.push_back(spread(~m_A.termKey(a)));
+      // one by one, each join would copy the path to every term
+      const size_t old = below.size();
+      if (!T.list(q.own, below, old + 8)) {
+        below.resize(old);
+        set = T.join(q.own, set);
+      }
+    } else {
+      const bool same = set == own && q.set == q.own;
+      set = T.join(q.set, set);
+      own = same ? set : T.join(q.own, own);
+    }
+  }
+  const bool same = set == own && shared.empty();
+  below.append(keys.begin(), keys.end());
+  p.set = T.join(set, T.of(below));
+  if (!same) {
+    keys.append(shared.begin(), shared.end());
+    own = T.join(own, T.of(keys));
+  }
+  p.own = same ? p.set : own;
+  p.hasSets = true;
+}
+
+uint64_t Rewriter::chainClassOf(NodeId n) {
+  const ChainPrint p = chainPrint(n);
+  const uint64_t h =
+      spread(p.terms + spread(p.num + spread(uint64_t(m_A.sort(n).raw) << 8 |
+                                             uint64_t(m_A.op(n)))));
+  return h >> 1; // not a key DenseMap reserves
+}
+
+bool Rewriter::chainRepeats(NodeId n) {
+  const uint64_t h = chainClassOf(n);
+  ChainClass &c = m_chains[h];
+  if (c.several || c.node == n)
+    return c.several;
+  const NodeId x = c.node;
+  // a level that adds nothing new (x | (x | y)) is not a second term
+  if (x.valid() && m_A.alive(x)) {
+    if (inOwnChain(x) && llvm::is_contained(m_A.args(n), x)) {
+      c.node = n;
+      return false;
+    }
+    if (inOwnChain(n) && llvm::is_contained(m_A.args(x), n))
+      return false;
+  }
+  if (!x.valid() || !m_A.alive(x) || m_A.dying(x) || m_A.op(x) != m_A.op(n) ||
+      chainClassOf(x) != h) {
+    c.node = n;
+    return false;
+  }
+  c.several = true;
+  if (inOwnChain(x)) // deferred: to be sorted as n is
+    m_sched.woken(m_A, x);
+  return true;
+}
+
+bool Rewriter::inOwnChain(NodeId n) const {
+  if (m_A.fanout(n) != 1)
+    return false;
+  for (auto [u, slot] : m_A.users(n)) {
+    (void)slot;
+    if (!m_A.dying(u))
+      return m_A.op(u) == m_A.op(n);
+  }
+  return false; // the one use is a root slot
+}
+
+bool Rewriter::defers(NodeId n) {
+  const Op op = m_A.op(n);
+  if (!opInfo(op).ac || !m_M.deepOpen(op))
+    return false;
+  const bool repeats = chainRepeats(n); // also notes an n not deferred
+  // over a shared argument of the operator n is tried: its step lets go of
+  // that argument, whose other users would else be costed with the use still
+  // there
+  return !repeats && inOwnChain(n) &&
+         !(n.v < m_noDefer.size() && m_noDefer[n.v]) &&
+         llvm::none_of(m_A.args(n), [&](NodeId a) {
+           return m_A.op(a) == op && m_A.fanout(a) > 1;
+         });
+}
+
+bool Rewriter::flushDeferred() {
+  bool any = false;
+  for (NodeId n : m_deferred) {
+    if (!m_A.alive(n))
+      continue;
+    if (n.v >= m_noDefer.size())
+      m_noDefer.resize(m_A.size(), 0);
+    if (m_noDefer[n.v])
+      continue;
+    m_noDefer[n.v] = 1;
+    m_sched.woken(m_A, n);
+    any = true;
+  }
+  m_deferred.clear();
+  return any;
+}
+
 void Rewriter::tryRules(NodeId n) {
+  if (m_defer && defers(n)) {
+    m_deferred.push_back(n);
+    m_sched.normal(m_A, n);
+    return;
+  }
   // the term keys of n's cone are current from here on: a later patch below
   // n makes a key on the way stale and wakes n (flushStaleEvents), also when
   // n's rules read the order two levels down
@@ -4190,6 +4516,12 @@ void Rewriter::checkIds() const {
   for (const auto &[u, e] : m_probes)
     if (u >= N)
       bad("a probe", u);
+  for (NodeId n : m_deferred)
+    if (n.v >= N)
+      bad("a deferred node", n.v);
+  if (m_noDefer.size() > N)
+    bad("the flags of nodes tried after a deferral",
+        uint32_t(m_noDefer.size()));
   if (auto [what, x] = m_sched.staleId(N); what)
     bad(what, x);
   // the memo of stated facts (P3b): a fact names committed nodes only
@@ -4241,6 +4573,8 @@ void Rewriter::run() {
         continue;
       tryRules(n);
     }
+    if (m_defer && flushDeferred())
+      continue;
     if (m_sched.wantsGroups() && groupPhase() > 0)
       continue; // normalize what the groups made, then look again
     surv.clear();
@@ -4277,6 +4611,11 @@ void Rewriter::run() {
     flushStaleEvents();
     flushFanoutEvents();
   }
+  // the loop above ends only with an empty queue: a node woken after the
+  // queue ran dry and not tried is a fixpoint missed
+  for (NodeId n = m_sched.next(m_A); n.valid(); n = m_sched.next(m_A))
+    if (!m_A.dying(n))
+      fatalArena("queue", "the run ends with a queued node", n.v);
   m_A.setFanoutWatch(1, nullptr);
   m_A.setStaleWatch(nullptr);
   m_A.setFanoutChangeWatch(nullptr);

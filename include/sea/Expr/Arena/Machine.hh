@@ -645,6 +645,18 @@ public:
   }
   /// the fanout of an arena node (recorded in a dry run's reads)
   uint32_t fanoutOf(NodeId n);
+  /// The AC builtins open nodes of the operator to any depth below an
+  /// argument they open, as long as each has one user (fanout 1).
+  /// Rewriter::setDefer: 0: off, 1: and / or, 2: every AC operator. Below a
+  /// private argument (fanout 1) the opened nodes die with the root. Below a
+  /// shared one (the rules that open shared arguments) they do not: the
+  /// shared argument stays and keeps them, so the step copies their
+  /// operands into the root. The costing counts that; no rule relies on
+  /// their dying.
+  void setDeepOpen(unsigned d) { m_deepOpen = d; }
+  bool deepOpen(Op op) const {
+    return m_deepOpen == 2 || (m_deepOpen && (op == Op::And || op == Op::Or));
+  }
   /// Lookahead: while on, a fanout read (fanoutOf) is noted. A follow-up is
   /// built over nodes whose fanout is not the one its commit sees (a
   /// tentative replacement has no users yet), so one that reads a fanout
@@ -743,6 +755,7 @@ private:
   bool m_build = false; ///< build mode: pick reads the advice
   size_t m_advPos = 0;
   bool m_dry = false, m_dryFail = false;
+  unsigned m_deepOpen = 0; ///< setDeepOpen
   bool m_fanGuard = false, m_fanShared = false, m_fanRead = false;
   std::vector<PlanNode> m_plan;
   DryReads *m_reads = nullptr;
@@ -1026,6 +1039,10 @@ public:
   /// (root elimination's rounds). Null: the whole cones.
   virtual void restrictStart(const std::vector<NodeId> *only) { (void)only; }
 
+  /// The deferral of AC chains (Rewriter::setDefer) a Rewriter starts with
+  /// under this policy; setDefer overrides it.
+  virtual unsigned defaultDefer() const { return 0; }
+
   // ---- costed choice (P4a) ------------------------------------------------
   /// True: the engine builds and costs the candidates at a node (each in a
   /// speculation, rejected), then asks choose(); accept() is not called.
@@ -1240,6 +1257,7 @@ public:
   Rewriter(Arena &A, const RuleSet &rules, Scheduler &sched)
       : m_A(A), m_rules(rules), m_sched(sched), m_M(A), m_wake(opWake(rules)) {
     m_M.setRules(&rules);
+    setDefer(sched.defaultDefer());
   }
   Machine &machine() { return m_M; }
   /// Stops with arena.rw-limit after this many firings (0: no limit).
@@ -1287,6 +1305,27 @@ public:
   /// together with the follow-ups its rule enables (docs/design/Arena.md,
   /// "Lookahead")
   void setLookahead(bool b) { m_lookahead = b; }
+  static constexpr unsigned kMaxDefer = 2;
+  /// how often the unused term sets of the chain prints were dropped
+  uint64_t termSetCollections() const { return m_termSetCollections; }
+  /// Deferral of chains of one AC operator (0: off, 1: and / or, 2: every
+  /// AC operator; a larger value stops with arena.defer): a node whose one
+  /// use is an argument of a node of its operator is not tried when it is
+  /// taken from the queue, unless another node is made of the same terms
+  /// (chainRepeats: both are then normalized and merge) or an argument of its
+  /// operator is shared; the top of the chain opens the nodes
+  /// of one user below it in one step (Machine::setDeepOpen, which says what a
+  /// shared argument on the way changes) instead of one level per step, which
+  /// costs a chain of n nodes n steps of growing width. The deferred nodes that
+  /// are still there when the queue is empty are tried then. The default is the
+  /// policy's (Scheduler::defaultDefer; docs/design/Arena.md, "Deferral of AC
+  /// chains").
+  void setDefer(unsigned d) {
+    if (d > kMaxDefer)
+      fatalArena("defer", "setDefer(" + std::to_string(d) + "): 0, 1 or 2");
+    m_defer = d;
+    m_M.setDeepOpen(d);
+  }
   void run();
   const RewriteStats &stats() const { return m_stats; }
   /// The waits of rejected candidates still open at the end of run() (a
@@ -1481,6 +1520,76 @@ private:
   void flushStaleEvents();
   void wakeUsers(NodeId changedArg, llvm::ArrayRef<NodeId> users, bool all);
   void tryRules(NodeId n);
+  unsigned m_defer = 0;           ///< setDefer (the policy's at the start)
+  std::vector<NodeId> m_deferred; ///< deferred, not tried since
+  std::vector<uint8_t> m_noDefer; ///< per node: tried at an empty queue
+  bool defers(NodeId n);
+  /// \p n has one use, an argument of a node of its operator
+  bool inOwnChain(NodeId n) const;
+  /// What a node of an AC operator is made of: its arguments, those of its
+  /// operator opened to any depth (shared ones too), in an order-independent
+  /// form. Equal for two nodes that are permutations or bracketings of one
+  /// another; an equality by collision, or one missed, costs only time or
+  /// sharing, since it decides nothing but what is deferred.
+  struct ChainPrint {
+    uint64_t key = 0;   ///< the node's term key: another one, a stale print
+    uint64_t terms = 0; ///< the keys of the other arguments, combined
+    uint64_t num = 0;   ///< the numerals, folded (low 64 bits)
+    // and, or, bvand, bvor: the terms as sets (m_termSets)
+    bool hasSets = false; ///< made; else the arguments are the terms
+    uint32_t set = 0;     ///< a shared argument of the operator opened, but not
+                          ///< the shared nodes below it: what a step can open
+    uint32_t own = 0;     ///< a shared argument of the operator as one term
+  };
+  llvm::DenseMap<uint32_t, ChainPrint> m_prints;
+  ChainPrint chainPrint(NodeId n);
+  /// Sets of term keys, for the operators where a repeated term counts once
+  /// (and, or, bvand, bvor): binary tries on the bits of a key, never changed,
+  /// so that sets share their common parts and joining a term to a set of k
+  /// makes about log k rows. The shape depends on the set only. A set is a row
+  /// number, 0 the empty one; equal sums are taken for equal sets.
+  class TermSets {
+    struct Row {
+      uint64_t sum;  ///< of the keys; the key itself in a set of one
+      uint32_t l, r; ///< the keys with the level's bit 0 and 1; a leaf: 0, 0
+    };
+    std::vector<Row> m_rows{{0, 0, 0}};
+    static constexpr size_t kMinLimit = 1 << 16;
+    size_t m_limit = kMinLimit;
+    uint32_t make(uint32_t l, uint32_t r);
+
+  public:
+    bool has(uint32_t s) const { return s < m_rows.size(); }
+    uint64_t sum(uint32_t s) const { return m_rows[s].sum; }
+    uint32_t of(llvm::MutableArrayRef<uint64_t> keys, unsigned bit = 63);
+    uint32_t join(uint32_t a, uint32_t b, unsigned bit = 63);
+    /// appends the terms of \p s; false if \p keys would get more than \p most
+    bool list(uint32_t s, llvm::SmallVectorImpl<uint64_t> &keys,
+              size_t most) const;
+    /// time to call keep(): the rows doubled since the last one, and they
+    /// outnumber the sets it went through, so its cost is shared out
+    bool full() const { return m_rows.size() > m_limit; }
+    /// drops the rows that no set of \p sets uses, and renumbers those
+    void keep(llvm::ArrayRef<uint32_t *> sets);
+  };
+  TermSets m_termSets;
+  uint64_t m_termSetCollections = 0;
+  void makeTermSets(NodeId n, ChainPrint &p);
+  void collectTermSets();     ///< drops the prints and the sets of dead nodes
+  void checkTermSets() const; ///< each print still names its own sets
+  /// per print (hashed with the operator and the sort): the last node tried
+  /// or deferred that had it, and whether two nodes had it at one time
+  struct ChainClass {
+    NodeId node;
+    bool several = false;
+  };
+  llvm::DenseMap<uint64_t, ChainClass> m_chains;
+  uint64_t chainClassOf(NodeId n);
+  /// notes \p n's print; true if another node has or had it. The first time,
+  /// that node is queued again if it was deferred.
+  bool chainRepeats(NodeId n);
+  /// queues the deferred nodes that are still there; true if there is one
+  bool flushDeferred();
   void tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands);
   /// commits the open speculation's \p outs as the replacements of \p as
   /// (one replace and collect each), queues and wakes; \p before: the

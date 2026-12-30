@@ -83,6 +83,12 @@ struct SlowOptions {
       llvm::cl::desc("With --x-arena-compare: cost every step alone"),
       llvm::cl::cat(category), llvm::cl::init(false)};
 
+  llvm::cl::opt<unsigned> arenaDefer{
+      "x-arena-defer", llvm::cl::Hidden,
+      llvm::cl::desc("With --x-arena-compare: AC chains flattened at their "
+                     "top, 0 off, 1 and / or, 2 all (dag's default)"),
+      llvm::cl::cat(category), llvm::cl::init(expr::arena::rw::kDefaultDefer)};
+
   llvm::cl::opt<std::string> arenaTies{
       "x-arena-ties", llvm::cl::Hidden,
       llvm::cl::desc("With --x-arena-policy=dag: tie order id, term or walk"),

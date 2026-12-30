@@ -155,6 +155,8 @@ static const Case cases[] = {
     {"arena-ties-value",
      "--x-arena-ties=x --x-arena-policy=dag --x-arena-compare",
      "--x-arena-ties=id --x-arena-policy=dag --x-arena-compare"},
+    {"arena-defer-value", "--x-arena-defer=3 --x-arena-compare",
+     "--x-arena-defer=2 --x-arena-compare"},
     {"arena-dumps-value", "--x-arena-dumps=x --x-arena-log=f --x-arena-compare",
      "--x-arena-dumps=smt2 --x-arena-log=f --x-arena-compare"},
     {"arena-log-input-ref-terms",
@@ -645,7 +647,7 @@ static const Alternatives alternatives[] = {
      "--x-arena-dumps=smt2|--x-arena-log-input-ref"},
     {"arena-tuning-compare", "",
      "--x-arena-no-revisit|--x-arena-no-fanout-revisit|"
-     "--x-arena-no-lookahead|--x-arena-ties=id"},
+     "--x-arena-no-lookahead|--x-arena-ties=id|--x-arena-defer=0"},
     {"range-fold-needs-lower", "", "--range-fold=on|--range-fold=check"},
     {nullptr, "--lower ",
      "--lower-disable=sccp|--lower-disable=cse|--lower-disable=canonicalize|"

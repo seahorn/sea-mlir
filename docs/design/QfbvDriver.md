@@ -39,7 +39,9 @@ ran, URL-quoted.
 `--timeout S` bounds the whole run (300 s), `--rewrite-timeout`,
 `--check-timeout` and `--solve-timeout` each stage (default: what is
 left). These are wall limits, fine for a study; `--rlimit N` gives z3 a
-deterministic budget. `--keep DIR` keeps the intermediate files.
+deterministic budget. `--arena-defer=0` is handed to `sea-terms`: AC chains
+are opened level by level (Arena.md, "Deferral of AC chains"). `--keep DIR`
+keeps the intermediate files.
 `utils/sea-qfbv --agent` is the guide. A release installs it as
 `bin/sea-qfbv`, next to `sea-terms`; the Lean tools of cert mode come
 from the sea-arena-lean binary release, named by `--lean-bin` or
