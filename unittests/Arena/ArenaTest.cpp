@@ -38,8 +38,9 @@
 //    static_assert: this file would not build otherwise).
 // With one argument, a crash mode that must abort with `arena.<kind>`
 // (lit: `not --crash`): kill-used, replace-cycle (paranoid), replace-cycle-
-// default, replace-in-speculation, replace-unknown, hint-future,
-// kill-in-speculation, collect-in-speculation, export-tentative,
+// default, needs-cancel-wrong, needs-cancel-diff (its control
+// needs-cancel-ok does not abort), replace-in-speculation, replace-unknown,
+// hint-future, kill-in-speculation, collect-in-speculation, export-tentative,
 // setsort-conflict, import-factory. `fuzz [N]`: N random seeds (500).
 // `bench [N]` prints the import / export cost on a synthetic DAG of about
 // N / 3 Expr nodes (not run by lit; docs/design/Arena.md quotes it).
@@ -1638,6 +1639,182 @@ void testWordArith() {
   CHECK(!M.numVal64(xs[0], u), "numVal64 of an atom");
 }
 
+/// Machine::linDiff by its definition, in GMP and one path at a time: adds
+/// k * n to the coefficients of the leaves (\p coef) and the constant \p c
+void linOracle(rw::Machine &M, NodeId n, const mpz_class &k,
+               std::map<uint32_t, mpz_class> &coef, mpz_class &c) {
+  const Arena &A = M.arena();
+  mpz_class v;
+  if (M.numVal(n, v)) {
+    c = c + k * v;
+    return;
+  }
+  const Op op = A.op(n);
+  if (op == Op::BAdd) {
+    for (NodeId y : A.args(n))
+      linOracle(M, y, k, coef, c);
+    return;
+  }
+  if (op == Op::BSub || op == Op::BNeg) {
+    const bool sub = op == Op::BSub;
+    if (sub)
+      linOracle(M, A.arg(n, 0), k, coef, c);
+    linOracle(M, A.arg(n, sub), mpz_class(mpz_class(0L) - k), coef, c);
+    return;
+  }
+  if (op == Op::BMul) {
+    mpz_class p = k;
+    llvm::SmallVector<NodeId, 4> vars;
+    for (NodeId y : A.args(n))
+      if (M.numVal(y, v))
+        p = p * v;
+      else
+        vars.push_back(y);
+    if (vars.empty()) {
+      c = c + p;
+      return;
+    }
+    if (vars.size() == 1)
+      return linOracle(M, vars[0], p, coef, c);
+  }
+  coef[n.v] = coef[n.v] + k;
+}
+
+/// linDiff and linCancels on (a, b) against the oracle; returns t
+unsigned checkLinDiff(rw::Machine &M, NodeId a, NodeId b, unsigned w,
+                      const char *what) {
+  std::map<uint32_t, mpz_class> coef;
+  mpz_class c0(0L), t, c;
+  linOracle(M, a, mpz_class(1L), coef, c0);
+  linOracle(M, b, mpz_class(-1L), coef, c0);
+  auto mod = [&](const mpz_class &k) {
+    mpz_class r;
+    mpz_fdiv_r(r.get_mpz_t(), k.get_mpz_t(), pow2Of(w).get_mpz_t());
+    return r;
+  };
+  unsigned tz = w;
+  for (const auto &kv : coef) {
+    const mpz_class r = mod(kv.second);
+    if (r != 0)
+      tz = std::min<unsigned>(tz, mpz_scan1(r.get_mpz_t(), 0));
+  }
+  CHECK(M.linDiff(a, b, t, c), what << ": no difference at width " << w);
+  CHECK(t == (unsigned long)tz && c == mod(c0),
+        what << ": width " << w << ": t=" << t.to_string()
+             << " c=" << c.to_string() << ", expected t=" << tz
+             << " c=" << mod(c0).to_string());
+  CHECK(M.linCancels(a, b) == (tz == w),
+        what << ": linCancels is not t == w at width " << w);
+  return tz;
+}
+
+// linDiff in words (widths up to 64) and in GMP (above), and linCancels
+void testLinDiff() {
+  std::mt19937_64 rng(5);
+  unsigned cancel = 0, partial = 0;
+  for (unsigned w : {1u, 8u, 63u, 64u, 65u, 100u}) {
+    Arena A;
+    rw::Machine M(A);
+    const Sort S = Sort::bv(w);
+    const NodeId x = A.mk(Op::Atom, S, 0, {}), y = A.mk(Op::Atom, S, 1, {}),
+                 z = A.mk(Op::Atom, S, 2, {});
+    auto num = [&](const mpz_class &v) { return A.mkNum(v, w); };
+    auto app = [&](Op o, llvm::ArrayRef<NodeId> as) { return A.mkApp(o, as); };
+    // numerals written out of range: -3, 2^w + 5, 2^(w+70) + 1
+    const NodeId neg = num(mpz_class(-3L)),
+                 over = num(mpz_class(pow2Of(w) + mpz_class(5L))),
+                 wide = num(mpz_class(pow2Of(w + 70) + mpz_class(1L)));
+    CHECK(checkLinDiff(M, app(Op::BAdd, {x, neg, over}),
+                       app(Op::BAdd, {wide, x}), w, "numerals as written") == w,
+          "x cancels");
+    checkLinDiff(M, app(Op::BMul, {over, x}), app(Op::BMul, {neg, x}), w,
+                 "coefficients as written");
+    // a product with two numerals; one of numerals only; one of two variables
+    const NodeId three = num(mpz_class(3L)), four = num(mpz_class(4L));
+    CHECK(checkLinDiff(M, app(Op::BMul, {three, x, four}),
+                       app(Op::BMul, {num(mpz_class(12L)), x}), w,
+                       "two numerals") == w,
+          "3 * x * 4 - 12 * x cancels");
+    checkLinDiff(M, app(Op::BMul, {three, x, four}),
+                 app(Op::BMul, {three, four}), w, "numerals only");
+    checkLinDiff(M, app(Op::BMul, {three, x, y}), app(Op::BMul, {x, y}), w,
+                 "a product of two variables is a leaf");
+    // a shared sum, doubled w - 1 times (2^(w-1) paths): the coefficient of
+    // x and of y is 2^(w-1); doubled once more they cancel
+    NodeId s = app(Op::BAdd, {x, y, three});
+    for (unsigned i = 1; i < w; ++i)
+      s = app(Op::BAdd, {s, s});
+    mpz_class t, c;
+    const mpz_class half = pow2Of(w - 1);
+    CHECK(M.linDiff(s, num(mpz_class(0L)), t, c) &&
+              t == (unsigned long)(w - 1) && c == half,
+          "a shared sum at width " << w << ": t=" << t.to_string());
+    CHECK(!M.linCancels(s, num(mpz_class(0L))), "2^(w-1) * x does not cancel");
+    s = app(Op::BAdd, {s, s});
+    CHECK(M.linDiff(s, num(mpz_class(0L)), t, c) && t == (unsigned long)w &&
+              c == 0 && M.linCancels(s, num(mpz_class(0L))),
+          "2^w * x cancels at width " << w);
+    // random linear terms, and each against itself in another shape
+    std::vector<NodeId> ns{x, y, z, neg, over, wide, three, four};
+    auto pick = [&] { return ns[rng() % ns.size()]; };
+    for (unsigned i = 0; i < 24; ++i) {
+      const NodeId a = pick(), b = pick(), d = pick();
+      switch (rng() % 5) {
+      case 0:
+        ns.push_back(app(Op::BSub, {a, b}));
+        break;
+      case 1:
+        ns.push_back(app(Op::BNeg, {a}));
+        break;
+      case 2:
+        ns.push_back(app(Op::BMul, {ns[3 + rng() % 5], a, ns[3 + rng() % 5]}));
+        break;
+      default:
+        ns.push_back(app(Op::BAdd, {a, b, d}));
+        break;
+      }
+    }
+    for (unsigned i = 0; i < 200; ++i) {
+      const NodeId a = pick(), b = pick(), d = pick();
+      const unsigned tz = checkLinDiff(M, a, b, w, "random");
+      partial += tz > 0 && tz < w;
+      // (a + b) - d against b - (d - a)
+      cancel += checkLinDiff(M, app(Op::BSub, {app(Op::BAdd, {a, b}), d}),
+                             app(Op::BSub, {b, app(Op::BSub, {d, a})}), w,
+                             "reshaped") == w;
+    }
+    const NodeId other = A.mk(Op::Atom, Sort::bv(w + 1), 3, {});
+    CHECK(!M.linDiff(x, other, t, c) && !M.linCancels(x, other),
+          "no difference of two widths");
+  }
+  CHECK(cancel == 6 * 200, "a - a cancels (" << cancel << " of 1200)");
+  CHECK(partial > 0, "no random pair had 0 < t < w");
+  llvm::outs() << "test: lindiff ok\n";
+}
+
+/// A diff lemma that proves every pair whose difference is c mod 2^t (no
+/// test that it cancels), flagged needsCancel or not, and a ne lemma that
+/// cites it, flagged.
+void needsCancelRules(rw::RuleSet &rs, bool diffFlag, bool withNe) {
+  auto lemma = [&](const char *name, FactKind k, rw::Asm a, bool flag) {
+    rw::RuleDef r;
+    r.name = name;
+    r.root = Op::NumOps;
+    r.lemma = k;
+    r.cls = "lin";
+    r.code = a.take();
+    r.needsCancel = flag;
+    rs.rules.push_back(std::move(r));
+  };
+  lemma("t.mod", FactKind::Diff,
+        rw::Asm().lindiff(0, 1, 0, 1).conclDiff(0, 1, 1), diffFlag);
+  if (withNe)
+    lemma("t.ne", FactKind::Ne,
+          rw::Asm().factDiff(0, 1, 0).iconst(1, 0).ine(0, 1).conclNe(0, 1),
+          true);
+  rs.finish();
+}
+
 // The rule engine (Machine.hh): candidates that a scheduler rejects leave
 // no trace (Expr, keys, log); the port policy reaches a fixpoint in the
 // arena; the rule file is stable; fanout events.
@@ -2051,6 +2228,27 @@ int crash(llvm::StringRef mode) {
     ExprFactory f, g;
     ExprBridge B(A, f);
     B.import(bv(g, "x", 8));
+  } else if (mode == "needs-cancel-wrong") {
+    // t.mod proves x - y, which does not cancel, and is flagged needsCancel:
+    // check mode runs it and compares
+    rw::RuleSet rs;
+    needsCancelRules(rs, /*diffFlag=*/true, /*withNe=*/false);
+    rw::Machine M(A);
+    M.setRules(&rs);
+    M.setCheck(true);
+    const NodeId ab[] = {A.mk(Op::Atom, Sort::bv(8), 0, {}),
+                         A.mk(Op::Atom, Sort::bv(8), 1, {})};
+    Firing top;
+    FactId id(0);
+    llvm::SmallVector<mpz_class, 2> ints;
+    M.prove(top, FactKind::Diff, ab, id, ints);
+  } else if (mode == "needs-cancel-diff") {
+    // t.ne is flagged, the diff lemma it cites is not
+    rw::RuleSet rs;
+    needsCancelRules(rs, /*diffFlag=*/false, /*withNe=*/true);
+  } else if (mode == "needs-cancel-ok") {
+    rw::RuleSet rs;
+    needsCancelRules(rs, /*diffFlag=*/true, /*withNe=*/true);
   } else if (mode == "setsort-conflict") {
     NodeId a = A.mk(Op::Opaque, Sort::unknown(), 0, {x});
     NodeId b = A.mk(Op::Opaque, Sort::unknown(), 1, {x});
@@ -2490,6 +2688,7 @@ int main(int argc, char **argv) {
   testLog();
   testRules();
   testWordArith();
+  testLinDiff();
   testFacts();
   testFactsDry();
   testDropDefs();

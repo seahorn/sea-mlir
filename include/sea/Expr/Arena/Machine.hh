@@ -260,6 +260,11 @@ struct RuleDef {
   /// the machine option that enables the rule in search (empty: always);
   /// the checker replays it either way
   std::string option;
+  /// a lemma program over two nodes that can only succeed if the variables of
+  /// their linear difference cancel (Machine::linCancels): prove() does not
+  /// run it otherwise. Search side only: not in the rule file; check mode
+  /// runs it and compares.
+  bool needsCancel = false;
   /// the obligation status (P3b, utils/arena-obligations.py): the status
   /// recorded for this rule's obligation hash, "unproved" when none is
   /// recorded or the program changed since; empty for a builtin
@@ -693,6 +698,9 @@ public:
   /// other node a leaf x_k by identity); t = min(w, tz(c_k)). False unless
   /// a and b are bit-vectors of one known width.
   bool linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c);
+  /// linDiff's t is the width: the difference is a numeral. Stops at the
+  /// first leaf that does not cancel.
+  bool linCancels(NodeId a, NodeId b);
   /// The leaves of the bvadd \p s read through nested bvadds (every
   /// argument that is neither a bvadd nor a numeral, once) if there are at
   /// most \p cap: true, \p out holds them in no fixed order (valid until
