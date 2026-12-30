@@ -937,7 +937,7 @@ rw::RuleSet replayRules(const char *follow, rw::BuiltinFn fn) {
     r.cls = "test";
     r.builtin = b;
     r.builtinName = name;
-    r.wakeAny = true;
+    r.wakeAny = r.wakeStale = true;
     rs.rules.push_back(std::move(r));
   };
   add("t.sub", Op::BSub, tSub);
@@ -1221,6 +1221,50 @@ uint64_t deepRunVisits(unsigned n, uint64_t &fired) {
   VERIFY(A);
   fired = R.stats().fired;
   return sched.rankVisits();
+}
+
+/// A rewrite far below an argument changes its term key and so its place in
+/// the order, with no patch of the argument itself: the users whose rules read
+/// the order are woken all the same. The pairs x + y are shared by the group
+/// phase, after every node was tried; the xor over them is four levels up.
+void testStaleOrder() {
+  unsigned moved = 0;
+  for (unsigned k = 0; k < 8; ++k) {
+    Arena A;
+    A.setParanoid(true);
+    uint64_t names = 100 * k;
+    auto atom = [&] { return A.mk(Op::Atom, Sort::bv(8), names++, {}); };
+    const NodeId x = atom(), y = atom(), w = atom();
+    llvm::SmallVector<NodeId, 6> before;
+    for (unsigned i = 0; i < 6; ++i) {
+      NodeId t = A.mkApp(Op::BAdd, {x, y, atom(), atom()});
+      t = A.mkApp(Op::BUDiv, {t, w});
+      t = A.mkApp(Op::BUDiv, {w, t});
+      before.push_back(A.mkApp(Op::BUDiv, {t, w}));
+    }
+    llvm::sort(before, [&](NodeId a, NodeId b) { return A.termLess(a, b); });
+    A.addRoot(A.mkApp(Op::BUlt, {A.mkApp(Op::BXor, before), w}));
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.run();
+    VERIFY(A);
+    CHECK(R.stats().groupsFired > 0, "stale order: no group fired");
+    const NodeId sum = A.arg(A.root(0), 0);
+    CHECK(A.op(sum) == Op::BXor && A.arity(sum) == 6, "stale order: the xor");
+    moved += !llvm::equal(A.args(sum), before);
+    for (unsigned i = 0; i + 1 < A.arity(sum); ++i)
+      CHECK(A.termLess(A.arg(sum, i), A.arg(sum, i + 1)),
+            "stale order: round " << k << ": argument " << i
+                                  << " is out of order");
+    rw::DagScheduler again;
+    rw::Rewriter R2(A, rw::bvSliceDag(), again);
+    R2.run();
+    CHECK(R2.stats().fired == 0, "stale order: round "
+                                     << k << ": a second run fires "
+                                     << R2.stats().fired << " steps");
+  }
+  CHECK(moved > 0, "stale order: no round changed the order");
+  llvm::outs() << "test: stale order ok\n";
 }
 
 void testQueue() {
@@ -1567,6 +1611,7 @@ int main() {
   testLookahead();
   testLookaheadReplay();
   testQueue();
+  testStaleOrder();
   testTermTies();
   testRuleCost();
   testCmpRefl();

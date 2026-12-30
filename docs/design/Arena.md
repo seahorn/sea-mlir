@@ -989,12 +989,14 @@ Wake table: for each rule, the operators of the nodes its program tests
 at depth 1 (`wake1`) and of the depth-1 nodes whose own arguments it
 tests (`wake2`), derived from `op` and `num` instructions on registers
 read through `arg` / `argi` / `elem`; `same`, the negative tests and
-`keylt` set `wakeAny`. Builtins declare theirs (the AC rules wake on any
+`keylt` set `wakeAny` (`keylt` also `wakeStale`: "Structural order
+keys"). Builtins declare theirs (the AC rules wake on any
 argument change, since sorting depends on the argument's identity). When
 `replace(a, b)` patches a user u, u is woken if its operator's rules test
 b's operator at depth 1 (or wake on any change), and u's users if they
 test u's operator at depth 2. A hashcons merge wakes every user of each
-survivor. Stale term keys wake too ("Structural order keys").
+survivor. Stale term keys wake the users whose rules set
+`wakeStale`.
 
 Fanout events: `Arena::setFanoutWatch(1, sink)` reports nodes whose
 fanout drops to 1 through a kill, not counting the kills that end a
@@ -1766,8 +1768,17 @@ Stale events. A term key can change while a node keeps its arguments (a
 rewrite deep below), so the order of its users' arguments can change
 without a patch of theirs. `Arena::setStaleWatch` reports each node whose
 cached key goes stale, and the engine wakes its users whose rules read
-the order (`wakeAny`). A node whose key was stale already is not reported
-again.
+the order, a fact, or more than two levels (`wakeStale`: `keylt`, the
+fact instructions, a `wakeAny` program of depth above 2 or with
+`lindiff`, and every `wakeAny` builtin). The operators whose rules read at
+most two levels and no order (`not`, `ite`, `=>` and `concat`) are left
+out: a patch wakes two levels of users itself. This covers what the
+rules read, not all that a costing reads: the order component and the
+ranks of a rejected candidate's view can change by a rewrite deeper
+below, and no wake follows from that at these operators ("Revisiting
+rejected candidates", what is not covered). A node whose key was stale
+already is not reported again. Test: `sea-arena-dag-test` (`stale
+order`).
 
 What still uses ids: nothing that a term depends on. Ids decide among
 nodes of one term (the `hashcons` survivor, the `mkShared` hit, the

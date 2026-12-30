@@ -318,6 +318,10 @@ struct RuleDef {
   // (or wakeAny); a change below an argument of op Y if bit Y of wake2 is.
   uint64_t wake1 = 0, wake2 = 0;
   bool wakeAny = false;
+  // the root wakes when the term key of an argument changed by a rewrite
+  // below it: a rule that reads the term order, more than two levels, or a
+  // fact, and every builtin of wakeAny (implies wakeAny)
+  bool wakeStale = false;
   unsigned depth = 0;    ///< deepest argument level the program reads
   unsigned nodeRegs = 0; ///< node registers the match writes (bind)
   size_t rhsStart = 0;   ///< the first right-hand-side instruction
@@ -1222,6 +1226,7 @@ Potential potentialOf(const Arena &A, NodeCost cost);
 struct OpWake {
   uint64_t w1[size_t(Op::NumOps)] = {}, w2[size_t(Op::NumOps)] = {};
   bool any[size_t(Op::NumOps)] = {};
+  bool stale[size_t(Op::NumOps)] = {}; ///< RuleDef::wakeStale
 };
 OpWake opWake(const RuleSet &rs);
 

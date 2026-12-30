@@ -1624,7 +1624,7 @@ struct TableBuilder {
     r.builtinName = bname;
     r.labels = std::move(labels);
     r.wake1 = wake1;
-    r.wakeAny = wakeAny;
+    r.wakeAny = r.wakeStale = wakeAny;
     rs.rules.push_back(std::move(r));
   }
 };

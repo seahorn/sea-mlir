@@ -410,7 +410,8 @@ void RuleSet::finish() {
                                " names no premise of that kind and arity");
       if (I.code == Code::FactNe || I.code == Code::FactDiff ||
           I.code == Code::FactRange)
-        r.wakeAny = true; // a fact may become provable after any change
+        r.wakeAny = r.wakeStale =
+            true; // a fact may become provable after any change
       const uint8_t *x = I.x;
       switch (I.code) {
       case Code::Arg:
@@ -450,9 +451,11 @@ void RuleSet::finish() {
       case Code::NSame:
       case Code::NotOp:
       case Code::OpIn2:
-      case Code::KeyLt:
-        // node identity, negative and order tests: any change may matter
+        // node identity and negative tests: any change may matter
         r.wakeAny = true;
+        break;
+      case Code::KeyLt: // the term order: also a key that changed below
+        r.wakeAny = r.wakeStale = true;
         break;
       case Code::Mk:
       case Code::MkNum:
@@ -463,6 +466,14 @@ void RuleSet::finish() {
         break;
       }
     }
+    // the engine wakes two levels of users of a changed node; a program that
+    // reads deeper (lindiff: the linear cone) learns of a change below by
+    // the stale term keys
+    const bool deep = r.depth > 2 || llvm::any_of(r.code, [](const Instr &I) {
+                        return I.code == Code::LinDiff;
+                      });
+    if (r.wakeAny && deep)
+      r.wakeStale = true;
     if (results != 1)
       fatalArena("rule", r.name + (lemma ? ": exactly one conclusion"
                                          : ": exactly one result"));
@@ -1875,6 +1886,7 @@ OpWake opWake(const RuleSet &rs) {
     w.w1[size_t(r.root)] |= r.wake1;
     w.w2[size_t(r.root)] |= r.wake2;
     w.any[size_t(r.root)] |= r.wakeAny;
+    w.stale[size_t(r.root)] |= r.wakeStale;
   }
   return w;
 }
@@ -1915,7 +1927,7 @@ void Rewriter::flushStaleEvents() {
       continue;
     for (auto [u, slot] : m_A.users(x)) {
       (void)slot;
-      if (m_A.alive(u) && m_wake.any[size_t(m_A.op(u))]) {
+      if (m_A.alive(u) && m_wake.stale[size_t(m_A.op(u))]) {
         ++m_stats.woken;
         m_sched.woken(m_A, u);
       }
