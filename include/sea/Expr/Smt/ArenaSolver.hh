@@ -46,13 +46,14 @@
 
 namespace sea::solver {
 
-/// Sets \p config's z3 tactic and z3DivRemI for the z3 solve of \p roots under
-/// the tactic \p name: aig is (then bit-blast aig sat), bitblast (then
-/// bit-blast sat), postblast z3's qfbv stage after the bit-blast (solve-eqs,
-/// aig, sat; no preamble). z3's bit-blaster refuses the SMT-LIB divisions and
-/// remainders, so with one in the roots these three get z3's internal
-/// operators (z3DivRemI). default is z3's own tactic (z3Tactic empty), any
-/// other name a tactic expression, as given: both with the SMT-LIB operators
+/// Sets \p config's z3 tactic, z3BlastNative and z3NeedsDivRemOps for the z3
+/// solve of \p roots under the tactic \p name: aig is (then bit-blast aig sat),
+/// bitblast (then bit-blast sat), postblast z3's qfbv stage after the
+/// bit-blast (solve-eqs, aig, sat; no preamble). These three get the query by
+/// the operators z3's bit-blaster has a circuit for (z3BlastNative): no
+/// simplify comes first, and it refuses the SMT-LIB divisions. default is
+/// z3's own tactic (z3Tactic empty), any other name a tactic expression, as
+/// given: both with the SMT-LIB operators
 void setQfbvTactic(SolverConfig &config, llvm::StringRef name,
                    llvm::ArrayRef<expr::Expr> roots);
 

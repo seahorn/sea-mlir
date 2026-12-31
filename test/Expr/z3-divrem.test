@@ -1,8 +1,9 @@
-// A division or remainder reaches z3's bit-blaster as z3's internal operator
-// (bvudiv_i, ...) with the zero divisor as an ite, and no simplify comes
-// first (docs/design/QfbvDriver.md, "The z3 tactic"). unittests/Z3DivRem:
-// probe is the check to look at after a z3 bump; meaning compares with
-// SMT-LIB's definition computed without z3.
+// z3's bit-blaster gets a query by the operators it has circuits for: a
+// division or remainder as z3's internal operator (bvudiv_i, ...) with the
+// zero divisor as an ite, bvult by bvule and so on; no simplify comes first
+// (docs/design/QfbvDriver.md, "The z3 tactic"). unittests/Z3DivRem: probe is
+// the check to look at after a z3 bump, then native and circuit; meaning
+// compares with SMT-LIB's definition computed without z3.
 REQUIRES: z3
 RUN: sea-z3-divrem-test 2>&1 | FileCheck %s
 CHECK: test: probe ok
@@ -11,6 +12,8 @@ CHECK: test: form ok
 CHECK: test: meaning ok
 CHECK: test: models ok
 CHECK: test: sharing ok
+CHECK: test: native ok
+CHECK: test: circuit ok
 CHECK: test: text ok
 CHECK: failures: 0
 

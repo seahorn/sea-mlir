@@ -98,14 +98,17 @@ struct SolverConfig {
   /// the factory sets it, makes z3 build the solver, and restores the old
   /// value, so no other solver sees it. Not applied by setLimits.
   std::string z3Tactic;
-  /// z3: bit-vector divisions and remainders are given to z3 as its internal
-  /// operators (bvudiv_i, ...) with the zero divisor as an ite
-  /// (ExprToZ::Options::divRemI), for a tactic that starts with bit-blast
-  /// (setQfbvTactic). A z3 that does not know or does not bit-blast them is a
-  /// diag::error (<kindPrefix>z3-divrem), null solver
-  bool z3DivRemI = false;
-  /// z3: test hook (sea-vc and sea-terms --z3-plant-divrem): with z3DivRemI,
-  /// take that error path as if this z3 refused the operators
+  /// z3: bit-vector terms are given to z3 by operators its bit-blaster has a
+  /// circuit for (ExprToZ::Options::blastNative), for a tactic that starts
+  /// with bit-blast (setQfbvTactic)
+  bool z3BlastNative = false;
+  /// z3: with z3BlastNative, the query has a division or remainder: a z3
+  /// that does not know or does not bit-blast its internal operators for
+  /// them is a diag::error (<kindPrefix>z3-divrem), null solver
+  bool z3NeedsDivRemOps = false;
+  /// z3: test hook (sea-vc and sea-terms --z3-plant-divrem): with
+  /// z3NeedsDivRemOps, take that error path as if this z3 refused the
+  /// operators
   bool z3PlantDivRem = false;
   /// z3: sat.euf=true for this solver only (the same way; SeaHorn sets it
   /// with the `sat` tactic)

@@ -90,11 +90,11 @@ Z3OpSupport z3ProbeBitBlastOps(llvm::ArrayRef<const char *> ops,
                                std::string &err);
 
 /// False, with the reason in \p err, when z3 refuses one of bvudiv_i,
-/// bvurem_i, bvsdiv_i, bvsrem_i and bvsmod_i (SolverConfig::z3DivRemI). A
-/// probe without an answer is no refusal (the solve shows what z3 does) and
+/// bvurem_i, bvsdiv_i, bvsrem_i and bvsmod_i (SolverConfig::z3NeedsDivRemOps).
+/// A probe without an answer is no refusal (the solve shows what z3 does) and
 /// is made again at the next call; an answer is kept for the process.
 /// \p plant: test hook, probe bvudiv, which the bit-blaster refuses
-bool z3CheckDivRemI(std::string &err, bool plant = false);
+bool z3CheckDivRemOps(std::string &err, bool plant = false);
 
 /// The global parameter tactic.qfbv.aig.max_memory (MB; z3's default
 /// unless set): z3's QF_BV tactic runs its steps after bit-blasting

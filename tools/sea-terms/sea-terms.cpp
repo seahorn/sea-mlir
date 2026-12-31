@@ -504,9 +504,9 @@ static cl::opt<std::string> z3Tactic(
              "postblast (z3's qfbv stage after the bit-blast: solve-eqs, aig, "
              "sat), default (z3's own: the qfbv "
              "tactic for a QF_BV query) or a z3 "
-             "tactic expression. aig, bitblast and postblast give z3 a "
-             "division or remainder as its internal operator (bvudiv_i, "
-             "...), with the zero divisor as an ite"),
+             "tactic expression. aig, bitblast and postblast give z3 the "
+             "query by operators its bit-blaster has circuits for (a division "
+             "as bvudiv_i, with the zero divisor as an ite)"),
     cl::init("aig"));
 
 static cl::opt<unsigned>
@@ -704,11 +704,13 @@ SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots. z3:
   --z3-tactic=aig|bitblast|postblast|default|<tactic> (aig): aig is
   (then bit-blast aig sat), bitblast (then bit-blast sat), postblast z3's
   qfbv stage after the bit-blast (solve-eqs, aig, sat); no
-  word-level preprocessing, the arena did it. z3's bit-blaster refuses
-  bvudiv / bvsdiv / bvurem / bvsrem / bvsmod: these three tactics give z3
-  its internal bvudiv_i, ..., with the zero divisor as an ite (only z3
-  gets them, no output file); a tactic expression gets the operators as
-  they are, so it starts with simplify when it bit-blasts them. default: z3's own (qfbv
+  word-level preprocessing, the arena did it. These three give z3 the
+  query by operators its bit-blaster has circuits for: bvule for bvult,
+  bvadd for bvsub, ..., a bvudiv / bvsdiv / bvurem / bvsrem / bvsmod
+  (which it refuses) as its internal bvudiv_i, ... with the zero divisor
+  as an ite. Only z3 gets them, no output file. A tactic expression gets
+  the operators as they are: start it with simplify for a division.
+  default: z3's own (qfbv
   for a QF_BV query). The default aig is for an input of the Boolean /
   bit-vector layer; any other gets z3's own tactic (solve.z3-tactic:
   default (non-bv input)); an explicit value is used as given. Yices and Bitwuzla: the default configuration. Limits: --rlimit=N (z3 only; deterministic: use

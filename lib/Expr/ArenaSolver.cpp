@@ -44,7 +44,9 @@ bool hasBvDivRem(llvm::ArrayRef<Expr> roots) {
 
 void setQfbvTactic(SolverConfig &config, llvm::StringRef name,
                    llvm::ArrayRef<Expr> roots) {
-  config.z3DivRemI = false;
+  config.z3BlastNative =
+      name == "aig" || name == "bitblast" || name == "postblast";
+  config.z3NeedsDivRemOps = config.z3BlastNative && hasBvDivRem(roots);
   if (name == "default")
     config.z3Tactic.clear();
   else if (name == "aig")
@@ -60,8 +62,6 @@ void setQfbvTactic(SolverConfig &config, llvm::StringRef name,
                       ":push_ite_bv true :blast_distinct true)";
   else
     config.z3Tactic = name.str();
-  if (name == "aig" || name == "bitblast" || name == "postblast")
-    config.z3DivRemI = hasBvDivRem(roots);
 }
 
 namespace {

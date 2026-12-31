@@ -101,27 +101,42 @@ function or sort gets z3's own default tactic instead (the bit-blaster
 cannot take it), and `solve.z3-tactic` says `default (non-bv input)`. An
 explicit `--z3-tactic` value is used as given, also on such an input.
 
-z3's bit-blaster refuses `bvudiv`, `bvsdiv`, `bvurem`, `bvsrem` and
-`bvsmod` ("you must simplify the goal before applying bit-blasting"). It
-takes z3's internal forms of them, `bvudiv_i` and so on, which have no
-meaning for a zero divisor. z3's rewriter makes those, but a `simplify` in
-front of the bit-blast also rewrites the rest of the query again. So under
-`aig`, `bitblast` and `postblast` the marshaller gives z3 the internal
-forms itself, with SMT-LIB's value for a zero divisor as an `ite`
-(`SolverConfig::z3DivRemI`):
+The bit-blaster (`bit_blaster_rewriter.cpp` in z3 5.5.0) has circuits for
+some bit-vector operators only, which matters without a `simplify` in front:
+
+- It refuses `bvudiv`, `bvsdiv`, `bvurem`, `bvsrem` and `bvsmod` ("you must
+  simplify the goal before applying bit-blasting"). It takes z3's internal
+  forms, `bvudiv_i` and so on, which have no meaning for a zero divisor.
+- `bvult`, `bvsub`, `zero_extend` and others it rewrites after their
+  arguments are blasted. That rewrites the bits of the arguments too, so a
+  circuit another term also uses is in the result twice.
+
+z3's `simplify` removes both kinds, and also rewrites the rest of the query
+again, which would hide what the arena's output is worth. So under `aig`,
+`bitblast` and `postblast` the marshaller gives z3 only operators the
+bit-blaster has a circuit for (`SolverConfig::z3BlastNative`):
 
 | operator | given to z3 |
 |---|---|
 | `(bvudiv x y)` | `(ite (= y 0) ones (bvudiv_i x y))` |
 | `(bvurem x y)` | `(ite (= y 0) x (bvurem_i x y))` |
-| `(bvsdiv x y)` | `(ite (= y 0) (ite (bvslt x 0) 1 ones) (bvsdiv_i x y))` |
+| `(bvsdiv x y)` | `(ite (= y 0) (ite (bvsle 0 x) ones 1) (bvsdiv_i x y))` |
 | `(bvsrem x y)`, `(bvsmod x y)` | `(ite (= y 0) x (bvsrem_i x y))`, `bvsmod_i` |
+| `(bvult x y)`, `(bvugt x y)`, `(bvuge x y)` | `(not (bvule y x))`, `(not (bvule x y))`, `(bvule y x)` |
+| `(bvslt x y)`, `(bvsgt x y)`, `(bvsge x y)` | the same with `bvsle` |
+| `(bvneg x)` | `(bvmul ones x)` |
+| `(bvsub x y)` | `(bvadd x (bvmul ones y))` |
+| `((_ zero_extend k) x)` | `(concat 0 x)` |
+| `bvnand`, `bvnor`, `bvxnor` | `bvnot` of `bvand`, `bvor`, `bvxor` |
 
-A divisor that is a nonzero numeral needs no `ite`. Only z3 gets these
-terms: the arena, the certificate log, term files and printed SMT-LIB have
-the SMT-LIB operators, and `solve.z3-tactic` does not show the difference.
-z3's own tactic (`default`) and a tactic expression get the SMT-LIB
-operators. So the forms with z3's rewriter in front are tactic expressions:
+A divisor that is a nonzero numeral needs no `ite`. The multiplier has a case
+for the factor `ones` (-1), so a negation is one adder. In one run on 33 sea-vc
+queries, `(bvadd (bvnot x) 1)` and `(bvnot (bvadd x ones))` gave bit-blasted
+queries of about the same size and answered fewer. Only z3 gets these terms:
+the arena, the certificate log, term files and printed SMT-LIB have the SMT-LIB
+operators, and `solve.z3-tactic` does not show the difference. z3's own tactic
+(`default`) and a tactic expression get the SMT-LIB operators. So the forms
+with z3's rewriter in front are tactic expressions:
 
 | name | with z3's `simplify` in front |
 |---|---|
@@ -136,14 +151,24 @@ limit) is no refusal, and the solve goes on. `test/Expr/z3-divrem.test`
 checks the pinned z3, that error (planted), and each form against the SMT-LIB
 definition.
 
-The `simplify` is not redundant after the arena, though. On 41 queries that
-keep a division after the rewrite (18 sea-vc queries, 23 of SMT-LIB; 10 s
-limit, pinned z3), the answers agree, and the form with `simplify` in front
-answers all that the internal form answers and 7 more under `aig`, 6 more
-under `postblast`. On two sea-vc queries looked at, the bit-blasted
-query is 2.2 and 2.7 times larger without `simplify`; `simplify` in front of
-the internal form gives the same size as in front of the SMT-LIB form, so
-the difference is z3's rewriting of the rest of the query, not the operators.
+Measured on 120 queries rewritten by the arena (all 70 sea-vc queries of the
+set, and 50 of its 157 SMT-LIB files: those with a division first, then what
+ran in the time available; 3 more files that hit the 60 s wall limit are left
+out; 10 s limit, one run, pinned z3): the operators above against the former
+tactics, which gave z3 the SMT-LIB operators, with `simplify` in front for a
+division. The answers agree. Answered, former -> now:
+
+| queries | `aig` | `postblast` |
+|---|---|---|
+| sea-vc, no division (54) | 41 -> 44 | 42 -> 42 |
+| sea-vc, division (16) | 9 -> 11 | 9 -> 10 |
+| SMT-LIB, no division (28) | 6 -> 8 | 5 -> 8 |
+| SMT-LIB, division (22) | 9 -> 10 | 9 -> 8 |
+| time on those both answer | 162 -> 158 s | 149 -> 136 s |
+
+One query that the former tactic answers is lost under `aig`, three under
+`postblast`. On the 16 sea-vc queries with a division, those both answer
+take longer than with `simplify` in front: 37 -> 45 s and 30 -> 36 s.
 
 Nothing else is needed for QF_BV: the bit-blaster takes `ite` on
 bit-vectors and every other operator of the term format, and the `sat`
@@ -209,6 +234,9 @@ converter's. Answered out of 435:
 | z3, `bitblast` | 243 | 185 solve, 7 rewrite timeouts |
 | z3, `aig` | 243 | 185 solve, 7 rewrite timeouts |
 | z3, `default` (qfbv) | 281 | 150 solve, 4 rewrite timeouts |
+
+The `bitblast` and `aig` numbers here and below are from before z3 got only
+operators its bit-blaster has a circuit for ("The z3 tactic").
 
 On the 219 files all four answered, the sums of the solve stage are
 391 s (cert: bit-blasting in Lean, CaDiCaL, the LRAT check), 266 s
@@ -366,8 +394,9 @@ which the arena replaces), that is, its stage from the bit-blast on,
 :push_ite_bv true :blast_distinct true)`, with `sat` for z3's parallel
 `psat` (the same unless `parallel.enable`); it omits qfbv's equality-only
 branch (bv1-blast, smt) and its `aig.max_memory` guard, so
-`--z3-aig-max-memory` does not gate these steps. A division or remainder
-goes to z3 in its internal form ("The z3 tactic" above).
+`--z3-aig-max-memory` does not gate these steps. z3 gets
+the query by the operators its bit-blaster has circuits for ("The z3
+tactic" above).
 `--z3-tactic=aig|bitblast|default|<tactic>` replaces it (`aig` and
 `bitblast` as in the table above; `default` is z3's own, preamble
 included). The name `postblast` is also taken by `sea-terms --z3-tactic`;

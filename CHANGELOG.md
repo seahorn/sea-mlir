@@ -24,15 +24,17 @@
   `sea-vc --x-arena-no-group-fixpoint` with `--x-arena-compare`) gives the
   order of v0.15.0 (docs/design/Arena.md, "Group phases to a fixpoint").
 - `sea-terms --solve=z3`, `sea-qfbv --mode=z3` and `sea-vc --solver=arena`:
-  the tactics `aig`, `bitblast` and `postblast` no longer start with z3's
-  `simplify` when the query has a division or remainder. z3 gets its
-  internal operators (`bvudiv_i`, ...) with the zero divisor as an `ite`
-  instead, which its bit-blaster takes. `solve.z3-tactic` shows the tactic
-  without `simplify`. Answers do not contradict the old ones, but
-  division queries are often slower and fewer finish within a limit: of 41
-  measured queries, 7 fewer under `aig` and 6 fewer under `postblast` in
-  10 s. The previous form is a tactic expression:
-  `--z3-tactic='(then simplify bit-blast aig sat)'` for `aig`,
+  the tactics `aig`, `bitblast` and `postblast` give z3 the query by the
+  operators its bit-blaster has circuits for (`bvule` for `bvult`, `bvadd`
+  for `bvsub`, ...), a division or remainder as z3's internal `bvudiv_i`,
+  ... with the zero divisor as an `ite`. They no longer start with z3's
+  `simplify` when the query has a division or remainder, and
+  `solve.z3-tactic` shows the tactic without it. Answers do not contradict
+  the old ones; of 120 measured queries (one run), 73 instead of 65 are
+  answered in 10 s under `aig` and 68 instead of 65 under `postblast`, a few
+  are lost, and some sea-vc queries with a division take longer.
+  `solve.rlimit-count` changes. The form with `simplify` first is a tactic
+  expression: `--z3-tactic='(then simplify bit-blast aig sat)'` for `aig`,
   `'(then simplify bit-blast sat)'` for `bitblast`; for `postblast` see
   docs/design/QfbvDriver.md, "The z3 tactic". A z3 that does not take the
   internal operators is the error `terms.z3-divrem` / `vc.z3-divrem`.

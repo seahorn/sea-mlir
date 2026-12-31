@@ -233,7 +233,7 @@ public:
                           bool warn = true) override {
     expr::ExprVector asserts;
     m_solver->assertions(std::back_inserter(asserts));
-    if (m_zctx->divRemI()) {
+    if (m_zctx->blastNative()) {
       // z3's internal operators stay out of the text (they are not SMT-LIB):
       // the read-back has the SMT-LIB operators, printed by a plain context
       z3_solver_impl plain(m_efac);

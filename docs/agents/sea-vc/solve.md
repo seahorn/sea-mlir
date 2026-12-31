@@ -20,11 +20,10 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
                                  #   assertions rewritten by the arena (the
                                  #   pipeline of sea-terms --rewrite=dag),
                                  #   then z3 with the tactic postblast (z3's
-                                 #   qfbv stage from the bit-blast on; a
-                                 #   division or remainder goes to z3 as its
-                                 #   internal operator, the zero divisor as
-                                 #   an ite (many division queries are
-                                 #   slower than with z3's simplify first));
+                                 #   qfbv stage from the bit-blast on, no
+                                 #   simplify first; z3 gets the query by
+                                 #   operators its bit-blaster has circuits
+                                 #   for, a division as bvudiv_i, ...);
                                  #   --z3-tactic=aig|bitblast|default|
                                  #   <tactic> replaces it. A query
                                  #   outside the Boolean / bit-vector layer

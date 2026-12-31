@@ -262,7 +262,7 @@ Z3OpSupport z3ProbeBitBlastOps(llvm::ArrayRef<const char *> ops,
   return blasted ? Z3OpSupport::Yes : Z3OpSupport::Unknown;
 }
 
-bool z3CheckDivRemI(std::string &err, bool plant) {
+bool z3CheckDivRemOps(std::string &err, bool plant) {
   err.clear();
   if (plant)
     return z3ProbeBitBlastOps({"bvudiv"}, err) != Z3OpSupport::No;
