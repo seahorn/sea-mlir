@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.15.1
+
+A patch release (docs/Release.md, "Version numbers of the 0.x preview")
+with the pins of 0.15.0: LLVM/MLIR `3ef8b8cd3ba3`, z3 5.5.0, Bitwuzla
+0.11.1, Yices 2.8.0 and the bundle's SeaHorn. For users of 0.15.0: the
+arena rewriter is faster; it flattens a chain of one operator at its top
+and runs its group phases to a fixpoint; and under the z3 tactics `aig`,
+`bitblast` and `postblast`, z3 gets only operators its bit-blaster has
+circuits for. Fix: the Python reference checker of certificate logs accepts
+valid certificates that it rejected. No sat or unsat answer changes; within
+a time limit, other queries can end as unknown than before. No option is
+removed. Known loss: chains of `and`, `or`, `bvand` or `bvor` with a repeated
+term can lose sharing, so the rewritten query is larger than it needs to be,
+and still equivalent. `--arena-defer=0` avoids it in `sea-terms` and
+`sea-qfbv`; `sea-vc --solver=arena` has no such option
+([issue #427](https://github.com/seahorn/sea-mlir/issues/427)). Some output
+formats change; the entries under "Changes that affect parsers of the
+output" list them.
 
 ### Changes that affect parsers of the output
 
@@ -38,6 +55,20 @@
   `'(then simplify bit-blast sat)'` for `bitblast`; for `postblast` see
   docs/design/QfbvDriver.md, "The z3 tactic". A z3 that does not take the
   internal operators is the error `terms.z3-divrem` / `vc.z3-divrem`.
+
+### Changes
+
+- The arena rewriter is faster: it costs steps, orders its queue and decides
+  differences of sums with less work, and a changed term key wakes only the
+  rules that read it. These changes leave the output and the certificates as
+  they were; the two changes of the order of steps are listed above.
+- Fix: the Python reference checker of certificate logs
+  (`sea-arena-check`) accepts valid steps that it rejected: an `ac` step
+  whose witness lists one term that is itself a node of the operator; an
+  `ac` step of `and` or `or` that needs x and not x where x is a node that
+  the flattening opened; and `cmp.slice` and `cmp.range` steps over a view
+  that the log had proved constant. The Lean checker has the complement law
+  for terms only; a step that needs an opened node goes to its fallback.
 
 ## 0.15.0
 
