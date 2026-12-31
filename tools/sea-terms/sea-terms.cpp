@@ -378,6 +378,40 @@ static cl::opt<bool> arenaKeepProbes(
              "A/B switch)"),
     cl::init(true));
 
+static cl::opt<bool> arenaNoLookahead(
+    "arena-no-lookahead", cl::Hidden,
+    cl::desc("With --rewrite: no lookahead (SchedTuning::lookahead)"),
+    cl::init(false));
+static cl::opt<bool> arenaNoGroupFixpoint(
+    "arena-no-group-fixpoint", cl::Hidden,
+    cl::desc("With --rewrite=dag: visit the Boolean layer after every group "
+             "phase, not only when a phase fires nothing "
+             "(SchedTuning::groupFixpoint; untuned; docs/design/Arena.md, "
+             "\"Group phases to a fixpoint\")"),
+    cl::init(false));
+static cl::opt<unsigned> arenaDefer(
+    "arena-defer", cl::Hidden,
+    cl::desc("With --rewrite: chains of one AC operator flattened at their "
+             "top, 0 off, 1 and / or, 2 every AC operator (default 2 with "
+             "--rewrite=dag, untuned; 0 with port; docs/design/Arena.md, "
+             "\"Deferral of AC chains\")"),
+    cl::init(arena::rw::kDefaultDefer));
+static cl::opt<bool> reportPhases(
+    "report-phases", cl::Hidden,
+    cl::desc("With --rewrite: the lines rewrite.phases (seconds per phase) "
+             "and rewrite.work (the engine's counters)"),
+    cl::init(false));
+static cl::opt<bool> arenaNoRevisit(
+    "arena-no-revisit", cl::Hidden,
+    cl::desc("With --rewrite: no revisits of rejected candidates "
+             "(SchedTuning::revisit)"),
+    cl::init(false));
+static cl::opt<bool> arenaNoFanoutRevisit(
+    "arena-no-fanout-revisit", cl::Hidden,
+    cl::desc("With --rewrite: no revisits on fanout changes "
+             "(SchedTuning::fanoutRevisit)"),
+    cl::init(false));
+
 static cl::opt<bool> arenaCheckGain(
     "arena-check-gain", cl::Hidden,
     cl::desc("With --rewrite: the engine's check mode (Rewriter::"
@@ -455,18 +489,24 @@ static cl::opt<uint64_t>
                     "0: none)"),
            cl::init(0));
 
+static cl::opt<bool> z3PlantDivRem(
+    "z3-plant-divrem", cl::Hidden,
+    cl::desc("Test only: act as if z3 refused its internal division "
+             "operators"));
+
 static cl::opt<std::string> z3Tactic(
     "z3-tactic",
     cl::desc("With --solve=z3: aig (default when every root is in the "
-             "Boolean / bit-vector layer: (then bit-blast aig sat), with "
-             "simplify first when the query has a division or remainder; "
+             "Boolean / bit-vector layer: (then bit-blast aig sat); "
              "any other input, with an Int / Real term or an uninterpreted "
              "function or sort, gets z3's own default tactic, as stated in "
-             "solve.z3-tactic), bitblast ((then bit-blast sat), likewise), "
+             "solve.z3-tactic), bitblast ((then bit-blast sat)), "
              "postblast (z3's qfbv stage after the bit-blast: solve-eqs, aig, "
-             "sat; simplify first likewise), default (z3's own: the qfbv "
+             "sat), default (z3's own: the qfbv "
              "tactic for a QF_BV query) or a z3 "
-             "tactic expression"),
+             "tactic expression. aig, bitblast and postblast give z3 the "
+             "query by operators its bit-blaster has circuits for (a division "
+             "as bvudiv_i, with the zero divisor as an ite)"),
     cl::init("aig"));
 
 static cl::opt<unsigned>
@@ -663,10 +703,14 @@ OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
 SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots. z3:
   --z3-tactic=aig|bitblast|postblast|default|<tactic> (aig): aig is
   (then bit-blast aig sat), bitblast (then bit-blast sat), postblast z3's
-  qfbv stage after the bit-blast (solve-eqs, aig, sat), each with simplify
-  first when the query has a bvudiv / bvsdiv / bvurem / bvsrem / bvsmod
-  (z3's bit-blaster takes them only as its rewriter expands them); no
-  word-level preprocessing, the arena did it; default: z3's own (qfbv
+  qfbv stage after the bit-blast (solve-eqs, aig, sat); no
+  word-level preprocessing, the arena did it. These three give z3 the
+  query by operators its bit-blaster has circuits for: bvule for bvult,
+  bvadd for bvsub, ..., a bvudiv / bvsdiv / bvurem / bvsrem / bvsmod
+  (which it refuses) as its internal bvudiv_i, ... with the zero divisor
+  as an ite. Only z3 gets them, no output file. A tactic expression gets
+  the operators as they are: start it with simplify for a division.
+  default: z3's own (qfbv
   for a QF_BV query). The default aig is for an input of the Boolean /
   bit-vector layer; any other gets z3's own tactic (solve.z3-tactic:
   default (non-bv input)); an explicit value is used as given. Yices and Bitwuzla: the default configuration. Limits: --rlimit=N (z3 only; deterministic: use
@@ -682,6 +726,15 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   input: <path> format=terms|smt2 roots=<n>
   rewrite: policy=<p> fired=<n> nodes-before=<n> nodes-after=<n>
     effort=full|fast
+  rewrite.phases: import=<s> rewrite=<s> export=<s> solve-eqs=<s> lin-eqs=<s>
+                                    (--report-phases: seconds per phase)
+  rewrite.work: calls=<n> fired=<n> costed=<n> rejected=<n> idle=<n>
+    woken=<n> rounds=<n> merged=<n> revisits=<n> fanout-revisits=<n>
+    lookahead=<ran>/<chosen> groups=<phases>/<proposed>/<fired>
+    held=<held>/<woken> probes=<computed>/<reused>
+                                    (--report-phases: the engine's counters;
+                                    held: nodes kept back until the group
+                                    phases fire nothing, and queued then)
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
@@ -1383,8 +1436,20 @@ int main(int argc, char **argv) {
       leOpts.cost.addConstBit = linEqsCost[4];
     }
     leOpts.maxBases = linEqsMaxBases;
+    if (arenaDefer > arena::rw::Rewriter::kMaxDefer)
+      return fail("terms.usage", "--arena-defer: 0, 1 or 2");
     arena::rw::SchedTuning tune;
     tune.keepProbes = arenaKeepProbes;
+    if (arenaNoLookahead)
+      tune.lookahead = false;
+    if (arenaNoGroupFixpoint)
+      tune.groupFixpoint = false;
+    if (arenaDefer.getNumOccurrences()) // else the policy's own
+      tune.defer = arenaDefer;
+    if (arenaNoRevisit)
+      tune.revisit = false;
+    if (arenaNoFanoutRevisit)
+      tune.fanoutRevisit = false;
     if (!arena::runArena(efac, root, r, logFiles, policy, arenaCheckGain, tune,
                          {}, machineOpts, rewriteRootElim ? &reOpts : nullptr,
                          solveEqsOn ? &seRun : nullptr,
@@ -1396,6 +1461,24 @@ int main(int argc, char **argv) {
           << " fired=" << r.stats.fired << " nodes-before=" << r.before.nodes
           << " nodes-after=" << r.after.nodes << " effort=" << rewriteEffort
           << "\n";
+    if (reportPhases) {
+      lines << "rewrite.phases: import=" << format("%.4f", r.importSeconds)
+            << " rewrite=" << format("%.4f", r.rewriteSeconds)
+            << " export=" << format("%.4f", r.exportSeconds)
+            << " solve-eqs=" << format("%.4f", r.solveEqsSeconds)
+            << " lin-eqs=" << format("%.4f", r.linEqSeconds) << "\n";
+      const arena::rw::RewriteStats &s = r.stats;
+      lines << "rewrite.work: calls=" << s.calls << " fired=" << s.fired
+            << " costed=" << s.costed << " rejected=" << s.rejected
+            << " idle=" << s.idle << " woken=" << s.woken
+            << " rounds=" << s.rounds << " merged=" << s.merged
+            << " revisits=" << s.revisits
+            << " fanout-revisits=" << s.fanoutRevisits
+            << " lookahead=" << s.lookaheadRan << "/" << s.lookaheadChosen
+            << " groups=" << s.groupPhases << "/" << s.groupsProposed << "/"
+            << s.groupsFired << " held=" << s.held << "/" << s.heldWoken
+            << " probes=" << s.probesComputed << "/" << s.probesReused << "\n";
+    }
     if (r.rootElim) {
       const arena::RootElimStats &e = r.rootElimStats;
       lines << "rewrite.root-elim: rounds=" << e.rounds << " fired=" << e.fired
@@ -1568,7 +1651,9 @@ int main(int argc, char **argv) {
         fallback =
             !arena::writeExprTerms(null, efac, roots, /*pureBv=*/true, err);
       }
-      cfg.z3Tactic = fallback ? "" : sea::solver::qfbvTactic(z3Tactic, roots);
+      cfg.z3PlantDivRem = z3PlantDivRem;
+      sea::solver::setQfbvTactic(
+          cfg, fallback ? "default" : llvm::StringRef(z3Tactic), roots);
       lines << "solve.z3-tactic: "
             << (fallback               ? "default (non-bv input)"
                 : cfg.z3Tactic.empty() ? "default"

@@ -162,6 +162,20 @@ std::unique_ptr<Solver> makeSolver(expr::ExprFactory &efac, Backend backend,
     auto z = std::make_unique<z3_solver_impl>(
         efac, config.z3Logic.empty() ? nullptr : config.z3Logic.c_str());
     z->get_context().setNaryBv(config.naryBv);
+    z->get_context().setBlastNative(config.z3BlastNative);
+    if (config.z3BlastNative && config.z3NeedsDivRemOps) {
+      std::string why;
+      if (!z3CheckDivRemOps(why, config.z3PlantDivRem)) {
+        sea::diag::error(config.kindPrefix + "z3-divrem",
+                         "this z3 does not bit-blast its internal division "
+                         "and remainder operators (" +
+                             why +
+                             "); --z3-tactic=default, or a tactic expression "
+                             "with simplify before bit-blast, does not need "
+                             "them");
+        return nullptr;
+      }
+    }
     if (logic && config.z3LogicGuard)
       z->setLogicGuard(std::move(*logic),
                        config.kindPrefix + "z3-logic-mismatch");
@@ -197,7 +211,7 @@ std::unique_ptr<Solver> makeSolver(expr::ExprFactory &efac, Backend backend,
   }
   case Backend::Arena: {
     // the solve's z3 tactic, checked here as for z3 (postblast / aig /
-    // bitblast are made per query: qfbvTactic)
+    // bitblast are made per query: setQfbvTactic)
     const std::string &t = config.arenaTactic;
     if (t != "postblast" && t != "aig" && t != "bitblast" && t != "default") {
       std::string terr;

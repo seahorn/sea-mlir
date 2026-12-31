@@ -284,6 +284,9 @@ bool runArena(ExprFactory &efac, const Expr &root, ArenaRun &r,
       R.setRevisit(tune.revisit);
       R.setFanoutRevisit(tune.fanoutRevisit);
       R.setLookahead(tune.lookahead);
+      R.setGroupFixpoint(tune.groupFixpoint);
+      if (tune.defer)
+        R.setDefer(*tune.defer);
       R.machine().setSortResolver([&](NodeId n) { return B.resolveSort(n); });
       // (the comparison rules carry their own cost, cmpCost: RuleDef::cost)
       for (const std::string &o : options)

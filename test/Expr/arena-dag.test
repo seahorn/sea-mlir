@@ -14,6 +14,11 @@ UNIT: test: determinism ok
 UNIT: test: estimates ok
 UNIT: test: lookahead ok
 UNIT: test: lookahead replay ok
+UNIT: test: queue ok
+UNIT: test: deep open ok
+UNIT: test: defer default ok
+UNIT: test: defer shared ok
+UNIT: test: group fixpoint ok
 UNIT: test: rule cost ok
 UNIT: test: planted ok
 UNIT: failures: 0

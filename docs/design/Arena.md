@@ -989,12 +989,14 @@ Wake table: for each rule, the operators of the nodes its program tests
 at depth 1 (`wake1`) and of the depth-1 nodes whose own arguments it
 tests (`wake2`), derived from `op` and `num` instructions on registers
 read through `arg` / `argi` / `elem`; `same`, the negative tests and
-`keylt` set `wakeAny`. Builtins declare theirs (the AC rules wake on any
+`keylt` set `wakeAny` (`keylt` also `wakeStale`: "Structural order
+keys"). Builtins declare theirs (the AC rules wake on any
 argument change, since sorting depends on the argument's identity). When
 `replace(a, b)` patches a user u, u is woken if its operator's rules test
 b's operator at depth 1 (or wake on any change), and u's users if they
 test u's operator at depth 2. A hashcons merge wakes every user of each
-survivor. Stale term keys wake too ("Structural order keys").
+survivor. Stale term keys wake the users whose rules set
+`wakeStale`.
 
 Fanout events: `Arena::setFanoutWatch(1, sink)` reports nodes whose
 fanout drops to 1 through a kill, not counting the kills that end a
@@ -1594,7 +1596,8 @@ each (at most `groupCandidates`), and taken by gain, then (rank, term
 key, rule priority) of the first root. The engine skips a group whose
 roots an earlier group touched (or whose roots' arguments changed since
 the proposal), re-costs each at its commit, and normalizes what a group
-made before proposing again. Fanout events wake the users of a node whose
+made before proposing again, the Boolean layer excepted ("Group phases to a
+fixpoint"). Fanout events wake the users of a node whose
 fanout dropped to 1. Group proposals order the sums by term key, then
 the term order.
 
@@ -1766,8 +1769,17 @@ Stale events. A term key can change while a node keeps its arguments (a
 rewrite deep below), so the order of its users' arguments can change
 without a patch of theirs. `Arena::setStaleWatch` reports each node whose
 cached key goes stale, and the engine wakes its users whose rules read
-the order (`wakeAny`). A node whose key was stale already is not reported
-again.
+the order, a fact, or more than two levels (`wakeStale`: `keylt`, the
+fact instructions, a `wakeAny` program of depth above 2 or with
+`lindiff`, and every `wakeAny` builtin). The operators whose rules read at
+most two levels and no order (`not`, `ite`, `=>` and `concat`) are left
+out: a patch wakes two levels of users itself. This covers what the
+rules read, not all that a costing reads: the order component and the
+ranks of a rejected candidate's view can change by a rewrite deeper
+below, and no wake follows from that at these operators ("Revisiting
+rejected candidates", what is not covered). A node whose key was stale
+already is not reported again. Test: `sea-arena-dag-test` (`stale
+order`).
 
 What still uses ids: nothing that a term depends on. Ids decide among
 nodes of one term (the `hashcons` survivor, the `mkShared` hit, the
@@ -1966,10 +1978,12 @@ answered lookups.
 
 Code: `Rewriter::collectFrontier`, `Rewriter::exists` (`Machine.hh`,
 `ArenaMachine.cpp`); `Rewriter::setRevisit` (off: no structure waits;
-`sea-rewrite-bench --arena-no-revisit`, `sea-vc --x-arena-no-revisit`);
+`sea-rewrite-bench` and `sea-terms --arena-no-revisit`, `sea-vc
+--x-arena-no-revisit`);
 fanout waits: `Rewriter::flushFanoutWaits`,
 `Arena::setFanoutChangeWatch`, `Rewriter::setFanoutRevisit` (off:
-`--arena-no-fanout-revisit`, `--x-arena-no-fanout-revisit`). Tests:
+`--arena-no-fanout-revisit` of the same two tools,
+`--x-arena-no-fanout-revisit`). Tests:
 `sea-arena-dag-test` (`revisit`, `fanout revisit`).
 
 A candidate's gain counts the cost of the nodes it would make, and reads
@@ -2052,7 +2066,14 @@ cheaper or take a shared node it needed. With ties by id that order is
 the import's post-order, so the output depends on the order of the
 input's terms.
 
-- `Ties::Id` (default): the import's post-order, then creation order.
+- `Ties::Id` (default): the import's post-order, then creation order. The
+  queue keeps the ids of each rank apart (`RankQueue`: a sorted run and a
+  heap of the ids that came out of order) and the ranks with a queued id
+  in a bitmap with summary levels (`RankSet`), so taking the least
+  (rank, id) does not walk the empty ranks. On a deep DAG almost every
+  commit queues a node far below the present rank; a walk from there
+  would make the queue quadratic in the depth (`sea-arena-dag-test`,
+  `queue`, counts the words visited).
 - `Ties::Term`: the queue takes the queued nodes of its lowest rank at
   once, as a batch, and sorts them by `termLess` when the batch starts
   (their arguments rank lower and were visited, so the keys read are at
@@ -2087,8 +2108,8 @@ Code: `RuleDef::enables`, `Enable`, `EnableAt` (`Machine.hh`; resolved
 by `RuleSet::finish`), `Rewriter::lookahead`, `followUp`, `replayChain`,
 `commitChain` (`ArenaMachine.cpp`), the declarations at the end of
 `makeBvSliceDag` (`ArenaBvRules.cpp`); `Rewriter::setLookahead` (default
-`kDefaultLookahead`, on), switched by `sea-rewrite-bench
---arena-no-lookahead` and `sea-vc --x-arena-no-lookahead`. Tests:
+`kDefaultLookahead`, on), switched by `sea-rewrite-bench` and `sea-terms
+--arena-no-lookahead` and by `sea-vc --x-arena-no-lookahead`. Tests:
 `sea-arena-dag-test` (`lookahead`, `lookahead replay`, the `chain`
 family), `test/Expr/arena-dag.test`, `test/VC/arena-dag-compare.test`.
 
@@ -2204,6 +2225,204 @@ A declaration that requires its follow-ups to fire (a predicate on the
 joint result, not a cost) would express a split of `concat(a, b) = c`
 into slice equations only when every slice simplifies, as Bitwuzla's
 variable substitution does; not implemented.
+
+## Group phases to a fixpoint
+
+Code: `Rewriter::setGroupFixpoint`, `hold`, `releaseHeld` (`Machine.hh`,
+`ArenaMachine.cpp`); `SchedTuning::groupFixpoint` (default
+`kDefaultGroupFixpoint`, on; untuned), off with
+`--arena-no-group-fixpoint` of `sea-terms`, `sea-rewrite-bench` and
+`sea-qfbv` and `sea-vc --x-arena-no-group-fixpoint`. No effect under a policy
+without groups (port, reject). Tests: `test/Expr/arena-group-fixpoint.test`,
+`test/VC/arena-dag-compare.test`, `sea-arena-dag-test` (`group fixpoint`).
+
+A group phase extracts one pair per sum, so nested shared sums take one
+phase per level: about 16 on large verification conditions, each with few
+groups. Every step changes the term keys of the nodes above it, and a stale
+key wakes the users that sort by it: without this section's rule each phase
+is followed by a visit of most equations and of the whole Boolean layer.
+
+After a phase that fired a group, and until one fires nothing, the engine
+holds two kinds of nodes back:
+
+- the users a stale term key would wake, of any operator: they are not
+  queued;
+- `not`, `and`, `or` and `=>` taken from the queue, whatever queued them:
+  they are not tried. Their arguments are Boolean, so none of them uses a
+  sum, and no group has one as a root.
+
+All other nodes are normalized between the phases as before. When a phase
+fires nothing, the held nodes are queued and the run goes on: they are
+normalized, and the group phases start again on what that changed.
+
+- One entry per node (`m_holdState`). A held node that is tried before the
+  release (an equation woken by a changed argument) is settled: the try read
+  the order of its arguments as it is then, so it is not queued again
+  unless something later wakes it.
+- A held node may be patched or die. The entry is the node's id, the release
+  reads the node as it is then and skips a dead one. Only nodes outside a
+  speculation are held, so no entry names a row given back (`checkIds`).
+- The end. The engine reaches a hashcons round, and so the end of the run,
+  only after a phase that fired nothing with nothing held; `arena.held` stops
+  a run that ends otherwise. So every wake of a run is followed by a try
+  before its end, and the waits left to an incremental phase are those of
+  normalized nodes. Each size phase after solve-eqs is a run of its own and
+  holds nothing over.
+- Termination. Holding starts only after a group, a step that lowers the
+  potential. Between two steps the queue empties (a held node is out of it,
+  and holding queues nothing), a phase that fires nothing ends the holding,
+  and the release queues each held node once.
+- Deferral of AC chains runs inside: the deferred nodes are tried before
+  each group phase. An `and` or `or` is held before it could be deferred.
+  Revisits (`exists`, the fanout waits) wake as before; a woken Boolean node
+  is held when it is taken from the queue.
+- Order. The held nodes go back into the scheduler's queue, which orders
+  them as any others; the order in which they were held is not read.
+
+The output can differ from the run without it, since the groups of a phase
+see Boolean nodes that are not normalized yet, whose terms still count as
+uses.
+
+Measured (after v0.15.0), on against off, `sea-terms --rewrite=dag`; user
+instructions of the whole run as in "Deferral of AC chains". "Without": also
+`--solve-eqs=false --rewrite-lin-eqs=false`.
+
+| queries | options | cost: smaller / same / larger | instructions: geo. mean | sum |
+|---|---|---|---|---|
+| 157 of SMT-LIB QF_BV | defaults | 0 / 157 / 0 | 1.00 | 1.00 |
+| 157 of SMT-LIB QF_BV | without | 0 / 157 / 0 | 1.00 | 1.00 |
+| 61 verification conditions | defaults | 1 / 59 / 1 | 0.97 | 0.87 |
+| 61 verification conditions | without | 2 / 57 / 2 | 0.96 | 0.79 |
+
+The query with the most instructions takes 0.72 of them without the two
+phases and 0.87 with them. No cost changes by more than 0.1%. A run whose
+groups need one phase only pays for one more: at most 1.8% more instructions.
+
+## Deferral of AC chains
+
+Code: `Rewriter::setDefer`, `defers`, `flushDeferred` (`Machine.hh`,
+`ArenaMachine.cpp`), `Machine::setDeepOpen`, `flatten1` (`ArenaBvRules.cpp`);
+`SchedTuning::defer`; `--arena-defer=0|1|2` of `sea-terms`,
+`sea-rewrite-bench` and `sea-qfbv`, `sea-vc --x-arena-defer` (another value is
+an error). Tests: `test/Expr/arena-defer.test`, `sea-arena-dag-test` (`deep
+open`, `defer default`, `defer shared`, `defer permuted`, `defer leftover`).
+
+On by default under the dag policy, at level 2; the level is untuned. The
+default is `kDefaultDefer` (`DagScheduler.hh`), which `DagScheduler`
+returns as `Scheduler::defaultDefer` and each `Rewriter` starts with, so it
+is the same for every client of the policy: `runArena` (`sea-terms`,
+`sea-qfbv` through it, `sea-rewrite-bench`, `sea-vc --x-arena-compare`) and
+code that makes a `Rewriter` itself. `--arena-defer=0` turns it off. The
+port and reject policies defer nothing unless a level is given.
+
+The AC rules open one level per step. The queue is bottom-up, so a chain
+of n nested nodes of one operator is flattened from its innermost node
+outwards: n steps, each of which sorts and builds a wider node that the
+next step frees.
+
+At level 1 (`and` and `or`) or 2 (every AC operator), a node whose
+one use is an argument of a node of its own operator is not tried when it
+is taken from the queue, unless its terms repeat or it is over a shared node
+of the operator (both below). The top of the chain, which has another use,
+opens an argument and then the nodes of its operator below it that have
+one user, to any depth, in one step. When the queue is empty, the
+deferred nodes that are still there (the top was rejected, or stopped at
+a shared node) are tried once as without deferral. A run that ends with a
+queued node stops with `arena.queue`.
+
+- No witness. The witness of class `ac` lists positions in the list
+  flattened one level; a step that opened more has none (`"adv":[]`), and
+  the checkers find the matching themselves. The step is an ordinary
+  `ac` step otherwise.
+- Shared arguments. The nodes opened below a private argument (fanout 1)
+  die with the root. The rules that open shared arguments
+  (`add.normalize`, `bv.ac.*`) also open below them, and there the
+  "private" child does not die with the root: its one user is the shared
+  argument, which stays. The step then copies the operands of that child
+  into the root. The costing counts this as any other step, so the
+  policy may reject a deep step whose one-level form it would take.
+- Repeated terms. The inner nodes are not normalized before they are opened,
+  so two private chains over the same terms in different orders would be
+  opened each into its own top, where sorting them first gives one shared
+  node: n chains over m terms would cost about n * m instead of n + m. Each
+  node of a deferred operator that is taken from the queue therefore gets a
+  print of what it is made of (`Rewriter::chainPrint`): a sum of mixed term
+  keys over its arguments, those of its own operator opened to any depth (an
+  exclusive or for `xor`, where equal terms cancel), and its numerals folded
+  into one. The print of a node is computed from those of its arguments, so
+  all of them together take time linear in the edges. A node whose print
+  another live node has or had is not deferred: both are normalized as without
+  deferral and hash-consing merges them; the first of the two, if it was
+  deferred, is queued again. The print reads no ids. It decides only what is
+  deferred: a collision costs time, a pair missed costs sharing. A print is
+  valid for the term key it was computed at, and a change below a node queues
+  the node again ("Stale events"), so terms that become equal later are found
+  too. Check mode (`--arena-check-gain`) stops with `arena.print` when a print
+  is used at another key.
+- Terms repeated within a chain: a known loss. `x | (y | x)` and `y | x`
+  normalize to the same node, but the print of an `and`, `or`, `bvand` or
+  `bvor` chain is a sum, in which `x` counts twice. Chains that become equal
+  only when repeated terms are removed therefore have different prints and are
+  deferred: each top opens its own, and n chains over m terms can cost n * m
+  instead of n + m. In 100 random queries (2 to 16 private chains or trees of
+  one of five bit-vector operators over the same 3 to 20 terms, each with two
+  terms repeated) 22 cost more than at level 0, at most 8.9 times as much.
+  None of the 157 SMT-LIB queries and 61 verification conditions measured
+  shows it. An exact fix takes the sum over the distinct terms, so the set of
+  terms of each node, in sets that share their common parts between chains
+  (about 190 lines). One set per chain, handed from a node to the one above
+  it, is not enough: 15 of the 100 still cost more.
+  `test/Expr/arena-defer.test` records the loss.
+- Shared arguments of the chain. A node over an argument of its operator
+  that has other users is not deferred. Its step lets go of that argument,
+  and the other users would else be costed with the use still there: in
+  `Sage2/bench_17319` comparisons of a sum kept the sum alive that way (cost
+  +2.4%).
+- Other terms that normalization removes or folds. Numerals, also 0, 1 and all
+  ones, are folded in the print. `x ^ x` cancels in it. `x` and `not x` in
+  `and` or `or` make the whole chain a constant, at every level. The AC rules
+  do not simplify `x` and `bvnot x` in `bvand`, `bvor` and `bvxor`, nor `x`
+  and `bvneg x` in `bvadd`: chains with and without them are different nodes
+  at every level, so nothing is lost.
+- Still flattened level by level, in quadratic time as at level 0: a chain
+  with a shared node of its operator at many links, since each node over one
+  is tried, and chains whose prefixes repeat in another chain (two chains over
+  the same terms, the second with neighbours swapped), since the nodes that
+  repeat are tried. For `bvadd` chains of 2000 links, user instructions at
+  level 2 against v0.15.0: every link shared 40.0 of 45.0 G, every 10th link
+  2.4 of 23.7 G, neighbours swapped 12.0 of 14.3 G.
+- What else can be lost against level 0. Terms of different height: the lower
+  one may be opened by its top before the higher one is reached, at level 0 as
+  here, and the two levels differ in which pairs they lose. Trees (not chains)
+  of `bvxor` in which terms cancel, for another reason than the repeated terms
+  above, since the prints are equal there: equal small parts are merged before
+  the nodes above them are opened, those then contain different shared nodes,
+  and the costing keeps them apart, where level 0 often opens the small parts
+  first. 16 random trees over the same 14 terms, each with one pair that
+  cancels, cost 1.7 times as much as at level 0 on average. An incremental
+  phase (after solve-eqs or a round of root elimination) sees only the nodes
+  it queues, not an equal node that it does not visit.
+- `add.extract` does not repair what is lost: it restores common pairs, only
+  of `bvadd`, only in sums of at most `groupArity` (16) terms, and after the
+  queue is empty, so that the nodes above are tried again.
+
+Measured (after v0.15.0, with "Group phases to a fixpoint"), level 2 against
+0, `sea-terms --rewrite=dag`. "Without": also `--solve-eqs=false
+--rewrite-lin-eqs=false`. Instructions are user instructions of the whole
+run, parsing included.
+
+| queries | options | cost: smaller / same / larger | instructions: geo. mean | sum |
+|---|---|---|---|---|
+| 157 of SMT-LIB QF_BV | defaults | 1 / 156 / 0 | 0.72 | 0.71 |
+| 157 of SMT-LIB QF_BV | without | 1 / 156 / 0 | 0.69 | 0.38 |
+| 61 verification conditions | defaults | 0 / 61 / 0 | 1.01 | 1.03 |
+| 61 verification conditions | without | 0 / 61 / 0 | 1.00 | 1.00 |
+
+The one cost that changes is smaller by 1. The largest gains are long chains
+(`float/sin.c.125`: 11.9 G instructions instead of 148.5 G). The largest
+increase is 4%. Queries without long chains pay for the prints, which every
+engine computes anew: two verification conditions with 440 incremental size
+phases take 3.5% more, 7 of 240 G instructions.
 
 ## Root elimination
 

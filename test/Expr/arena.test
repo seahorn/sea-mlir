@@ -24,6 +24,7 @@ CHECK: test: trunc-fuzz ok
 CHECK: test: notrace ok
 CHECK: test: log ok
 CHECK: test: rules ok
+CHECK: test: lindiff ok
 CHECK: failures: 0
 RUN: not --crash sea-arena-test index-mutant mk 2>&1 | FileCheck %s --check-prefix=IDX
 RUN: not --crash sea-arena-test index-mutant kill 2>&1 | FileCheck %s --check-prefix=IDX
@@ -71,6 +72,16 @@ EXPT-NOT: no crash
 RUN: not --crash sea-arena-test setsort-conflict 2>&1 | FileCheck %s --check-prefix=SORT
 SORT: error: [arena.sort]
 SORT-NOT: no crash
+// needsCancel (the lemma filter of prove): a wrong flag is caught in check
+// mode; a flagged lemma that cites a diff fact needs every diff lemma flagged
+RUN: not --crash sea-arena-test needs-cancel-wrong 2>&1 | FileCheck %s --check-prefix=NCW
+NCW: error: [arena.lemma-filter]
+NCW-NOT: no crash
+RUN: not --crash sea-arena-test needs-cancel-diff 2>&1 | FileCheck %s --check-prefix=NCD
+NCD: error: [arena.rule] t.ne: needsCancel
+NCD-NOT: no crash
+RUN: sea-arena-test needs-cancel-ok 2>&1 | FileCheck %s --check-prefix=NCOK
+NCOK: no crash
 RUN: not --crash sea-arena-test import-factory 2>&1 | FileCheck %s --check-prefix=FAC
 FAC: error: [arena.import-factory]
 FAC-NOT: no crash

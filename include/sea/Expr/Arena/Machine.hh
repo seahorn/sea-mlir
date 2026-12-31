@@ -25,12 +25,14 @@
 // Nothing here sees Expr: a rule is written against the arena only.
 #include "sea/Expr/Arena/Arena.hh"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -165,6 +167,11 @@ bool estimateBuiltin(Machine &M, const RuleDef &r, Candidate &c, NodeId &out,
 /// that sets the default (docs/design/Arena.md, "Lookahead").
 constexpr bool kDefaultLookahead = true;
 
+/// Group phases to a fixpoint before the Boolean layer is visited again
+/// (Rewriter::setGroupFixpoint) when none is asked for: the one line that
+/// sets the default (docs/design/Arena.md, "Group phases to a fixpoint").
+constexpr bool kDefaultGroupFixpoint = true;
+
 /// Budgets of a rewriting run, as counters (never time). Exhaustion means
 /// reject (preserve): the input stays as it is.
 struct Budgets {
@@ -258,6 +265,11 @@ struct RuleDef {
   /// the machine option that enables the rule in search (empty: always);
   /// the checker replays it either way
   std::string option;
+  /// a lemma program over two nodes that can only succeed if the variables of
+  /// their linear difference cancel (Machine::linCancels): prove() does not
+  /// run it otherwise. Search side only: not in the rule file; check mode
+  /// runs it and compares.
+  bool needsCancel = false;
   /// the obligation status (P3b, utils/arena-obligations.py): the status
   /// recorded for this rule's obligation hash, "unproved" when none is
   /// recorded or the program changed since; empty for a builtin
@@ -311,6 +323,10 @@ struct RuleDef {
   // (or wakeAny); a change below an argument of op Y if bit Y of wake2 is.
   uint64_t wake1 = 0, wake2 = 0;
   bool wakeAny = false;
+  // the root wakes when the term key of an argument changed by a rewrite
+  // below it: a rule that reads the term order, more than two levels, or a
+  // fact, and every builtin of wakeAny (implies wakeAny)
+  bool wakeStale = false;
   unsigned depth = 0;    ///< deepest argument level the program reads
   unsigned nodeRegs = 0; ///< node registers the match writes (bind)
   size_t rhsStart = 0;   ///< the first right-hand-side instruction
@@ -621,6 +637,7 @@ public:
   const std::vector<PlanNode> &plan() const { return m_plan; }
   bool planned(NodeId n) const { return n.valid() && n.v >= kPlanBase; }
   const PlanNode &planNode(NodeId n) const { return m_plan[n.v - kPlanBase]; }
+  size_t planSize() const { return m_plan.size(); }
   DryReads *reads() { return m_reads; }
   // accessors of an arena or a planned node (builtins read what they made
   // through these, so they run in dry mode)
@@ -633,6 +650,18 @@ public:
   }
   /// the fanout of an arena node (recorded in a dry run's reads)
   uint32_t fanoutOf(NodeId n);
+  /// The AC builtins open nodes of the operator to any depth below an
+  /// argument they open, as long as each has one user (fanout 1).
+  /// Rewriter::setDefer: 0: off, 1: and / or, 2: every AC operator. Below a
+  /// private argument (fanout 1) the opened nodes die with the root. Below a
+  /// shared one (the rules that open shared arguments) they do not: the
+  /// shared argument stays and keeps them, so the step copies their
+  /// operands into the root. The costing counts that; no rule relies on
+  /// their dying.
+  void setDeepOpen(unsigned d) { m_deepOpen = d; }
+  bool deepOpen(Op op) const {
+    return m_deepOpen == 2 || (m_deepOpen && (op == Op::And || op == Op::Or));
+  }
   /// Lookahead: while on, a fanout read (fanoutOf) is noted. A follow-up is
   /// built over nodes whose fanout is not the one its commit sees (a
   /// tentative replacement has no users yet), so one that reads a fanout
@@ -690,6 +719,9 @@ public:
   /// other node a leaf x_k by identity); t = min(w, tz(c_k)). False unless
   /// a and b are bit-vectors of one known width.
   bool linDiff(NodeId a, NodeId b, mpz_class &t, mpz_class &c);
+  /// linDiff's t is the width: the difference is a numeral. Stops at the
+  /// first leaf that does not cancel.
+  bool linCancels(NodeId a, NodeId b);
   /// The leaves of the bvadd \p s read through nested bvadds (every
   /// argument that is neither a bvadd nor a numeral, once) if there are at
   /// most \p cap: true, \p out holds them in no fixed order (valid until
@@ -728,6 +760,7 @@ private:
   bool m_build = false; ///< build mode: pick reads the advice
   size_t m_advPos = 0;
   bool m_dry = false, m_dryFail = false;
+  unsigned m_deepOpen = 0; ///< setDeepOpen
   bool m_fanGuard = false, m_fanShared = false, m_fanRead = false;
   std::vector<PlanNode> m_plan;
   DryReads *m_reads = nullptr;
@@ -784,6 +817,9 @@ struct RewriteStats {
   std::map<std::string, uint64_t> perRuleNoDrop;
   uint64_t groupPhases = 0, groupsProposed = 0, groupsFired = 0;
   std::map<std::string, uint64_t> perGroup; ///< groups fired, by group rule
+  /// nodes held back while the group phases fire, and those of them queued
+  /// when a phase fired nothing (Rewriter::setGroupFixpoint)
+  uint64_t held = 0, heldWoken = 0;
   /// costed candidates by rule (RuleDef::name) and how: estimated (a dry
   /// run and its plan's costing, no build), bound (estimated, and only the
   /// gain computed: Scheduler::rejectsByGain), fallback (built in a
@@ -1011,6 +1047,10 @@ public:
   /// (root elimination's rounds). Null: the whole cones.
   virtual void restrictStart(const std::vector<NodeId> *only) { (void)only; }
 
+  /// The deferral of AC chains (Rewriter::setDefer) a Rewriter starts with
+  /// under this policy; setDefer overrides it.
+  virtual unsigned defaultDefer() const { return 0; }
+
   // ---- costed choice (P4a) ------------------------------------------------
   /// True: the engine builds and costs the candidates at a node (each in a
   /// speculation, rejected), then asks choose(); accept() is not called.
@@ -1096,6 +1136,9 @@ public:
   void woken(const Arena &A, NodeId n) override;
   void replacing(const Arena &A, NodeId n, NodeId out) override;
   std::pair<const char *, uint32_t> staleId(uint32_t rows) const override;
+  /// Ties::Id: the work of keeping the ranks in order so far, in words of
+  /// the rank bitmap visited (a test bounds it per queued node)
+  uint64_t rankVisits() const { return m_queued.visits(); }
 
 private:
   std::vector<uint8_t> m_done;
@@ -1123,6 +1166,52 @@ private:
     return n.v < m_pos.size() ? m_pos[n.v] : kNoPos;
   }
   std::vector<Item> m_heap;
+  /// Ties::Id: the queued ids of one rank, least first. Ids mostly come in
+  /// order (the import's post-order, then creation order): those are a sorted
+  /// run read from pos; the others a min-heap.
+  struct RankQueue {
+    std::vector<uint32_t> run, late;
+    size_t pos = 0;
+    bool empty() const { return pos == run.size() && late.empty(); }
+    void push(uint32_t id) {
+      if (pos == run.size()) {
+        run.clear();
+        pos = 0;
+      }
+      if (run.empty() || id > run.back()) {
+        run.push_back(id);
+      } else if (id != run.back()) {
+        late.push_back(id);
+        std::push_heap(late.begin(), late.end(), std::greater<uint32_t>());
+      }
+    }
+    uint32_t pop() {
+      if (late.empty() || (pos < run.size() && run[pos] <= late.front()))
+        return run[pos++];
+      std::pop_heap(late.begin(), late.end(), std::greater<uint32_t>());
+      const uint32_t id = late.back();
+      late.pop_back();
+      return id;
+    }
+  };
+  std::vector<RankQueue> m_ranks;
+  /// Ties::Id: the ranks with a queued id, as a bitmap with summary levels:
+  /// bit i of level l + 1 says whether word i of level l is nonzero, up to a
+  /// level of one word. An operation visits at most one word per level, so
+  /// the lowest rank is found without a walk over the empty ones, however
+  /// often a push at a low rank follows a pop at a high one.
+  class RankSet {
+    std::vector<std::vector<uint64_t>> m_levels;
+    uint64_t m_visits = 0;
+
+  public:
+    static constexpr uint32_t kNone = ~0u;
+    void insert(uint32_t r);
+    void erase(uint32_t r); ///< \p r is in the set
+    uint32_t first();       ///< the least member, or kNone
+    uint64_t visits() const { return m_visits; }
+  };
+  RankSet m_queued;
   Ties m_ties;
   /// Ties::Term: per rank, the batch being taken (sorted ids, next index)
   struct Batch {
@@ -1162,6 +1251,7 @@ Potential potentialOf(const Arena &A, NodeCost cost);
 struct OpWake {
   uint64_t w1[size_t(Op::NumOps)] = {}, w2[size_t(Op::NumOps)] = {};
   bool any[size_t(Op::NumOps)] = {};
+  bool stale[size_t(Op::NumOps)] = {}; ///< RuleDef::wakeStale
 };
 OpWake opWake(const RuleSet &rs);
 
@@ -1175,6 +1265,7 @@ public:
   Rewriter(Arena &A, const RuleSet &rules, Scheduler &sched)
       : m_A(A), m_rules(rules), m_sched(sched), m_M(A), m_wake(opWake(rules)) {
     m_M.setRules(&rules);
+    setDefer(sched.defaultDefer());
   }
   Machine &machine() { return m_M; }
   /// Stops with arena.rw-limit after this many firings (0: no limit).
@@ -1222,6 +1313,32 @@ public:
   /// together with the follow-ups its rule enables (docs/design/Arena.md,
   /// "Lookahead")
   void setLookahead(bool b) { m_lookahead = b; }
+  /// On: after a group phase that fired, the engine normalizes only what the
+  /// next phase reads: a stale wake, and a not / and / or / => taken from the
+  /// queue, are held; when a phase fires nothing the held nodes are queued
+  /// and the run goes on. Off: every phase is followed by a visit of all the
+  /// nodes above the changed sums. No effect under a policy without groups.
+  /// Untuned (docs/design/Arena.md, "Group phases to a fixpoint").
+  void setGroupFixpoint(bool b) { m_groupFixpoint = b; }
+  static constexpr unsigned kMaxDefer = 2;
+  /// Deferral of chains of one AC operator (0: off, 1: and / or, 2: every
+  /// AC operator; a larger value stops with arena.defer): a node whose one
+  /// use is an argument of a node of its operator is not tried when it is
+  /// taken from the queue, unless another node is made of the same terms
+  /// (chainRepeats: both are then normalized and merge) or an argument of its
+  /// operator is shared; the top of the chain opens the nodes
+  /// of one user below it in one step (Machine::setDeepOpen, which says what a
+  /// shared argument on the way changes) instead of one level per step, which
+  /// costs a chain of n nodes n steps of growing width. The deferred nodes that
+  /// are still there when the queue is empty are tried then. The default is the
+  /// policy's (Scheduler::defaultDefer; docs/design/Arena.md, "Deferral of AC
+  /// chains").
+  void setDefer(unsigned d) {
+    if (d > kMaxDefer)
+      fatalArena("defer", "setDefer(" + std::to_string(d) + "): 0, 1 or 2");
+    m_defer = d;
+    m_M.setDeepOpen(d);
+  }
   void run();
   const RewriteStats &stats() const { return m_stats; }
   /// The waits of rejected candidates still open at the end of run() (a
@@ -1280,6 +1397,13 @@ private:
   Machine m_M;
   OpWake m_wake;
   RewriteStats m_stats;
+  /// the per-label counters while a run is on, by the label's address (the
+  /// rule set's strings and literals); run() adds them to m_stats at its end
+  using LabelCounts = llvm::SmallDenseMap<const char *, uint64_t, 16>;
+  struct {
+    LabelCounts fired, rejected, tie, negative, noDrop, estimated, bound,
+        fallback;
+  } m_counts;
   uint64_t m_limit = 0;
   NodeCost m_cost = adderCost;
   ShapeCost m_shapeCost = adderShapeCost;
@@ -1409,6 +1533,49 @@ private:
   void flushStaleEvents();
   void wakeUsers(NodeId changedArg, llvm::ArrayRef<NodeId> users, bool all);
   void tryRules(NodeId n);
+  unsigned m_defer = 0;           ///< setDefer (the policy's at the start)
+  std::vector<NodeId> m_deferred; ///< deferred, not tried since
+  std::vector<uint8_t> m_noDefer; ///< per node: tried at an empty queue
+  bool defers(NodeId n);
+  /// \p n has one use, an argument of a node of its operator
+  bool inOwnChain(NodeId n) const;
+  /// What a node of an AC operator is made of: its arguments, those of its
+  /// operator opened to any depth (shared ones too), in an order-independent
+  /// form. Equal for two nodes that are permutations or bracketings of one
+  /// another; an equality by collision, or one missed, costs only time or
+  /// sharing, since it decides nothing but what is deferred.
+  struct ChainPrint {
+    uint64_t key = 0;   ///< the node's term key: another one, a stale print
+    uint64_t terms = 0; ///< the keys of the other arguments, combined
+    uint64_t num = 0;   ///< the numerals, folded (low 64 bits)
+  };
+  llvm::DenseMap<uint32_t, ChainPrint> m_prints;
+  ChainPrint chainPrint(NodeId n);
+  /// per print (hashed with the operator and the sort): the last node tried
+  /// or deferred that had it, and whether two nodes had it at one time
+  struct ChainClass {
+    NodeId node;
+    bool several = false;
+  };
+  llvm::DenseMap<uint64_t, ChainClass> m_chains;
+  uint64_t chainClassOf(NodeId n);
+  /// notes \p n's print; true if another node has or had it. The first time,
+  /// that node is queued again if it was deferred.
+  bool chainRepeats(NodeId n);
+  /// queues the deferred nodes that are still there; true if there is one
+  bool flushDeferred();
+  bool m_groupFixpoint = kDefaultGroupFixpoint;
+  bool m_holding = false; ///< the last group phase fired
+  /// Pending: in m_held, to be queued by releaseHeld; Settled: in m_held,
+  /// but tried since it was held
+  enum class Hold : uint8_t { None, Pending, Settled };
+  std::vector<NodeId> m_held;    ///< each node once
+  std::vector<Hold> m_holdState; ///< per node
+  /// \p n (a node outside every speculation) is tried after the group phases
+  void hold(NodeId n);
+  /// queues the held nodes that are still pending and alive; true if there
+  /// is one. Nothing is held after it.
+  bool releaseHeld();
   void tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands);
   /// commits the open speculation's \p outs as the replacements of \p as
   /// (one replace and collect each), queues and wakes; \p before: the
@@ -1440,6 +1607,65 @@ private:
     const NodeCost c = m_rules.rules[rule].cost;
     return c && c != m_cost ? shapeCostOf(c) : m_shapeCost;
   }
+  /// what one costing (shadowOver) knows of a node: one record per node
+  /// instead of a hash table per fact. A record counts only if its epoch is
+  /// the current costing's (beginCosting), so nothing is cleared, and rows
+  /// given back and reused between costings need no reset.
+  struct CostSlot {
+    enum : uint32_t {
+      Kept = 1,    ///< a new node a commit keeps
+      Freed = 2,   ///< an arena node the step frees
+      Keep = 4,    ///< a replacement
+      Revived = 8, ///< a gone node the step uses again (dying view)
+      Touched = 16,
+      HasEff = 32 ///< eff is set
+    };
+    uint32_t epoch = 0;
+    uint32_t bits = 0;
+    int32_t tentIn = 0; ///< uses by the speculation's tentative nodes
+    int32_t keptIn = 0; ///< uses by the kept nodes
+    int32_t moved = 0;  ///< uses a replacement takes over from its roots
+    int32_t eff = 0;    ///< fanout after the commit
+  };
+  /// Records by index, allocated (empty) in chunks when one is first used:
+  /// solve-eqs runs hundreds of size phases, each with its own Rewriter, that
+  /// cost a few nodes of a large arena. A record does not move.
+  class CostTable {
+    static constexpr unsigned kLog = 8;
+    std::vector<std::unique_ptr<CostSlot[]>> m_chunks;
+
+  public:
+    void cover(size_t n) { // indices below n may be used
+      const size_t k = (n + (size_t(1) << kLog) - 1) >> kLog;
+      if (k > m_chunks.size())
+        m_chunks.resize(k);
+    }
+    CostSlot &operator[](uint32_t i) {
+      std::unique_ptr<CostSlot[]> &c = m_chunks[i >> kLog];
+      if (LLVM_UNLIKELY(!c))
+        c = std::make_unique<CostSlot[]>(size_t(1) << kLog);
+      return c[i & ((1u << kLog) - 1)];
+    }
+    void clear() { m_chunks.clear(); }
+  };
+  /// the records by arena id and by planned id (less kPlanBase)
+  CostTable m_costArena, m_costPlan;
+  uint32_t m_costEpoch = 0;
+  /// starts a costing: the records cover the arena's rows and the plan's
+  /// nodes (no node is made while it runs), all of them empty
+  void beginCosting();
+  CostSlot &costSlot(NodeId x) {
+    CostSlot &s = x.v >= Machine::kPlanBase
+                      ? m_costPlan[x.v - Machine::kPlanBase]
+                      : m_costArena[x.v];
+    if (s.epoch != m_costEpoch) {
+      s = CostSlot();
+      s.epoch = m_costEpoch;
+    }
+    return s;
+  }
+  /// the lists of a costing (kept for their capacity)
+  std::vector<NodeId> m_costKept, m_costFreed, m_costTouched, m_costStack;
   /// the costing of shadow and dryShadow over the step's new nodes (\p nn:
   /// the tentative nodes of a speculation or the planned ones of a dry run)
   template <class New>

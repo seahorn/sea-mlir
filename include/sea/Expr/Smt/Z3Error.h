@@ -22,6 +22,8 @@
 
 #include "z3.h"
 
+#include "llvm/ADT/ArrayRef.h"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -74,6 +76,25 @@ bool z3SetGlobalParam(const std::string &name, const std::string &value,
 /// and runs it on a trivial query in a context of its own (once per tactic).
 /// False, with z3's reason in \p err, when it does not.
 bool z3CheckTactic(const std::string &tactic, std::string &err);
+
+/// What a probe of an operator says. Unknown: neither, e.g. a user's global
+/// z3 parameter (rlimit, memory_max_size, proof) stopped the probe
+enum class Z3OpSupport { Yes, No, Unknown };
+
+/// Whether z3's SMT-LIB parser knows the bit-vector operators \p ops (each
+/// of two arguments and a result of one width) and its bit-blast tactic
+/// takes them: the tactic applied to a small goal, in a context of its own,
+/// no search. No only when z3 names one of them as unknown or not supported;
+/// then it and z3's reason, one line, are in \p err.
+Z3OpSupport z3ProbeBitBlastOps(llvm::ArrayRef<const char *> ops,
+                               std::string &err);
+
+/// False, with the reason in \p err, when z3 refuses one of bvudiv_i,
+/// bvurem_i, bvsdiv_i, bvsrem_i and bvsmod_i (SolverConfig::z3NeedsDivRemOps).
+/// A probe without an answer is no refusal (the solve shows what z3 does) and
+/// is made again at the next call; an answer is kept for the process.
+/// \p plant: test hook, probe bvudiv, which the bit-blaster refuses
+bool z3CheckDivRemOps(std::string &err, bool plant = false);
 
 /// The global parameter tactic.qfbv.aig.max_memory (MB; z3's default
 /// unless set): z3's QF_BV tactic runs its steps after bit-blasting

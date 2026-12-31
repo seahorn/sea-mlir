@@ -37,6 +37,7 @@ anull = "anull" # the A-NULL case of a test (inb-premise-counted.test)
 # local names in code
 ands = "ands"   # a count of AND terms
 aloc = "aloc"   # the location of assert a
+countr_zero = "countr_zero" # llvm::countr_zero
 ein = "ein"     # edge in (paired with eout)
 nin = "nin"     # operand kinds node-Int-node (ArenaMachine.cpp)
 ba = "ba"       # is-base of a (paired with bb)

@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+- `sea-terms --rewrite=dag` and `sea-qfbv`: the rewritten query can differ
+  from v0.15.0 in the order in which nested sums, products and Boolean
+  chains are opened: a private chain of one associative and commutative
+  operator is now flattened by its top in one step, not level by level, unless
+  its terms repeat elsewhere or it is over a shared node of the operator. The
+  output is equivalent as before, and certified the same way; long chains
+  take much less time (the SMT-LIB query `float/sin.c.125`: 12 G instructions
+  instead of 215 G, with the other changes since v0.15.0). The hidden
+  switch `--arena-defer=0` (also in `sea-qfbv` and `sea-rewrite-bench`;
+  `sea-vc --x-arena-defer=0` with `--x-arena-compare`), with
+  `--arena-no-group-fixpoint` also given, gives the steps of v0.15.0
+  (docs/design/Arena.md, "Deferral of AC chains").
+- `sea-terms --rewrite=dag` and `sea-qfbv`: the phases that extract common
+  parts of sums now run until they find none before the Boolean structure
+  above is normalized again, not one phase at a time. The rewritten query can
+  differ in the common parts it has. The hidden switch
+  `--arena-no-group-fixpoint` (also in `sea-qfbv` and `sea-rewrite-bench`;
+  `sea-vc --x-arena-no-group-fixpoint` with `--x-arena-compare`) gives the
+  order of v0.15.0 (docs/design/Arena.md, "Group phases to a fixpoint").
+- `sea-terms --solve=z3`, `sea-qfbv --mode=z3` and `sea-vc --solver=arena`:
+  the tactics `aig`, `bitblast` and `postblast` give z3 the query by the
+  operators its bit-blaster has circuits for (`bvule` for `bvult`, `bvadd`
+  for `bvsub`, ...), a division or remainder as z3's internal `bvudiv_i`,
+  ... with the zero divisor as an `ite`. They no longer start with z3's
+  `simplify` when the query has a division or remainder, and
+  `solve.z3-tactic` shows the tactic without it. Answers do not contradict
+  the old ones; of 120 measured queries (one run), 73 instead of 65 are
+  answered in 10 s under `aig` and 68 instead of 65 under `postblast`, a few
+  are lost, and some sea-vc queries with a division take longer.
+  `solve.rlimit-count` changes. The form with `simplify` first is a tactic
+  expression: `--z3-tactic='(then simplify bit-blast aig sat)'` for `aig`,
+  `'(then simplify bit-blast sat)'` for `bitblast`; for `postblast` see
+  docs/design/QfbvDriver.md, "The z3 tactic". A z3 that does not take the
+  internal operators is the error `terms.z3-divrem` / `vc.z3-divrem`.
+
 ## 0.15.0
 
 A minor release with the pins of 0.14.0 (docs/Release.md, "Version numbers

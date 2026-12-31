@@ -404,6 +404,14 @@ public:
   }
   bool naryBv() const { return m_opts.naryBv; }
 
+  /// bit-vector terms by operators z3's bit-blaster has a circuit for
+  /// (ExprToZ::Options::blastNative); set before the first term
+  void setBlastNative(bool on) {
+    assert(cache.empty() && "set before the first term");
+    m_opts.blastNative = on;
+  }
+  bool blastNative() const { return m_opts.blastNative; }
+
   /// The z3 term of \p e as this context builds it (a solver, a printed
   /// query): for tests of the marshaller
   z3::ast toZ3(Expr e) { return toAst(e); }

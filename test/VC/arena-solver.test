@@ -118,8 +118,9 @@ NEED: --arena-effort, --arena-drop-defs and --arena-log need --solver=arena
 RUN: not sea-vc %t/abs.mlir --solver=arena --arena-effort=slow 2>&1 | FileCheck %s --check-prefix=EFFORT
 EFFORT: --arena-effort: full or fast, not 'slow'
 
-// a division: the default tactic (postblast) puts simplify first, so z3's
-// bit-blaster is given no bvsdiv and the check is answered, not unknown
+// a division: z3's bit-blaster refuses bvsdiv and gets its internal operator
+// (test/Expr/z3-divrem.test), so the check is answered, not unknown; its model
+// replays
 RUN: sea-vc %t/div.mlir --lower --solver=arena 2>&1 | FileCheck %s --check-prefix=DIV
 DIV: arena.config: {{.*}}tactic=postblast
 DIV-NOT: unknown

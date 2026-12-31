@@ -79,6 +79,7 @@ llvm_config.add_tool_substitutions(
         "sea-check-results-test",
         "sea-solver-factory-test",
         "sea-nary-marshal-test",
+        "sea-z3-divrem-test",
         "sea-store-map-test",
         "sea-memops-test",
         "sea-ackermann-test",

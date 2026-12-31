@@ -5702,6 +5702,10 @@ int main(int argc, char **argv) {
     arenaTune.revisit = !slowOptions.arenaNoRevisit;
     arenaTune.fanoutRevisit = !slowOptions.arenaNoFanoutRevisit;
     arenaTune.lookahead = !slowOptions.arenaNoLookahead;
+    if (slowOptions.arenaNoGroupFixpoint)
+      arenaTune.groupFixpoint = false;
+    if (slowOptions.arenaDefer.getNumOccurrences()) // else the policy's own
+      arenaTune.defer = slowOptions.arenaDefer;
     (void)expr::arena::rw::parseTies(slowOptions.arenaTies, arenaTune.ties);
     expr::arena::LogFiles arenaFiles(slowOptions.arenaLog);
     (void)expr::arena::parseLogDumps(slowOptions.arenaDumps, arenaFiles);
@@ -5785,6 +5789,7 @@ int main(int argc, char **argv) {
     solverConfig.yicesConfig = solveOptions.yicesConfig;
     solverConfig.yicesParams = solveOptions.yicesParams;
     solverConfig.z3PlantError = solveOptions.z3PlantError;
+    solverConfig.z3PlantDivRem = solveOptions.z3PlantDivRem;
     solverConfig.naryBv = encodeOptions.solverNarySums;
     // --solver=arena: the rewrite's switches, and its counts over every
     // check of the run (printed after the solve or the reach targets)

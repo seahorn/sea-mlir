@@ -22,6 +22,7 @@
 #include "llvm/ADT/StringRef.h"
 
 #include <memory>
+#include <optional>
 
 namespace expr {
 namespace arena {
@@ -30,12 +31,24 @@ namespace rw {
 /// The queue's tie order when none is asked for (the one place to change it).
 constexpr PortScheduler::Ties kDefaultTies = PortScheduler::Ties::Id;
 
+/// The deferral of AC chains under the dag policy (Rewriter::setDefer) when
+/// none is asked for: every AC operator; the level is untuned (the one place
+/// to change it; docs/design/Arena.md, "Deferral of AC chains"). The port and
+/// reject policies defer nothing.
+constexpr unsigned kDefaultDefer = 2;
+
 /// The scheduler switches of a run (--arena-no-revisit,
-/// --arena-no-fanout-revisit, --arena-no-lookahead, --arena-ties).
+/// --arena-no-fanout-revisit, --arena-no-lookahead,
+/// --arena-no-group-fixpoint, --arena-defer,
+/// --arena-ties; each tool has a subset).
 struct SchedTuning {
-  bool revisit = true;                     ///< Rewriter::setRevisit
-  bool fanoutRevisit = true;               ///< Rewriter::setFanoutRevisit
-  bool lookahead = kDefaultLookahead;      ///< Rewriter::setLookahead
+  bool revisit = true;                        ///< Rewriter::setRevisit
+  bool fanoutRevisit = true;                  ///< Rewriter::setFanoutRevisit
+  bool lookahead = kDefaultLookahead;         ///< Rewriter::setLookahead
+  bool groupFixpoint = kDefaultGroupFixpoint; ///< Rewriter::setGroupFixpoint
+  /// Rewriter::setDefer (0, 1, 2); not set: the policy's own
+  /// (Scheduler::defaultDefer)
+  std::optional<unsigned> defer;
   PortScheduler::Ties ties = kDefaultTies; ///< DagScheduler's tie order
   /// runArena: the mffc.users probe cache kept across its size phases
   /// (Rewriter::takeProbes); off: each phase starts with none
@@ -72,8 +85,11 @@ public:
   std::pair<const char *, uint32_t> staleId(uint32_t rows) const override {
     return m_port.staleId(rows);
   }
+  uint64_t rankVisits() const { return m_port.rankVisits(); }
   /// a fanout guard (a private argument) may hold now: wake the users
   void fanoutDropped(const Arena &A, NodeId n) override;
+
+  unsigned defaultDefer() const override { return kDefaultDefer; }
 
   bool costs() const override { return true; }
   bool enough(const Arena &A, const RuleSet &rules,
