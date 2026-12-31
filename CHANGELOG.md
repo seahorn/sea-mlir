@@ -23,6 +23,19 @@
   `--arena-no-group-fixpoint` (also in `sea-qfbv` and `sea-rewrite-bench`;
   `sea-vc --x-arena-no-group-fixpoint` with `--x-arena-compare`) gives the
   order of v0.15.0 (docs/design/Arena.md, "Group phases to a fixpoint").
+- `sea-terms --solve=z3`, `sea-qfbv --mode=z3` and `sea-vc --solver=arena`:
+  the tactics `aig`, `bitblast` and `postblast` no longer start with z3's
+  `simplify` when the query has a division or remainder. z3 gets its
+  internal operators (`bvudiv_i`, ...) with the zero divisor as an `ite`
+  instead, which its bit-blaster takes. `solve.z3-tactic` shows the tactic
+  without `simplify`. Answers do not contradict the old ones, but
+  division queries are often slower and fewer finish within a limit: of 41
+  measured queries, 7 fewer under `aig` and 6 fewer under `postblast` in
+  10 s. The previous form is a tactic expression:
+  `--z3-tactic='(then simplify bit-blast aig sat)'` for `aig`,
+  `'(then simplify bit-blast sat)'` for `bitblast`; for `postblast` see
+  docs/design/QfbvDriver.md, "The z3 tactic". A z3 that does not take the
+  internal operators is the error `terms.z3-divrem` / `vc.z3-divrem`.
 
 ## 0.15.0
 

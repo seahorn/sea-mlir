@@ -404,6 +404,14 @@ public:
   }
   bool naryBv() const { return m_opts.naryBv; }
 
+  /// bit-vector divisions and remainders as z3's internal operators
+  /// (ExprToZ::Options::divRemI); set before the first term
+  void setDivRemI(bool on) {
+    assert(cache.empty() && "set before the first term");
+    m_opts.divRemI = on;
+  }
+  bool divRemI() const { return m_opts.divRemI; }
+
   /// The z3 term of \p e as this context builds it (a solver, a printed
   /// query): for tests of the marshaller
   z3::ast toZ3(Expr e) { return toAst(e); }

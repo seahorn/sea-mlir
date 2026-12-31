@@ -20,8 +20,11 @@ The details behind the `sea-vc --help` category `solve` and the workflow topics 
                                  #   assertions rewritten by the arena (the
                                  #   pipeline of sea-terms --rewrite=dag),
                                  #   then z3 with the tactic postblast (z3's
-                                 #   qfbv stage from the bit-blast on; simplify
-                                 #   first with a division or remainder);
+                                 #   qfbv stage from the bit-blast on; a
+                                 #   division or remainder goes to z3 as its
+                                 #   internal operator, the zero divisor as
+                                 #   an ite (many division queries are
+                                 #   slower than with z3's simplify first));
                                  #   --z3-tactic=aig|bitblast|default|
                                  #   <tactic> replaces it. A query
                                  #   outside the Boolean / bit-vector layer
@@ -179,6 +182,7 @@ The full descriptions; `sea-vc --help` (the main ones) or `sea-vc --help-page=<c
 - `--yices-param=<key=value>`: With `--solver=yices`: a search parameter of every Yices check, key=value (repeatable, or comma separated; `yices_set_param`, e.g. `random-seed=7`). Yices times vary widely with the seed, so compare medians over several seeds. Printed as `solver.yices-param` lines. Default: Yices' own
 - `--yices-config=<key=value>`: With --solver=yices: a context configuration key of every Yices context, key=value (repeatable, or comma separated; yices\_set\_config, e.g. solver-type, mode, array-solver). default: Yices' general context (all theories, push-pop)
 - `--yices-logic=<string>`: With --solver=yices: configure every Yices context for this SMT-LIB logic first (yices\_default\_config\_for\_logic, e.g. QF\_BV: the bit-vector solver without the egraph; a query outside the logic is an error). default: none (Yices' general context)
+- `--z3-plant-divrem`: Testing only: with `--solver=arena`, act as if z3 refused its internal division operators (error `vc.z3-divrem`)
 - `--z3-plant-error`: Testing only: make an invalid z3 API call when every z3 solver is made (the first exits), as a z3 error of sea-vc's own would
 - `--mem-limit-plant=<n>`: Testing only: before encode op \<n\> (1, 2, ... in encoding order; 0: off), end the run as an allocation failing under --mem-limit would
 - `--mem-limit-plant-llvm`: Testing only: with --mem-limit-plant, fail through LLVM's out-of-memory path (llvm::report\_bad\_alloc\_error, as an LLVM container's failed allocation does) instead of operator new's

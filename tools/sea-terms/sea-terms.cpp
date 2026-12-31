@@ -489,18 +489,24 @@ static cl::opt<uint64_t>
                     "0: none)"),
            cl::init(0));
 
+static cl::opt<bool> z3PlantDivRem(
+    "z3-plant-divrem", cl::Hidden,
+    cl::desc("Test only: act as if z3 refused its internal division "
+             "operators"));
+
 static cl::opt<std::string> z3Tactic(
     "z3-tactic",
     cl::desc("With --solve=z3: aig (default when every root is in the "
-             "Boolean / bit-vector layer: (then bit-blast aig sat), with "
-             "simplify first when the query has a division or remainder; "
+             "Boolean / bit-vector layer: (then bit-blast aig sat); "
              "any other input, with an Int / Real term or an uninterpreted "
              "function or sort, gets z3's own default tactic, as stated in "
-             "solve.z3-tactic), bitblast ((then bit-blast sat), likewise), "
+             "solve.z3-tactic), bitblast ((then bit-blast sat)), "
              "postblast (z3's qfbv stage after the bit-blast: solve-eqs, aig, "
-             "sat; simplify first likewise), default (z3's own: the qfbv "
+             "sat), default (z3's own: the qfbv "
              "tactic for a QF_BV query) or a z3 "
-             "tactic expression"),
+             "tactic expression. aig, bitblast and postblast give z3 a "
+             "division or remainder as its internal operator (bvudiv_i, "
+             "...), with the zero divisor as an ite"),
     cl::init("aig"));
 
 static cl::opt<unsigned>
@@ -697,10 +703,12 @@ OUTPUT FILES: --out-terms=<f> (a fresh import: ids 0.. in post order, so a
 SOLVE: --solve=z3|yices|bitwuzla on the (rewritten) roots. z3:
   --z3-tactic=aig|bitblast|postblast|default|<tactic> (aig): aig is
   (then bit-blast aig sat), bitblast (then bit-blast sat), postblast z3's
-  qfbv stage after the bit-blast (solve-eqs, aig, sat), each with simplify
-  first when the query has a bvudiv / bvsdiv / bvurem / bvsrem / bvsmod
-  (z3's bit-blaster takes them only as its rewriter expands them); no
-  word-level preprocessing, the arena did it; default: z3's own (qfbv
+  qfbv stage after the bit-blast (solve-eqs, aig, sat); no
+  word-level preprocessing, the arena did it. z3's bit-blaster refuses
+  bvudiv / bvsdiv / bvurem / bvsrem / bvsmod: these three tactics give z3
+  its internal bvudiv_i, ..., with the zero divisor as an ite (only z3
+  gets them, no output file); a tactic expression gets the operators as
+  they are, so it starts with simplify when it bit-blasts them. default: z3's own (qfbv
   for a QF_BV query). The default aig is for an input of the Boolean /
   bit-vector layer; any other gets z3's own tactic (solve.z3-tactic:
   default (non-bv input)); an explicit value is used as given. Yices and Bitwuzla: the default configuration. Limits: --rlimit=N (z3 only; deterministic: use
@@ -1641,7 +1649,9 @@ int main(int argc, char **argv) {
         fallback =
             !arena::writeExprTerms(null, efac, roots, /*pureBv=*/true, err);
       }
-      cfg.z3Tactic = fallback ? "" : sea::solver::qfbvTactic(z3Tactic, roots);
+      cfg.z3PlantDivRem = z3PlantDivRem;
+      sea::solver::setQfbvTactic(
+          cfg, fallback ? "default" : llvm::StringRef(z3Tactic), roots);
       lines << "solve.z3-tactic: "
             << (fallback               ? "default (non-bv input)"
                 : cfg.z3Tactic.empty() ? "default"

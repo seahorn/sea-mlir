@@ -19,7 +19,13 @@ public:
     /// z3 app, the term z3's SMT-LIB parser builds for (bvadd a b c); off:
     /// a right-nested chain of binary apps (sea-vc --solver-nary-sums)
     bool naryBv = false;
-    /// the z3 declaration of each such operator, by (Z3_decl_kind, width)
+    /// bvudiv, bvurem, bvsdiv, bvsrem and bvsmod as z3's internal bvudiv_i,
+    /// ... under an ite with the value for a zero divisor: z3's bit-blast
+    /// tactic takes only those (else z3's simplify has to make them). For a
+    /// solver that checks (SolverConfig::z3DivRemI), never for printed text
+    bool divRemI = false;
+    /// the z3 declaration of each n-ary operator of naryBv and each internal
+    /// operator of divRemI, by (Z3_decl_kind, width)
     std::map<std::pair<int, unsigned>, z3::func_decl> decls;
   };
 

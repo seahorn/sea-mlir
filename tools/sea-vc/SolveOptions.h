@@ -95,6 +95,12 @@ struct SolveOptions {
           "Test only: an invalid z3 API call when a z3 solver is made"),
       llvm::cl::init(false), llvm::cl::Hidden, llvm::cl::cat(category)};
 
+  llvm::cl::opt<bool> z3PlantDivRem{
+      "z3-plant-divrem",
+      llvm::cl::desc("Test only: with --solver=arena, act as if z3 refused its "
+                     "internal division operators"),
+      llvm::cl::init(false), llvm::cl::Hidden, llvm::cl::cat(category)};
+
   llvm::cl::list<std::string> yicesParams{
       "yices-param",
       llvm::cl::desc(

@@ -12,6 +12,8 @@
 #include "sea/Support/SeaLog.hh"
 
 #include "boost/lexical_cast.hpp"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace {
@@ -205,6 +207,89 @@ inline Z3_ast mk_assoc_bv(z3::context &ctx, Z3_decl_kind kind,
   return Z3_mk_app(ctx, it->second, sz, zargs.data());
 }
 
+/// z3's internal division or remainder \p name (bvudiv_i, ...) at \p width,
+/// once per operator and width in a context (kept in \p opts). z3's C API
+/// has no maker of it; its SMT-LIB parser knows the name. That it does, and
+/// that the bit-blaster takes the operator, is checked where the option is
+/// set (z3CheckDivRemI): a failure here is an internal error
+inline z3::func_decl divrem_i_decl(z3::context &ctx, Z3_decl_kind kind,
+                                   const char *name, unsigned width,
+                                   sea::ExprToZ::Options &opts) {
+  auto key = std::make_pair(static_cast<int>(kind), width);
+  auto it = opts.decls.find(key);
+  if (it != opts.decls.end())
+    return it->second;
+  const std::string sort = "(_ BitVec " + std::to_string(width) + ")";
+  const std::string text = "(declare-const x " + sort + ")(declare-const y " +
+                           sort + ")(assert (= x (" + name + " x y)))";
+  // the context's error handler reports a failed parse and exits
+  z3::ast_vector v(ctx, Z3_parse_smtlib2_string(ctx, text.c_str(), 0, nullptr,
+                                                nullptr, 0, nullptr, nullptr));
+  z3::ast eq = v[0];
+  z3::ast app(ctx, Z3_get_app_arg(ctx, Z3_to_app(ctx, eq), 1));
+  z3::func_decl d(ctx, Z3_get_app_decl(ctx, Z3_to_app(ctx, app)));
+  if (Z3_get_decl_kind(ctx, d) != kind) {
+    sea::diag::error("smt.z3-internal",
+                     llvm::Twine("z3 parses ") + name + " as another operator");
+    std::exit(1);
+  }
+  return opts.decls.emplace(key, d).first->second;
+}
+
+/// The bit-vector division or remainder \p k of \p zargs. With
+/// \p opts.divRemI, z3's internal operator (the one its bit-blaster takes,
+/// with no meaning for a zero divisor) under an ite with SMT-LIB's value for
+/// a zero divisor; a nonzero numeral divisor needs no ite. z3 proves each
+/// form equal to the SMT-LIB operator
+inline Z3_ast mk_divrem(z3::context &ctx, expr::BvOpKind k,
+                        const llvm::SmallVectorImpl<Z3_ast> &zargs,
+                        sea::ExprToZ::Options &opts) {
+  using expr::BvOpKind;
+  struct Row {
+    Z3_ast (*mk)(Z3_context, Z3_ast, Z3_ast);
+    Z3_decl_kind kind;
+    const char *name;
+  };
+  const Row row = [&]() -> Row {
+    switch (k) {
+    case BvOpKind::BUDIV:
+      return {Z3_mk_bvudiv, Z3_OP_BUDIV_I, "bvudiv_i"};
+    case BvOpKind::BSDIV:
+      return {Z3_mk_bvsdiv, Z3_OP_BSDIV_I, "bvsdiv_i"};
+    case BvOpKind::BUREM:
+      return {Z3_mk_bvurem, Z3_OP_BUREM_I, "bvurem_i"};
+    case BvOpKind::BSREM:
+      return {Z3_mk_bvsrem, Z3_OP_BSREM_I, "bvsrem_i"};
+    case BvOpKind::BSMOD:
+      return {Z3_mk_bvsmod, Z3_OP_BSMOD_I, "bvsmod_i"};
+    default:
+      llvm_unreachable("not a division or remainder");
+    }
+  }();
+  Z3_ast x = zargs[0], y = zargs[1];
+  if (!opts.divRemI)
+    return row.mk(ctx, x, y);
+
+  const unsigned w = Z3_get_bv_sort_size(ctx, Z3_get_sort(ctx, x));
+  z3::func_decl d = divrem_i_decl(ctx, row.kind, row.name, w, opts);
+  z3::ast zero = ctx.bv_val(0, w);
+  // numerals of one sort are one term
+  if (Z3_is_numeral_ast(ctx, y) && !Z3_is_eq_ast(ctx, y, zero))
+    return Z3_mk_app(ctx, d, 2, zargs.data());
+
+  z3::ast atZero(ctx, x); // the remainders
+  if (k == BvOpKind::BUDIV || k == BvOpKind::BSDIV)
+    atZero = ctx.bv_val(-1, w);
+  if (k == BvOpKind::BSDIV) {
+    z3::ast one = ctx.bv_val(1, w);
+    z3::ast neg(ctx, Z3_mk_bvslt(ctx, x, zero));
+    atZero = z3::ast(ctx, Z3_mk_ite(ctx, neg, one, atZero));
+  }
+  z3::ast isZero(ctx, Z3_mk_eq(ctx, y, zero));
+  z3::ast total(ctx, Z3_mk_app(ctx, d, 2, zargs.data()));
+  return Z3_mk_ite(ctx, isZero, atZero, total);
+}
+
 inline Z3_ast mk_bvop_core(z3::context &ctx, const expr::Operator &op,
                            unsigned arity,
                            const llvm::SmallVectorImpl<Z3_ast> &zargs,
@@ -248,15 +333,11 @@ inline Z3_ast mk_bvop_core(z3::context &ctx, const expr::Operator &op,
   case BvOpKind::BSUB:
     return Z3_mk_bvsub(ctx, zargs[0], zargs[1]);
   case BvOpKind::BSDIV:
-    return Z3_mk_bvsdiv(ctx, zargs[0], zargs[1]);
   case BvOpKind::BUDIV:
-    return Z3_mk_bvudiv(ctx, zargs[0], zargs[1]);
   case BvOpKind::BSREM:
-    return Z3_mk_bvsrem(ctx, zargs[0], zargs[1]);
   case BvOpKind::BUREM:
-    return Z3_mk_bvurem(ctx, zargs[0], zargs[1]);
   case BvOpKind::BSMOD:
-    return Z3_mk_bvsmod(ctx, zargs[0], zargs[1]);
+    return mk_divrem(ctx, llvm::cast<BvOp>(op).m_kind, zargs, opts);
   case BvOpKind::BULE:
     return Z3_mk_bvule(ctx, zargs[0], zargs[1]);
   case BvOpKind::BSLE:

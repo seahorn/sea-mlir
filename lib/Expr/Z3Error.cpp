@@ -12,6 +12,7 @@
 #include <cxxabi.h>
 #include <exception>
 #include <map>
+#include <optional>
 #include <string>
 #include <typeinfo>
 #include <unistd.h>
@@ -223,6 +224,58 @@ bool z3CheckTactic(const std::string &tactic, std::string &err) {
   err = reason;
   cache[tactic] = {ok, reason};
   return ok;
+}
+
+Z3OpSupport z3ProbeBitBlastOps(llvm::ArrayRef<const char *> ops,
+                               std::string &err) {
+  err.clear();
+  Z3_config cfg = Z3_mk_config();
+  Z3_context ctx = Z3_mk_context(cfg);
+  Z3_del_config(cfg);
+  // no context (a memory limit): leave it to the solver made next
+  if (!ctx)
+    return Z3OpSupport::Unknown;
+  Z3ExpectErrors expect;
+  installZ3ErrorHandler(ctx);
+  std::string q = "(declare-const x (_ BitVec 4))"
+                  "(declare-const y (_ BitVec 4))";
+  for (const char *op : ops)
+    q += std::string("(assert (= (") + op + " x y) #x1))";
+  q += "(apply bit-blast)";
+  const std::string text = Z3_eval_smtlib2_string(ctx, q.c_str());
+  Z3_del_context(ctx);
+  const llvm::StringRef out = text;
+  // the user's global z3 parameters hold here too, so any other error (a
+  // resource limit) says nothing about the operators
+  bool blasted = out.contains("(goal");
+  for (const std::string op : ops) {
+    if (out.contains("unknown constant " + op + " ") ||
+        out.contains("operator " + op + " is not supported")) {
+      const llvm::StringRef line =
+          out.substr(out.find("(error")).split('\n').first;
+      err = op + ": " + z3ErrorReason(line.str());
+      return Z3OpSupport::No;
+    }
+    // under proof=true the tactic leaves the operator in the goal
+    blasted &= !out.contains("(" + op + " ");
+  }
+  return blasted ? Z3OpSupport::Yes : Z3OpSupport::Unknown;
+}
+
+bool z3CheckDivRemI(std::string &err, bool plant) {
+  err.clear();
+  if (plant)
+    return z3ProbeBitBlastOps({"bvudiv"}, err) != Z3OpSupport::No;
+  static std::optional<std::string> known; // the refusal; empty: all taken
+  if (!known) {
+    const Z3OpSupport s = z3ProbeBitBlastOps(
+        {"bvudiv_i", "bvurem_i", "bvsdiv_i", "bvsrem_i", "bvsmod_i"}, err);
+    if (s == Z3OpSupport::Unknown)
+      return true;
+    known = err;
+  }
+  err = *known;
+  return err.empty();
 }
 
 void plantZ3Error(Z3_context ctx) {

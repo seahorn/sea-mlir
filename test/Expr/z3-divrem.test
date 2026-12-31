@@ -1,0 +1,124 @@
+// A division or remainder reaches z3's bit-blaster as z3's internal operator
+// (bvudiv_i, ...) with the zero divisor as an ite, and no simplify comes
+// first (docs/design/QfbvDriver.md, "The z3 tactic"). unittests/Z3DivRem:
+// probe is the check to look at after a z3 bump; meaning compares with
+// SMT-LIB's definition computed without z3.
+REQUIRES: z3
+RUN: sea-z3-divrem-test 2>&1 | FileCheck %s
+CHECK: test: probe ok
+CHECK: test: config ok
+CHECK: test: form ok
+CHECK: test: meaning ok
+CHECK: test: models ok
+CHECK: test: sharing ok
+CHECK: test: text ok
+CHECK: failures: 0
+
+// each driver and tactic answers as z3's default does, division by zero
+// included, with no simplify before the bit-blast
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+RUN: %python %t/in/run.py %sea_bin/sea-terms %z3 %t/in/zero-sat.smt2 %t/in/zero-unsat.smt2 %t/in/signed-sat.smt2 %t/in/signed-unsat.smt2 | FileCheck %s --check-prefix=DRV
+DRV-NOT: MISMATCH
+DRV: runs: 32 agree: 32
+
+// the files written for other tools have the SMT-LIB operators
+RUN: sea-terms %t/in/signed-sat.smt2 --rewrite=dag --solve=z3 --out-smt2=%t/o.smt2 --out-terms=%t/o.terms | FileCheck %s --check-prefix=OUT
+OUT: result: sat
+RUN: grep bvs %t/o.smt2
+RUN: not grep -E 'bv[us](div|rem|mod)_i' %t/o.smt2 %t/o.terms
+
+// a z3 that refuses the operators (planted): the error on one line, exit 1
+RUN: not sea-terms %t/in/signed-sat.smt2 --solve=z3 --z3-plant-divrem 2>&1 | FileCheck %s --check-prefix=TPLANT
+TPLANT: Error: this z3 does not bit-blast {{.*}}(bvudiv: {{.*}}not supported{{.*}}--z3-tactic=default{{.*}} [terms.z3-divrem]
+TPLANT-NOT: result:
+RUN: not sea-vc %t/in/div.mlir --lower --solver=arena --z3-plant-divrem 2>&1 | FileCheck %s --check-prefix=VPLANT
+VPLANT: Error: this z3 does not bit-blast {{.*}}(bvudiv: {{.*}}not supported{{.*}}--z3-tactic=default{{.*}} [vc.z3-divrem]
+VPLANT-NOT: result: {{sat|unsat}}
+// not planted where the operators are not used
+RUN: sea-terms %t/in/signed-sat.smt2 --solve=z3 --z3-tactic=default --z3-plant-divrem | FileCheck %s --check-prefix=OUT
+
+// the user's global z3 parameters hold in the probe too: extra output or a
+// resource limit there is no refusal
+RUN: sea-vc %t/in/div.mlir --lower --solver=arena --z3-param=verbose=10 2>/dev/null | FileCheck %s --check-prefix=VERB
+VERB: result: sat
+RUN: %python %t/in/status.py 3 sea-vc %t/in/div.mlir --lower --solver=arena --z3-param=rlimit=200 2>&1 | FileCheck %s --check-prefix=RLIM
+RLIM-NOT: z3-divrem
+RLIM: result: unknown
+RLIM: status: ok
+
+//--- div.mlir
+sea.program @main {
+  %x = sea.nondet "nondet_i8" [0] : i8
+  %y = sea.nondet "nondet_i8" [1] : i8
+  %z = sea.const 0 : i8
+  %ne = sea.icmp ne, %y, %z : i8
+  sea.assume %ne
+  %d = sea.sdiv %x, %y : i8
+  %c = sea.icmp eq, %d, %x : i8
+  sea.assert %c
+  sea.halt
+}
+//--- status.py
+import subprocess
+import sys
+
+got = subprocess.run(sys.argv[2:]).returncode
+print("status: ok" if got == int(sys.argv[1]) else "status: %d" % got, flush=True)
+//--- run.py
+import subprocess
+import sys
+
+terms, z3, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+runs = agree = 0
+for f in files:
+    want = subprocess.run([z3, f], capture_output=True, text=True).stdout.strip()
+    for rewrite in ([], ["--rewrite=dag"]):
+        for tactic in ("aig", "bitblast", "postblast", "default"):
+            argv = [terms, f, "--solve=z3", "--z3-tactic=" + tactic] + rewrite
+            out = subprocess.run(argv, capture_output=True, text=True).stdout
+            got = dict(ln.split(": ", 1) for ln in out.splitlines() if ": " in ln)
+            runs += 1
+            if (
+                want in ("sat", "unsat")
+                and got.get("result") == want
+                and not got["solve.z3-tactic"].startswith("(then simplify")
+            ):
+                agree += 1
+            else:
+                print("MISMATCH", f, argv, want, out)
+print("runs: %d agree: %d" % (runs, agree))
+//--- zero-sat.smt2
+(declare-fun x () (_ BitVec 32))
+(declare-fun y () (_ BitVec 32))
+(declare-fun z () (_ BitVec 32))
+(assert (= (bvudiv x y) #xffffffff))
+(assert (= (bvurem x y) x))
+(assert (bvult x #x00001000))
+(assert (bvult z (bvudiv z (bvand y #x000000f0))))
+(check-sat)
+//--- zero-unsat.smt2
+(declare-fun x () (_ BitVec 16))
+(declare-fun y () (_ BitVec 16))
+(assert (bvult y #x0002))
+(assert (not (= y #x0001)))
+(assert (not (and (= (bvudiv x y) #xffff) (= (bvurem x y) x)
+  (= (bvsrem x y) x) (= (bvsmod x y) x)
+  (= (bvsdiv x y) (ite (bvslt x #x0000) #x0001 #xffff)))))
+(check-sat)
+//--- signed-sat.smt2
+(declare-fun x () (_ BitVec 16))
+(declare-fun y () (_ BitVec 16))
+(assert (= (bvsdiv x y) #xfff9))
+(assert (= (bvsrem x y) #x0003))
+(assert (= (bvsmod x y) #xfffd))
+(check-sat)
+//--- signed-unsat.smt2
+(declare-fun x () (_ BitVec 8))
+(declare-fun y () (_ BitVec 8))
+(assert (not (= y #x00)))
+(assert (not (= x (bvadd (bvmul (bvsdiv x y) y) (bvsrem x y)))))
+(check-sat)
+//--- license.txt
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

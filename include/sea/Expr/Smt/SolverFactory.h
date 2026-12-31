@@ -98,6 +98,15 @@ struct SolverConfig {
   /// the factory sets it, makes z3 build the solver, and restores the old
   /// value, so no other solver sees it. Not applied by setLimits.
   std::string z3Tactic;
+  /// z3: bit-vector divisions and remainders are given to z3 as its internal
+  /// operators (bvudiv_i, ...) with the zero divisor as an ite
+  /// (ExprToZ::Options::divRemI), for a tactic that starts with bit-blast
+  /// (setQfbvTactic). A z3 that does not know or does not bit-blast them is a
+  /// diag::error (<kindPrefix>z3-divrem), null solver
+  bool z3DivRemI = false;
+  /// z3: test hook (sea-vc and sea-terms --z3-plant-divrem): with z3DivRemI,
+  /// take that error path as if this z3 refused the operators
+  bool z3PlantDivRem = false;
   /// z3: sat.euf=true for this solver only (the same way; SeaHorn sets it
   /// with the `sat` tactic)
   bool z3SatEuf = false;
@@ -143,7 +152,7 @@ struct SolverConfig {
   bool arenaDropDefs = false;
   /// the solve's tactic: postblast, aig, bitblast, default or a z3 tactic
   /// expression
-  /// (qfbvTactic). A query outside the Boolean / bit-vector layer is an
+  /// (setQfbvTactic). A query outside the Boolean / bit-vector layer is an
   /// error (<prefix>arena-unsupported; the check answers ERROR), never
   /// solved another way
   std::string arenaTactic = "postblast";

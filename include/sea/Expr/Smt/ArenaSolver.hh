@@ -46,13 +46,15 @@
 
 namespace sea::solver {
 
-/// The z3 tactic of \p name for \p roots (empty: z3's own): aig is
-/// (then bit-blast aig sat), bitblast (then bit-blast sat), postblast z3's
-/// qfbv stage after the bit-blast (solve-eqs, aig, sat; no preamble), each
-/// with simplify first when the roots have a bit-vector division or remainder
-/// (z3's bit-blaster refuses them; simplify makes their _i forms); default
-/// is z3's own; any other name is a tactic expression, as given
-std::string qfbvTactic(llvm::StringRef name, llvm::ArrayRef<expr::Expr> roots);
+/// Sets \p config's z3 tactic and z3DivRemI for the z3 solve of \p roots under
+/// the tactic \p name: aig is (then bit-blast aig sat), bitblast (then
+/// bit-blast sat), postblast z3's qfbv stage after the bit-blast (solve-eqs,
+/// aig, sat; no preamble). z3's bit-blaster refuses the SMT-LIB divisions and
+/// remainders, so with one in the roots these three get z3's internal
+/// operators (z3DivRemI). default is z3's own tactic (z3Tactic empty), any
+/// other name a tactic expression, as given: both with the SMT-LIB operators
+void setQfbvTactic(SolverConfig &config, llvm::StringRef name,
+                   llvm::ArrayRef<expr::Expr> roots);
 
 /// Whether \p roots' cones have a bvudiv, bvsdiv, bvurem, bvsrem or bvsmod
 bool hasBvDivRem(llvm::ArrayRef<expr::Expr> roots);

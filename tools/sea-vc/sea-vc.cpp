@@ -5789,6 +5789,7 @@ int main(int argc, char **argv) {
     solverConfig.yicesConfig = solveOptions.yicesConfig;
     solverConfig.yicesParams = solveOptions.yicesParams;
     solverConfig.z3PlantError = solveOptions.z3PlantError;
+    solverConfig.z3PlantDivRem = solveOptions.z3PlantDivRem;
     solverConfig.naryBv = encodeOptions.solverNarySums;
     // --solver=arena: the rewrite's switches, and its counts over every
     // check of the run (printed after the solve or the reach targets)
