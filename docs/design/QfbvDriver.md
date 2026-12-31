@@ -177,9 +177,9 @@ reaches it: the reader makes disequalities of it (below), and z3 gets each
 as a negated equation. Arrays and uninterpreted functions would need
 Ackermann's reduction; sea-qfbv refuses them (`not-bv`).
 
-`aig` is the default because, on the 435-file sample below, it answers as
-many files as `bitblast` (243) and its solve time summed over the files
-both answered is about 20% less (215 s against 266 s).
+`aig` is the default because, on the 435-file sample below, it answers
+about as many files as `bitblast` (266 against 263) and its solve time summed
+over the 258 files both answered is about 15% less (361 s against 422 s).
 
 `sea-terms` does not set z3's `sat.euf` for a tactic ending in `sat)`,
 as `sea-vc --z3-tactic` does: a deliberate difference. The tactics here
@@ -222,37 +222,35 @@ The sample is ten files per family of the non-incremental SMT-LIB QF_BV
 benchmarks (435 files in all): per family the files of at most 5 MB,
 sorted by size, picked at evenly spaced ranks over the smallest 70% (all
 files of a family with ten or fewer). 30 s per file,
-`--rewrite-effort=fast`, several runs in parallel on a shared machine, so
-the wall times are of that load. Every answer agreed with the file's
+`--rewrite-effort=fast`, v0.15.1, one run per mode, four at a time on a shared
+machine, so the wall times are of that load. Every answer agreed with the file's
 `:status` and with the other modes (0 wrong answers); every unknown is a
 timeout; no run crashed, and no file needed an operator outside the
 converter's. Answered out of 435:
 
 | mode | answered | unknown |
 |---|---|---|
-| cert (CaDiCaL, verified) | 259 | 166 solve, 9 check, 1 rewrite timeouts |
-| z3, `bitblast` | 243 | 185 solve, 7 rewrite timeouts |
-| z3, `aig` | 243 | 185 solve, 7 rewrite timeouts |
-| z3, `default` (qfbv) | 281 | 150 solve, 4 rewrite timeouts |
+| cert (CaDiCaL, verified) | 279 | 154 solve, 1 check, 1 rewrite timeouts |
+| z3, `bitblast` | 263 | 165 solve, 7 rewrite timeouts |
+| z3, `aig` | 266 | 162 solve, 7 rewrite timeouts |
+| z3, `postblast` | 264 | 164 solve, 7 rewrite timeouts |
+| z3, `default` (qfbv) | 290 | 141 solve, 4 rewrite timeouts |
 
-The `bitblast` and `aig` numbers here and below are from before z3 got only
-operators its bit-blaster has a circuit for ("The z3 tactic").
-
-On the 219 files all four answered, the sums of the solve stage are
-391 s (cert: bit-blasting in Lean, CaDiCaL, the LRAT check), 266 s
-(`bitblast`), 215 s (`aig`) and 229 s (`default`). In z3 mode the solve
+On the 244 files all five answered, the sums of the solve stage are
+542 s (cert: bit-blasting in Lean, CaDiCaL, the LRAT check), 350 s
+(`bitblast`), 304 s (`aig`), 376 s (`postblast`) and 404 s (`default`). In z3 mode the solve
 stage starts after the rewrite: it includes giving the query to z3.
 
 What the sample shows:
 
-- `aig` is faster than `bitblast` on the common files and answers as
-  many; neither dominates per family.
+- `aig` is faster than `bitblast` on the common files and answers about as
+  many; neither dominates (8 files only `aig` answers, 5 only `bitblast`).
 - z3's preamble still pays on some families after the arena's rewrite
-  (`default` answers 38 more than `bitblast`). Which of its steps does it
-  is open.
+  (`default` answers 31 files that `aig` does not, and `aig` 7 that
+  `default` does not). Which of its steps does it is open. On the files both
+  answered, `aig` is faster (384 s against 483 s).
 - cert mode answers more than z3 with the same rewrite (CaDiCaL against
-  z3's SAT solver), but its check stage is the bottleneck on a family of
-  large queries (9 of the 10 check timeouts).
+  z3's SAT solver); on the common files its solve stage takes longer.
 - The rewrite with `--solve` (z3 mode) drops definitions, so its output
   is smaller than cert mode's.
 
