@@ -44,9 +44,11 @@ assert sf.no_fold(new) == [sf.NO_FOLD]
 assert sf.no_fold(old) == []
 print("module: probe ok")
 
-# a failed probe raises, never "does not know"
-sf.PROBE_TIMEOUT = 1
+# a failed probe raises, never "does not know"; only the slow fake gets a
+# short timeout: under a parallel lit run a fresh script may take over a
+# second to start (seen on macOS), and `fail` then times out instead
 for b, why in ((fail, "exit 1"), (missing, "No such file"), (slow, "timed out")):
+    sf.PROBE_TIMEOUT = 1 if b == slow else 60
     try:
         sf.no_fold(b)
     except sf.ProbeError as e:
