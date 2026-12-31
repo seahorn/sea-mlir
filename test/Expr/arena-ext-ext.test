@@ -1,0 +1,76 @@
+// Nested extensions (docs/design/Arena.md, "Nested extensions"): bv.ext.ext
+// (class slice) in the DAG-aware set reads zext(zext v), sext(sext v) and
+// sext(zext v) as one extension of v. Each step checks with %arena_certify
+// (both checkers with the feature arena-lean, the Lean one without its SAT
+// fallback).
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// the three shapes, a chain of three, and a zext(sext v), which is no
+// single extension and stays
+RUN: sea-terms %t/in/f.smt2 --rewrite=dag --solve-eqs=false --arena-check-gain --arena-log=%t/f --out-smt2=%t/f.smt2 > /dev/null
+RUN: grep -c '"rule":"bv.ext.ext","rid":[0-9]*,"class":"slice"' %t/f.log | FileCheck %s --check-prefix=FIVE
+FIVE: 5
+RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=OUT
+OUT-DAG: ((_ zero_extend 24) a)
+OUT-DAG: ((_ sign_extend 24) b)
+OUT-DAG: ((_ zero_extend 24) c)
+OUT-DAG: ((_ sign_extend 24) d)
+OUT-DAG: ((_ zero_extend 16) ((_ sign_extend 8) e))
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: programs: replayed={{[1-9][0-9]*}} builtin={{[0-9]+}} unchecked=0
+CHK: verdict: ok
+RUN: %if arena-lean %{ %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=NOFB %}
+NOFB: lean.fallback: sat-calls=0
+NOFB: lean.verdict: checked
+
+// a shared inner extension: the outer one reads its source, the inner one
+// stays for its other use, and no node is added
+RUN: sea-terms %t/in/shared.smt2 --rewrite=dag --solve-eqs=false --arena-check-gain --arena-log=%t/s --out-smt2=%t/s.smt2 | FileCheck %s --check-prefix=SAME
+SAME: rewrite: policy=dag fired={{[0-9]+}} nodes-before=8 nodes-after=8
+RUN: tr -s ' \n' ' ' < %t/s.smt2 | FileCheck %s --check-prefix=SHARED
+SHARED-DAG: ((_ zero_extend 8) a)
+SHARED-DAG: ((_ zero_extend 24) a)
+RUN: %arena_certify %t/s.log --input %t/s.in.terms --output %t/s.out.terms --rules %t/s.rules.json | FileCheck %s --check-prefix=CHK
+
+// the class rejects sext(zext v) = sext v
+RUN: not %python %sea_src_root/utils/arena-check.py %t/in/bad.log --unbound | FileCheck %s --check-prefix=BAD
+BAD: error: [e.slice] line 6 e 0: rule bv.ext.ext [slice]: the segment lists differ
+
+// ... and without its width guard the program of sext(zext v), an inner
+// extension by 0 bits, fails its obligation
+RUN: %if z3 %{ sea-arena-test rules-json %t/rules.json dag %}
+RUN: %if z3 %{ %python %S/Inputs/arena-mutate-obligations.py %t/rules.json bv.ext.ext ilt > %t/m.json %}
+RUN: %if z3 %{ not %python %sea_src_root/utils/arena-obligations.py %t/m.json --ignore-hash --z3 %z3 --widths 1-3 --only bv.ext.ext | FileCheck %s --check-prefix=GUARD %}
+GUARD: bv.ext.ext failed
+GUARD: discharge: 2/3
+
+//--- f.smt2
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(declare-const c (_ BitVec 8))
+(declare-const d (_ BitVec 8))
+(declare-const e (_ BitVec 8))
+(declare-const y (_ BitVec 32))
+(assert (bvult ((_ zero_extend 16) ((_ zero_extend 8) a)) y))
+(assert (bvult ((_ sign_extend 16) ((_ sign_extend 8) b)) y))
+(assert (bvult ((_ sign_extend 16) ((_ zero_extend 8) c)) y))
+(assert (bvult ((_ sign_extend 8) ((_ sign_extend 8) ((_ sign_extend 8) d))) y))
+(assert (bvult ((_ zero_extend 16) ((_ sign_extend 8) e)) y))
+//--- shared.smt2
+(declare-const a (_ BitVec 8))
+(declare-const y (_ BitVec 32))
+(declare-const z (_ BitVec 16))
+(assert (bvult ((_ zero_extend 16) ((_ zero_extend 8) a)) y))
+(assert (bvult ((_ zero_extend 8) a) z))
+//--- bad.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bv8","text":"x","args":[]}
+{"t":"d","id":1,"op":"zero_extend","sort":"bv12","args":[0]}
+{"t":"d","id":2,"op":"sign_extend","sort":"bv16","args":[1]}
+{"t":"d","id":3,"op":"sign_extend","sort":"bv16","args":[0]}
+{"t":"e","id":0,"a":2,"b":3,"rule":"bv.ext.ext","class":"slice","hints":[]}
+{"t":"q","in":[2],"out":[3]}
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
