@@ -1280,7 +1280,7 @@ also checked with its hypotheses alone: a rule none of whose instances
 has satisfiable hypotheses is `vacuous`, not proved. z3 runs under an
 rlimit, never a time limit.
 
-Status: all 95 programs of the DAG-aware set (92 rewrite programs, 3
+Status: all 98 programs of the DAG-aware set (95 rewrite programs, 3
 lemmas) are `smt-bounded`. A guard dropped makes its obligation fail
 (`ne.diff` without `ine`, `cmp.cancel` without `ieq`, `ite.false` without
 its test of the condition, `bv.concat.merge` without `same`:
@@ -1614,8 +1614,8 @@ that drops a candidate or a group counts `overBudget`.
 
 ### Rules of the DAG-aware set
 
-`bvSliceDag()` is `bvSlice()` with these rules appended (135 entries for
-59 labels: 92 programs, 40 builtins, 3 lemmas):
+`bvSliceDag()` is `bvSlice()` with these rules appended (138 entries for
+60 labels: 95 programs, 40 builtins, 3 lemmas):
 
 | label | root | kind | class | gate | default in `sea-terms --rewrite=dag` |
 |---|---|---|---|---|---|
@@ -1632,11 +1632,13 @@ that drops a candidate or a group counts `overBudget`.
 | `bv.not.num`, `bv.neg.num`, `bv.shift.num` | bvnot, bvneg, shifts | program x1, x1, x6 | eval | never-raises | on |
 | `bv.neg.neg`, `bv.not.not` | bvneg, bvnot | program | lin | never-raises | on |
 | `bv.cmp.refl` | the eight orders | program x8 | bool | never-raises | on |
+| `bv.ext.ext` | zero_extend, sign_extend | program x3 | slice | never-raises | on |
 
 The machine options are on in `sea-terms --rewrite=dag` as listed;
 sea-rewrite-bench and `sea-vc --x-arena-compare` mirror SeaM's own
 options (`machineOptions`) and leave them off, so the comparison is of
-the same rules. `runArena` takes the machine options from its caller and
+the same rules, except for the rules without an option (`bv.cmp.refl`,
+`bv.ext.ext`), which run there too. `runArena` takes the machine options from its caller and
 has no default of its own.
 
 - The `private` variants are the AC builtins opening only arguments of
@@ -3177,6 +3179,25 @@ decides `bv.not.not` only through its SAT fallback. The lit tests run the
 Lean checker only with the feature `arena-lean`, so CI checks the step
 with the Python checker of the same commit.
 
+## Nested extensions
+
+Code: `makeBvSliceDag` (`lib/Expr/ArenaBvRules.cpp`). Test:
+`test/Expr/arena-ext-ext.test`.
+
+`bv.ext.ext` (class `slice`, never-raises) reads an extension of an
+extension as one extension of the innermost source:
+
+- `zext(zext v) = zext v`;
+- `sext(sext v) = sext v`;
+- `sext(zext v) = zext v`, if the inner extension adds at least one bit
+  (the sign bit read is then a zero; an extension by 0 bits is v).
+
+`zext(sext v)` is no single extension and stays. The step makes one
+extension for the one it replaces, over a node that exists: gain 0, or
+the inner extension's width when it dies with the step. A shared inner
+extension stays for its other users, and the rank component of the
+potential admits the step, as for `bv.extract.extract`.
+
 ## Performance notes
 
 Choices that measurements decided:
@@ -3200,6 +3221,12 @@ Choices that measurements decided:
 
 ## Open items
 
+- Bit-vector identities that no class decides, so no rule makes them: a slice
+  of `bvand`, `bvor` or `bvxor` with a numeral that is constant on the slice
+  (slice reads the operator as one term); `x | ~x`, `x & ~x`, `x ^ ~x` (ac
+  has the complement law for `and` and `or` only); `s * (t << a) = (s * t)
+  << a` (no class reads `bvshl`); and a low slice of a sum or product as the
+  sum or product of the low slices.
 - Costs: adderCost (concat at w, leaves at 0, Booleans at 1, a `bvmul` by
   a numeral at w whatever its constant) and cmpCost are not tuned against
   a solver; the potential's components and their order are a first

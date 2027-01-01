@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changes that affect parsers of the output
+
+- `sea-vc --solver=arena` solves the rewritten query with z3 under the tactic
+  `aig` by default, as `sea-qfbv` does, not `postblast`; `arena.config:`
+  shows `tactic=aig`. Answers do not contradict the old ones; within a time
+  limit, other queries can end as unknown than before. On 128 sea-vc queries
+  run with `sea-qfbv`, 30 s each (one run), `aig` answers 105 and `postblast`
+  97, all of them among the 105. `--z3-tactic=postblast` gives the former
+  default.
+- `sea-terms --rewrite=dag`, `sea-qfbv`, `sea-vc --solver=arena`, and under
+  the dag policy `sea-rewrite-bench` and `sea-vc --x-arena-compare`: the
+  rewritten query has no extension of an extension that is one extension:
+  `zext(zext v)`, `sext(sext v)` and `sext(zext v)` become an extension of
+  v (rule `bv.ext.ext`, certified by the class `slice`; docs/design/Arena.md,
+  "Nested extensions").
+
 ## 0.15.1
 
 A patch release (docs/Release.md, "Version numbers of the 0.x preview")

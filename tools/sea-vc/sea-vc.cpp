@@ -5843,13 +5843,13 @@ int main(int argc, char **argv) {
         // --smt2 prints the query and never checks it (the z3 dialect
         // declares ALL, LogicGuard.h's wrong sat is a check's): no guard
         config.z3LogicGuard = !smt2Options.smt2;
-        // --solver=arena: the tactic of the solve after the rewrite (postblast:
-        // z3's qfbv stage after the bit-blast; --z3-tactic replaces it,
-        // aig / bitblast / default or an expression)
+        // --solver=arena: the tactic of the solve after the rewrite (aig:
+        // bit-blast, aig, sat, as sea-qfbv; --z3-tactic replaces it,
+        // postblast / bitblast / default or an expression)
         if (solveOptions.backend == Backend::Arena)
           config.arenaTactic = solveOptions.z3Tactic.getNumOccurrences()
                                    ? solveOptions.z3Tactic.getValue()
-                                   : "postblast";
+                                   : "aig";
         else if (solveOptions.z3Tactic != "default") {
           config.z3Tactic = solveOptions.z3Tactic;
           config.z3SatEuf = solveOptions.z3Tactic == "sat" ||

@@ -2407,6 +2407,21 @@ RuleSet makeBvSliceDag() {
     T.rs.rules.back().cost = cmpCost;
     facts(Gate::NeverRaises, ArgPre::Any, "size", 1);
   }
+  // nested extensions (class slice; Arena.md, "Nested extensions"): an
+  // extension of an extension is one extension of the innermost source.
+  // sext(zext v) is zext v only if the inner extension adds a bit (the
+  // sign bit read is then a zero), hence the width guard
+  auto extExt = [&](Op outer, Op inner, Op to) {
+    Asm a = with(outer, 1).op(1, inner).arg(1, 0, 2);
+    if (outer == Op::SExt && inner == Op::ZExt)
+      a.width(1, 1).width(2, 2).ilt(2, 1);
+    T.prog("bv.ext.ext", outer, "slice",
+           a.width(0, 0).mk(3, to, {N(2)}, {0}).result(3));
+    facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
+  };
+  extExt(Op::SExt, Op::ZExt, Op::ZExt);
+  extExt(Op::ZExt, Op::ZExt, Op::ZExt);
+  extExt(Op::SExt, Op::SExt, Op::SExt);
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the

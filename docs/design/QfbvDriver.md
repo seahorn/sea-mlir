@@ -374,7 +374,7 @@ and both ways of breaking the link.
 ## The arena backend
 
 `sea-vc --solver=arena` (also `sea-expr-eval --solver=arena`) puts the
-same rewrite (and, by default, z3's post-blast qfbv stage) in front of
+same rewrite (and, by default, z3's bit-blast, AIG and SAT steps) in front of
 sea-vc's queries, as a fourth backend of the solver factory (`Backend::Arena`,
 `include/sea/Expr/Smt/ArenaSolver.hh`). It is an experiment backend:
 every choice below is a switch, so the rewrite can be measured against
@@ -384,22 +384,30 @@ A check takes the assertions of the solver (all frames, plus the
 assumptions of a `check-sat-assuming`), rewrites their conjunction with
 the pipeline of `sea-terms --rewrite=dag` (its defaults: solve-eqs and
 the linear-equations phase, the dag rules), and gives the output to a
-fresh z3 solver under the tactic `postblast` by default: z3's qfbv
-tactic without its preamble (the word-level steps before the bit-blast,
-which the arena replaces), that is, its stage from the bit-blast on,
+fresh z3 solver under the tactic `aig` by default, as `sea-qfbv` does: z3's
+bit-blast, its AIG step and its SAT solver (`(then bit-blast aig sat)`). z3
+gets the query by the operators its bit-blaster has circuits for ("The z3
+tactic" above). `--z3-tactic=postblast|bitblast|default|<tactic>` replaces it
+(`bitblast` as in the table above; `default` is z3's own, preamble included).
+`--z3-aig-max-memory` does not gate the AIG step of `aig` or `postblast`.
+`--arena-effort=fast` is `--rewrite-effort=fast`.
+
+`postblast`, the default up to v0.15.1, is z3's qfbv tactic without its
+preamble (the word-level steps before the bit-blast, which the arena
+replaces), that is, its stage from the bit-blast on,
 `(using-params (then bit-blast (using-params (then simplify solve-eqs)
 :local_ctx true :flat false :flat_and_or false) aig sat) :elim_and true
 :push_ite_bv true :blast_distinct true)`, with `sat` for z3's parallel
 `psat` (the same unless `parallel.enable`); it omits qfbv's equality-only
-branch (bv1-blast, smt) and its `aig.max_memory` guard, so
-`--z3-aig-max-memory` does not gate these steps. z3 gets
-the query by the operators its bit-blaster has circuits for ("The z3
-tactic" above).
-`--z3-tactic=aig|bitblast|default|<tactic>` replaces it (`aig` and
-`bitblast` as in the table above; `default` is z3's own, preamble
-included). The name `postblast` is also taken by `sea-terms --z3-tactic`;
-`sea-qfbv`'s default stays `aig`. `--arena-effort=fast`
-is `--rewrite-effort=fast`.
+branch (bv1-blast, smt) and its `aig.max_memory` guard.
+`sea-terms` and `sea-qfbv` take the name `postblast` too.
+
+On 128 sea-vc queries printed as SMT-LIB and run with `sea-qfbv --mode=z3
+--rewrite-effort=full` (v0.15.1, two forms of most jobs, 30 s, one run), `aig`
+answers 105 and `postblast` 97, all of them among the 105. That mode drops
+definitions, which `sea-vc --solver=arena` does only with `--arena-drop-defs`.
+With the definitions kept, on those 105 queries, the counts are the same and
+the solve times are close (one run on a loaded machine).
 
 | case | what the backend does |
 |---|---|

@@ -65,7 +65,7 @@ struct SolveOptions {
       "z3-tactic",
       llvm::cl::desc(
           "z3 tactic of the verdict; default z3's own (--solver=arena: "
-          "postblast)"),
+          "aig)"),
       llvm::cl::init("default"), llvm::cl::cat(category)};
 
   llvm::cl::opt<std::string> z3Logic{
