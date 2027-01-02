@@ -1645,7 +1645,16 @@ has no default of its own.
   fanout 1: they die with their user, so the step never raises the cost
   (CanonicalSums' `SharedLeaf` made per node; fanout events keep it
   current). When an argument of the node's operator stays closed, no
-  witness is written: the class checks the step on its own.
+  witness is written: the class checks the step on its own. At a node
+  without a shared argument of its operator a private variant is idle, not
+  costed: it would open what the full rule, earlier in the table, opens, so
+  the two candidates would be equal. Equal candidates have one gain, and
+  the policy's tie goes to the earlier rule; the full rule's gain is not
+  negative there under `adderCost` (every opened node dies), so its gate
+  admits it whenever the private one would be. The output is therefore the
+  same. With a shared argument both are costed, also when the full rule is
+  admitted: the private variant leaves the shared node closed and can have
+  the higher gain.
 - `bv.eq.linear-deep` reads through nested sums ("virtual flattening").
   After the one-level cancellation by identity, a sum term of either side
   is opened, recursively, only if its leaves meet the other side's. The

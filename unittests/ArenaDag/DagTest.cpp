@@ -12,6 +12,8 @@
 //    result is a fixpoint of the policy;
 //  - fanout: a sum that becomes private (its other user dies) is opened by
 //    its remaining user (the fanout event wakes it);
+//  - private costed: the private AC variants are costed only at a node with a
+//    shared argument of its operator;
 //  - groups: common-pair extraction lowers the cost below input and port;
 //  - partial users: an mffc.users group over some of a shared sum's users
 //    pays through a new sum they share, although the shared sum stays;
@@ -296,6 +298,66 @@ void testFanout() {
             R.stats().perRule.count("add.normalize"),
         "an add rule opened s");
   llvm::outs() << "test: fanout ok\n";
+}
+
+// The private AC variants are costed only at a node with a shared argument
+// of its operator: elsewhere they open what the full rule opens. Per
+// operator: n1 = op(op(x1, x2), y) with a private argument (the full rule
+// fires, the private one is not costed), and n2 = op(op(x3, x4), op(x5, x6),
+// y) with the first argument shared and the second private (the private
+// variant opens the second).
+void testPrivateCosted() {
+  struct Case {
+    Op op;
+    const char *priv;
+  };
+  for (const Case &k :
+       {Case{Op::BAdd, "add.private"}, Case{Op::BMul, "bv.ac.private"},
+        Case{Op::BAnd, "bv.ac.private"}, Case{Op::BOr, "bv.ac.private"},
+        Case{Op::BXor, "bv.ac.private"}, Case{Op::And, "bool.private"},
+        Case{Op::Or, "bool.private"}})
+    for (bool shared : {false, true}) {
+      const bool isBool = k.op == Op::And || k.op == Op::Or;
+      const Sort srt = isBool ? Sort::boolean() : Sort::bv(8);
+      Arena A;
+      A.setParanoid(true);
+      auto atom = [&](uint64_t i) { return A.mk(Op::Atom, srt, i, {}); };
+      const NodeId y = atom(0), z = atom(1);
+      const NodeId a = A.mkApp(k.op, {atom(2), atom(3)}),
+                   b = A.mkApp(k.op, {atom(4), atom(5)});
+      const NodeId n =
+          shared ? A.mkApp(k.op, {a, b, y}) : A.mkApp(k.op, {b, y});
+      A.addRoot(A.mkApp(Op::Eq, {n, z}));
+      if (shared)
+        A.addRoot(A.mkApp(Op::Eq, {a, atom(6)}));
+      rw::DagScheduler sched;
+      rw::Rewriter R(A, rw::bvSliceDag(), sched);
+      R.setCheckGain(true);
+      R.setFireLimit(fireLimit(A));
+      R.run();
+      VERIFY(A);
+      const rw::RewriteStats &st = R.stats();
+      uint64_t costed = 0;
+      for (auto *m :
+           {&st.perRuleEstimated, &st.perRuleBound, &st.perRuleFallback})
+        if (auto it = m->find(k.priv); it != m->end())
+          costed += it->second;
+      const NodeId n2 = A.find(n);
+      if (shared) {
+        CHECK(st.perRule.count(k.priv) && n2.valid() && A.op(n2) == k.op &&
+                  A.arity(n2) == 4,
+              opInfo(k.op).name << ": the private variant opens the private "
+                                   "argument beside a shared one");
+      } else {
+        CHECK(costed == 0, opInfo(k.op).name
+                               << ": the private variant is costed without a "
+                                  "shared argument ("
+                               << costed << " times)");
+        CHECK(n2.valid() && A.op(n2) == k.op && A.arity(n2) == 3,
+              opInfo(k.op).name << ": the full rule opens the argument");
+      }
+    }
+  llvm::outs() << "test: private costed ok\n";
 }
 
 // bv.eq.linear-deep, flat equation over the leaf budget: the short cut must
@@ -2040,6 +2102,7 @@ void testPlanted() {
 int main() {
   testFamilies();
   testFanout();
+  testPrivateCosted();
   testEqLeafBudget();
   testGroups();
   testUsersGroups();

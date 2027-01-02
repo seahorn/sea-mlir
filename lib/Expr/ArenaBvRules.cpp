@@ -102,6 +102,17 @@ unsigned flatten1(Machine &M, NodeId n, Op op,
   return closed;
 }
 
+/// Whether \p n has an argument of its own operator with another use. If not,
+/// flatten1 opens the same arguments with and without privateOnly, so a
+/// private variant would propose its full rule's step again: it is idle then
+/// (docs/design/Arena.md, "Rules of the DAG-aware set").
+bool hasSharedOpArg(Machine &M, NodeId n) {
+  const Arena &A = M.arena();
+  const Op op = A.op(n);
+  return llvm::any_of(
+      A.args(n), [&](NodeId a) { return A.op(a) == op && M.fanoutOf(a) != 1; });
+}
+
 /// op(args) unless that is \p n's own structure (no firing): out stays none.
 bool build(Machine &M, NodeId n, Op op, llvm::ArrayRef<NodeId> args,
            NodeId &out) {
@@ -200,11 +211,12 @@ bool acBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   (void)label;
   return acImpl(M, n, out, f, false);
 }
-/// acBuiltin opening only private arguments (fanout 1).
+/// acBuiltin opening only private arguments (fanout 1), for a node with a
+/// shared one (hasSharedOpArg).
 bool acPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                       const char *&label) {
   (void)label;
-  return acImpl(M, n, out, f, true);
+  return hasSharedOpArg(M, n) && acImpl(M, n, out, f, true);
 }
 
 /// bvadd (SeaMRules.hh, add, with simplify): one level flattened, numerals
@@ -255,7 +267,7 @@ bool addBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 bool addPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                        const char *&label) {
   (void)label;
-  return addImpl(M, n, out, f, true);
+  return hasSharedOpArg(M, n) && addImpl(M, n, out, f, true);
 }
 
 /// whether \p terms hold some x and not x: one pass over a hash set of the
@@ -325,7 +337,7 @@ bool andOrBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 bool andOrPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                          const char *&label) {
   (void)label;
-  return andOrImpl(M, n, out, f, true);
+  return hasSharedOpArg(M, n) && andOrImpl(M, n, out, f, true);
 }
 
 /// extract(h, l, concat(...)) (BvRules.hh, extract): the parts that overlap
