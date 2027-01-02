@@ -3308,7 +3308,8 @@ except for some trees of 7 or more nested ites. Its elaborator lists the
 current structure of the ites down to the depth of the class's decision
 tree; when a leaf below that depth was rewritten, the class reads the
 leaf's old form and, unless a linear form decides it, the step goes to
-the SAT fallback, which proves it. The fallback also reads the
+the SAT fallback, which proves it. In a query whose leaves are themselves
+rewritten, every step can take this path. The fallback also reads the
 conditions: a step can take seconds, and a few such steps can dominate the
 check of a log. See "Open items".
 

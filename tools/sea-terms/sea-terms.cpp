@@ -736,7 +736,8 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
                                     held: nodes kept back until the group
                                     phases fire nothing, and queued then;
                                     over-budget: tries, candidates and
-                                    groups a budget dropped)
+                                    groups a budget dropped in the first
+                                    size phase)
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>

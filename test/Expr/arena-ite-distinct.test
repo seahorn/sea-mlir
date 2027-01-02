@@ -9,7 +9,9 @@ RUN: split-file %s %t/in
 // six leaves, the numeral on either side, under a distinct, and arms shared
 // by several ites: four steps, every equation false, the tree stays for its
 // other use
-RUN: sea-terms %t/in/f.smt2 --rewrite=dag --solve-eqs=false --arena-check-gain --arena-log=%t/f --out-smt2=%t/f.smt2 > /dev/null
+RUN: sea-terms %t/in/f.smt2 --rewrite=dag --solve-eqs=false --arena-check-gain --report-phases --arena-log=%t/f --out-smt2=%t/f.smt2 > %t/f.txt
+RUN: FileCheck %s --check-prefix=WORK < %t/f.txt
+WORK: rewrite.work: {{.*}} over-budget=0
 RUN: grep -c '"rule":"bv.eq.ite-distinct","rid":[0-9]*,"class":"bool"' %t/f.log | FileCheck %s --check-prefix=FOUR
 FOUR: 4
 RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=OUT

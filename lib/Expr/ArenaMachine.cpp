@@ -329,6 +329,8 @@ void RuleSet::finish() {
       r.nodeRegs = 1;
       continue;
     }
+    if (r.argOps)
+      fatalArena("rule", r.name + ": argOps on a program");
     if (lemma ? (r.code.empty() || !isConcl(r.code.back().code) ||
                  conclKind(r.code.back().code) != r.lemma)
               : (r.code.empty() || r.code.back().code != Code::Result))
