@@ -2133,7 +2133,7 @@ const GateCase kNeverRaises[] = {
      [](Arena &A) { return A.mkApp(Op::Eq, {gBool(A, 0), A.mkBool(true)}); }},
     {"bv.eq.bool",
      [](Arena &A) { return A.mkApp(Op::Eq, {gBool(A, 0), A.mkBool(false)}); }},
-    {"bv.eq.ite-const",
+    {"bv.eq.ite-distinct",
      [](Arena &A) {
        NodeId t = A.mkApp(Op::Ite, {gBool(A, 0), gNum(A, 1), gNum(A, 2)});
        return A.mkApp(Op::Eq, {t, gNum(A, 3)});

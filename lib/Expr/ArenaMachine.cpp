@@ -312,6 +312,8 @@ void RuleSet::finish() {
                                     "users-grouped");
       if (!r.code.empty() || r.builtin)
         fatalArena("rule", r.name + ": a group rule with a program");
+      if (r.argOps)
+        fatalArena("rule", r.name + ": argOps on a group rule");
       if (r.labels.empty())
         r.labels.push_back(r.name);
       r.nodeRegs = 1;

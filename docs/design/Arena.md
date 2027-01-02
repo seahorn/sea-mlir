@@ -1053,9 +1053,9 @@ it is enough that the new nodes cost at most cost(n):
   `ite.false`, `ite.same`, `bv.eq.refl`, `bool.neg`, `sub.self`,
   `bv.extract.num`, `bv.extract.full`, `bv.zext.num`, `bv.sext.num`,
   `bv.cmp.num`, `bv.cmp.refl`, `bv.not.num`, `bv.neg.num`,
-  `bv.shift.num`, `bv.neg.neg`, `bv.not.not`, and the shapes of
-  `ite.bool`, `bv.eq.bool`, `bv.eq.ite-const` and `bool.impl` that make no
-  `not`.
+  `bv.shift.num`, `bv.neg.neg`, `bv.not.not`, `bv.eq.ite-distinct`, and
+  the shapes of `ite.bool`, `bv.eq.bool`, `bv.eq.ite-const` and `bool.impl`
+  that make no `not`.
 - One new node of n's cost: an ite for an ite (`ite.neg-cond`,
   `bool.ite-same-cond`), an extract for an extract (`bv.extract.extract`),
   an extension for an extension (`bv.ext.ext`), a concat for a concat of
