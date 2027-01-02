@@ -2066,7 +2066,8 @@ RuleSet makeBvSlice() {
   T.rs.rules.back().option = "congruence";
 
   // ---- schedule facts (Machine.hh, Gate / ArgPre; docs/design/Arena.md,
-  // "Rules and schedules"). A first classification, untuned and not checked:
+  // "Rules and schedules"). Untuned; the check mode tests the never-raises
+  // label (arena.gate), the rest is not checked:
   // the termination measure of the set is lexicographic, (size, nest, neg,
   // order): size = nodes of the root's tree (folds, identities,
   // absorption, cancellation), nest = nesting of AC / concat operators

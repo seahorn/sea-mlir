@@ -1294,8 +1294,9 @@ public:
   /// paranoid check of the shadow build and of the termination argument).
   /// Costs two cone walks per firing. Also builds every estimated
   /// candidate and stops with arena.estimate if its estimate is not the
-  /// shadow build's view (a bound one: not its gain, or admitted), and
-  /// recomputes every reused mffc.users probe (arena.probe-cache).
+  /// shadow build's view (a bound one: not its gain, or admitted),
+  /// recomputes every reused mffc.users probe (arena.probe-cache), and stops
+  /// with arena.gate at a costed never-raises candidate of negative gain.
   void setCheckGain(bool b) {
     m_checkGain = b;
     // the short cuts of the rules are checked too

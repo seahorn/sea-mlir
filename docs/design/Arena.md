@@ -1080,6 +1080,12 @@ The check mode stops with `arena.gate` at a costed never-raises candidate
 of negative gain, and `sea-arena-dag-test` (`gates`) costs every such rule
 on a redex whose arguments are shared.
 
+The gate also decides whether the search stops at the first match, so gating
+the two `bool.ite-and-or` shapes can change which step is taken: at a node
+whose rank is too high, a gain-0 step to `or(not c, x)` no longer hides a
+later candidate of higher gain. The final cost can be lower or, since the
+policy is greedy, higher.
+
 ### The rule table of the port set
 
 `bvSlice()`: 67 entries for 40 labels (54 programs, 10 builtins, 3
@@ -1627,9 +1633,9 @@ ties in the queue") and its rule priorities. At a node, the first
 candidate that changes something fires as in the port unless its rule is
 cost-gated. Otherwise every candidate at the node is costed (at most
 `candidatesPerNode`), and the policy takes the admissible one of highest
-gain, ties by rule priority. A never-raises rule admitted at a negative
-gain (only when it removes a distinct, bvsub or =>) is counted
-(`rule-negative`); a costed candidate that does not lower the potential
+gain, ties by rule priority. A never-raises rule taken at a negative gain
+would break its claim; it is counted (`rule-negative`), and the check mode
+stops (`arena.gate`). A costed candidate that does not lower the potential
 is counted per rule (`rule-no-drop`).
 
 Groups are proposed after the nodes of a round, costed one speculation

@@ -2281,6 +2281,35 @@ void testGates() {
   }
   CHECK(abortsWith(plantedGate, "[arena.gate]"),
         "gates: a wrong never-raises label is not caught by the check mode");
+  // the gate also decides whether the search stops at the first match: a
+  // gain-0 step to or(not c, x) does not hide a later candidate of higher
+  // gain
+  {
+    Arena A;
+    A.setParanoid(true);
+    const NodeId c = gBool(A, 0), d = gBool(A, 1), y = gBool(A, 2);
+    NodeId n4 = c;
+    for (int i = 0; i < 4; ++i)
+      n4 = A.mkApp(Op::Not, {n4});
+    const NodeId t = A.mkBool(true);
+    const NodeId in = A.mkApp(Op::Ite, {d, y, t});
+    const NodeId top = A.mkApp(Op::Ite, {n4, in, t});
+    A.addRoot(top);
+    A.addRoot(A.mkApp(Op::Not, {c}));
+    A.addRoot(A.mkApp(Op::And, {c, d}));
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.setCheckGain(true);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    VERIFY(A);
+    const NodeId r = A.find(top);
+    CHECK(r.valid() && A.op(r) == Op::Ite,
+          "gates: the gain-0 step hides a candidate of higher gain");
+    CHECK(rw::coneCost(A, rw::adderCost) == 3,
+          "gates: final cost " << rw::coneCost(A, rw::adderCost)
+                               << " of the shared negation redex");
+  }
   llvm::outs() << "test: gates ok\n";
 }
 
