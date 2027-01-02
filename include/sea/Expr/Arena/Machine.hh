@@ -183,6 +183,10 @@ struct Budgets {
   /// lin.sum: bases of a sum's arguments read through linear nodes; above
   /// it the rule does nothing (untuned)
   unsigned linLeaves = 64;
+  /// bv.eq.ite-distinct: distinct ite nodes of a tree walked; above it the
+  /// rule does nothing (untuned). The bool class checks a step in at most
+  /// 2 * iteNodes + 1 of its PUSH_CALLS (utils/arena-check.py)
+  unsigned iteNodes = 4096;
   /// mffc.users: a shared sum with more users proposes no group
   unsigned groupUsers = 64;
   /// mffc.users: a group whose build makes more nodes is dropped
@@ -279,8 +283,13 @@ struct RuleDef {
   /// recorded or the program changed since; empty for a builtin
   std::string obligation;
   std::string cls; ///< checker class (eval, ac(op), lin, slice, bool, cong)
-  std::vector<Instr> code;         ///< a program; empty for a builtin
-  BuiltinFn builtin = nullptr;     ///< a builtin
+  std::vector<Instr> code;     ///< a program; empty for a builtin
+  BuiltinFn builtin = nullptr; ///< a builtin
+  /// a builtin that does nothing unless an argument of the root has one of
+  /// these operators (a bit per Op; 0: no such condition): match() tests it,
+  /// so an idle try costs nothing more. Search side only: not in the rule
+  /// file.
+  uint64_t argOps = 0;
   const GroupFns *group = nullptr; ///< a multi-root rule (not in byOp)
   /// a group over the users of a shared sum (docs/design/Arena.md, "MFFC
   /// groups"; not in byOp): the engine proposes and builds it from the

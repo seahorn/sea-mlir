@@ -1,0 +1,155 @@
+// An ite tree of numerals against a numeral (docs/design/Arena.md, "Ite
+// trees without the numeral"): bv.eq.ite-distinct (class bool) in the
+// DAG-aware set makes `t = v` false when every leaf of t is a numeral other
+// than v. Each step checks with %arena_certify (both checkers with the
+// feature arena-lean, the Lean one without its SAT fallback).
+RUN: rm -rf %t && mkdir -p %t
+RUN: split-file %s %t/in
+
+// six leaves, the numeral on either side, under a distinct, and arms shared
+// by several ites: four steps, every equation false, the tree stays for its
+// other use
+RUN: sea-terms %t/in/f.smt2 --rewrite=dag --solve-eqs=false --arena-check-gain --arena-log=%t/f --out-smt2=%t/f.smt2 > /dev/null
+RUN: grep -c '"rule":"bv.eq.ite-distinct","rid":[0-9]*,"class":"bool"' %t/f.log | FileCheck %s --check-prefix=FOUR
+FOUR: 4
+RUN: tr -s ' \n' ' ' < %t/f.smt2 | FileCheck %s --check-prefix=OUT
+OUT-NOT: #x63
+OUT-NOT: #x64
+OUT: (bvult
+OUT-NOT: #x63
+OUT-NOT: #x64
+RUN: %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=CHK
+CHK: programs: replayed={{[0-9]+}} builtin={{[1-9][0-9]*}} unchecked=0
+CHK: verdict: ok
+RUN: %if arena-lean %{ %arena_certify %t/f.log --input %t/f.in.terms --output %t/f.out.terms --rules %t/f.rules.json | FileCheck %s --check-prefix=NOFB %}
+NOFB: lean.fallback: sat-calls=0
+NOFB: lean.verdict: checked
+
+// one leaf is the numeral, one leaf is a symbol: no step, both equations stay
+RUN: sea-terms %t/in/keep.smt2 --rewrite=dag --solve-eqs=false --arena-check-gain --arena-log=%t/k --out-smt2=%t/k.smt2 > /dev/null
+RUN: not grep bv.eq.ite-distinct %t/k.log
+RUN: tr -s ' \n' ' ' < %t/k.smt2 | FileCheck %s --check-prefix=KEEP
+KEEP-DAG: #x0c
+KEEP-DAG: #x63
+
+// a symbolic leaf deep in the tree becomes a numeral in a later phase (x = 9
+// is substituted): the equation is tried again
+RUN: sea-terms %t/in/late.smt2 --rewrite=dag --arena-check-gain --arena-log=%t/l > /dev/null
+RUN: grep -c '"rule":"bv.eq.ite-distinct"' %t/l.log | FileCheck %s --check-prefix=ONE
+ONE: 1
+RUN: %arena_certify %t/l.log --input %t/l.in.terms --output %t/l.out.terms --rules %t/l.rules.json | FileCheck %s --check-prefix=LATE
+LATE: unchecked: 0
+LATE: verdict: ok
+
+// a tree of nine ites whose deepest leaf was rewritten to a numeral: one
+// step, accepted (by the Lean checker through its SAT fallback)
+RUN: sea-terms %t/in/deep.smt2 --rewrite=dag --solve-eqs=false --arena-check-gain --arena-log=%t/d > /dev/null
+RUN: grep -c '"rule":"bv.eq.ite-distinct"' %t/d.log | FileCheck %s --check-prefix=ONE
+RUN: %arena_certify %t/d.log --input %t/d.in.terms --output %t/d.out.terms --rules %t/d.rules.json | FileCheck %s --check-prefix=CHK
+
+// forged steps: a tree with the numeral as its deepest leaf, and one with a
+// symbolic leaf, are not false; the same log with the leaf another numeral
+// is accepted
+RUN: %arena_certify %t/in/good.log --unbound | FileCheck %s --check-prefix=GOOD
+GOOD: verdict: partial
+RUN: sed 's/"val":"9"/"val":"99"/' %t/in/good.log > %t/has.log
+RUN: not %arena_certify %t/has.log --unbound | FileCheck %s --check-prefix=HAS
+HAS: error: [e.bool] {{.*}} rule bv.eq.ite-distinct [bool]
+HAS: verdict: rejected
+RUN: sed 's/"op":"num","val":"9","sort":"bv8"/"op":"atom","sort":"bv8","text":"x"/' %t/in/good.log > %t/sym.log
+RUN: not %arena_certify %t/sym.log --unbound | FileCheck %s --check-prefix=HAS
+
+//--- f.smt2
+(declare-const c0 Bool)
+(declare-const c1 Bool)
+(declare-const c2 Bool)
+(declare-const c3 Bool)
+(declare-const c4 Bool)
+(declare-const p Bool)
+(declare-const q Bool)
+(declare-const r Bool)
+(declare-const s Bool)
+(declare-const y (_ BitVec 8))
+(define-fun t () (_ BitVec 8)
+  (ite c0 #x0a (ite c1 #x0b (ite c2 #x0c (ite c3 #x0d (ite c4 #x0e #x0f))))))
+(define-fun a () (_ BitVec 8) (ite c0 #x01 (ite c1 #x02 #x03)))
+(define-fun b () (_ BitVec 8) (ite c2 #x04 (ite c3 #x05 #x06)))
+(define-fun u () (_ BitVec 8) (ite c4 (ite c1 a b) (ite c2 b a)))
+(assert (bvult t (bvmul y u)))
+(assert (or p (= t #x63)))
+(assert (or q (= #x64 t)))
+(assert (or r (not (distinct t #x65))))
+(assert (or s (= u #x63)))
+//--- keep.smt2
+(declare-const c0 Bool)
+(declare-const c1 Bool)
+(declare-const c2 Bool)
+(declare-const c3 Bool)
+(declare-const c4 Bool)
+(declare-const p Bool)
+(declare-const q Bool)
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(define-fun t () (_ BitVec 8)
+  (ite c0 #x0a (ite c1 #x0b (ite c2 #x0c (ite c3 #x0d (ite c4 #x0e #x0f))))))
+(define-fun u () (_ BitVec 8)
+  (ite c0 #x0a (ite c1 #x0b (ite c2 x (ite c3 #x0d (ite c4 #x0e #x0f))))))
+(assert (bvult (bvmul t y) (bvmul u y)))
+(assert (or p (= t #x0c)))
+(assert (or q (= u #x63)))
+//--- late.smt2
+(declare-const c0 Bool)
+(declare-const c1 Bool)
+(declare-const c2 Bool)
+(declare-const c3 Bool)
+(declare-const c4 Bool)
+(declare-const q Bool)
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(define-fun u () (_ BitVec 8)
+  (ite c0 #x0a (ite c1 #x0b (ite c2 #x0c (ite c3 #x0d (ite c4 #x0e x))))))
+(assert (= x #x09))
+(assert (bvult u (bvmul y y)))
+(assert (or q (= u #x63)))
+//--- deep.smt2
+(declare-fun c ((_ BitVec 4)) Bool)
+(declare-const q Bool)
+(declare-const y (_ BitVec 8))
+(define-fun u () (_ BitVec 8)
+  (ite (c #x0) #x0a (ite (c #x1) #x0b (ite (c #x2) #x0c
+  (ite (c #x3) #x0d (ite (c #x4) #x0e (ite (c #x5) #x0f
+  (ite (c #x6) #x10 (ite (c #x7) #x11 (ite (c #x8) #x12
+       (bvand #x3f #x15)))))))))))
+(assert (bvult u (bvmul y y)))
+(assert (or q (= u #x63)))
+//--- good.log
+{"t":"arena","version":1}
+{"t":"d","id":0,"op":"atom","sort":"bool","text":"c0","args":[]}
+{"t":"d","id":1,"op":"atom","sort":"bool","text":"c1","args":[]}
+{"t":"d","id":2,"op":"atom","sort":"bool","text":"c2","args":[]}
+{"t":"d","id":3,"op":"atom","sort":"bool","text":"c3","args":[]}
+{"t":"d","id":4,"op":"atom","sort":"bool","text":"c4","args":[]}
+{"t":"d","id":5,"op":"atom","sort":"bool","text":"c5","args":[]}
+{"t":"d","id":6,"op":"atom","sort":"bool","text":"c6","args":[]}
+{"t":"d","id":7,"op":"num","val":"99","sort":"bv8","args":[]}
+{"t":"d","id":8,"op":"num","val":"9","sort":"bv8","args":[]}
+{"t":"d","id":9,"op":"num","val":"10","sort":"bv8","args":[]}
+{"t":"d","id":10,"op":"ite","sort":"bv8","args":[0,9,8]}
+{"t":"d","id":11,"op":"num","val":"11","sort":"bv8","args":[]}
+{"t":"d","id":12,"op":"ite","sort":"bv8","args":[1,11,10]}
+{"t":"d","id":13,"op":"num","val":"12","sort":"bv8","args":[]}
+{"t":"d","id":14,"op":"ite","sort":"bv8","args":[2,13,12]}
+{"t":"d","id":15,"op":"num","val":"13","sort":"bv8","args":[]}
+{"t":"d","id":16,"op":"ite","sort":"bv8","args":[3,15,14]}
+{"t":"d","id":17,"op":"num","val":"14","sort":"bv8","args":[]}
+{"t":"d","id":18,"op":"ite","sort":"bv8","args":[4,17,16]}
+{"t":"d","id":19,"op":"num","val":"15","sort":"bv8","args":[]}
+{"t":"d","id":20,"op":"ite","sort":"bv8","args":[5,19,18]}
+{"t":"d","id":21,"op":"ite","sort":"bv8","args":[6,20,18]}
+{"t":"d","id":22,"op":"=","sort":"bool","args":[21,7]}
+{"t":"d","id":23,"op":"false","sort":"bool","args":[]}
+{"t":"e","id":0,"a":22,"b":23,"rule":"bv.eq.ite-distinct","class":"bool","hints":[]}
+{"t":"q","in":[22],"out":[23]}
+//--- license
+// SPDX-FileCopyrightText: 2026 The sea-mlir Authors
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

@@ -812,6 +812,67 @@ bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   return true;
 }
 
+/// bv.eq.ite-distinct: `t = v` (either order), t an ite tree and v a numeral,
+/// is false if every leaf of t is a numeral other than v (mod 2^w). The
+/// result is a constant, so shared ites do not matter. One walk of the tree's
+/// DAG: an ite is opened once however many arms share it, and the walk stops
+/// at the first leaf that is no numeral or is v. At most Budgets::iteNodes
+/// ites; over it: nothing to do, counted. Class bool (its push check: every
+/// leaf's compare is decided false).
+bool eqIteDistinctBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                          const char *&label) {
+  (void)f;
+  (void)label;
+  const Arena &A = M.arena();
+  if (A.arity(n) != 2)
+    return false;
+  NodeId t = A.arg(n, 0), v = A.arg(n, 1);
+  if (A.op(t) == Op::Num)
+    std::swap(t, v);
+  if (A.op(t) != Op::Ite || A.op(v) != Op::Num)
+    return false;
+  uint64_t v64 = 0;
+  const bool small = M.numVal64(v, v64);
+  mpz_class vz, xz;
+  if (!small)
+    M.numVal(v, vz);
+  // the leaf x is a numeral other than v (by value: two nodes can be one
+  // value until a hashcons round merges them)
+  auto differs = [&](NodeId x) {
+    if (x == v || A.op(x) != Op::Num)
+      return false;
+    uint64_t x64;
+    if (small && M.numVal64(x, x64))
+      return x64 != v64;
+    if (small)
+      M.numVal(v, vz);
+    return M.numVal(x, xz) && xz != vz;
+  };
+  const unsigned budget = M.budgets().iteNodes;
+  llvm::SmallDenseSet<uint32_t, 32> seen;
+  llvm::SmallVector<NodeId, 32> todo;
+  seen.insert(t.v);
+  todo.push_back(t);
+  while (!todo.empty()) {
+    const NodeId x = todo.pop_back_val();
+    for (unsigned i : {2u, 1u}) {
+      const NodeId y = A.arg(x, i);
+      if (A.op(y) != Op::Ite) {
+        if (!differs(y))
+          return false;
+      } else if (seen.insert(y.v).second) {
+        if (seen.size() > budget) {
+          M.noteOverBudget();
+          return false;
+        }
+        todo.push_back(y);
+      }
+    }
+  }
+  out = M.mkBool(false);
+  return true;
+}
+
 /// Adds the leaves (no sum, no numeral) of \p e read through nested sums
 /// to \p out; false when out then holds more than \p cap (a budget: the
 /// rule then does nothing). A sum's leaves come from Machine::sumLeaves
@@ -2441,6 +2502,15 @@ RuleSet makeBvSliceDag() {
   extExt(Op::SExt, Op::ZExt, Op::ZExt);
   extExt(Op::ZExt, Op::ZExt, Op::ZExt);
   extExt(Op::SExt, Op::SExt, Op::SExt);
+  // an ite tree of numerals against a numeral that is none of its leaves
+  // (class bool; Arena.md, "Ite trees without the numeral"): false.
+  // cmp.ite-push decides trees of at most four leaves only. Tried before it:
+  // a step here needs no costing of the other rules of =
+  T.builtin("bv.eq.ite-distinct", Op::Eq, "bool", "eq-ite-distinct",
+            eqIteDistinctBuiltin, {}, any, true);
+  T.rs.rules.back().before = "cmp.ite-push";
+  T.rs.rules.back().argOps = uint64_t(1) << unsigned(Op::Ite);
+  facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the

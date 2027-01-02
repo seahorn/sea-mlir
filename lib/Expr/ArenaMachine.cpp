@@ -1102,6 +1102,10 @@ bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
   if (!option(r.option))
     return false;
   if (r.builtin) {
+    if (r.argOps && llvm::none_of(m_A.args(root), [&](NodeId a) {
+          return r.argOps & bit(m_A.op(a));
+        }))
+      return false;
     c.rec.bind.assign({root.v});
     return m_A.op(root) == r.root;
   }

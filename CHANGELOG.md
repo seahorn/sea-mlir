@@ -17,6 +17,10 @@
   `zext(zext v)`, `sext(sext v)` and `sext(zext v)` become an extension of
   v (rule `bv.ext.ext`, certified by the class `slice`; docs/design/Arena.md,
   "Nested extensions").
+- The same tools: an equation of an ite tree whose leaves are all numerals
+  with a numeral that is none of them becomes false (rule
+  `bv.eq.ite-distinct`, certified by the class `bool`; docs/design/Arena.md,
+  "Ite trees without the numeral").
 - `sea-terms --report-phases`: the line `rewrite.work:` ends with
   `over-budget=<n>`, the tries, candidates and groups a budget dropped.
 

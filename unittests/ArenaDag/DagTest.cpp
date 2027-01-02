@@ -2347,6 +2347,108 @@ void testCmpRefl() {
   llvm::outs() << "test: cmp refl ok\n";
 }
 
+/// what the run did to `t = v` (or `v = t`), t the ite tree \p make builds
+/// over Boolean atoms
+struct IteDistinct {
+  Op op = Op::NumOps;      ///< the equation's operator after the run
+  uint64_t fired = 0;      ///< firings of bv.eq.ite-distinct
+  uint64_t overBudget = 0; ///< tries a budget dropped
+  bool treeKept = false;   ///< the tree is still there for its other use
+};
+template <class Make>
+IteDistinct runIteDistinct(unsigned w, const mpz_class &v, bool flip, Make make,
+                           const rw::Budgets &bud = rw::Budgets()) {
+  Arena A;
+  A.setParanoid(true);
+  uint64_t atoms = 0;
+  auto cond = [&]() { return A.mk(Op::Atom, Sort::boolean(), atoms++, {}); };
+  NodeId y = A.mk(Op::Atom, Sort::bv(w), atoms++, {});
+  NodeId t = make(A, cond);
+  NodeId k = A.mkNum(v, w);
+  NodeId e = flip ? A.mkApp(Op::Eq, {k, t}) : A.mkApp(Op::Eq, {t, k});
+  A.addRoot(e);
+  A.addRoot(A.mkApp(Op::BUlt, {t, y})); // t is shared
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setBudgets(bud);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  IteDistinct r;
+  r.op = A.op(A.find(e));
+  auto it = R.stats().perRule.find("bv.eq.ite-distinct");
+  r.fired = it == R.stats().perRule.end() ? 0 : it->second;
+  r.overBudget = R.stats().overBudget;
+  r.treeKept = A.op(A.find(t)) == Op::Ite;
+  return r;
+}
+
+// bv.eq.ite-distinct: an ite tree of numerals against a numeral that is no
+// leaf is false, at any number of leaves, for a shared tree and for shared
+// arms; one leaf equal to the numeral, one symbolic leaf, or a tree over the
+// budget leave the equation
+void testIteDistinct() {
+  auto chain = [](unsigned w, unsigned n, int64_t symbolicAt = -1) {
+    return [=](Arena &A, auto &cond) {
+      NodeId t = A.mkNum(mpz_class(3L), w);
+      for (unsigned i = 0; i < n; ++i) {
+        NodeId leaf = int64_t(i) == symbolicAt
+                          ? A.mk(Op::Atom, Sort::bv(w), 1000 + i, {})
+                          : A.mkNum(mpz_class((unsigned long)(10 + 2 * i)), w);
+        t = A.mkApp(Op::Ite, {cond(), leaf, t});
+      }
+      return t;
+    };
+  };
+  const mpz_class odd(21L), leaf(20L);
+  for (bool flip : {false, true}) {
+    IteDistinct r = runIteDistinct(8, odd, flip, chain(8, 40));
+    CHECK(r.op == Op::False && r.fired == 1 && r.treeKept,
+          "a numeral that is no leaf of a shared tree: false");
+    r = runIteDistinct(8, leaf, flip, chain(8, 40));
+    CHECK(r.op == Op::Eq && r.fired == 0, "one leaf is the numeral: kept");
+    // the leaf of the last ite (the first one read) and of the first
+    for (int64_t at : {39, 0}) {
+      r = runIteDistinct(8, odd, flip, chain(8, 40, at));
+      CHECK(r.op == Op::Eq && r.fired == 0, "one symbolic leaf: kept");
+    }
+  }
+  // numerals wider than a word, equal in their low 64 bits
+  mpz_class wide;
+  mpz_ui_pow_ui(wide.get_mpz_t(), 2, 100);
+  wide = wide + leaf;
+  CHECK(runIteDistinct(128, wide, false, chain(128, 40)).op == Op::False,
+        "wide numerals: compared in full");
+  CHECK(runIteDistinct(128, leaf, false, chain(128, 40)).op == Op::Eq,
+        "wide numerals: a leaf that is the numeral");
+  // both arms of every level read the level below: 2^30 paths, 90 ites
+  auto lattice = [](Arena &A, auto &cond) {
+    NodeId a = A.mkNum(mpz_class(1L), 8), b = A.mkNum(mpz_class(2L), 8);
+    for (unsigned i = 0; i < 30; ++i) {
+      NodeId c = cond(), d = cond();
+      NodeId na = A.mkApp(Op::Ite, {c, a, b});
+      NodeId nb = A.mkApp(Op::Ite, {d, b, a});
+      a = na, b = nb;
+    }
+    return A.mkApp(Op::Ite, {cond(), a, b});
+  };
+  IteDistinct r = runIteDistinct(8, odd, false, lattice);
+  CHECK(r.op == Op::False && r.fired == 1, "shared arms are read once");
+  CHECK(runIteDistinct(8, mpz_class(2L), false, lattice).op == Op::Eq,
+        "shared arms: a leaf that is the numeral");
+  // the budget counts distinct ites: 40 fit in 40, not in 39
+  rw::Budgets bud;
+  bud.iteNodes = 40;
+  r = runIteDistinct(8, odd, false, chain(8, 40), bud);
+  CHECK(r.op == Op::False && r.overBudget == 0, "a tree at the budget");
+  bud.iteNodes = 39;
+  r = runIteDistinct(8, odd, false, chain(8, 40), bud);
+  CHECK(r.op == Op::Eq && r.fired == 0 && r.overBudget > 0,
+        "a tree over the budget: kept and counted");
+  llvm::outs() << "test: ite distinct ok\n";
+}
+
 void testPlanted() {
   CHECK(abortsWith(plantedNonAdditiveCost, "[arena.gain]"),
         "a non-additive cost is not caught by the gain check");
@@ -2395,6 +2497,7 @@ int main() {
   testRuleCost();
   testGates();
   testCmpRefl();
+  testIteDistinct();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

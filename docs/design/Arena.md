@@ -1655,14 +1655,15 @@ private guards) and the engine computes MFFCs.
 
 Budgets (`Budgets` in `Machine.hh`, counters, untuned):
 `candidatesPerNode` 16, `groupCandidates` 4096, `groupArity` 16,
-`eqLeaves` 64, `linLeaves` 64, `groupUsers` 64, `groupNodes` 4096,
-`lookaheadSteps` 16, `lookaheadUsers` 64, `lookaheadWalk` 4096. A budget
-that drops a candidate or a group counts `overBudget`.
+`eqLeaves` 64, `linLeaves` 64, `iteNodes` 4096, `groupUsers` 64,
+`groupNodes` 4096, `lookaheadSteps` 16, `lookaheadUsers` 64,
+`lookaheadWalk` 4096. A budget that drops a try, a candidate or a group
+counts `overBudget`.
 
 ### Rules of the DAG-aware set
 
-`bvSliceDag()` is `bvSlice()` with these rules appended (138 entries for
-60 labels: 95 programs, 40 builtins, 3 lemmas):
+`bvSliceDag()` is `bvSlice()` with these rules appended (139 entries for
+61 labels: 95 programs, 41 builtins, 3 lemmas):
 
 | label | root | kind | class | gate | default in `sea-terms --rewrite=dag` |
 |---|---|---|---|---|---|
@@ -1680,13 +1681,14 @@ that drops a candidate or a group counts `overBudget`.
 | `bv.neg.neg`, `bv.not.not` | bvneg, bvnot | program | lin | never-raises | on |
 | `bv.cmp.refl` | the eight orders | program x8 | bool | never-raises | on |
 | `bv.ext.ext` | zero_extend, sign_extend | program x3 | slice | never-raises | on |
+| `bv.eq.ite-distinct` | = | builtin | bool | never-raises | on |
 
 The machine options are on in `sea-terms --rewrite=dag` as listed;
 sea-rewrite-bench and `sea-vc --x-arena-compare` mirror SeaM's own
 options (`machineOptions`) and leave them off, so the comparison is of
 the same rules, except for the rules without an option (`bv.cmp.refl`,
-`bv.ext.ext`), which run there too. `runArena` takes the machine options from its caller and
-has no default of its own.
+`bv.ext.ext`, `bv.eq.ite-distinct`), which run there too. `runArena`
+takes the machine options from its caller and has no default of its own.
 
 - The `private` variants are the AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost
@@ -3263,6 +3265,53 @@ the inner extension's width when it dies with the step. A shared inner
 extension stays for its other users, and the rank component of the
 potential admits the step, as for `bv.extract.extract`.
 
+## Ite trees without the numeral
+
+Code: `eqIteDistinctBuiltin` (`lib/Expr/ArenaBvRules.cpp`),
+`Budgets::iteNodes`. Tests: `test/Expr/arena-ite-distinct.test`,
+`sea-arena-dag-test` (`ite distinct`).
+
+`bv.eq.ite-distinct` (class `bool`, never-raises): `t = v` or `v = t`,
+t an ite tree and v a numeral, is false if every leaf of t is a numeral
+other than v (mod 2^w). The conditions are not read. The result is a
+constant, so the step adds no cost when t or its arms are shared; a
+shared tree stays for its other users. `bv.eq.ite-const` decides one ite
+and `cmp.ite-push` trees of at most 4 leaves; this rule has no such leaf
+limit because it builds nothing. It is tried first at `=` (`before =
+"cmp.ite-push"`): when it applies, no other rule of `=` is costed.
+
+Negated forms need no rule of their own: `cmp.neq` makes `distinct` of
+two arguments a negated equation first, and `bool.neg` folds the negated
+constant. Order comparisons (`bvult` .. `bvsge`) of a tree of numerals
+with a numeral are not covered.
+
+The walk. It opens each ite node once, however many arms share it, and
+stops at the first leaf that is not a numeral or is v. It is linear in
+the nodes of the tree, and bounded by `iteNodes` (4096, untuned) distinct
+ites; a tree over the bound is left alone and counted
+(`RewriteStats::overBudget`; `over-budget=` in `sea-terms
+--report-phases`, which counts every budget of the first size phase). No
+summary is kept per node: a tree is walked again at every try of each of its
+equations, and most walks end at an early leaf. Most equations have no ite
+side; `RuleDef::argOps` lets the match drop them before the builtin runs.
+
+The certificate is one step `t = v ~> false`, whatever the size of the tree.
+The push check of the class `bool` ("cmp.ite-push") decides it: b is
+the constant false, so each ite of t is split and every leaf's compare must
+be decided false by two distinct numerals. The check is memoized per
+node, at most `iteNodes` ites and as many leaves plus one, below its limit of
+100000 calls. A step over a tree that holds v, or a leaf that is no
+numeral, is rejected.
+
+The Lean checker's class has the same procedure and decides the step,
+except for some trees of 7 or more nested ites. Its elaborator lists the
+current structure of the ites down to the depth of the class's decision
+tree; when a leaf below that depth was rewritten, the class reads the
+leaf's old form and, unless a linear form decides it, the step goes to
+the SAT fallback, which proves it. The fallback also reads the
+conditions: a step can take seconds, and a few such steps can dominate the
+check of a log. See "Open items".
+
 ## Performance notes
 
 Choices that measurements decided:
@@ -3322,6 +3371,12 @@ Choices that measurements decided:
   the handle of `false`'s class and the step goes to the SAT fallback
   (the Python class reads the class's constant and accepts). A fix belongs
   in the checker.
+- The Lean elaborator's walk for the class `bool` (`walkBool`) opens the
+  ites of a pushed equation only where its depth-bounded walk did not mark
+  them before, so a deep ite tree with a rewritten leaf is not listed in
+  full and its step goes to the SAT fallback ("Ite trees without the
+  numeral"). The fix is in the elaborator, which is not trusted: walk the
+  ites of the equation with a visited set of its own. No theorem changes.
 - `bv.eq.linear` cancels by node identity only (`x * 3 = x + y` is not
   `x * 2 = y`); order comparisons with linear sides are not normalized.
 - lin-eqs: the estimate misses some queries in both directions (diff
