@@ -102,6 +102,17 @@ unsigned flatten1(Machine &M, NodeId n, Op op,
   return closed;
 }
 
+/// Whether \p n has an argument of its own operator with another use. If not,
+/// flatten1 opens the same arguments with and without privateOnly, so a
+/// private variant would propose its full rule's step again: it is idle then
+/// (docs/design/Arena.md, "Rules of the DAG-aware set").
+bool hasSharedOpArg(Machine &M, NodeId n) {
+  const Arena &A = M.arena();
+  const Op op = A.op(n);
+  return llvm::any_of(
+      A.args(n), [&](NodeId a) { return A.op(a) == op && M.fanoutOf(a) != 1; });
+}
+
 /// op(args) unless that is \p n's own structure (no firing): out stays none.
 bool build(Machine &M, NodeId n, Op op, llvm::ArrayRef<NodeId> args,
            NodeId &out) {
@@ -200,11 +211,12 @@ bool acBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
   (void)label;
   return acImpl(M, n, out, f, false);
 }
-/// acBuiltin opening only private arguments (fanout 1).
+/// acBuiltin opening only private arguments (fanout 1), for a node with a
+/// shared one (hasSharedOpArg).
 bool acPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                       const char *&label) {
   (void)label;
-  return acImpl(M, n, out, f, true);
+  return hasSharedOpArg(M, n) && acImpl(M, n, out, f, true);
 }
 
 /// bvadd (SeaMRules.hh, add, with simplify): one level flattened, numerals
@@ -255,7 +267,7 @@ bool addBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 bool addPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                        const char *&label) {
   (void)label;
-  return addImpl(M, n, out, f, true);
+  return hasSharedOpArg(M, n) && addImpl(M, n, out, f, true);
 }
 
 /// whether \p terms hold some x and not x: one pass over a hash set of the
@@ -325,7 +337,7 @@ bool andOrBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
 bool andOrPrivateBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
                          const char *&label) {
   (void)label;
-  return andOrImpl(M, n, out, f, true);
+  return hasSharedOpArg(M, n) && andOrImpl(M, n, out, f, true);
 }
 
 /// extract(h, l, concat(...)) (BvRules.hh, extract): the parts that overlap
@@ -797,6 +809,67 @@ bool itePushBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
     return true;
   }
   out = itePushBuild(M, f, l, r);
+  return true;
+}
+
+/// bv.eq.ite-distinct: `t = v` (either order), t an ite tree and v a numeral,
+/// is false if every leaf of t is a numeral other than v (mod 2^w). The
+/// result is a constant, so shared ites do not matter. One walk of the tree's
+/// DAG: an ite is opened once however many arms share it, and the walk stops
+/// at the first leaf that is no numeral or is v. At most Budgets::iteNodes
+/// ites; over it: nothing to do, counted. Class bool (its push check: every
+/// leaf's compare is decided false).
+bool eqIteDistinctBuiltin(Machine &M, NodeId n, NodeId &out, Firing &f,
+                          const char *&label) {
+  (void)f;
+  (void)label;
+  const Arena &A = M.arena();
+  if (A.arity(n) != 2)
+    return false;
+  NodeId t = A.arg(n, 0), v = A.arg(n, 1);
+  if (A.op(t) == Op::Num)
+    std::swap(t, v);
+  if (A.op(t) != Op::Ite || A.op(v) != Op::Num)
+    return false;
+  uint64_t v64 = 0;
+  const bool small = M.numVal64(v, v64);
+  mpz_class vz, xz;
+  if (!small)
+    M.numVal(v, vz);
+  // the leaf x is a numeral other than v (by value: two nodes can be one
+  // value until a hashcons round merges them)
+  auto differs = [&](NodeId x) {
+    if (x == v || A.op(x) != Op::Num)
+      return false;
+    uint64_t x64;
+    if (small && M.numVal64(x, x64))
+      return x64 != v64;
+    if (small)
+      M.numVal(v, vz);
+    return M.numVal(x, xz) && xz != vz;
+  };
+  const unsigned budget = M.budgets().iteNodes;
+  llvm::SmallDenseSet<uint32_t, 32> seen;
+  llvm::SmallVector<NodeId, 32> todo;
+  seen.insert(t.v);
+  todo.push_back(t);
+  while (!todo.empty()) {
+    const NodeId x = todo.pop_back_val();
+    for (unsigned i : {2u, 1u}) {
+      const NodeId y = A.arg(x, i);
+      if (A.op(y) != Op::Ite) {
+        if (!differs(y))
+          return false;
+      } else if (seen.insert(y.v).second) {
+        if (seen.size() > budget) {
+          M.noteOverBudget();
+          return false;
+        }
+        todo.push_back(y);
+      }
+    }
+  }
+  out = M.mkBool(false);
   return true;
 }
 
@@ -1705,6 +1778,9 @@ RuleSet makeBvSlice() {
       with(Op::Ite, 3).op(3, Op::False).mk(4, Op::And, {N(1), N(2)}).result(4));
   T.prog("bool.ite-and-or", Op::Ite, B,
          with(Op::Ite, 3).same(3, 1).mk(4, Op::And, {N(1), N(2)}).result(4));
+  // the two shapes below make a `not` beside the connective: w = 1, so they
+  // cost 2 for the ite's 1 unless the `not` exists (gate: cost-gated)
+  const size_t iteNot = T.rs.rules.size();
   T.prog("bool.ite-and-or", Op::Ite, B,
          with(Op::Ite, 3)
              .op(3, Op::True)
@@ -2051,7 +2127,8 @@ RuleSet makeBvSlice() {
   T.rs.rules.back().option = "congruence";
 
   // ---- schedule facts (Machine.hh, Gate / ArgPre; docs/design/Arena.md,
-  // "Rules and schedules"). A first classification, untuned and not checked:
+  // "Rules and schedules"). Untuned; the check mode tests the never-raises
+  // label (arena.gate), the rest is not checked:
   // the termination measure of the set is lexicographic, (size, nest, neg,
   // order): size = nodes of the root's tree (folds, identities,
   // absorption, cancellation), nest = nesting of AC / concat operators
@@ -2077,15 +2154,18 @@ RuleSet makeBvSlice() {
              EO = Gate::EnablerOnly;
   const ArgPre ANY = ArgPre::Any, KN = ArgPre::KidsNormal;
   for (const char *n :
-       {"ite.true",          "ite.false",       "ite.same",
-        "ite.bool",          "ite.neg-cond",    "bool.ite-same-cond",
-        "bv.eq.refl",        "bv.eq.bool",      "bv.eq.ite-const",
-        "bool.neg",          "bool.impl",       "sub.self",
-        "bv.extract.num",    "bv.extract.full", "bv.extract.extract",
-        "bv.extract.concat", "bv.concat.num",   "bv.concat.merge",
-        "bv.zext.num",       "bv.sext.num"})
+       {"ite.true", "ite.false", "ite.same", "ite.bool", "ite.neg-cond",
+        "bool.ite-same-cond", "bv.eq.refl", "bv.eq.bool", "bv.eq.ite-const",
+        "bool.neg", "bool.impl", "sub.self", "bv.extract.num",
+        "bv.extract.full", "bv.extract.extract", "bv.concat.num", "bv.zext.num",
+        "bv.sext.num", "bool.ite-and-or"})
     set(n, NR, ANY, "size");
-  set("bool.ite-and-or", NR, ANY, "size");
+  for (size_t i : {iteNot, iteNot + 1})
+    T.rs.rules[i].gate = CG;
+  // cut parts of a slice (extract.concat) and a merged extract beside other
+  // parts (concat.merge) are new nodes; what they replace may be shared
+  set("bv.extract.concat", CG, ANY, "size");
+  set("bv.concat.merge", CG, ANY, "size");
   set("bool.ite-neg-cond", EO, ANY, "neg");
   set("bv.ite-merge", CG, ANY, "size");
   set("bool.neg-ite", CG, ANY, "neg");
@@ -2422,6 +2502,15 @@ RuleSet makeBvSliceDag() {
   extExt(Op::SExt, Op::ZExt, Op::ZExt);
   extExt(Op::ZExt, Op::ZExt, Op::ZExt);
   extExt(Op::SExt, Op::SExt, Op::SExt);
+  // an ite tree of numerals against a numeral that is none of its leaves
+  // (class bool; Arena.md, "Ite trees without the numeral"): false.
+  // cmp.ite-push decides trees of at most four leaves only. Tried before it:
+  // a step here needs no costing of the other rules of =
+  T.builtin("bv.eq.ite-distinct", Op::Eq, "bool", "eq-ite-distinct",
+            eqIteDistinctBuiltin, {}, any, true);
+  T.rs.rules.back().before = "cmp.ite-push";
+  T.rs.rules.back().argOps = uint64_t(1) << unsigned(Op::Ite);
+  facts(Gate::NeverRaises, ArgPre::Any, "size", 0);
   // lookahead (docs/design/Arena.md, "Lookahead"): what a step enables,
   // where the port takes the follow-ups that pay for a step rejected alone.
   // A first choice from the runs where the DAG-aware cost is above the

@@ -312,6 +312,8 @@ void RuleSet::finish() {
                                     "users-grouped");
       if (!r.code.empty() || r.builtin)
         fatalArena("rule", r.name + ": a group rule with a program");
+      if (r.argOps)
+        fatalArena("rule", r.name + ": argOps on a group rule");
       if (r.labels.empty())
         r.labels.push_back(r.name);
       r.nodeRegs = 1;
@@ -329,6 +331,8 @@ void RuleSet::finish() {
       r.nodeRegs = 1;
       continue;
     }
+    if (r.argOps)
+      fatalArena("rule", r.name + ": argOps on a program");
     if (lemma ? (r.code.empty() || !isConcl(r.code.back().code) ||
                  conclKind(r.code.back().code) != r.lemma)
               : (r.code.empty() || r.code.back().code != Code::Result))
@@ -1102,6 +1106,10 @@ bool Machine::match(const RuleDef &r, NodeId root, Candidate &c) {
   if (!option(r.option))
     return false;
   if (r.builtin) {
+    if (r.argOps && llvm::none_of(m_A.args(root), [&](NodeId a) {
+          return r.argOps & bit(m_A.op(a));
+        }))
+      return false;
     c.rec.bind.assign({root.v});
     return m_A.op(root) == r.root;
   }
@@ -3789,6 +3797,14 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     ++m_stats.costed;
     if (!v.bound && !v.drops())
       ++m_counts.noDrop[label];
+    // the never-raises claim is about the rule's cost, adderCost if it has
+    // none of its own: a run with another cost does not test it
+    if (m_checkGain && r.gate == Gate::NeverRaises && v.gain < 0 &&
+        (r.cost || m_cost == adderCost))
+      fatalArena("gate",
+                 std::string(label) + ": a never-raises candidate of gain " +
+                     std::to_string(v.gain),
+                 n.v);
     // lookahead: a step the policy rejects alone, costed with the follow-ups
     // its rule enables; admitted, the joint step takes the step's place
     int chain = -1;

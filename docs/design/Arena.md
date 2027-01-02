@@ -1019,7 +1019,7 @@ the component of the set's measure the rule decreases (size, nest, neg,
 order), required precedences (`after`), and the hashcons need. The DAG-
 aware policy reads the gate ("The policy"); the potential, not the
 declared measure, is what its termination rests on. The classification
-is untuned.
+is untuned. A rule that declares no gate is cost-gated.
 
 The entanglements of schedule and rules:
 
@@ -1041,15 +1041,62 @@ The entanglements of schedule and rules:
    lint that runs two policies with permuted priorities and compares
    normal forms modulo AC is not built).
 
+### The never-raises claim
+
+A never-raises rule has gain >= 0 wherever it applies, also when every
+node below its root is shared and stays. The claim is about the rule's
+own cost, or `adderCost` if it has none. The root n is always freed, so
+it is enough that the new nodes cost at most cost(n):
+
+- No new node with arguments: the result is a numeral, true, false or a
+  node below n, and the gain is at least cost(n) > 0. `ite.true`,
+  `ite.false`, `ite.same`, `bv.eq.refl`, `bool.neg`, `sub.self`,
+  `bv.extract.num`, `bv.extract.full`, `bv.zext.num`, `bv.sext.num`,
+  `bv.cmp.num`, `bv.cmp.refl`, `bv.not.num`, `bv.neg.num`,
+  `bv.shift.num`, `bv.neg.neg`, `bv.not.not`, `bv.eq.ite-distinct`, and
+  the shapes of `ite.bool`, `bv.eq.bool`, `bv.eq.ite-const` and `bool.impl`
+  that make no `not`.
+- One new node of n's cost: an ite for an ite (`ite.neg-cond`,
+  `bool.ite-same-cond`), an extract for an extract (`bv.extract.extract`),
+  an extension for an extension (`bv.ext.ext`), a concat for a concat of
+  the same width (`bv.concat.num`), and, all of width 1 and cost 1, a `not`
+  for an ite, `=` or `=>` (the other shapes of the four rules above) or a
+  two-argument connective for an ite (`bool.ite-and-or` without a `not`).
+- The private AC variants: every node they open dies with n, and the new
+  node has at most the arguments of n and of those nodes.
+
+Three rules look alike but can raise the cost below shared arguments, so
+they are cost-gated. `bv.extract.concat` makes an extract per cut part
+beside the new concat. `bv.concat.merge` makes one wider extract beside
+the other parts. `bool.ite-and-or` makes a `not` and a connective for
+ite(c, x, true) and ite(c, false, x).
+
+The claim does not say that a step lowers the potential. At gain 0 a
+step of the second kind can add a use of a shared sum or of a negation,
+or a leaf, and is then not admitted: `x = false` becomes `not x` only when
+something else pays. So these rules are still costed.
+
+The check mode stops with `arena.gate` at a costed never-raises candidate
+of negative gain, and `sea-arena-dag-test` (`gates`) costs every such rule
+on a redex whose arguments are shared.
+
+The gate also decides whether the search stops at the first match, so gating
+the two `bool.ite-and-or` shapes can change which step is taken: at a node
+whose rank is too high, a gain-0 step to `or(not c, x)` no longer hides a
+later candidate of higher gain. The final cost can be lower or, since the
+policy is greedy, higher.
+
 ### The rule table of the port set
 
 `bvSlice()`: 67 entries for 40 labels (54 programs, 10 builtins, 3
 lemmas); `sea-arena-test rules-json <path>` writes it with every schedule
 fact. Gates: cost-gated are `bv.ite-merge`, `bv.eq.linear` (with its
 labels `bv.eq.low-zero`, `low-zero2`), `cmp.ite-push`, `bool.neg-ite`,
-`bool.and`, `bool.or`, `add.normalize`, `bv.concat.flatten` and
-`bv.ac.*`; enabler-only are `bool.ite-neg-cond`, `bv.eq.order`,
-`cmp.neq` and `sub.const`; every other rule is never-raises. The AC
+`bool.and`, `bool.or`, `add.normalize`, `bv.concat.flatten`, `bv.ac.*`,
+`bv.extract.concat`, `bv.concat.merge` and the two shapes of
+`bool.ite-and-or` that make a `not`; enabler-only are
+`bool.ite-neg-cond`, `bv.eq.order`, `cmp.neq` and `sub.const`; every other
+rule is never-raises ("The never-raises claim"). The AC
 builtins and `bv.eq.linear` are `kids-normal`. Classes: the ite, `=`,
 `not`, `=>` and `distinct` programs and `cmp.ite-push` are `bool`; the
 extract and concat rules `slice` (the numeral folds `eval`); `sub.*` and
@@ -1586,9 +1633,9 @@ ties in the queue") and its rule priorities. At a node, the first
 candidate that changes something fires as in the port unless its rule is
 cost-gated. Otherwise every candidate at the node is costed (at most
 `candidatesPerNode`), and the policy takes the admissible one of highest
-gain, ties by rule priority. A never-raises rule admitted at a negative
-gain (only when it removes a distinct, bvsub or =>) is counted
-(`rule-negative`); a costed candidate that does not lower the potential
+gain, ties by rule priority. A never-raises rule taken at a negative gain
+would break its claim; it is counted (`rule-negative`), and the check mode
+stops (`arena.gate`). A costed candidate that does not lower the potential
 is counted per rule (`rule-no-drop`).
 
 Groups are proposed after the nodes of a round, costed one speculation
@@ -1608,14 +1655,15 @@ private guards) and the engine computes MFFCs.
 
 Budgets (`Budgets` in `Machine.hh`, counters, untuned):
 `candidatesPerNode` 16, `groupCandidates` 4096, `groupArity` 16,
-`eqLeaves` 64, `linLeaves` 64, `groupUsers` 64, `groupNodes` 4096,
-`lookaheadSteps` 16, `lookaheadUsers` 64, `lookaheadWalk` 4096. A budget
-that drops a candidate or a group counts `overBudget`.
+`eqLeaves` 64, `linLeaves` 64, `iteNodes` 4096, `groupUsers` 64,
+`groupNodes` 4096, `lookaheadSteps` 16, `lookaheadUsers` 64,
+`lookaheadWalk` 4096. A budget that drops a try, a candidate or a group
+counts `overBudget`.
 
 ### Rules of the DAG-aware set
 
-`bvSliceDag()` is `bvSlice()` with these rules appended (138 entries for
-60 labels: 95 programs, 40 builtins, 3 lemmas):
+`bvSliceDag()` is `bvSlice()` with these rules appended (139 entries for
+61 labels: 95 programs, 41 builtins, 3 lemmas):
 
 | label | root | kind | class | gate | default in `sea-terms --rewrite=dag` |
 |---|---|---|---|---|---|
@@ -1633,19 +1681,29 @@ that drops a candidate or a group counts `overBudget`.
 | `bv.neg.neg`, `bv.not.not` | bvneg, bvnot | program | lin | never-raises | on |
 | `bv.cmp.refl` | the eight orders | program x8 | bool | never-raises | on |
 | `bv.ext.ext` | zero_extend, sign_extend | program x3 | slice | never-raises | on |
+| `bv.eq.ite-distinct` | = | builtin | bool | never-raises | on |
 
 The machine options are on in `sea-terms --rewrite=dag` as listed;
 sea-rewrite-bench and `sea-vc --x-arena-compare` mirror SeaM's own
 options (`machineOptions`) and leave them off, so the comparison is of
 the same rules, except for the rules without an option (`bv.cmp.refl`,
-`bv.ext.ext`), which run there too. `runArena` takes the machine options from its caller and
-has no default of its own.
+`bv.ext.ext`, `bv.eq.ite-distinct`), which run there too. `runArena`
+takes the machine options from its caller and has no default of its own.
 
 - The `private` variants are the AC builtins opening only arguments of
   fanout 1: they die with their user, so the step never raises the cost
   (CanonicalSums' `SharedLeaf` made per node; fanout events keep it
   current). When an argument of the node's operator stays closed, no
-  witness is written: the class checks the step on its own.
+  witness is written: the class checks the step on its own. At a node
+  without a shared argument of its operator a private variant is idle, not
+  costed: it would open what the full rule, earlier in the table, opens, so
+  the two candidates would be equal. Equal candidates have one gain, and
+  the policy's tie goes to the earlier rule; the full rule's gain is not
+  negative there under `adderCost` (every opened node dies), so its gate
+  admits it whenever the private one would be. The output is therefore the
+  same. With a shared argument both are costed, also when the full rule is
+  admitted: the private variant leaves the shared node closed and can have
+  the higher gain.
 - `bv.eq.linear-deep` reads through nested sums ("virtual flattening").
   After the one-level cancellation by identity, a sum term of either side
   is opened, recursively, only if its leaves meet the other side's. The
@@ -1686,6 +1744,15 @@ is freed only if all its uses go), and a commit replaces each root and
 logs each root's step as the step of its own rule (rule id, class, bind,
 witness). The checker therefore checks the members as ordinary steps;
 the group rule's entry in the rule file is never cited by a step.
+
+A user without such a candidate stays out, and the group of the others is
+still costed, although s then stays. It can pay without s: the members'
+replacements can share a new node, or free together another node they
+share. Example: s = m + n + 6 with an opaque user and three equations s =
+p_i + q_i + 5. `bv.eq.linear` makes each m + n + 1 = p_i + q_i, which
+alone frees 2w and makes 3w; the three share the new m + n + 1, so
+together they free 6w and make 5w. So the search does not stop at the
+first user without a step (`sea-arena-dag-test`, `users partial`).
 
 Constraints: at least two roots; a root in the cone of another root
 stays out, and a group is not built if a replacement is another root or
@@ -3198,6 +3265,54 @@ the inner extension's width when it dies with the step. A shared inner
 extension stays for its other users, and the rank component of the
 potential admits the step, as for `bv.extract.extract`.
 
+## Ite trees without the numeral
+
+Code: `eqIteDistinctBuiltin` (`lib/Expr/ArenaBvRules.cpp`),
+`Budgets::iteNodes`. Tests: `test/Expr/arena-ite-distinct.test`,
+`sea-arena-dag-test` (`ite distinct`).
+
+`bv.eq.ite-distinct` (class `bool`, never-raises): `t = v` or `v = t`,
+t an ite tree and v a numeral, is false if every leaf of t is a numeral
+other than v (mod 2^w). The conditions are not read. The result is a
+constant, so the step adds no cost when t or its arms are shared; a
+shared tree stays for its other users. `bv.eq.ite-const` decides one ite
+and `cmp.ite-push` trees of at most 4 leaves; this rule has no such leaf
+limit because it builds nothing. It is tried first at `=` (`before =
+"cmp.ite-push"`): when it applies, no other rule of `=` is costed.
+
+Negated forms need no rule of their own: `cmp.neq` makes `distinct` of
+two arguments a negated equation first, and `bool.neg` folds the negated
+constant. Order comparisons (`bvult` .. `bvsge`) of a tree of numerals
+with a numeral are not covered.
+
+The walk. It opens each ite node once, however many arms share it, and
+stops at the first leaf that is not a numeral or is v. It is linear in
+the nodes of the tree, and bounded by `iteNodes` (4096, untuned) distinct
+ites; a tree over the bound is left alone and counted
+(`RewriteStats::overBudget`; `over-budget=` in `sea-terms
+--report-phases`, which counts every budget of the first size phase). No
+summary is kept per node: a tree is walked again at every try of each of its
+equations, and most walks end at an early leaf. Most equations have no ite
+side; `RuleDef::argOps` lets the match drop them before the builtin runs.
+
+The certificate is one step `t = v ~> false`, whatever the size of the tree.
+The push check of the class `bool` ("cmp.ite-push") decides it: b is
+the constant false, so each ite of t is split and every leaf's compare must
+be decided false by two distinct numerals. The check is memoized per
+node, at most `iteNodes` ites and as many leaves plus one, below its limit of
+100000 calls. A step over a tree that holds v, or a leaf that is no
+numeral, is rejected.
+
+The Lean checker's class has the same procedure and decides the step,
+except for some trees of 7 or more nested ites. Its elaborator lists the
+current structure of the ites down to the depth of the class's decision
+tree; when a leaf below that depth was rewritten, the class reads the
+leaf's old form and, unless a linear form decides it, the step goes to
+the SAT fallback, which proves it. In a query whose leaves are themselves
+rewritten, every step can take this path. The fallback also reads the
+conditions: a step can take seconds, and a few such steps can dominate the
+check of a log. See "Open items".
+
 ## Performance notes
 
 Choices that measurements decided:
@@ -3257,6 +3372,12 @@ Choices that measurements decided:
   the handle of `false`'s class and the step goes to the SAT fallback
   (the Python class reads the class's constant and accepts). A fix belongs
   in the checker.
+- The Lean elaborator's walk for the class `bool` (`walkBool`) opens the
+  ites of a pushed equation only where its depth-bounded walk did not mark
+  them before, so a deep ite tree with a rewritten leaf is not listed in
+  full and its step goes to the SAT fallback ("Ite trees without the
+  numeral"). The fix is in the elaborator, which is not trusted: walk the
+  ites of the equation with a visited set of its own. No theorem changes.
 - `bv.eq.linear` cancels by node identity only (`x * 3 = x + y` is not
   `x * 2 = y`); order comparisons with linear sides are not normalized.
 - lin-eqs: the estimate misses some queries in both directions (diff

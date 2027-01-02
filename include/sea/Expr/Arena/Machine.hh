@@ -183,6 +183,10 @@ struct Budgets {
   /// lin.sum: bases of a sum's arguments read through linear nodes; above
   /// it the rule does nothing (untuned)
   unsigned linLeaves = 64;
+  /// bv.eq.ite-distinct: distinct ite nodes of a tree walked; above it the
+  /// rule does nothing (untuned). The bool class checks a step in at most
+  /// 2 * iteNodes + 1 of its PUSH_CALLS (utils/arena-check.py)
+  unsigned iteNodes = 4096;
   /// mffc.users: a shared sum with more users proposes no group
   unsigned groupUsers = 64;
   /// mffc.users: a group whose build makes more nodes is dropped
@@ -213,9 +217,13 @@ struct GroupFns {
 
 /// Schedule facts a rule declares (docs/design/Arena.md, "The BV slice",
 /// "Rules and schedules"). The rule table says what a rule does; these say
-/// what a scheduler may assume about it. Declared, not checked yet.
+/// what a scheduler may assume about it. Declared; the check mode
+/// (Rewriter::setCheckGain) stops at a costed never-raises candidate of
+/// negative gain (arena.gate).
 enum class Gate : uint8_t {
-  NeverRaises, ///< never raises cost in any context: always fire
+  NeverRaises, ///< never raises the rule's cost (adderCost if it has none
+               ///< of its own) in any context, also below shared arguments.
+               ///< It may still leave the potential as it is
   CostGated,   ///< may raise cost (breaks sharing, duplicates): a policy
                ///< may gate it on gain
   EnablerOnly, ///< no gain of its own (orientation, a form other rules
@@ -275,8 +283,13 @@ struct RuleDef {
   /// recorded or the program changed since; empty for a builtin
   std::string obligation;
   std::string cls; ///< checker class (eval, ac(op), lin, slice, bool, cong)
-  std::vector<Instr> code;         ///< a program; empty for a builtin
-  BuiltinFn builtin = nullptr;     ///< a builtin
+  std::vector<Instr> code;     ///< a program; empty for a builtin
+  BuiltinFn builtin = nullptr; ///< a builtin
+  /// a builtin that does nothing unless an argument of the root has one of
+  /// these operators (a bit per Op; 0: no such condition): match() tests it,
+  /// so an idle try costs nothing more. Search side only: not in the rule
+  /// file.
+  uint64_t argOps = 0;
   const GroupFns *group = nullptr; ///< a multi-root rule (not in byOp)
   /// a group over the users of a shared sum (docs/design/Arena.md, "MFFC
   /// groups"; not in byOp): the engine proposes and builds it from the
@@ -302,7 +315,7 @@ struct RuleDef {
   std::string builtinName;         ///< its name in the rule file
   std::vector<std::string> labels; ///< a builtin's labels (name first)
   // schedule facts
-  Gate gate = Gate::NeverRaises;
+  Gate gate = Gate::CostGated; ///< the other gates are claims: declare them
   ArgPre pre = ArgPre::Any;
   /// the component of the rule set's termination measure the rule
   /// decreases (see bvSlice)
@@ -1290,8 +1303,9 @@ public:
   /// paranoid check of the shadow build and of the termination argument).
   /// Costs two cone walks per firing. Also builds every estimated
   /// candidate and stops with arena.estimate if its estimate is not the
-  /// shadow build's view (a bound one: not its gain, or admitted), and
-  /// recomputes every reused mffc.users probe (arena.probe-cache).
+  /// shadow build's view (a bound one: not its gain, or admitted),
+  /// recomputes every reused mffc.users probe (arena.probe-cache), and stops
+  /// with arena.gate at a costed never-raises candidate of negative gain.
   void setCheckGain(bool b) {
     m_checkGain = b;
     // the short cuts of the rules are checked too

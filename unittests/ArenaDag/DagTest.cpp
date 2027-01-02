@@ -12,7 +12,11 @@
 //    result is a fixpoint of the policy;
 //  - fanout: a sum that becomes private (its other user dies) is opened by
 //    its remaining user (the fanout event wakes it);
+//  - private costed: the private AC variants are costed only at a node with a
+//    shared argument of its operator;
 //  - groups: common-pair extraction lowers the cost below input and port;
+//  - partial users: an mffc.users group over some of a shared sum's users
+//    pays through a new sum they share, although the shared sum stays;
 //  - determinism: two runs give the same Expr, also when the candidates of
 //    a node are costed in reverse order (exploration leaves no trace in the
 //    result);
@@ -47,6 +51,9 @@
 //  - term ties: with rank ties broken by the term order the DAG-aware
 //    output does not depend on the order of a family's conjuncts (with ties
 //    by id it does, on one family at least);
+//  - gates: no never-raises rule has a negative gain on a redex below shared
+//    arguments, the rules that have one are cost-gated, and a planted wrong
+//    label is stopped with arena.gate;
 //  - planted errors: a cost that is not additive (it reads fanout) makes
 //    the shadow build's gain wrong, and the whole recount stops the run
 //    with arena.gain; a policy that chooses a step that does not lower the
@@ -296,6 +303,66 @@ void testFanout() {
   llvm::outs() << "test: fanout ok\n";
 }
 
+// The private AC variants are costed only at a node with a shared argument
+// of its operator: elsewhere they open what the full rule opens. Per
+// operator: n1 = op(op(x1, x2), y) with a private argument (the full rule
+// fires, the private one is not costed), and n2 = op(op(x3, x4), op(x5, x6),
+// y) with the first argument shared and the second private (the private
+// variant opens the second).
+void testPrivateCosted() {
+  struct Case {
+    Op op;
+    const char *priv;
+  };
+  for (const Case &k :
+       {Case{Op::BAdd, "add.private"}, Case{Op::BMul, "bv.ac.private"},
+        Case{Op::BAnd, "bv.ac.private"}, Case{Op::BOr, "bv.ac.private"},
+        Case{Op::BXor, "bv.ac.private"}, Case{Op::And, "bool.private"},
+        Case{Op::Or, "bool.private"}})
+    for (bool shared : {false, true}) {
+      const bool isBool = k.op == Op::And || k.op == Op::Or;
+      const Sort srt = isBool ? Sort::boolean() : Sort::bv(8);
+      Arena A;
+      A.setParanoid(true);
+      auto atom = [&](uint64_t i) { return A.mk(Op::Atom, srt, i, {}); };
+      const NodeId y = atom(0), z = atom(1);
+      const NodeId a = A.mkApp(k.op, {atom(2), atom(3)}),
+                   b = A.mkApp(k.op, {atom(4), atom(5)});
+      const NodeId n =
+          shared ? A.mkApp(k.op, {a, b, y}) : A.mkApp(k.op, {b, y});
+      A.addRoot(A.mkApp(Op::Eq, {n, z}));
+      if (shared)
+        A.addRoot(A.mkApp(Op::Eq, {a, atom(6)}));
+      rw::DagScheduler sched;
+      rw::Rewriter R(A, rw::bvSliceDag(), sched);
+      R.setCheckGain(true);
+      R.setFireLimit(fireLimit(A));
+      R.run();
+      VERIFY(A);
+      const rw::RewriteStats &st = R.stats();
+      uint64_t costed = 0;
+      for (auto *m :
+           {&st.perRuleEstimated, &st.perRuleBound, &st.perRuleFallback})
+        if (auto it = m->find(k.priv); it != m->end())
+          costed += it->second;
+      const NodeId n2 = A.find(n);
+      if (shared) {
+        CHECK(st.perRule.count(k.priv) && n2.valid() && A.op(n2) == k.op &&
+                  A.arity(n2) == 4,
+              opInfo(k.op).name << ": the private variant opens the private "
+                                   "argument beside a shared one");
+      } else {
+        CHECK(costed == 0, opInfo(k.op).name
+                               << ": the private variant is costed without a "
+                                  "shared argument ("
+                               << costed << " times)");
+        CHECK(n2.valid() && A.op(n2) == k.op && A.arity(n2) == 3,
+              opInfo(k.op).name << ": the full rule opens the argument");
+      }
+    }
+  llvm::outs() << "test: private costed ok\n";
+}
+
 // bv.eq.linear-deep, flat equation over the leaf budget: the short cut must
 // not take it (the general path counts the budget); in check mode a wrong
 // short cut stops with arena.eq-deep.
@@ -438,6 +505,44 @@ void testUsersNested() {
           "nested users: the root in the cone of another is excluded");
   }
   llvm::outs() << "test: users nested ok\n";
+}
+
+// mffc.users: a group over some of the users of the shared sum can pay
+// although the sum stays. s = m + n + 6 has an opaque user and three
+// equations s = p_i + q_i + 5. bv.eq.linear makes each m + n + 1 = p_i + q_i:
+// alone it frees 2w and makes 3w, but the three share the new m + n + 1, so
+// together they free 6w and make 5w. The search must not stop at the user
+// without a step.
+void testUsersPartial() {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  auto sum = [&](NodeId x, NodeId y, long k) {
+    if (A.termLess(y, x))
+      std::swap(x, y);
+    return A.mkApp(Op::BAdd, {x, y, num(k)});
+  };
+  const NodeId s = sum(atom(0), atom(1), 6);
+  for (uint64_t i = 0; i < 3; ++i)
+    A.addRoot(A.mkApp(Op::Eq, {s, sum(atom(2 + 2 * i), atom(3 + 2 * i), 5)}));
+  A.addRoot(A.mkApp(Op::BUlt, {s, atom(8)}));
+  CHECK(A.fanout(s) == 4, "partial users: s has four users");
+  const uint64_t before = rw::coneCost(A, rw::adderCost);
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  CHECK(R.stats().perGroup.count("mffc.users") &&
+            R.stats().perRule.count("bv.eq.linear") &&
+            R.stats().perRule.at("bv.eq.linear") == 3,
+        "partial users: the three equations go as an mffc.users group");
+  const uint64_t after = rw::coneCost(A, rw::adderCost);
+  CHECK(after + 8 <= before, "partial users: the group gains a sum or more ("
+                                 << before << " -> " << after << ")");
+  llvm::outs() << "test: users partial ok\n";
 }
 
 /// one DAG-aware run, check mode off: its stats, the nodes it made, the
@@ -1942,6 +2047,272 @@ void testRuleCost() {
   llvm::outs() << "test: rule cost ok\n";
 }
 
+/// a redex of each never-raises rule, by rule name; runGate builds it with
+/// every node below the redex also a root, so a step frees only the redex
+struct GateCase {
+  const char *rule;
+  NodeId (*make)(Arena &A);
+};
+NodeId gBool(Arena &A, uint64_t i) {
+  return A.mk(Op::Atom, Sort::boolean(), i, {});
+}
+NodeId gBv(Arena &A, uint64_t i, unsigned w = 8) {
+  return A.mk(Op::Atom, Sort::bv(w), i, {});
+}
+NodeId gNum(Arena &A, long v, unsigned w = 8) {
+  return A.mkNum(mpz_class(v), w);
+}
+const GateCase kNeverRaises[] = {
+    {"ite.true",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {A.mkBool(true), gBv(A, 1), gBv(A, 2)});
+     }},
+    {"ite.false",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {A.mkBool(false), gBv(A, 1), gBv(A, 2)});
+     }},
+    {"ite.same",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::Ite, {gBool(A, 0), x, x});
+     }},
+    {"ite.bool",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(true), A.mkBool(false)});
+     }},
+    {"ite.bool",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(false), A.mkBool(true)});
+     }},
+    {"ite.neg-cond",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       NodeId in = A.mkApp(Op::Ite, {c, gBv(A, 1), gBv(A, 2)});
+       return A.mkApp(Op::Ite, {A.mkApp(Op::Not, {c}), gBv(A, 3), in});
+     }},
+    {"bool.ite-same-cond",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       NodeId in = A.mkApp(Op::Ite, {c, gBv(A, 1), gBv(A, 2)});
+       return A.mkApp(Op::Ite, {c, gBv(A, 3), in});
+     }},
+    {"bool.ite-same-cond",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       NodeId in = A.mkApp(Op::Ite, {c, gBv(A, 1), gBv(A, 2)});
+       return A.mkApp(Op::Ite, {c, in, gBv(A, 3)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), gBool(A, 1), A.mkBool(false)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       return A.mkApp(Op::Ite, {c, gBool(A, 1), c});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(true), gBool(A, 1)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       return A.mkApp(Op::Ite, {c, c, gBool(A, 1)});
+     }},
+    {"bv.eq.refl",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::Eq, {x, x});
+     }},
+    {"bv.eq.bool",
+     [](Arena &A) {
+       return A.mkApp(Op::Eq, {A.mkBool(true), A.mkBool(false)});
+     }},
+    {"bv.eq.bool",
+     [](Arena &A) { return A.mkApp(Op::Eq, {gBool(A, 0), A.mkBool(true)}); }},
+    {"bv.eq.bool",
+     [](Arena &A) { return A.mkApp(Op::Eq, {gBool(A, 0), A.mkBool(false)}); }},
+    {"bv.eq.ite-distinct",
+     [](Arena &A) {
+       NodeId t = A.mkApp(Op::Ite, {gBool(A, 0), gNum(A, 1), gNum(A, 2)});
+       return A.mkApp(Op::Eq, {t, gNum(A, 3)});
+     }},
+    {"bv.eq.ite-const",
+     [](Arena &A) {
+       NodeId t = A.mkApp(Op::Ite, {gBool(A, 0), gNum(A, 1), gNum(A, 2)});
+       return A.mkApp(Op::Eq, {t, gNum(A, 2)});
+     }},
+    {"bool.neg", [](Arena &A) { return A.mkApp(Op::Not, {A.mkBool(true)}); }},
+    {"bool.neg",
+     [](Arena &A) {
+       return A.mkApp(Op::Not, {A.mkApp(Op::Not, {gBool(A, 0)})});
+     }},
+    {"bool.impl",
+     [](Arena &A) {
+       return A.mkApp(Op::Implies, {A.mkBool(true), gBool(A, 0)});
+     }},
+    {"bool.impl",
+     [](Arena &A) {
+       return A.mkApp(Op::Implies, {gBool(A, 0), A.mkBool(false)});
+     }},
+    {"sub.self",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::BSub, {x, x});
+     }},
+    {"bv.extract.num", [](Arena &A) { return A.mkExtract(5, 2, gNum(A, 77)); }},
+    {"bv.extract.full", [](Arena &A) { return A.mkExtract(7, 0, gBv(A, 1)); }},
+    {"bv.extract.extract",
+     [](Arena &A) { return A.mkExtract(2, 1, A.mkExtract(6, 2, gBv(A, 1))); }},
+    {"bv.concat.num",
+     [](Arena &A) {
+       return A.mkApp(Op::Concat, {gNum(A, 1), gNum(A, 2), gBv(A, 1)});
+     }},
+    {"bv.zext.num",
+     [](Arena &A) { return A.mkExt(Op::ZExt, gNum(A, 200), 16); }},
+    {"bv.sext.num",
+     [](Arena &A) { return A.mkExt(Op::SExt, gNum(A, 200), 16); }},
+    {"bv.cmp.num",
+     [](Arena &A) { return A.mkApp(Op::BSlt, {gNum(A, 7), gNum(A, 200)}); }},
+    {"bv.cmp.refl",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::BUle, {x, x});
+     }},
+    {"bv.not.num", [](Arena &A) { return A.mkApp(Op::BNot, {gNum(A, 5)}); }},
+    {"bv.neg.num", [](Arena &A) { return A.mkApp(Op::BNeg, {gNum(A, 5)}); }},
+    {"bv.shift.num",
+     [](Arena &A) { return A.mkApp(Op::BShl, {gNum(A, 5), gNum(A, 2)}); }},
+    {"bv.neg.neg",
+     [](Arena &A) {
+       return A.mkApp(Op::BNeg, {A.mkApp(Op::BNeg, {gBv(A, 1)})});
+     }},
+    {"bv.not.not",
+     [](Arena &A) {
+       return A.mkApp(Op::BNot, {A.mkApp(Op::BNot, {gBv(A, 1)})});
+     }},
+    {"bv.ext.ext",
+     [](Arena &A) {
+       return A.mkExt(Op::SExt, A.mkExt(Op::ZExt, gBv(A, 1), 16), 32);
+     }},
+};
+/// redexes of the cost-gated slice and ite rules, each of negative gain
+/// below shared arguments
+const GateCase kRaises[] = {
+    // x[7:4] and y[3:0] are new, the concat stays
+    {"bv.extract.concat",
+     [](Arena &A) {
+       return A.mkExtract(11, 4, A.mkApp(Op::Concat, {gBv(A, 1), gBv(A, 2)}));
+     }},
+    // x[7:2] is new beside y, its two halves stay
+    {"bv.concat.merge",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::Concat,
+                      {A.mkExtract(7, 4, x), A.mkExtract(3, 2, x), gBv(A, 2)});
+     }},
+    // not c is new
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), gBool(A, 1), A.mkBool(true)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(false), gBool(A, 1)});
+     }},
+};
+
+/// runs \p c with the rules \p rs in check mode, every node below the redex
+/// a root too
+rw::RewriteStats runGate(const GateCase &c, const rw::RuleSet &rs) {
+  Arena A;
+  A.setParanoid(true);
+  const NodeId n = c.make(A);
+  A.addRoot(n);
+  for (uint32_t i = 0; i < n.v; ++i)
+    if (A.arity(NodeId(i)))
+      A.addRoot(NodeId(i));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rs, sched);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  return R.stats();
+}
+
+void plantedGate() {
+  rw::RuleSet rs = rw::bvSliceDag();
+  for (rw::RuleDef &r : rs.rules)
+    if (r.name == "bv.extract.concat")
+      r.gate = rw::Gate::NeverRaises;
+  runGate(kRaises[0], rs);
+}
+
+// The never-raises gate is a claim about a rule's cost in any context. Each
+// such rule is costed on a redex whose arguments are shared; the check mode
+// stops with arena.gate at a negative gain. The private AC variants are
+// covered by the families and testPrivateCosted. The rules that can raise
+// the cost are cost-gated and do not fire there.
+void testGates() {
+  auto get = [](const std::map<std::string, uint64_t> &m, const char *k) {
+    auto it = m.find(k);
+    return it == m.end() ? uint64_t(0) : it->second;
+  };
+  std::set<std::string> covered;
+  for (const GateCase &c : kNeverRaises) {
+    const rw::RewriteStats st = runGate(c, rw::bvSliceDag());
+    CHECK(get(st.perRuleEstimated, c.rule) + get(st.perRuleFallback, c.rule) >
+              0,
+          "gates: " << c.rule << " is not costed on its redex");
+    covered.insert(c.rule);
+  }
+  for (const rw::RuleDef &r : rw::bvSliceDag().rules)
+    if (r.gate == rw::Gate::NeverRaises && r.lemma == FactKind::NumKinds &&
+        !llvm::StringRef(r.name).ends_with(".private"))
+      CHECK(covered.count(r.name),
+            "gates: no redex for the never-raises rule " << r.name);
+  for (const GateCase &c : kRaises) {
+    const rw::RewriteStats st = runGate(c, rw::bvSliceDag());
+    CHECK(get(st.perRuleBound, c.rule) > 0 && get(st.perRule, c.rule) == 0,
+          "gates: " << c.rule
+                    << " is not rejected by its gain below shared arguments");
+  }
+  CHECK(abortsWith(plantedGate, "[arena.gate]"),
+        "gates: a wrong never-raises label is not caught by the check mode");
+  // the gate also decides whether the search stops at the first match: a
+  // gain-0 step to or(not c, x) does not hide a later candidate of higher
+  // gain
+  {
+    Arena A;
+    A.setParanoid(true);
+    const NodeId c = gBool(A, 0), d = gBool(A, 1), y = gBool(A, 2);
+    NodeId n4 = c;
+    for (int i = 0; i < 4; ++i)
+      n4 = A.mkApp(Op::Not, {n4});
+    const NodeId t = A.mkBool(true);
+    const NodeId in = A.mkApp(Op::Ite, {d, y, t});
+    const NodeId top = A.mkApp(Op::Ite, {n4, in, t});
+    A.addRoot(top);
+    A.addRoot(A.mkApp(Op::Not, {c}));
+    A.addRoot(A.mkApp(Op::And, {c, d}));
+    rw::DagScheduler sched;
+    rw::Rewriter R(A, rw::bvSliceDag(), sched);
+    R.setCheckGain(true);
+    R.setFireLimit(fireLimit(A));
+    R.run();
+    VERIFY(A);
+    const NodeId r = A.find(top);
+    CHECK(r.valid() && A.op(r) == Op::Ite,
+          "gates: the gain-0 step hides a candidate of higher gain");
+    CHECK(rw::coneCost(A, rw::adderCost) == 3,
+          "gates: final cost " << rw::coneCost(A, rw::adderCost)
+                               << " of the shared negation redex");
+  }
+  llvm::outs() << "test: gates ok\n";
+}
+
 // bv.cmp.refl: an order of a term with itself folds (strict: false, else
 // true), for each of the 8 orders; an order of two terms is left
 void testCmpRefl() {
@@ -1976,6 +2347,108 @@ void testCmpRefl() {
   llvm::outs() << "test: cmp refl ok\n";
 }
 
+/// what the run did to `t = v` (or `v = t`), t the ite tree \p make builds
+/// over Boolean atoms
+struct IteDistinct {
+  Op op = Op::NumOps;      ///< the equation's operator after the run
+  uint64_t fired = 0;      ///< firings of bv.eq.ite-distinct
+  uint64_t overBudget = 0; ///< tries a budget dropped
+  bool treeKept = false;   ///< the tree is still there for its other use
+};
+template <class Make>
+IteDistinct runIteDistinct(unsigned w, const mpz_class &v, bool flip, Make make,
+                           const rw::Budgets &bud = rw::Budgets()) {
+  Arena A;
+  A.setParanoid(true);
+  uint64_t atoms = 0;
+  auto cond = [&]() { return A.mk(Op::Atom, Sort::boolean(), atoms++, {}); };
+  NodeId y = A.mk(Op::Atom, Sort::bv(w), atoms++, {});
+  NodeId t = make(A, cond);
+  NodeId k = A.mkNum(v, w);
+  NodeId e = flip ? A.mkApp(Op::Eq, {k, t}) : A.mkApp(Op::Eq, {t, k});
+  A.addRoot(e);
+  A.addRoot(A.mkApp(Op::BUlt, {t, y})); // t is shared
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setBudgets(bud);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  IteDistinct r;
+  r.op = A.op(A.find(e));
+  auto it = R.stats().perRule.find("bv.eq.ite-distinct");
+  r.fired = it == R.stats().perRule.end() ? 0 : it->second;
+  r.overBudget = R.stats().overBudget;
+  r.treeKept = A.op(A.find(t)) == Op::Ite;
+  return r;
+}
+
+// bv.eq.ite-distinct: an ite tree of numerals against a numeral that is no
+// leaf is false, at any number of leaves, for a shared tree and for shared
+// arms; one leaf equal to the numeral, one symbolic leaf, or a tree over the
+// budget leave the equation
+void testIteDistinct() {
+  auto chain = [](unsigned w, unsigned n, int64_t symbolicAt = -1) {
+    return [=](Arena &A, auto &cond) {
+      NodeId t = A.mkNum(mpz_class(3L), w);
+      for (unsigned i = 0; i < n; ++i) {
+        NodeId leaf = int64_t(i) == symbolicAt
+                          ? A.mk(Op::Atom, Sort::bv(w), 1000 + i, {})
+                          : A.mkNum(mpz_class((unsigned long)(10 + 2 * i)), w);
+        t = A.mkApp(Op::Ite, {cond(), leaf, t});
+      }
+      return t;
+    };
+  };
+  const mpz_class odd(21L), leaf(20L);
+  for (bool flip : {false, true}) {
+    IteDistinct r = runIteDistinct(8, odd, flip, chain(8, 40));
+    CHECK(r.op == Op::False && r.fired == 1 && r.treeKept,
+          "a numeral that is no leaf of a shared tree: false");
+    r = runIteDistinct(8, leaf, flip, chain(8, 40));
+    CHECK(r.op == Op::Eq && r.fired == 0, "one leaf is the numeral: kept");
+    // the leaf of the last ite (the first one read) and of the first
+    for (int64_t at : {39, 0}) {
+      r = runIteDistinct(8, odd, flip, chain(8, 40, at));
+      CHECK(r.op == Op::Eq && r.fired == 0, "one symbolic leaf: kept");
+    }
+  }
+  // numerals wider than a word, equal in their low 64 bits
+  mpz_class wide;
+  mpz_ui_pow_ui(wide.get_mpz_t(), 2, 100);
+  wide = wide + leaf;
+  CHECK(runIteDistinct(128, wide, false, chain(128, 40)).op == Op::False,
+        "wide numerals: compared in full");
+  CHECK(runIteDistinct(128, leaf, false, chain(128, 40)).op == Op::Eq,
+        "wide numerals: a leaf that is the numeral");
+  // both arms of every level read the level below: 2^30 paths, 90 ites
+  auto lattice = [](Arena &A, auto &cond) {
+    NodeId a = A.mkNum(mpz_class(1L), 8), b = A.mkNum(mpz_class(2L), 8);
+    for (unsigned i = 0; i < 30; ++i) {
+      NodeId c = cond(), d = cond();
+      NodeId na = A.mkApp(Op::Ite, {c, a, b});
+      NodeId nb = A.mkApp(Op::Ite, {d, b, a});
+      a = na, b = nb;
+    }
+    return A.mkApp(Op::Ite, {cond(), a, b});
+  };
+  IteDistinct r = runIteDistinct(8, odd, false, lattice);
+  CHECK(r.op == Op::False && r.fired == 1, "shared arms are read once");
+  CHECK(runIteDistinct(8, mpz_class(2L), false, lattice).op == Op::Eq,
+        "shared arms: a leaf that is the numeral");
+  // the budget counts distinct ites: 40 fit in 40, not in 39
+  rw::Budgets bud;
+  bud.iteNodes = 40;
+  r = runIteDistinct(8, odd, false, chain(8, 40), bud);
+  CHECK(r.op == Op::False && r.overBudget == 0, "a tree at the budget");
+  bud.iteNodes = 39;
+  r = runIteDistinct(8, odd, false, chain(8, 40), bud);
+  CHECK(r.op == Op::Eq && r.fired == 0 && r.overBudget > 0,
+        "a tree over the budget: kept and counted");
+  llvm::outs() << "test: ite distinct ok\n";
+}
+
 void testPlanted() {
   CHECK(abortsWith(plantedNonAdditiveCost, "[arena.gain]"),
         "a non-additive cost is not caught by the gain check");
@@ -2000,10 +2473,12 @@ void testPlanted() {
 int main() {
   testFamilies();
   testFanout();
+  testPrivateCosted();
   testEqLeafBudget();
   testGroups();
   testUsersGroups();
   testUsersNested();
+  testUsersPartial();
   testDeterminism();
   testEstimates();
   testRevisit();
@@ -2020,7 +2495,9 @@ int main() {
   testGroupFixpoint();
   testTermTies();
   testRuleCost();
+  testGates();
   testCmpRefl();
+  testIteDistinct();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
   return failures ? 1 : 0;

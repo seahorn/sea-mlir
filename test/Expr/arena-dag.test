@@ -9,7 +9,9 @@
 RUN: sea-arena-dag-test | FileCheck %s --check-prefix=UNIT
 UNIT: test: families ok
 UNIT: test: fanout ok
+UNIT: test: private costed ok
 UNIT: test: groups ok
+UNIT: test: users partial ok
 UNIT: test: determinism ok
 UNIT: test: estimates ok
 UNIT: test: lookahead ok
@@ -20,6 +22,8 @@ UNIT: test: defer default ok
 UNIT: test: defer shared ok
 UNIT: test: group fixpoint ok
 UNIT: test: rule cost ok
+UNIT: test: gates ok
+UNIT: test: ite distinct ok
 UNIT: test: planted ok
 UNIT: failures: 0
 
