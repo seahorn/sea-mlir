@@ -22,6 +22,7 @@ UNIT: test: defer default ok
 UNIT: test: defer shared ok
 UNIT: test: group fixpoint ok
 UNIT: test: rule cost ok
+UNIT: test: gates ok
 UNIT: test: planted ok
 UNIT: failures: 0
 

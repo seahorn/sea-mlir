@@ -1019,7 +1019,7 @@ the component of the set's measure the rule decreases (size, nest, neg,
 order), required precedences (`after`), and the hashcons need. The DAG-
 aware policy reads the gate ("The policy"); the potential, not the
 declared measure, is what its termination rests on. The classification
-is untuned.
+is untuned. A rule that declares no gate is cost-gated.
 
 The entanglements of schedule and rules:
 
@@ -1041,15 +1041,56 @@ The entanglements of schedule and rules:
    lint that runs two policies with permuted priorities and compares
    normal forms modulo AC is not built).
 
+### The never-raises claim
+
+A never-raises rule has gain >= 0 wherever it applies, also when every
+node below its root is shared and stays. The claim is about the rule's
+own cost, or `adderCost` if it has none. The root n is always freed, so
+it is enough that the new nodes cost at most cost(n):
+
+- No new node with arguments: the result is a numeral, true, false or a
+  node below n, and the gain is at least cost(n) > 0. `ite.true`,
+  `ite.false`, `ite.same`, `bv.eq.refl`, `bool.neg`, `sub.self`,
+  `bv.extract.num`, `bv.extract.full`, `bv.zext.num`, `bv.sext.num`,
+  `bv.cmp.num`, `bv.cmp.refl`, `bv.not.num`, `bv.neg.num`,
+  `bv.shift.num`, `bv.neg.neg`, `bv.not.not`, and the shapes of
+  `ite.bool`, `bv.eq.bool`, `bv.eq.ite-const` and `bool.impl` that make no
+  `not`.
+- One new node of n's cost: an ite for an ite (`ite.neg-cond`,
+  `bool.ite-same-cond`), an extract for an extract (`bv.extract.extract`),
+  an extension for an extension (`bv.ext.ext`), a concat for a concat of
+  the same width (`bv.concat.num`), and, all of width 1 and cost 1, a `not`
+  for an ite, `=` or `=>` (the other shapes of the four rules above) or a
+  two-argument connective for an ite (`bool.ite-and-or` without a `not`).
+- The private AC variants: every node they open dies with n, and the new
+  node has at most the arguments of n and of those nodes.
+
+Three rules look alike but can raise the cost below shared arguments, so
+they are cost-gated. `bv.extract.concat` makes an extract per cut part
+beside the new concat. `bv.concat.merge` makes one wider extract beside
+the other parts. `bool.ite-and-or` makes a `not` and a connective for
+ite(c, x, true) and ite(c, false, x).
+
+The claim does not say that a step lowers the potential. At gain 0 a
+step of the second kind can add a use of a shared sum or of a negation,
+or a leaf, and is then not admitted: `x = false` becomes `not x` only when
+something else pays. So these rules are still costed.
+
+The check mode stops with `arena.gate` at a costed never-raises candidate
+of negative gain, and `sea-arena-dag-test` (`gates`) costs every such rule
+on a redex whose arguments are shared.
+
 ### The rule table of the port set
 
 `bvSlice()`: 67 entries for 40 labels (54 programs, 10 builtins, 3
 lemmas); `sea-arena-test rules-json <path>` writes it with every schedule
 fact. Gates: cost-gated are `bv.ite-merge`, `bv.eq.linear` (with its
 labels `bv.eq.low-zero`, `low-zero2`), `cmp.ite-push`, `bool.neg-ite`,
-`bool.and`, `bool.or`, `add.normalize`, `bv.concat.flatten` and
-`bv.ac.*`; enabler-only are `bool.ite-neg-cond`, `bv.eq.order`,
-`cmp.neq` and `sub.const`; every other rule is never-raises. The AC
+`bool.and`, `bool.or`, `add.normalize`, `bv.concat.flatten`, `bv.ac.*`,
+`bv.extract.concat`, `bv.concat.merge` and the two shapes of
+`bool.ite-and-or` that make a `not`; enabler-only are
+`bool.ite-neg-cond`, `bv.eq.order`, `cmp.neq` and `sub.const`; every other
+rule is never-raises ("The never-raises claim"). The AC
 builtins and `bv.eq.linear` are `kids-normal`. Classes: the ite, `=`,
 `not`, `=>` and `distinct` programs and `cmp.ite-push` are `bool`; the
 extract and concat rules `slice` (the numeral folds `eval`); `sub.*` and

@@ -213,9 +213,13 @@ struct GroupFns {
 
 /// Schedule facts a rule declares (docs/design/Arena.md, "The BV slice",
 /// "Rules and schedules"). The rule table says what a rule does; these say
-/// what a scheduler may assume about it. Declared, not checked yet.
+/// what a scheduler may assume about it. Declared; the check mode
+/// (Rewriter::setCheckGain) stops at a costed never-raises candidate of
+/// negative gain (arena.gate).
 enum class Gate : uint8_t {
-  NeverRaises, ///< never raises cost in any context: always fire
+  NeverRaises, ///< never raises the rule's cost (adderCost if it has none
+               ///< of its own) in any context, also below shared arguments.
+               ///< It may still leave the potential as it is
   CostGated,   ///< may raise cost (breaks sharing, duplicates): a policy
                ///< may gate it on gain
   EnablerOnly, ///< no gain of its own (orientation, a form other rules
@@ -302,7 +306,7 @@ struct RuleDef {
   std::string builtinName;         ///< its name in the rule file
   std::vector<std::string> labels; ///< a builtin's labels (name first)
   // schedule facts
-  Gate gate = Gate::NeverRaises;
+  Gate gate = Gate::CostGated; ///< the other gates are claims: declare them
   ArgPre pre = ArgPre::Any;
   /// the component of the rule set's termination measure the rule
   /// decreases (see bvSlice)

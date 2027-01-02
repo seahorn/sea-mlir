@@ -1717,6 +1717,9 @@ RuleSet makeBvSlice() {
       with(Op::Ite, 3).op(3, Op::False).mk(4, Op::And, {N(1), N(2)}).result(4));
   T.prog("bool.ite-and-or", Op::Ite, B,
          with(Op::Ite, 3).same(3, 1).mk(4, Op::And, {N(1), N(2)}).result(4));
+  // the two shapes below make a `not` beside the connective: w = 1, so they
+  // cost 2 for the ite's 1 unless the `not` exists (gate: cost-gated)
+  const size_t iteNot = T.rs.rules.size();
   T.prog("bool.ite-and-or", Op::Ite, B,
          with(Op::Ite, 3)
              .op(3, Op::True)
@@ -2089,15 +2092,18 @@ RuleSet makeBvSlice() {
              EO = Gate::EnablerOnly;
   const ArgPre ANY = ArgPre::Any, KN = ArgPre::KidsNormal;
   for (const char *n :
-       {"ite.true",          "ite.false",       "ite.same",
-        "ite.bool",          "ite.neg-cond",    "bool.ite-same-cond",
-        "bv.eq.refl",        "bv.eq.bool",      "bv.eq.ite-const",
-        "bool.neg",          "bool.impl",       "sub.self",
-        "bv.extract.num",    "bv.extract.full", "bv.extract.extract",
-        "bv.extract.concat", "bv.concat.num",   "bv.concat.merge",
-        "bv.zext.num",       "bv.sext.num"})
+       {"ite.true", "ite.false", "ite.same", "ite.bool", "ite.neg-cond",
+        "bool.ite-same-cond", "bv.eq.refl", "bv.eq.bool", "bv.eq.ite-const",
+        "bool.neg", "bool.impl", "sub.self", "bv.extract.num",
+        "bv.extract.full", "bv.extract.extract", "bv.concat.num", "bv.zext.num",
+        "bv.sext.num", "bool.ite-and-or"})
     set(n, NR, ANY, "size");
-  set("bool.ite-and-or", NR, ANY, "size");
+  for (size_t i : {iteNot, iteNot + 1})
+    T.rs.rules[i].gate = CG;
+  // cut parts of a slice (extract.concat) and a merged extract beside other
+  // parts (concat.merge) are new nodes; what they replace may be shared
+  set("bv.extract.concat", CG, ANY, "size");
+  set("bv.concat.merge", CG, ANY, "size");
   set("bool.ite-neg-cond", EO, ANY, "neg");
   set("bv.ite-merge", CG, ANY, "size");
   set("bool.neg-ite", CG, ANY, "neg");

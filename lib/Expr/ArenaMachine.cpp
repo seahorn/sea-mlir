@@ -3789,6 +3789,14 @@ void Rewriter::tryRulesCosted(NodeId n, llvm::ArrayRef<unsigned> cands) {
     ++m_stats.costed;
     if (!v.bound && !v.drops())
       ++m_counts.noDrop[label];
+    // the never-raises claim is about the rule's cost, adderCost if it has
+    // none of its own: a run with another cost does not test it
+    if (m_checkGain && r.gate == Gate::NeverRaises && v.gain < 0 &&
+        (r.cost || m_cost == adderCost))
+      fatalArena("gate",
+                 std::string(label) + ": a never-raises candidate of gain " +
+                     std::to_string(v.gain),
+                 n.v);
     // lookahead: a step the policy rejects alone, costed with the follow-ups
     // its rule enables; admitted, the joint step takes the step's place
     int chain = -1;

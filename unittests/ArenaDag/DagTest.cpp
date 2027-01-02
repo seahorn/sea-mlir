@@ -51,6 +51,9 @@
 //  - term ties: with rank ties broken by the term order the DAG-aware
 //    output does not depend on the order of a family's conjuncts (with ties
 //    by id it does, on one family at least);
+//  - gates: no never-raises rule has a negative gain on a redex below shared
+//    arguments, the rules that have one are cost-gated, and a planted wrong
+//    label is stopped with arena.gate;
 //  - planted errors: a cost that is not additive (it reads fanout) makes
 //    the shadow build's gain wrong, and the whole recount stops the run
 //    with arena.gain; a policy that chooses a step that does not lower the
@@ -2044,6 +2047,243 @@ void testRuleCost() {
   llvm::outs() << "test: rule cost ok\n";
 }
 
+/// a redex of each never-raises rule, by rule name; runGate builds it with
+/// every node below the redex also a root, so a step frees only the redex
+struct GateCase {
+  const char *rule;
+  NodeId (*make)(Arena &A);
+};
+NodeId gBool(Arena &A, uint64_t i) {
+  return A.mk(Op::Atom, Sort::boolean(), i, {});
+}
+NodeId gBv(Arena &A, uint64_t i, unsigned w = 8) {
+  return A.mk(Op::Atom, Sort::bv(w), i, {});
+}
+NodeId gNum(Arena &A, long v, unsigned w = 8) {
+  return A.mkNum(mpz_class(v), w);
+}
+const GateCase kNeverRaises[] = {
+    {"ite.true",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {A.mkBool(true), gBv(A, 1), gBv(A, 2)});
+     }},
+    {"ite.false",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {A.mkBool(false), gBv(A, 1), gBv(A, 2)});
+     }},
+    {"ite.same",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::Ite, {gBool(A, 0), x, x});
+     }},
+    {"ite.bool",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(true), A.mkBool(false)});
+     }},
+    {"ite.bool",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(false), A.mkBool(true)});
+     }},
+    {"ite.neg-cond",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       NodeId in = A.mkApp(Op::Ite, {c, gBv(A, 1), gBv(A, 2)});
+       return A.mkApp(Op::Ite, {A.mkApp(Op::Not, {c}), gBv(A, 3), in});
+     }},
+    {"bool.ite-same-cond",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       NodeId in = A.mkApp(Op::Ite, {c, gBv(A, 1), gBv(A, 2)});
+       return A.mkApp(Op::Ite, {c, gBv(A, 3), in});
+     }},
+    {"bool.ite-same-cond",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       NodeId in = A.mkApp(Op::Ite, {c, gBv(A, 1), gBv(A, 2)});
+       return A.mkApp(Op::Ite, {c, in, gBv(A, 3)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), gBool(A, 1), A.mkBool(false)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       return A.mkApp(Op::Ite, {c, gBool(A, 1), c});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(true), gBool(A, 1)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       NodeId c = gBool(A, 0);
+       return A.mkApp(Op::Ite, {c, c, gBool(A, 1)});
+     }},
+    {"bv.eq.refl",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::Eq, {x, x});
+     }},
+    {"bv.eq.bool",
+     [](Arena &A) {
+       return A.mkApp(Op::Eq, {A.mkBool(true), A.mkBool(false)});
+     }},
+    {"bv.eq.bool",
+     [](Arena &A) { return A.mkApp(Op::Eq, {gBool(A, 0), A.mkBool(true)}); }},
+    {"bv.eq.bool",
+     [](Arena &A) { return A.mkApp(Op::Eq, {gBool(A, 0), A.mkBool(false)}); }},
+    {"bv.eq.ite-const",
+     [](Arena &A) {
+       NodeId t = A.mkApp(Op::Ite, {gBool(A, 0), gNum(A, 1), gNum(A, 2)});
+       return A.mkApp(Op::Eq, {t, gNum(A, 3)});
+     }},
+    {"bv.eq.ite-const",
+     [](Arena &A) {
+       NodeId t = A.mkApp(Op::Ite, {gBool(A, 0), gNum(A, 1), gNum(A, 2)});
+       return A.mkApp(Op::Eq, {t, gNum(A, 2)});
+     }},
+    {"bool.neg", [](Arena &A) { return A.mkApp(Op::Not, {A.mkBool(true)}); }},
+    {"bool.neg",
+     [](Arena &A) {
+       return A.mkApp(Op::Not, {A.mkApp(Op::Not, {gBool(A, 0)})});
+     }},
+    {"bool.impl",
+     [](Arena &A) {
+       return A.mkApp(Op::Implies, {A.mkBool(true), gBool(A, 0)});
+     }},
+    {"bool.impl",
+     [](Arena &A) {
+       return A.mkApp(Op::Implies, {gBool(A, 0), A.mkBool(false)});
+     }},
+    {"sub.self",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::BSub, {x, x});
+     }},
+    {"bv.extract.num", [](Arena &A) { return A.mkExtract(5, 2, gNum(A, 77)); }},
+    {"bv.extract.full", [](Arena &A) { return A.mkExtract(7, 0, gBv(A, 1)); }},
+    {"bv.extract.extract",
+     [](Arena &A) { return A.mkExtract(2, 1, A.mkExtract(6, 2, gBv(A, 1))); }},
+    {"bv.concat.num",
+     [](Arena &A) {
+       return A.mkApp(Op::Concat, {gNum(A, 1), gNum(A, 2), gBv(A, 1)});
+     }},
+    {"bv.zext.num",
+     [](Arena &A) { return A.mkExt(Op::ZExt, gNum(A, 200), 16); }},
+    {"bv.sext.num",
+     [](Arena &A) { return A.mkExt(Op::SExt, gNum(A, 200), 16); }},
+    {"bv.cmp.num",
+     [](Arena &A) { return A.mkApp(Op::BSlt, {gNum(A, 7), gNum(A, 200)}); }},
+    {"bv.cmp.refl",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::BUle, {x, x});
+     }},
+    {"bv.not.num", [](Arena &A) { return A.mkApp(Op::BNot, {gNum(A, 5)}); }},
+    {"bv.neg.num", [](Arena &A) { return A.mkApp(Op::BNeg, {gNum(A, 5)}); }},
+    {"bv.shift.num",
+     [](Arena &A) { return A.mkApp(Op::BShl, {gNum(A, 5), gNum(A, 2)}); }},
+    {"bv.neg.neg",
+     [](Arena &A) {
+       return A.mkApp(Op::BNeg, {A.mkApp(Op::BNeg, {gBv(A, 1)})});
+     }},
+    {"bv.not.not",
+     [](Arena &A) {
+       return A.mkApp(Op::BNot, {A.mkApp(Op::BNot, {gBv(A, 1)})});
+     }},
+    {"bv.ext.ext",
+     [](Arena &A) {
+       return A.mkExt(Op::SExt, A.mkExt(Op::ZExt, gBv(A, 1), 16), 32);
+     }},
+};
+/// redexes of the cost-gated slice and ite rules, each of negative gain
+/// below shared arguments
+const GateCase kRaises[] = {
+    // x[7:4] and y[3:0] are new, the concat stays
+    {"bv.extract.concat",
+     [](Arena &A) {
+       return A.mkExtract(11, 4, A.mkApp(Op::Concat, {gBv(A, 1), gBv(A, 2)}));
+     }},
+    // x[7:2] is new beside y, its two halves stay
+    {"bv.concat.merge",
+     [](Arena &A) {
+       NodeId x = gBv(A, 1);
+       return A.mkApp(Op::Concat,
+                      {A.mkExtract(7, 4, x), A.mkExtract(3, 2, x), gBv(A, 2)});
+     }},
+    // not c is new
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), gBool(A, 1), A.mkBool(true)});
+     }},
+    {"bool.ite-and-or",
+     [](Arena &A) {
+       return A.mkApp(Op::Ite, {gBool(A, 0), A.mkBool(false), gBool(A, 1)});
+     }},
+};
+
+/// runs \p c with the rules \p rs in check mode, every node below the redex
+/// a root too
+rw::RewriteStats runGate(const GateCase &c, const rw::RuleSet &rs) {
+  Arena A;
+  A.setParanoid(true);
+  const NodeId n = c.make(A);
+  A.addRoot(n);
+  for (uint32_t i = 0; i < n.v; ++i)
+    if (A.arity(NodeId(i)))
+      A.addRoot(NodeId(i));
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rs, sched);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  return R.stats();
+}
+
+void plantedGate() {
+  rw::RuleSet rs = rw::bvSliceDag();
+  for (rw::RuleDef &r : rs.rules)
+    if (r.name == "bv.extract.concat")
+      r.gate = rw::Gate::NeverRaises;
+  runGate(kRaises[0], rs);
+}
+
+// The never-raises gate is a claim about a rule's cost in any context. Each
+// such rule is costed on a redex whose arguments are shared; the check mode
+// stops with arena.gate at a negative gain. The private AC variants are
+// covered by the families and testPrivateCosted. The rules that can raise
+// the cost are cost-gated and do not fire there.
+void testGates() {
+  auto get = [](const std::map<std::string, uint64_t> &m, const char *k) {
+    auto it = m.find(k);
+    return it == m.end() ? uint64_t(0) : it->second;
+  };
+  std::set<std::string> covered;
+  for (const GateCase &c : kNeverRaises) {
+    const rw::RewriteStats st = runGate(c, rw::bvSliceDag());
+    CHECK(get(st.perRuleEstimated, c.rule) + get(st.perRuleFallback, c.rule) >
+              0,
+          "gates: " << c.rule << " is not costed on its redex");
+    covered.insert(c.rule);
+  }
+  for (const rw::RuleDef &r : rw::bvSliceDag().rules)
+    if (r.gate == rw::Gate::NeverRaises && r.lemma == FactKind::NumKinds &&
+        !llvm::StringRef(r.name).ends_with(".private"))
+      CHECK(covered.count(r.name),
+            "gates: no redex for the never-raises rule " << r.name);
+  for (const GateCase &c : kRaises) {
+    const rw::RewriteStats st = runGate(c, rw::bvSliceDag());
+    CHECK(get(st.perRuleBound, c.rule) > 0 && get(st.perRule, c.rule) == 0,
+          "gates: " << c.rule
+                    << " is not rejected by its gain below shared arguments");
+  }
+  CHECK(abortsWith(plantedGate, "[arena.gate]"),
+        "gates: a wrong never-raises label is not caught by the check mode");
+  llvm::outs() << "test: gates ok\n";
+}
+
 // bv.cmp.refl: an order of a term with itself folds (strict: false, else
 // true), for each of the 8 orders; an order of two terms is left
 void testCmpRefl() {
@@ -2124,6 +2364,7 @@ int main() {
   testGroupFixpoint();
   testTermTies();
   testRuleCost();
+  testGates();
   testCmpRefl();
   testPlanted();
   llvm::outs() << "failures: " << failures << "\n";
