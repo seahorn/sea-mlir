@@ -13,6 +13,8 @@
 //  - fanout: a sum that becomes private (its other user dies) is opened by
 //    its remaining user (the fanout event wakes it);
 //  - groups: common-pair extraction lowers the cost below input and port;
+//  - partial users: an mffc.users group over some of a shared sum's users
+//    pays through a new sum they share, although the shared sum stays;
 //  - determinism: two runs give the same Expr, also when the candidates of
 //    a node are costed in reverse order (exploration leaves no trace in the
 //    result);
@@ -438,6 +440,44 @@ void testUsersNested() {
           "nested users: the root in the cone of another is excluded");
   }
   llvm::outs() << "test: users nested ok\n";
+}
+
+// mffc.users: a group over some of the users of the shared sum can pay
+// although the sum stays. s = m + n + 6 has an opaque user and three
+// equations s = p_i + q_i + 5. bv.eq.linear makes each m + n + 1 = p_i + q_i:
+// alone it frees 2w and makes 3w, but the three share the new m + n + 1, so
+// together they free 6w and make 5w. The search must not stop at the user
+// without a step.
+void testUsersPartial() {
+  Arena A;
+  A.setParanoid(true);
+  auto atom = [&](uint64_t i) { return A.mk(Op::Atom, Sort::bv(8), i, {}); };
+  auto num = [&](long v) { return A.mkNum(mpz_class(v), 8); };
+  auto sum = [&](NodeId x, NodeId y, long k) {
+    if (A.termLess(y, x))
+      std::swap(x, y);
+    return A.mkApp(Op::BAdd, {x, y, num(k)});
+  };
+  const NodeId s = sum(atom(0), atom(1), 6);
+  for (uint64_t i = 0; i < 3; ++i)
+    A.addRoot(A.mkApp(Op::Eq, {s, sum(atom(2 + 2 * i), atom(3 + 2 * i), 5)}));
+  A.addRoot(A.mkApp(Op::BUlt, {s, atom(8)}));
+  CHECK(A.fanout(s) == 4, "partial users: s has four users");
+  const uint64_t before = rw::coneCost(A, rw::adderCost);
+  rw::DagScheduler sched;
+  rw::Rewriter R(A, rw::bvSliceDag(), sched);
+  R.setCheckGain(true);
+  R.setFireLimit(fireLimit(A));
+  R.run();
+  VERIFY(A);
+  CHECK(R.stats().perGroup.count("mffc.users") &&
+            R.stats().perRule.count("bv.eq.linear") &&
+            R.stats().perRule.at("bv.eq.linear") == 3,
+        "partial users: the three equations go as an mffc.users group");
+  const uint64_t after = rw::coneCost(A, rw::adderCost);
+  CHECK(after + 8 <= before, "partial users: the group gains a sum or more ("
+                                 << before << " -> " << after << ")");
+  llvm::outs() << "test: users partial ok\n";
 }
 
 /// one DAG-aware run, check mode off: its stats, the nodes it made, the
@@ -2004,6 +2044,7 @@ int main() {
   testGroups();
   testUsersGroups();
   testUsersNested();
+  testUsersPartial();
   testDeterminism();
   testEstimates();
   testRevisit();

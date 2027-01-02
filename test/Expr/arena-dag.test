@@ -10,6 +10,7 @@ RUN: sea-arena-dag-test | FileCheck %s --check-prefix=UNIT
 UNIT: test: families ok
 UNIT: test: fanout ok
 UNIT: test: groups ok
+UNIT: test: users partial ok
 UNIT: test: determinism ok
 UNIT: test: estimates ok
 UNIT: test: lookahead ok

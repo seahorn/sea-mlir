@@ -1687,6 +1687,15 @@ logs each root's step as the step of its own rule (rule id, class, bind,
 witness). The checker therefore checks the members as ordinary steps;
 the group rule's entry in the rule file is never cited by a step.
 
+A user without such a candidate stays out, and the group of the others is
+still costed, although s then stays. It can pay without s: the members'
+replacements can share a new node, or free together another node they
+share. Example: s = m + n + 6 with an opaque user and three equations s =
+p_i + q_i + 5. `bv.eq.linear` makes each m + n + 1 = p_i + q_i, which
+alone frees 2w and makes 3w; the three share the new m + n + 1, so
+together they free 6w and make 5w. So the search does not stop at the
+first user without a step (`sea-arena-dag-test`, `users partial`).
+
 Constraints: at least two roots; a root in the cone of another root
 stays out, and a group is not built if a replacement is another root or
 a new node of the build has another root as an argument (the replace of
