@@ -731,10 +731,12 @@ OUTPUT (stdout, or stderr when an output file is -; key: value):
   rewrite.work: calls=<n> fired=<n> costed=<n> rejected=<n> idle=<n>
     woken=<n> rounds=<n> merged=<n> revisits=<n> fanout-revisits=<n>
     lookahead=<ran>/<chosen> groups=<phases>/<proposed>/<fired>
-    held=<held>/<woken> probes=<computed>/<reused>
+    held=<held>/<woken> probes=<computed>/<reused> over-budget=<n>
                                     (--report-phases: the engine's counters;
                                     held: nodes kept back until the group
-                                    phases fire nothing, and queued then)
+                                    phases fire nothing, and queued then;
+                                    over-budget: tries, candidates and
+                                    groups a budget dropped)
   rewrite.root-elim: rounds=<n> fired=<n> const=<n> lit=<n> const-term=<n>
     atom=<n> term=<n> skip-occurs=<n> skip-gain=<n> skip-size=<n>
     skip-eliminated=<n> made=<n> gain=<n> phases=<n> size-fired=<n>
@@ -1477,7 +1479,8 @@ int main(int argc, char **argv) {
             << " lookahead=" << s.lookaheadRan << "/" << s.lookaheadChosen
             << " groups=" << s.groupPhases << "/" << s.groupsProposed << "/"
             << s.groupsFired << " held=" << s.held << "/" << s.heldWoken
-            << " probes=" << s.probesComputed << "/" << s.probesReused << "\n";
+            << " probes=" << s.probesComputed << "/" << s.probesReused
+            << " over-budget=" << s.overBudget << "\n";
     }
     if (r.rootElim) {
       const arena::RootElimStats &e = r.rootElimStats;
